@@ -10,15 +10,17 @@ import (
 type ThemeMaterial string
 
 const (
+	MaterialSystem      ThemeMaterial = "system"       // 跟随系统
 	MaterialFlat        ThemeMaterial = "flat"         // 平白
 	MaterialLiquidGlass ThemeMaterial = "liquid_glass" // 液态玻璃
 	MaterialMica        ThemeMaterial = "mica"         // 云母
 	MaterialAcrylic     ThemeMaterial = "acrylic"      // 亚克力
 )
 
-// ValidThemeMaterials returns all 4 supported material presets in display order.
+// ValidThemeMaterials returns all 5 supported material presets (system + 4 explicit) in display order.
 func ValidThemeMaterials() []ThemeMaterial {
 	return []ThemeMaterial{
+		MaterialSystem,
 		MaterialFlat,
 		MaterialLiquidGlass,
 		MaterialMica,
@@ -29,7 +31,7 @@ func ValidThemeMaterials() []ThemeMaterial {
 // IsValid reports whether m is a recognized ThemeMaterial.
 func (m ThemeMaterial) IsValid() bool {
 	switch m {
-	case MaterialFlat, MaterialLiquidGlass, MaterialMica, MaterialAcrylic:
+	case MaterialSystem, MaterialFlat, MaterialLiquidGlass, MaterialMica, MaterialAcrylic:
 		return true
 	default:
 		return false

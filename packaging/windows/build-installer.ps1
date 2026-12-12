@@ -1,6 +1,6 @@
 ﻿[CmdletBinding()]
 param(
-    [string]$Version = "0.1.0",
+    [string]$Version = "0.1.1",
     [string[]]$Arches = @("amd64", "arm64")
 )
 
@@ -9,7 +9,7 @@ $RootDir = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $DistDir = Join-Path $RootDir "dist"
 New-Item -ItemType Directory -Force -Path $DistDir | Out-Null
 
-$GuiLdFlags = "-s -w -H windowsgui -X main.version=$Version"
+$GuiLdFlags = "-s -w -H=windowsgui -X main.version=$Version"
 $CliLdFlags = "-s -w -X main.version=$Version"
 
 foreach ($Arch in $Arches) {
@@ -57,7 +57,7 @@ foreach ($Arch in $Arches) {
         Copy-Item (Join-Path $RootDir "THIRD_PARTY_NOTICES.md") (Join-Path $StageDir "THIRD_PARTY_NOTICES.md") -Force
     }
 
-    $OutExe = Join-Path $DistDir "DeziroMenu-$Version-windows-$Arch-setup.exe"
+    $OutExe = Join-Path $DistDir "deziromenu-$Version-windows-$Arch-setup.exe"
     $Makensis = Get-Command "makensis.exe" -ErrorAction SilentlyContinue
     if (-not $Makensis -and (Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) {
         $Makensis = Get-Item "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
@@ -70,7 +70,7 @@ foreach ($Arch in $Arches) {
     }
     elseif (Get-Command "docker" -ErrorAction SilentlyContinue) {
         Write-Host "[deziromenu] Packaging NSIS installer ($Arch) via Docker (ubuntu:24.04 + nsis)..."
-        $cmd = "apt-get update -qq >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nsis >/dev/null && makensis -DVERSION=$Version -DARCH=$Arch -DSTAGE_DIR=/work/dist/win-stage-$Arch -DICON_PATH=/work/packaging/icons/deziromenu.ico -DOUT_FILE=/work/dist/DeziroMenu-$Version-windows-$Arch-setup.exe /work/packaging/windows/deziromenu.nsi"
+        $cmd = "apt-get update -qq >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nsis >/dev/null && makensis -DVERSION=$Version -DARCH=$Arch -DSTAGE_DIR=/work/dist/win-stage-$Arch -DICON_PATH=/work/packaging/icons/deziromenu.ico -DOUT_FILE=/work/dist/deziromenu-$Version-windows-$Arch-setup.exe /work/packaging/windows/deziromenu.nsi"
         & docker run --rm -v "${RootDir}:/work" ubuntu:24.04 bash -c $cmd
         if ($LASTEXITCODE -ne 0) { throw "Docker makensis failed for $Arch" }
     }

@@ -3,7 +3,7 @@
 ; preserves %LOCALAPPDATA%\DeziroMenu on uninstall by default and never touches indexed user files.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.1.0"
+  #define MyAppVersion "0.1.1"
 #endif
 
 #ifndef MyAppArch
@@ -25,7 +25,7 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\..\dist
-OutputBaseFilename=DeziroMenu-{#MyAppVersion}-windows-{#MyAppArch}-setup
+OutputBaseFilename=deziromenu-{#MyAppVersion}-windows-{#MyAppArch}-setup
 SetupIconFile=..\icons\deziromenu.ico
 Compression=lzma2
 SolidCompression=yes

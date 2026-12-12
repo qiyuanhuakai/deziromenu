@@ -2,39 +2,37 @@
 
 All notable changes to DeziroMenu are documented in this file.
 
-## [0.1.0] - 2026-12-12
+## [0.1.1] - 2026-12-12
 
-Major UI/UX, internationalization, memory efficiency, auto-update, and multi-arch installer release.
+UI/UX overhaul, Follow-System defaults, zero Windows console flash, true O(1) Launchpad paging, and multi-arch installer release.
 
-### Added
-- **Separated Launchpad & Card-List Search Surfaces (`internal/appcore`, `internal/ui/mygo`):**
-  - **macOS / Tablet-Style Launchpad (`--launchpad`, default `Double Alt`):** Paged app grid (`Page`, `PageSize`, `TotalPages`, page dots, Prev/Next), large native OS icons, category tabs, inline Pinyin-capable filtering, pinning, hiding, and manual app management.
-  - **Card-List Search (`--search` / `--show`, default `Double Ctrl`):** Dedicated floating search window with elevated rounded result cards inside `VirtualList` (keyed by stable `result_id`), 4 scope tabs (`All · Apps & Filenames`, `Apps`, `Files`, `Content`), wrapped filter chips, and IME composition guard.
-- **100% `deziro-ui` Themed Controls + 4 Surface Materials × Light/Dark:**
-  - Adopted `github.com/qiyuanhuakai/deziro-ui/packages/ui-presets v0.6.3` compiled recipes (`macos`=Flat, `liquid-glass`, `mica`, `acrylic`) + `github.com/egoist/mygo/plugins/glass` (`glass.Glass` / `glass.Blur`) + live `win.SetVibrancy(...)`.
-  - Full **System / Light / Dark** switching across all 4 materials (`flat` 平白, `liquid_glass` 液态玻璃, `mica` 云母, `acrylic` 亚克力).
-- **Deziro-Series Icon Redesign (`packaging/icons/`):** Squircle 256×256 (`rx=59`), deep indigo-violet gradient (`#453b98 -> #262966 -> #181b45`), inner luminous glass rim, lavender app-tile motif + mint-teal spotlight lens (`#bff7ea -> #5ed0c5`), exported to master SVG, multi-res Windows `.ico`, Linux hicolor PNGs (64/128/256/512), and embedded 4× SDF app/tray icons.
-- **Internationalization (`internal/i18n`):** Complete, 100%-parity translations for **Simplified Chinese (`zh-CN`)**, **English (`en`)**, and **Esperanto (`eo`)** across all views, settings, modals, diagnostics, and tray menus.
-- **Dual Gesture Hotkeys (`internal/desktop/gesture.go`, `windows/keyboard_hook_windows.go`):**
-  - Default Search hotkey changed to **Double-Tap `Ctrl`** (350 ms); default Launchpad hotkey set to **Double-Tap `Alt`** (350 ms).
-  - Supports **Double-Tap**, **Long-Press**, and **Key Combo** with configurable timing thresholds; real non-blocking Win32 `WH_KEYBOARD_LL` hook on Windows (`amd64` + `arm64`) with zero false triggers on `Ctrl+C`/`Ctrl+V`/`Ctrl+Shift+C`/`Ctrl+Click`.
-- **GitHub Releases Auto-Updater (`internal/updater`):** Checks `releases/latest` with semver comparison, selects the matching non-portable installer for `windows`/`linux` × `amd64`/`arm64` (or AUR hint on Arch Linux), strictly enforces `SHA256SUMS.txt` (deleting tampered downloads), and runs Spec §17.1 checkpoint → stop-engine → install hooks.
-- **Multi-Arch Installer Packaging Only (`packaging/`):**
-  - Windows `amd64` & `arm64` per-user NSIS `.exe` installers (`deziromenu-0.1.0-windows-{amd64,arm64}-setup.exe`) + Inno Setup scripts.
-  - Linux `amd64` & `arm64` `.deb`, `x86_64` & `aarch64` `.rpm`, and Arch Linux AUR `PKGBUILD` + `.SRCINFO`.
-  - Removed deprecated portable ZIP / tarball release packaging (`不再发布便携版`).
-
-### Improved
-- **Compact Binary Zero-Copy `.dzn` v2 Index (`index_format_version = 2`, `internal/engine/core/dzn2.go`):**
-  - Replaced JSON shard payloads with a 36-byte fixed-width packed binary record table, deduplicated directory/basename UTF-8 arenas, overflow `LargeSizeTable`, and zero-copy `DZTG` trigram postings directly mmap'd (`MapViewOfFile` / `unix.Mmap`).
-  - Drops transient working maps after atomic `publishSnapshot()`, runs `runtime.GC()` + `debug.FreeOSMemory()`, defaults `GOGC=50` / `GOMEMLIMIT=256MiB`, and automatically rebuilds legacy v1 shards cleanly on startup (`AC-REL-01`).
-  - **10,449 real NTFS entries vs Voidtools Everything 1.4.1.1032:** `.dzn` disk dropped **12.71 → 0.86 MiB (14.8× smaller)**; active Working Set dropped **93.22 → 17.40 MiB** (lower than Everything's `21.62 MiB`); active Private Bytes dropped **117.93 → 53.11 MiB (2.2× lower)**; warm IPC p95 = `10.69 ms`.
-  - **204,049 real NTFS entries:** `.dzn` shard = `12.56 MiB`; steady active Working Set = `42.72 MiB` (within `4.8 MiB` of Everything's `37.89 MiB`); steady active Private Bytes = `65.15 MiB`; persistent IPC search `p50 = 2.58 ms`, `p95 = 17.05 ms`.
+### Added & Improved
+- **Custom `dezirclip`-Style Frameless Top Bar & Single Unified Window (`internal/ui/mygo/topbar.go`, `cmd/deziromenu/main.go`):**
+  - Replaced the OS native titlebar (`TitleBarStyle: mygo.TitleBarHidden`, `HideWindowButtons: true`, `Transparent: true`, `Frameless: true` on Wayland) with a custom top bar featuring the DeziroMenu icon, **`搜索` | `启动台`** segmented tabs, draggable window region (`DragWindow()`), and custom vector icon buttons (Theme quick-toggle, Diagnostics, Settings, Minimize, Close).
+  - Unified Search and Launchpad into ONE single window (`Double Ctrl` / `--search` focuses Search tab; `Double Alt` / `--launchpad` focuses Launchpad tab).
+- **Zero Card-Inside-Card Nesting & Custom Vector Icon Set (`internal/ui/mygo/custom_icons.go`):**
+  - Added 25+ crisp 24×24 SVG stroke icons replacing verbose text buttons across Search, Launchpad, Settings, Diagnostics, and window chrome, with accessible tooltips.
+  - Flattened visual hierarchy to eliminate all nested card-inside-card layouts.
+- **100% Authentic `deziro-ui` `uikit` Controls & Right-Click Context Menus (`internal/ui/mygo/settings_view.go`, `search_view.go`, `launchpad_view.go`):**
+  - Rewrote Settings with `uikit.SettingsRail`, flat `uikit.SettingsSectionCard` / `uikit.SettingsField` hairline rows, `uikit.Select` dropdowns, `uikit.SettingsChoices`, `uikit.Slider`, `uikit.SettingsToggleField`, `uikit.Checkbox`, `uikit.HotkeyRowWithOptions` / `uikit.HotkeyBindingWithOptions` keycap recorders, `uikit.SettingsStatusBadge`, and `uikit.UpdateVersionRow` / `UpdateProgress` / `UpdateAction`.
+  - Wired `uikit.AttachContextMenu` right-click menus on every Search result row and Launchpad app tile plus anchored `controls.Kit.Menu` dropdowns.
+- **Non-Scrolling Fixed 6×4 Launchpad with True O(1) Instant Paging (`internal/appcore/launchpad.go`, `internal/ui/mygo/launchpad_view.go`):**
+  - Removed vertical `ScrollView` from Launchpad completely (fixed 6×4 = 24 tiles per page, zero scroll-vs-pagination conflict) with async icon pre-warming.
+  - Shared 3-index-capped immutable slices in `AppCore` so `ActionLaunchpadSetPage` runs in true **O(1)** time (`21.2 µs` avg across 800 apps under `-race` — **123× faster**).
 
 ### Fixed
-- Preserved legacy `v0.0.1` `appearance.theme` and customized `startup.hotkey` during `v0.0.1 -> v0.1.0` TOML config migration (`AC-REL-01`).
-- Fixed concurrent `publishSnapshot()` working-map clearing race via monotonic `entriesDirtySeq` fencing.
-- Transitioned `IndexStatus` to `SourceStateReady` strictly after `publishSnapshot()` atomically commits the new generation.
+- **Follow-System Defaults & Real OS Locale Detection (`internal/i18n/locale_windows.go`, `locale_unix.go`, `internal/persistence/config.go`, `internal/appcore/`):**
+  - Set ALL appearance defaults in `DefaultConfig()` to **Follow System** (`Material = system`, `ColorScheme = system`, `Language = system`).
+  - Implemented real Win32 `GetUserDefaultLocaleName` (+ `GetUserDefaultUILanguage` fallback) on Windows and `LC_ALL`/`LC_MESSAGES`/`LANG` on Unix, eliminating accidental Esperanto (`eo`) fallback on Windows.
+  - Resolved `MaterialSystem` to `mica` on Windows 11 and `flat` on Linux, and added `OnLocaleChanged` callback so the system tray menu initializes in the real OS locale and rebuilds dynamically on language switches.
+- **Zero Windows Terminal Flash on Startup & Child Spawns (`Makefile`, `packaging/windows/`, `cmd/`, `internal/extractor/`, `internal/desktop/windows/`):**
+  - Built Windows `deziromenu.exe` with `-ldflags "-s -w -H=windowsgui"` (verified PE32+ `Subsystem == 2 IMAGE_SUBSYSTEM_WINDOWS_GUI`).
+  - Set `HideWindow: true` and `CreationFlags: windows.CREATE_NO_WINDOW` (removing conflicting `DETACHED_PROCESS`) across all background child spawns (`deziromenud.exe`, `deziromenu-extractor.exe`, non-terminal app launches).
+
+## [0.1.0] - 2026-12-12
+
+Major UI/UX, internationalization, memory efficiency, auto-update, and multi-arch installer release:
+- Deziro-series icon redesign, 4 Surface Materials × Light/Dark (`deziro-ui/packages/ui-presets v0.6.3` + `mygo/plugins/glass`), `zh-CN`/`en`/`eo` i18n, Dual Gesture Hotkeys (`Double Ctrl` / `Double Alt` / `Long-Press` via Win32 `WH_KEYBOARD_LL`), GitHub Releases Auto-Updater (`SHA256SUMS.txt`), compact binary zero-copy `.dzn` v2 index (`index_format_version = 2`, 14.8× smaller disk & lower Working Set than Voidtools Everything at 10k entries), and multi-arch installer-only distribution.
 
 ## [0.0.1] - 2026-12-12
 

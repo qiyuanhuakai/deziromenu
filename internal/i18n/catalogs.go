@@ -20,6 +20,14 @@ var catalogZhCN = map[string]string{
 	"nav.diagnostics":           "诊断",
 	"nav.back":                  "返回",
 	"nav.close":                 "关闭",
+	"window.minimize":           "最小化",
+	"window.close":              "隐藏窗口",
+	"window.theme_toggle":       "切换深浅主题",
+	"window.more":               "更多选项",
+	"context.menu.more":         "更多操作",
+	"hotkey.record.placeholder": "点击录制快捷键或选择触发方式…",
+	"hotkey.record.listening":   "请按下目标按键（Esc 取消）…",
+	"hotkey.record.clear":       "清除",
 
 	// Search Bar & Scopes
 	"search.placeholder":         "搜索应用、文件或内容…",
@@ -168,6 +176,8 @@ var catalogZhCN = map[string]string{
 
 	// Settings: Appearance, Materials, Light/Dark, i18n
 	"settings.appearance.material":          "材质主题",
+	"settings.material.system":              "跟随系统",
+	"settings.material.system.desc":         "在 Windows 11 上自动采用云母材质，在 Linux 上自动采用平白材质",
 	"settings.material.flat":                "平白",
 	"settings.material.flat.desc":           "纯净实色表面与精致描边，高对比度无干扰",
 	"settings.material.liquid_glass":        "液态玻璃",
@@ -286,6 +296,14 @@ var catalogEn = map[string]string{
 	"nav.diagnostics":           "Diagnostics",
 	"nav.back":                  "Back",
 	"nav.close":                 "Close",
+	"window.minimize":           "Minimize",
+	"window.close":              "Hide Window",
+	"window.theme_toggle":       "Toggle Light / Dark",
+	"window.more":               "More Options",
+	"context.menu.more":         "More Actions",
+	"hotkey.record.placeholder": "Click to record shortcut or choose trigger…",
+	"hotkey.record.listening":   "Press target key (Esc to cancel)…",
+	"hotkey.record.clear":       "Clear",
 
 	// Search Bar & Scopes
 	"search.placeholder":         "Search apps, files, or document content…",
@@ -434,6 +452,8 @@ var catalogEn = map[string]string{
 
 	// Settings: Appearance, Materials, Light/Dark, i18n
 	"settings.appearance.material":          "Surface Material",
+	"settings.material.system":              "Follow System",
+	"settings.material.system.desc":         "Uses Mica automatically on Windows 11 and crisp Flat surfaces on Linux",
 	"settings.material.flat":                "Flat",
 	"settings.material.flat.desc":           "Clean solid surfaces with crisp 1px hairlines and high legibility",
 	"settings.material.liquid_glass":        "Liquid Glass",
@@ -552,6 +572,14 @@ var catalogEo = map[string]string{
 	"nav.diagnostics":           "Diagnozo",
 	"nav.back":                  "Reen",
 	"nav.close":                 "Fermi",
+	"window.minimize":           "Minimumigi",
+	"window.close":              "Kaŝi Fenestron",
+	"window.theme_toggle":       "Ŝalti Helan / Malhelan",
+	"window.more":               "Pliaj Opcioj",
+	"context.menu.more":         "Pliaj Agoj",
+	"hotkey.record.placeholder": "Alklaku por registri klavon aŭ elekti aktivigon…",
+	"hotkey.record.listening":   "Premu celklavon (Esc por nuligi)…",
+	"hotkey.record.clear":       "Viŝi",
 
 	// Search Bar & Scopes
 	"search.placeholder":         "Serĉi aplikaĵojn, dosierojn aŭ enhavon…",
@@ -700,6 +728,8 @@ var catalogEo = map[string]string{
 
 	// Settings: Appearance, Materials, Light/Dark, i18n
 	"settings.appearance.material":          "Surfaca Materialo",
+	"settings.material.system":              "Sekvi Sistemon",
+	"settings.material.system.desc":         "Aŭtomate uzas Mikon en Windows 11 kaj Platan surfacon en Linukso",
 	"settings.material.flat":                "Plata",
 	"settings.material.flat.desc":           "Puraj solidaj surfacoj kun akraj 1px bordoj kaj alta legebleco",
 	"settings.material.liquid_glass":        "Likva Vitro",

@@ -185,25 +185,30 @@ func TestLauncherUIViewsSeparatedSurfacesI18nAndIMEGuard(t *testing.T) {
 	hiddenCount := 0
 	var lastMaterial model.ThemeMaterial
 	var lastSurface model.SurfaceMode
+	var lastLocale model.Language
 	lui := NewLauncherUI(core, HostHooks{
 		OnHidePanel:       func() { hiddenCount++ },
 		OnMaterialChanged: func(m model.ThemeMaterial) { lastMaterial = m },
 		OnSurfaceChanged:  func(s model.SurfaceMode) { lastSurface = s },
+		OnLanguageChanged: func(l model.Language) { lastLocale = l },
 	})
 	t.Cleanup(lui.Close)
 
-	tt := ui.NewTester(lui.Render, 1000, 660)
+	tt := ui.NewTester(lui.Render, 920, 640)
 	t.Cleanup(tt.Close)
 
 	// Ensure deterministic zh-CN locale first
 	if err := core.DispatchSync(appcore.Action{Type: appcore.ActionSetLanguage, Language: model.LangZhCN}); err != nil {
 		t.Fatalf("SetLanguage zh-CN: %v", err)
 	}
+	waitForCond(t, tt, "OnLanguageChanged(zh-CN)", func() bool {
+		return lastLocale == model.LangZhCN
+	})
 
 	// 1. Initial onboarding view shows localized setup steps
 	waitForText(t, tt, "欢迎使用 DeziroMenu")
 
-	// Complete onboarding -> transitions to Search Surface
+	// Complete onboarding -> transitions to unified Search tab
 	if err := core.DispatchSync(appcore.Action{
 		Type:       appcore.ActionCompleteOnboarding,
 		Onboarding: &appcore.OnboardingInput{},
@@ -238,13 +243,18 @@ func TestLauncherUIViewsSeparatedSurfacesI18nAndIMEGuard(t *testing.T) {
 	}
 	lui.composing.Store(false)
 
-	// 3. Card-List Search renders matched app in VirtualList
+	// 3. Search renders matched app in VirtualList & right-click uikit context menu works
 	if err := core.DispatchSync(appcore.Action{Type: appcore.ActionSetQuery, Query: "Code"}); err != nil {
 		t.Fatalf("SetQuery: %v", err)
 	}
 	waitForText(t, tt, "Visual Studio Code")
+	if snap := core.Snapshot(); len(snap.FlatResults) > 0 {
+		lui.OpenContextMenuFor("res:" + snap.FlatResults[0].ResultID)
+		waitForText(t, tt, "启动")
+		lui.CloseAllContextMenus()
+	}
 
-	// 4. Switch to separated Launchpad surface -> verify macOS-style paged grid + callback
+	// 4. Switch to Launchpad tab inside unified window -> verify non-scrolling 6x4 grid + callback
 	if err := core.DispatchSync(appcore.Action{Type: appcore.ActionOpenLaunchpad}); err != nil {
 		t.Fatalf("OpenLaunchpad: %v", err)
 	}
@@ -265,13 +275,12 @@ func TestLauncherUIViewsSeparatedSurfacesI18nAndIMEGuard(t *testing.T) {
 		})
 	}
 
-	// 6. Settings View: verify Appearance/Materials, Startup/Dual Hotkeys, Indexing/NTFS, Updates, AND live i18n (zh-CN -> en -> eo)
+	// 6. Settings View with uikit SettingsRail + Select + HotkeyRecorder + live i18n (zh-CN -> en -> eo)
 	if err := core.DispatchSync(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewSettings}); err != nil {
 		t.Fatalf("SetView Settings: %v", err)
 	}
 	lui.SetSettingsTab("appearance")
 	waitForText(t, tt, "材质主题")
-	waitForText(t, tt, "液态玻璃")
 
 	lui.SetSettingsTab("startup")
 	waitForText(t, tt, "搜索窗口快捷键")
@@ -280,10 +289,13 @@ func TestLauncherUIViewsSeparatedSurfacesI18nAndIMEGuard(t *testing.T) {
 	lui.SetSettingsTab("sources")
 	waitForText(t, tt, "Windows NTFS 元数据加速助手")
 
-	// Live i18n switch to English
+	// Live i18n switch to English (also verifies OnLanguageChanged tray rebuild trigger)
 	if err := core.DispatchSync(appcore.Action{Type: appcore.ActionSetLanguage, Language: model.LangEn}); err != nil {
 		t.Fatalf("SetLanguage en: %v", err)
 	}
+	waitForCond(t, tt, "OnLanguageChanged(en)", func() bool {
+		return lastLocale == model.LangEn
+	})
 	lui.SetSettingsTab("appearance")
 	waitForText(t, tt, "Surface Material")
 

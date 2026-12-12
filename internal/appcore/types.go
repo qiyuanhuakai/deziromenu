@@ -139,9 +139,10 @@ type ViewModel struct {
 	NTFSHelper       *model.NTFSHelperInfo   `json:"ntfs_helper,omitempty"`
 	SuggestedRoots   []desktop.SuggestedRoot `json:"suggested_roots,omitempty"`
 
-	// Settings (4 groups), Appearance (v0.1.0 4 materials + light/dark + i18n), Dual Hotkeys, Auto-Update
+	// Settings (4 groups), Appearance (v0.1.1 Follow-System + 4 materials + light/dark + i18n), Dual Hotkeys, Auto-Update
 	Config                persistence.Config     `json:"config"`
 	Material              model.ThemeMaterial    `json:"material"`
+	ResolvedMaterial      model.ThemeMaterial    `json:"resolved_material"` // concrete "flat", "liquid_glass", "mica", or "acrylic"
 	ColorScheme           model.ColorScheme      `json:"color_scheme"`
 	ResolvedTheme         string                 `json:"resolved_theme"` // "light" or "dark"
 	Language              model.Language         `json:"language"`
@@ -405,10 +406,8 @@ func (vm *ViewModel) Clone() ViewModel {
 		out.UpdateStatus.LastCheckedAt = &cp
 	}
 	out.ScopeIncompatible = append([]string(nil), vm.ScopeIncompatible...)
-	out.PinnedApps = append([]AppItemView(nil), vm.PinnedApps...)
+	// PinnedApps, CatalogApps, and HiddenApps are immutable 3-index-capped slices replaced on refresh.
 	out.Categories = append([]model.AppCategory(nil), vm.Categories...)
-	out.CatalogApps = append([]AppItemView(nil), vm.CatalogApps...)
-	out.HiddenApps = append([]AppItemView(nil), vm.HiddenApps...)
 	out.RecentQueries = append([]model.QueryHistoryEntry(nil), vm.RecentQueries...)
 	out.RecentItems = append([]model.RecentItem(nil), vm.RecentItems...)
 	out.AppResults = append([]model.SearchItem(nil), vm.AppResults...)

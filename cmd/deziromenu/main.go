@@ -29,10 +29,8 @@ import (
 var version = model.AppVersion
 
 const (
-	searchWindowWidth     = 800
-	searchWindowHeight    = 600
-	launchpadWindowWidth  = 1040
-	launchpadWindowHeight = 680
+	unifiedWindowWidth  = 920
+	unifiedWindowHeight = 640
 )
 
 type cliFlags struct {
@@ -52,11 +50,11 @@ type cliFlags struct {
 func parseFlags(args []string) (cliFlags, error) {
 	var f cliFlags
 	fs := flag.NewFlagSet("deziromenu", flag.ContinueOnError)
-	fs.BoolVar(&f.search, "search", false, "open and focus the Card-List Search window")
-	fs.BoolVar(&f.launchpad, "launchpad", false, "open and focus the macOS-style Launchpad window")
-	fs.BoolVar(&f.show, "show", false, "show and focus the active DeziroMenu surface")
+	fs.BoolVar(&f.search, "search", false, "open and focus the unified window on the Search tab")
+	fs.BoolVar(&f.launchpad, "launchpad", false, "open and focus the unified window on the Launchpad tab")
+	fs.BoolVar(&f.show, "show", false, "show and focus the unified DeziroMenu window")
 	fs.BoolVar(&f.toggle, "toggle", false, "toggle window visibility")
-	fs.StringVar(&f.query, "query", "", "prefill search query and show the Search window")
+	fs.StringVar(&f.query, "query", "", "prefill search query and show the Search tab")
 	fs.BoolVar(&f.portable, "portable", false, "use isolated .\\data directory next to executable (dev/testing)")
 	fs.StringVar(&f.portableDir, "portable-dir", "", "explicit isolated writable data directory (dev/testing)")
 	fs.StringVar(&f.ipcOverride, "ipc", "", "override user-private IPC address")
@@ -70,7 +68,7 @@ func parseFlags(args []string) (cliFlags, error) {
 }
 
 func materialToVibrancy(mat model.ThemeMaterial) mygo.Vibrancy {
-	switch mat {
+	switch mygoui.ResolveMaterial(mat) {
 	case model.MaterialLiquidGlass:
 		return mygo.VibrancyGlass
 	case model.MaterialMica:
@@ -80,30 +78,36 @@ func materialToVibrancy(mat model.ThemeMaterial) mygo.Vibrancy {
 	case model.MaterialFlat:
 		return mygo.VibrancyNone
 	default:
-		return mygo.VibrancyGlass
+		return mygo.VibrancyMica
 	}
 }
 
 func materialWindowBackground(mat model.ThemeMaterial) string {
-	switch mat {
+	switch mygoui.ResolveMaterial(mat) {
 	case model.MaterialFlat:
-		return "light-dark(#f4f5f8, #161820)"
+		return "light-dark(#f5f6f9, #16181e)"
 	case model.MaterialLiquidGlass:
-		return "light-dark(#eef1f8, #121524)"
+		return "light-dark(#eef1f8, #131726)"
 	case model.MaterialMica:
-		return "light-dark(#f3f4f8, #1a1c24)"
+		return "light-dark(#f3f4f8, #1c1d23)"
 	case model.MaterialAcrylic:
-		return "light-dark(#eff2f9, #151722)"
+		return "light-dark(#f0f2f8, #171923)"
 	default:
-		return "light-dark(#eef1f8, #121524)"
+		return "light-dark(#f3f4f8, #1c1d23)"
 	}
 }
 
-func surfaceDimensions(surface model.SurfaceMode) (int, int) {
-	if surface == model.SurfaceLaunchpad {
-		return launchpadWindowWidth, launchpadWindowHeight
+// trayMenuLabels returns the localized labels for the system tray menu in loc.
+func trayMenuLabels(loc model.Language) (openSearch, openLaunchpad, settings, checkUpdates, diagnostics, quit string) {
+	if loc == "" || loc == model.LangSystem {
+		loc = i18n.ResolveLocale(model.LangSystem, i18n.DetectSystemLocale())
 	}
-	return searchWindowWidth, searchWindowHeight
+	return i18n.T(loc, "tray.open_search"),
+		i18n.T(loc, "tray.open_launchpad"),
+		i18n.T(loc, "tray.settings"),
+		i18n.T(loc, "tray.check_updates"),
+		i18n.T(loc, "nav.diagnostics"),
+		i18n.T(loc, "tray.quit")
 }
 
 func main() {
@@ -188,29 +192,13 @@ func main() {
 	}
 
 	var (
-		win            *mygo.Window
-		tray           *mygo.Tray
-		launcherUI     *mygoui.LauncherUI
-		core           *appcore.Core
-		quitting       atomic.Bool
-		dialogOpen     atomic.Bool
-		currentSurface atomic.Value // model.SurfaceMode
+		win        *mygo.Window
+		tray       *mygo.Tray
+		launcherUI *mygoui.LauncherUI
+		core       *appcore.Core
+		quitting   atomic.Bool
+		dialogOpen atomic.Bool
 	)
-	currentSurface.Store(model.SurfaceSearch)
-
-	applySurfaceGeometry := func(surface model.SurfaceMode) {
-		if win == nil {
-			return
-		}
-		prev, _ := currentSurface.Load().(model.SurfaceMode)
-		currentSurface.Store(surface)
-		if prev == surface {
-			return
-		}
-		w, h := surfaceDimensions(surface)
-		win.SetSize(w, h)
-		win.Center()
-	}
 
 	applyMaterialBackdrop := func(mat model.ThemeMaterial) {
 		if win == nil {
@@ -254,9 +242,7 @@ func main() {
 		}
 	}
 
-	// openOrToggleSurfaceSync handles separated Search vs Launchpad activation synchronously (AC-UX-06).
-	// If the requested surface is already visible and active on Launcher view, pressing its hotkey hides it;
-	// if hidden or on the other surface, it switches geometry, shows & focuses immediately, then dispatches AppCore.
+	// openOrToggleSurfaceSync switches tabs inside the SINGLE unified window synchronously (AC-UX-06).
 	openOrToggleSurfaceSync := func(target model.SurfaceMode) {
 		if win == nil {
 			return
@@ -266,7 +252,6 @@ func main() {
 			hidePanelSync()
 			return
 		}
-		applySurfaceGeometry(target)
 		// Show + Focus MUST run synchronously inside native activation callback before async AppCore dispatch!
 		showPanelSync()
 		if target == model.SurfaceLaunchpad {
@@ -274,6 +259,67 @@ func main() {
 		} else {
 			core.Dispatch(appcore.Action{Type: appcore.ActionOpenSearch})
 		}
+	}
+
+	buildTrayMenu := func(loc model.Language) *mygo.Menu {
+		openSearch, openLaunchpad, settings, checkUpdates, diagnostics, quit := trayMenuLabels(loc)
+		return mygo.NewMenu([]*mygo.MenuItem{
+			{
+				Label: openSearch,
+				Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+					showPanelSync()
+					core.Dispatch(appcore.Action{Type: appcore.ActionOpenSearch})
+				},
+			},
+			{
+				Label: openLaunchpad,
+				Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+					showPanelSync()
+					core.Dispatch(appcore.Action{Type: appcore.ActionOpenLaunchpad})
+				},
+			},
+			{Type: mygo.MenuItemSeparator},
+			{
+				Label: settings,
+				Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+					showPanelSync()
+					core.Dispatch(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewSettings})
+				},
+			},
+			{
+				Label: checkUpdates,
+				Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+					showPanelSync()
+					launcherUI.SetSettingsTab("updates")
+					core.Dispatch(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewSettings})
+					core.Dispatch(appcore.Action{Type: appcore.ActionCheckUpdates, ManualCheck: true})
+				},
+			},
+			{
+				Label: diagnostics,
+				Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+					showPanelSync()
+					core.Dispatch(appcore.Action{Type: appcore.ActionRefreshDiagnostics})
+					core.Dispatch(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewDiagnostics})
+				},
+			},
+			{Type: mygo.MenuItemSeparator},
+			{
+				Label: quit,
+				Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+					quitting.Store(true)
+					mygo.App.Quit()
+				},
+			},
+		})
+	}
+
+	refreshTrayLocale := func(loc model.Language) {
+		mygo.App.WhenReady(func() {
+			if tray != nil {
+				tray.SetMenu(buildTrayMenu(loc))
+			}
+		})
 	}
 
 	var engineArg appcore.EngineClient
@@ -309,6 +355,7 @@ func main() {
 		OnHidePanel: func() {
 			mygo.App.WhenReady(hidePanelSync)
 		},
+		OnLocaleChanged: refreshTrayLocale,
 		// AC-UX-06: invoked synchronously inside native hotkey callbacks!
 		OnHotkeyActivate: func() {
 			togglePanelSync()
@@ -331,6 +378,13 @@ func main() {
 		OnShowPanel: func() {
 			mygo.App.WhenReady(showPanelSync)
 		},
+		OnMinimize: func() {
+			mygo.App.WhenReady(func() {
+				if win != nil {
+					win.Minimize()
+				}
+			})
+		},
 		OnQuit: func() {
 			quitting.Store(true)
 			mygo.App.Quit()
@@ -340,11 +394,7 @@ func main() {
 				applyMaterialBackdrop(mat)
 			})
 		},
-		OnSurfaceChanged: func(surface model.SurfaceMode) {
-			mygo.App.WhenReady(func() {
-				applySurfaceGeometry(surface)
-			})
-		},
+		OnLanguageChanged: refreshTrayLocale,
 		OnDialogActive: func(active bool) {
 			dialogOpen.Store(active)
 		},
@@ -394,7 +444,6 @@ func main() {
 			if parsed.toggle {
 				openOrToggleSurfaceSync(model.SurfaceLaunchpad)
 			} else {
-				applySurfaceGeometry(model.SurfaceLaunchpad)
 				showPanelSync()
 				core.Dispatch(appcore.Action{Type: appcore.ActionOpenLaunchpad})
 			}
@@ -404,7 +453,6 @@ func main() {
 			if parsed.toggle && parsed.query == "" {
 				openOrToggleSurfaceSync(model.SurfaceSearch)
 			} else {
-				applySurfaceGeometry(model.SurfaceSearch)
 				showPanelSync()
 				core.Dispatch(appcore.Action{Type: appcore.ActionOpenSearch})
 				if parsed.query != "" {
@@ -457,33 +505,36 @@ func main() {
 		usePanel := caps.WindowMode == model.WindowModePanel || caps.WindowMode == model.WindowModeLayerShell
 
 		initialSnap := core.Snapshot()
-		initSurface := model.SurfaceSearch
-		if flags.launchpad {
-			initSurface = model.SurfaceLaunchpad
-		}
-		currentSurface.Store(initSurface)
-		initW, initH := surfaceDimensions(initSurface)
-		initMat := initialSnap.Material
-		if initMat == "" {
-			initMat = model.MaterialLiquidGlass
+		initMat := initialSnap.ResolvedMaterial
+		if !initMat.IsValid() || initMat == model.MaterialSystem {
+			initMat = mygoui.ResolveMaterial(initialSnap.Material)
 		}
 
+		// Exact dezirclip custom frameless top-bar window options (replacing OS native titlebar!)
 		// Spec §2.2: NEVER set DisableFocus on the search/launchpad panel!
-		win = mygo.NewWindow(mygo.WindowOptions{
-			Title:           model.AppName,
-			Width:           initW,
-			Height:          initH,
-			MinWidth:        680,
-			MinHeight:       480,
-			Panel:           usePanel,
-			DisableFocus:    false,
-			SkipTaskbar:     usePanel,
-			CornerRadius:    16,
-			Vibrancy:        materialToVibrancy(initMat),
-			BackgroundColor: materialWindowBackground(initMat),
-			StateKey:        "deziromenu-main",
-			Content:         launcherUI.Content(),
-		})
+		winOpts := mygo.WindowOptions{
+			Title:             model.AppName,
+			Width:             unifiedWindowWidth,
+			Height:            unifiedWindowHeight,
+			MinWidth:          760,
+			MinHeight:         540,
+			Panel:             usePanel,
+			DisableFocus:      false,
+			SkipTaskbar:       usePanel,
+			Transparent:       true,
+			TitleBarStyle:     mygo.TitleBarHidden,
+			HideWindowButtons: true,
+			CornerRadius:      14,
+			Vibrancy:          materialToVibrancy(initMat),
+			BackgroundColor:   materialWindowBackground(initMat),
+			StateKey:          "deziromenu-unified-v011",
+			Content:           launcherUI.Content(),
+		}
+		if caps.SessionType == model.SessionWayland {
+			winOpts.Frameless = true
+		}
+
+		win = mygo.NewWindow(winOpts)
 		_ = win.SetIcon(mygoui.AppIconPNG())
 
 		// Close button hides the panel instead of exiting the background launcher (Spec §11.1).
@@ -515,68 +566,17 @@ func main() {
 			launcherUI.SetSystemDark(mygo.Theme.IsDark())
 		})
 
-		// System tray (convenience entry; graceful degradation if no tray host exists, Spec §2.2, AC-UX-03).
+		// System tray built in the REAL resolved OS locale (zh-CN on Chinese Windows, NEVER eo by default!)
 		if flags.smokeCapture == "" {
 			loc := initialSnap.ActiveLocale
 			if loc == "" {
-				loc = i18n.ResolveLocale(model.LangSystem, "")
+				loc = i18n.ResolveLocale(model.LangSystem, i18n.DetectSystemLocale())
 			}
-			trayMenu := mygo.NewMenu([]*mygo.MenuItem{
-				{
-					Label: i18n.T(loc, "tray.open_search"),
-					Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
-						applySurfaceGeometry(model.SurfaceSearch)
-						showPanelSync()
-						core.Dispatch(appcore.Action{Type: appcore.ActionOpenSearch})
-					},
-				},
-				{
-					Label: i18n.T(loc, "tray.open_launchpad"),
-					Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
-						applySurfaceGeometry(model.SurfaceLaunchpad)
-						showPanelSync()
-						core.Dispatch(appcore.Action{Type: appcore.ActionOpenLaunchpad})
-					},
-				},
-				{Type: mygo.MenuItemSeparator},
-				{
-					Label: i18n.T(loc, "tray.settings"),
-					Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
-						showPanelSync()
-						core.Dispatch(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewSettings})
-					},
-				},
-				{
-					Label: i18n.T(loc, "tray.check_updates"),
-					Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
-						showPanelSync()
-						launcherUI.SetSettingsTab("updates")
-						core.Dispatch(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewSettings})
-						core.Dispatch(appcore.Action{Type: appcore.ActionCheckUpdates, ManualCheck: true})
-					},
-				},
-				{
-					Label: i18n.T(loc, "nav.diagnostics"),
-					Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
-						showPanelSync()
-						core.Dispatch(appcore.Action{Type: appcore.ActionRefreshDiagnostics})
-						core.Dispatch(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewDiagnostics})
-					},
-				},
-				{Type: mygo.MenuItemSeparator},
-				{
-					Label: i18n.T(loc, "tray.quit"),
-					Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
-						quitting.Store(true)
-						mygo.App.Quit()
-					},
-				},
-			})
 			if t, trayErr := mygo.NewTray(mygo.TrayOptions{
 				ID:      model.AppID,
 				Icon:    mygoui.TrayIconPNG(),
 				ToolTip: fmt.Sprintf("%s %s", model.AppName, version),
-				Menu:    trayMenu,
+				Menu:    buildTrayMenu(loc),
 			}); trayErr == nil {
 				tray = t
 				tray.OnClick(func() {
@@ -595,6 +595,7 @@ func main() {
 		lpHK := startSnap.LaunchpadHotkey
 		core.Dispatch(appcore.Action{Type: appcore.ActionSetSurfaceHotkey, Surface: model.SurfaceSearch, HotkeyBinding: &searchHK})
 		core.Dispatch(appcore.Action{Type: appcore.ActionSetSurfaceHotkey, Surface: model.SurfaceLaunchpad, HotkeyBinding: &lpHK})
+
 		if flags.launchpad {
 			core.Dispatch(appcore.Action{Type: appcore.ActionOpenLaunchpad})
 		} else if flags.search || flags.query != "" {
@@ -676,7 +677,7 @@ func runSmokeCapture(outDir string, win *mygo.Window, core *appcore.Core, uiCtrl
 		log.Printf("smoke-capture saved %s (%d bytes)", target, len(pngBytes))
 	}
 
-	// Wait for initial system app discovery (AppsFolder + Start Menu) to populate.
+	// Wait for initial system app discovery to populate.
 	deadline := time.Now().Add(6 * time.Second)
 	for time.Now().Before(deadline) {
 		if len(core.Snapshot().Launchpad.PageApps) > 0 {
@@ -685,66 +686,43 @@ func runSmokeCapture(outDir string, win *mygo.Window, core *appcore.Core, uiCtrl
 		time.Sleep(100 * time.Millisecond)
 	}
 
-	// Complete onboarding so all main surfaces and settings can be captured cleanly.
+	// Complete onboarding while preserving pure Follow-System defaults (Material=system, ColorScheme=system, Language=system!)
 	_ = core.DispatchSync(appcore.Action{
 		Type:       appcore.ActionCompleteOnboarding,
 		Onboarding: &appcore.OnboardingInput{},
 	})
 
-	// 1. Launchpad — Liquid Glass Dark (zh-CN) with full real Windows app grid & icons
-	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetLanguage, Language: model.LangZhCN})
-	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetMaterial, Material: model.MaterialLiquidGlass})
-	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetTheme, ColorScheme: "dark"})
-	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenLaunchpad})
-	time.Sleep(900 * time.Millisecond) // allow real Windows app icons to decode into texture cache
-	capture("01-launchpad-liquid-glass-dark.png")
-
-	// 2. Launchpad — Mica Light (en)
-	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetLanguage, Language: model.LangEn})
-	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetMaterial, Material: model.MaterialMica})
-	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetTheme, ColorScheme: "light"})
-	capture("02-launchpad-mica-light.png")
-
-	// 3. Card-List Search with results — Liquid Glass Dark (zh-CN)
-	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetLanguage, Language: model.LangZhCN})
-	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetMaterial, Material: model.MaterialLiquidGlass})
-	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetTheme, ColorScheme: "dark"})
+	// 1. Unified Window on Search Tab — pure Follow-System defaults (zh-CN on Chinese Windows, Mica, custom dezirclip topbar, icon buttons!)
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenSearch})
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetScope, Scope: model.ScopeAll})
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetQuery, Query: "a"})
-	time.Sleep(500 * time.Millisecond)
-	capture("03-search-cards-liquid-glass-dark.png")
+	time.Sleep(700 * time.Millisecond) // allow Windows app icons to decode
+	capture("01-unified-search-follow-system.png")
 
-	// 4. Card-List Search with results — FlatWhite Light (en)
-	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetLanguage, Language: model.LangEn})
-	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetMaterial, Material: model.MaterialFlat})
-	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetTheme, ColorScheme: "light"})
-	capture("04-search-cards-flat-light.png")
+	// 2. Open authentic deziro-ui right-click dropdown context menu on the first result row!
+	if snap := core.Snapshot(); len(snap.FlatResults) > 0 {
+		uiCtrl.OpenContextMenuFor("res:" + snap.FlatResults[0].ResultID)
+		capture("02-context-menu-dropdown.png")
+		uiCtrl.CloseAllContextMenus()
+	}
 
-	// 5. Card-List Search with results — Acrylic Dark (zh-CN)
-	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetLanguage, Language: model.LangZhCN})
-	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetMaterial, Material: model.MaterialAcrylic})
-	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetTheme, ColorScheme: "dark"})
-	capture("05-search-cards-acrylic-dark.png")
+	// 3. Unified Window on Launchpad Tab — fixed non-scrolling 6x4 grid (24 apps, zero vertical scrollbar!)
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenLaunchpad})
+	time.Sleep(900 * time.Millisecond) // allow 24 real Windows app icons to decode
+	capture("03-unified-launchpad-6x4.png")
 
-	// 6. Settings — 4 Materials + Language (zh-CN, Liquid Glass Dark)
-	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetMaterial, Material: model.MaterialLiquidGlass})
-	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetTheme, ColorScheme: "dark"})
+	// 4. Settings — Appearance & Language (authentic uikit SettingsRail + Select dropdowns all showing Follow-System!)
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewSettings})
 	uiCtrl.SetSettingsTab("appearance")
-	capture("06-settings-materials-zh.png")
+	capture("04-settings-uikit-appearance.png")
 
-	// 7. Settings — Dual Gesture Hotkeys (en, Mica Light)
-	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetLanguage, Language: model.LangEn})
-	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetMaterial, Material: model.MaterialMica})
-	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetTheme, ColorScheme: "light"})
+	// 5. Settings — Startup & Dual Gesture Hotkeys (authentic uikit HotkeyBindingWithOptions keycap recorders + Select + Slider!)
 	uiCtrl.SetSettingsTab("startup")
-	capture("07-settings-hotkeys-en.png")
+	capture("05-settings-uikit-hotkeys.png")
 
-	// 8. Settings — Software Updates in Esperanto (eo, Liquid Glass Dark)
-	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetLanguage, Language: model.LangEo})
+	// 6. Dark Liquid Glass Search Tab (verifying non-nested Liquid Glass + custom top bar in Dark mode)
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetMaterial, Material: model.MaterialLiquidGlass})
-	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetTheme, ColorScheme: "dark"})
-	uiCtrl.SetSettingsTab("updates")
-	capture("08-settings-updates-eo.png")
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetTheme, ColorScheme: model.ColorSchemeDark})
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenSearch})
+	capture("06-unified-search-liquid-glass-dark.png")
 }

@@ -8,12 +8,12 @@ import (
 )
 
 const (
-	defaultLaunchpadPageSize = 28 // 7 columns × 4 rows macOS/tablet Launchpad grid
+	defaultLaunchpadPageSize = 24 // 6 columns × 4 rows fixed non-scrolling viewport grid (v0.1.1)
 	minLaunchpadPageSize     = 6
 	maxLaunchpadPageSize     = 60
 )
 
-// LaunchpadViewModel holds the separated macOS/tablet-style paged app grid state (v0.1.0).
+// LaunchpadViewModel holds the separated macOS/tablet-style paged app grid state (v0.1.1).
 // Kept strictly independent from Search's RawQuery and card-list results.
 type LaunchpadViewModel struct {
 	FilterQuery      string        `json:"filter_query,omitempty"`
@@ -26,13 +26,20 @@ type LaunchpadViewModel struct {
 	AllFilteredApps  []AppItemView `json:"all_filtered_apps,omitempty"`
 }
 
+// clone returns an immutable shallow copy of LaunchpadViewModel in O(1) time.
+// Both PageApps and AllFilteredApps are 3-index-capped (len == cap) immutable slices
+// replaced atomically on rebuild and never mutated in place.
 func (l LaunchpadViewModel) clone() LaunchpadViewModel {
-	out := l
-	out.PageApps = append([]AppItemView(nil), l.PageApps...)
-	out.AllFilteredApps = append([]AppItemView(nil), l.AllFilteredApps...)
-	return out
+	return l
 }
 
+// markLaunchpadDirty marks the cached filtered Launchpad list stale so the next refresh rebuilds it.
+func (c *Core) markLaunchpadDirtyLocked() {
+	c.launchpadCacheDirty = true
+}
+
+// refreshLaunchpadLocked rebuilds the cached filtered list ONLY when catalog, filter, or category changed,
+// then slices PageApps in O(1) time.
 func (c *Core) refreshLaunchpadLocked() {
 	lp := &c.vm.Launchpad
 	if lp.PageSize < minLaunchpadPageSize {
@@ -42,6 +49,55 @@ func (c *Core) refreshLaunchpadLocked() {
 		lp.PageSize = maxLaunchpadPageSize
 	}
 
+	if c.launchpadCacheDirty {
+		c.rebuildLaunchpadFilteredCacheLocked()
+		c.launchpadCacheDirty = false
+	}
+
+	c.sliceLaunchpadPageLocked()
+}
+
+// sliceLaunchpadPageLocked performs O(1) instant page slicing against c.launchpadFiltered
+// with ZERO re-filtering, ZERO re-sorting, and ZERO Pinyin recomputation (v0.1.1).
+func (c *Core) sliceLaunchpadPageLocked() {
+	lp := &c.vm.Launchpad
+	if lp.PageSize < minLaunchpadPageSize {
+		lp.PageSize = defaultLaunchpadPageSize
+	}
+	if lp.PageSize > maxLaunchpadPageSize {
+		lp.PageSize = maxLaunchpadPageSize
+	}
+
+	filtered := c.launchpadFiltered
+	lp.AllFilteredApps = filtered
+	lp.TotalApps = len(filtered)
+
+	totalPages := (len(filtered) + lp.PageSize - 1) / lp.PageSize
+	if totalPages < 1 {
+		totalPages = 1
+	}
+	lp.TotalPages = totalPages
+	if lp.Page < 0 {
+		lp.Page = 0
+	}
+	if lp.Page >= totalPages {
+		lp.Page = totalPages - 1
+	}
+
+	start := lp.Page * lp.PageSize
+	if start >= len(filtered) {
+		lp.PageApps = nil
+		return
+	}
+	end := start + lp.PageSize
+	if end > len(filtered) {
+		end = len(filtered)
+	}
+	lp.PageApps = filtered[start:end:end]
+}
+
+func (c *Core) rebuildLaunchpadFilteredCacheLocked() {
+	lp := &c.vm.Launchpad
 	var filtered []AppItemView
 	filterText := strings.TrimSpace(lp.FilterQuery)
 	if filterText != "" {
@@ -82,32 +138,7 @@ func (c *Core) refreshLaunchpadLocked() {
 		filtered = append(filtered, pinnedGroup...)
 		filtered = append(filtered, otherGroup...)
 	}
-
-	lp.AllFilteredApps = filtered
-	lp.TotalApps = len(filtered)
-
-	totalPages := (len(filtered) + lp.PageSize - 1) / lp.PageSize
-	if totalPages < 1 {
-		totalPages = 1
-	}
-	lp.TotalPages = totalPages
-	if lp.Page < 0 {
-		lp.Page = 0
-	}
-	if lp.Page >= totalPages {
-		lp.Page = totalPages - 1
-	}
-
-	start := lp.Page * lp.PageSize
-	if start >= len(filtered) {
-		lp.PageApps = nil
-		return
-	}
-	end := start + lp.PageSize
-	if end > len(filtered) {
-		end = len(filtered)
-	}
-	lp.PageApps = append([]AppItemView(nil), filtered[start:end]...)
+	c.launchpadFiltered = filtered[:len(filtered):len(filtered)]
 }
 
 func (c *Core) handleLaunchpadReorderLocked(appID string, targetIndex int) error {
@@ -118,7 +149,7 @@ func (c *Core) handleLaunchpadReorderLocked(appID string, targetIndex int) error
 		return model.NewError(model.ErrNotFound, "application not found")
 	}
 	c.refreshLaunchpadLocked()
-	all := c.vm.Launchpad.AllFilteredApps
+	all := c.launchpadFiltered
 	if len(all) == 0 {
 		return c.catalog.SetOrder(appID, targetIndex)
 	}

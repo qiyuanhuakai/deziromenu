@@ -2,779 +2,827 @@ package mygoui
 
 import (
 	"fmt"
-	"runtime"
+	"math"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/controls"
+	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/uikit"
 	"github.com/qiyuanhuakai/deziromenu/internal/appcore"
 	"github.com/qiyuanhuakai/deziromenu/internal/desktop"
 	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
-	"github.com/qiyuanhuakai/deziromenu/internal/persistence"
 )
 
-// renderSettingsView renders DeziroMenu v0.1.0 Settings using 100% deziro-ui themed controls and i18n:
-// Appearance & Language (4 materials, light/dark, zh-CN/en/eo), Startup & Gesture Hotkeys,
-// Search Locations & Indexing (incl. IDX-005 NTFS helper), History & Data, and Software Updates.
-func (l *LauncherUI) renderSettingsView(c *ui.Context, kit controls.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
-	palette := kit.Theme(c)
-	activeGroup := l.settingsTab.Get()
-
-	groups := []struct {
-		id    string
-		label string
-	}{
-		{"appearance", loc.T("settings.group.appearance")},
-		{"startup", loc.T("settings.group.startup")},
-		{"sources", loc.T("settings.group.indexing")},
-		{"history", loc.T("settings.group.history")},
-		{"updates", loc.T("settings.group.updates")},
+// renderSettingsView renders the 100% authentic deziro-ui uikit Settings experience:
+// Left uikit.SettingsRail + right flat uikit.SettingsSectionCard & SettingsField rows
+// (ZERO card-inside-card nesting!) using real uikit Select dropdowns, SettingsToggleField switches,
+// SettingsChoices segmented controls, Slider, Checkbox multi-select, HotkeyBindingWithOptions recorder,
+// SettingsStatusBadge, and UpdateVersionRow/UpdateProgress/UpdateAction!
+func (l *LauncherUI) renderSettingsView(c *ui.Context, uk uikit.Kit, kit controls.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
+	palette := c.Theme()
+	activeTab := l.settingsTab.Get()
+	if activeTab == "" {
+		activeTab = "appearance"
 	}
 
-	ui.Column().Key("settings-view").
+	sections := []uikit.SettingsSection{
+		{ID: "appearance", Label: loc.T("settings.group.appearance")},
+		{ID: "startup", Label: loc.T("settings.group.startup")},
+		{ID: "sources", Label: loc.T("settings.group.indexing")},
+		{ID: "history", Label: loc.T("settings.group.history")},
+		{ID: "updates", Label: loc.T("settings.group.updates")},
+	}
+
+	ui.Row().Key("settings-layout").
 		Style(
 			style.Width(style.Percent(100)),
 			style.Height(style.Percent(100)),
 			style.MinHeight(0),
-			style.Padding(16),
-			style.Gap(12),
+			style.Overflow(style.Clip),
 		).Children(func() {
-		// Top Header Bar
-		header := ui.Row().Style(style.Width(style.Percent(100)), style.Padding(8, 12), style.Align(style.Center), style.Gap(10))
-		mat.ApplyCardSurface(header, false, palette.Accent, sem.AccentSoft, false)
-		header.Children(func() {
-			kit.Button(c, controls.ButtonOptions{Label: "← " + loc.T("nav.back")}).OnClick(func() {
-				l.core.Dispatch(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewLauncher})
+		// Left authentic deziro-ui SettingsRail
+		ui.Box().Key("settings-rail-wrap").
+			Style(
+				style.Width(210),
+				style.Height(style.Percent(100)),
+				style.Padding(12, 10),
+				style.BorderWidth(0, 1, 0, 0),
+				style.BorderColor(sem.Divider),
+				style.Shrink(0),
+			).Children(func() {
+			uk.SettingsRail(c, loc.T("settings.title"), func() string { return activeTab }, sections, func(id string) {
+				l.settingsTab.Set(id)
 			})
-			if l.logoBitmap != nil {
-				ui.Image(l.logoBitmap).Style(style.Width(24), style.Height(24), style.Shrink(0))
-			}
-			ui.Text(loc.T("settings.title")).Style(
-				style.TextColor(palette.Text),
-				style.FontSize(float32(mat.Tokens.FontSize+3)),
-				style.FontWeight(style.Weight(700)),
+		})
+
+		// Right flat scrollable Settings content pane (no card-inside-card!)
+		ui.ScrollView().Key("settings-pane-" + activeTab).
+			Style(
 				style.Grow(1),
-			)
-			kit.Button(c, controls.ButtonOptions{Label: loc.T("nav.diagnostics")}).OnClick(func() {
-				l.core.Dispatch(appcore.Action{Type: appcore.ActionRefreshDiagnostics})
-				l.core.Dispatch(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewDiagnostics})
-			})
-		})
-
-		// Settings Group Tabs (deziro-ui themed buttons)
-		ui.Row().Role(ui.RoleTabList).Label(loc.T("settings.title")).FocusGroup(ui.Horizontal).
-			Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(6)).Children(func() {
-			for _, g := range groups {
-				g := g
-				active := activeGroup == g.id
-				kit.Button(c, controls.ButtonOptions{
-					Label:   g.label,
-					Primary: active,
-				}).Key("set-tab-"+g.id).Role(ui.RoleTab).AccessSelected(active).Checked(active).OnClick(func() {
-					l.settingsTab.Set(g.id)
-				})
-			}
-		})
-
-		// Scrollable Group Content Panel
-		panel := ui.ScrollView().Style(
-			style.Grow(1),
-			style.Width(style.Percent(100)),
-			style.MinHeight(0),
-		)
-		mat.ApplyCardSurface(panel, false, palette.Accent, sem.AccentSoft, false)
-		panel.Children(func() {
-			ui.Column().Style(style.Width(style.Percent(100)), style.Padding(16), style.Gap(14)).Children(func() {
-				switch activeGroup {
+				style.MinWidth(0),
+				style.Height(style.Percent(100)),
+				style.MinHeight(0),
+			).Children(func() {
+			ui.Column().Style(
+				style.Width(style.Percent(100)),
+				style.Padding(16, 22),
+				style.Gap(12),
+			).Children(func() {
+				switch activeTab {
+				case "appearance":
+					l.renderSettingsAppearance(c, uk, mat, sem, loc, vm)
 				case "startup":
-					l.renderSettingsStartup(c, kit, mat, sem, loc, vm)
+					l.renderSettingsStartup(c, uk, sem, loc, vm)
 				case "sources":
-					l.renderSettingsSources(c, kit, mat, sem, loc, vm)
+					l.renderSettingsSources(c, uk, sem, loc, vm)
 				case "history":
-					l.renderSettingsHistory(c, kit, mat, sem, loc, vm)
+					l.renderSettingsHistory(c, uk, sem, loc, vm)
 				case "updates":
-					l.renderSettingsUpdates(c, kit, mat, sem, loc, vm)
-				default:
-					l.renderSettingsAppearance(c, kit, mat, sem, loc, vm)
-				}
-			})
-		})
-
-		if vm.Toast != nil && vm.Toast.Message != "" {
-			ui.Text(vm.Toast.Message).Role(ui.RoleStatus).Style(style.TextColor(sem.OkText))
-		}
-	})
-}
-
-// Appearance & Language: 4 Deziro Materials (Flat, Liquid Glass, Mica, Acrylic), Light/Dark, i18n (zh-CN/en/eo), Density, Font, Motion.
-func (l *LauncherUI) renderSettingsAppearance(c *ui.Context, kit controls.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
-	palette := kit.Theme(c)
-	appCfg := vm.Config.Appearance
-	updateApp := func(mutate func(*persistence.AppearanceConfig)) {
-		next := appCfg
-		mutate(&next)
-		l.core.Dispatch(appcore.Action{Type: appcore.ActionUpdateAppearance, Appearance: &next})
-	}
-
-	// 1. 4 Material Themes (FlatWhite 平白, Liquid Glass 液态玻璃, Mica 云母, Acrylic 亚克力)
-	ui.Text(loc.T("settings.appearance.material")).Style(
-		style.TextColor(palette.Text),
-		style.FontWeight(style.Weight(600)),
-		style.FontSize(float32(mat.Tokens.FontSize+1)),
-	)
-	ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(10)).Children(func() {
-		materialCards := []struct {
-			id      model.ThemeMaterial
-			swatchA style.Color
-			swatchB style.Color
-		}{
-			{model.MaterialFlat, style.Hex("#ffffff"), style.Hex("#dde1e8")},
-			{model.MaterialLiquidGlass, style.Hex("#453b98"), style.Hex("#8be2d3")},
-			{model.MaterialMica, style.Hex("#d6e0f5"), style.Hex("#4c5d85")},
-			{model.MaterialAcrylic, style.Hex("#b8ccf2"), style.Hex("#356ac8")},
-		}
-		for _, mc := range materialCards {
-			mc := mc
-			active := vm.Material == mc.id
-			card := ui.Column().
-				Key("mat-card-"+string(mc.id)).
-				Role(ui.RoleButton).
-				Label(loc.T("settings.material."+string(mc.id))).
-				AccessSelected(active).
-				FocusRing(true).
-				Style(
-					style.Width(172),
-					style.Padding(12),
-					style.Gap(6),
-					style.Cursor(style.CursorPointer),
-				).
-				OnClick(func() {
-					l.core.Dispatch(appcore.Action{
-						Type:     appcore.ActionSetMaterial,
-						Material: mc.id,
-					})
-				})
-			mat.ApplyCardSurface(card, active, palette.Accent, sem.AccentSoft, true)
-			card.Children(func() {
-				// Material preview swatch bar
-				ui.Box().PassThrough(true).Style(
-					style.Width(style.Percent(100)),
-					style.Height(22),
-					style.Radius(6),
-					ui.GradientFill(ui.LinearGradient{From: mc.swatchA, To: mc.swatchB, Angle: 120}),
-					style.BorderWidth(1),
-					style.BorderColor(mat.CardBorder),
-				)
-				ui.Text(loc.T("settings.material."+string(mc.id))).PassThrough(true).Style(
-					style.TextColor(palette.Text),
-					style.FontWeight(style.Weight(600)),
-				)
-				ui.Text(loc.T("settings.material."+string(mc.id)+".desc")).PassThrough(true).Style(
-					style.TextColor(palette.TextMuted),
-					style.FontSize(11),
-					style.Wrap(true),
-				)
-			})
-		}
-	})
-
-	// 2. Color Scheme (Follow System / Light / Dark)
-	ui.Text(loc.T("settings.appearance.color_scheme")).Style(style.TextColor(palette.Text), style.FontWeight(style.Weight(600)))
-	ui.Row().Style(style.Wrap(true), style.Gap(8)).Children(func() {
-		for _, sc := range []model.ColorScheme{model.ColorSchemeSystem, model.ColorSchemeLight, model.ColorSchemeDark} {
-			sc := sc
-			active := vm.ColorScheme == sc
-			kit.Button(c, controls.ButtonOptions{
-				Label:   loc.T("settings.color_scheme." + string(sc)),
-				Primary: active,
-			}).Key("cs-"+string(sc)).AccessSelected(active).OnClick(func() {
-				l.core.Dispatch(appcore.Action{
-					Type:        appcore.ActionSetTheme,
-					ColorScheme: sc,
-				})
-			})
-		}
-	})
-
-	// 3. Language (System / 简体中文 / English / Esperanto)
-	ui.Text(loc.T("settings.appearance.language")).Style(style.TextColor(palette.Text), style.FontWeight(style.Weight(600)))
-	ui.Row().Style(style.Wrap(true), style.Gap(8)).Children(func() {
-		for _, lang := range model.ValidLanguages() {
-			lang := lang
-			active := vm.Language == lang
-			kit.Button(c, controls.ButtonOptions{
-				Label:   loc.T("settings.language." + string(lang)),
-				Primary: active,
-			}).Key("lang-"+string(lang)).AccessSelected(active).OnClick(func() {
-				l.core.Dispatch(appcore.Action{
-					Type:     appcore.ActionSetLanguage,
-					Language: lang,
-				})
-			})
-		}
-	})
-
-	// 4. Density, Font Scale & Reduced Motion
-	ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(16)).Children(func() {
-		ui.Column().Style(style.Gap(6)).Children(func() {
-			ui.Text(loc.T("settings.appearance.density")).Style(style.TextColor(palette.TextMuted), style.FontWeight(style.Weight(600)))
-			ui.Row().Style(style.Gap(6)).Children(func() {
-				for _, d := range []string{"comfortable", "compact"} {
-					d := d
-					l.renderChipButton(c, kit, palette, sem, mat, "den-"+d, loc.T("settings.density."+d), appCfg.Density == d, func() {
-						updateApp(func(cfg *persistence.AppearanceConfig) { cfg.Density = d })
-					})
-				}
-			})
-		})
-
-		ui.Column().Style(style.Gap(6)).Children(func() {
-			ui.Text(loc.T("settings.appearance.font_scale")).Style(style.TextColor(palette.TextMuted), style.FontWeight(style.Weight(600)))
-			ui.Row().Style(style.Gap(6)).Children(func() {
-				for _, sc := range []struct {
-					val   float64
-					label string
-				}{
-					{0.9, "90%"},
-					{1.0, "100%"},
-					{1.1, "110%"},
-					{1.25, "125%"},
-				} {
-					sc := sc
-					active := appCfg.FontScale >= sc.val-0.03 && appCfg.FontScale <= sc.val+0.03
-					l.renderChipButton(c, kit, palette, sem, mat, "fs-"+sc.label, sc.label, active, func() {
-						updateApp(func(cfg *persistence.AppearanceConfig) { cfg.FontScale = sc.val })
-					})
+					l.renderSettingsUpdates(c, uk, sem, loc, vm)
 				}
 			})
 		})
 	})
-
-	rmSig := ui.NewSignal(appCfg.ReducedMotion)
-	kit.Checkbox(c, rmSig, controls.CheckboxOptions{
-		Label: loc.T("settings.appearance.reduced_motion"),
-	})
-	rmFirst := true
-	ui.Watch(rmSig.Get, func(on, _ bool) {
-		if rmFirst {
-			rmFirst = false
-			return
-		}
-		updateApp(func(cfg *persistence.AppearanceConfig) { cfg.ReducedMotion = on })
-	})
-}
-
-// Startup & Gesture Hotkeys (Separate Search & Launchpad configurators supporting Double-Tap, Long-Press, Combo + threshold ms).
-func (l *LauncherUI) renderSettingsStartup(c *ui.Context, kit controls.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
-	palette := kit.Theme(c)
-
-	autoSig := ui.NewSignal(vm.AutostartEnabled)
-	kit.Checkbox(c, autoSig, controls.CheckboxOptions{
-		Label: loc.T("settings.startup.login"),
-	})
-	autoFirst := true
-	ui.Watch(autoSig.Get, func(on, _ bool) {
-		if autoFirst {
-			autoFirst = false
-			return
-		}
-		l.core.Dispatch(appcore.Action{Type: appcore.ActionSetAutostart, Enabled: on})
-	})
-
-	// Search Surface Hotkey Configurator (Default: Double-Tap Ctrl, 350ms)
-	l.renderHotkeyConfigurator(c, kit, mat, sem, loc,
-		model.SurfaceSearch,
-		loc.T("settings.hotkey.search"),
-		vm.SearchHotkey,
-		vm.SearchHotkeyStatus,
-		l.searchComboDraft,
-	)
-
-	// Launchpad Surface Hotkey Configurator (Default: Double-Tap Alt, 350ms)
-	l.renderHotkeyConfigurator(c, kit, mat, sem, loc,
-		model.SurfaceLaunchpad,
-		loc.T("settings.hotkey.launchpad"),
-		vm.LaunchpadHotkey,
-		vm.LaunchpadHotkeyStatus,
-		l.launchpadComboDraft,
-	)
+	_ = kit
 	_ = palette
 }
 
-func (l *LauncherUI) renderHotkeyConfigurator(
-	c *ui.Context,
-	kit controls.Kit,
-	mat MaterialSpec,
-	sem SemanticColors,
-	loc i18n.Localizer,
-	surface model.SurfaceMode,
-	title string,
-	binding model.HotkeyBinding,
-	status desktop.HotkeyStatus,
-	comboDraft *ui.Signal[string],
-) {
-	palette := kit.Theme(c)
-	prefix := "hk-" + string(surface) + "-"
+// -----------------------------------------------------------------------------
+// 1. Appearance & Language (100% real uikit Select, SettingsChoices, Slider, SettingsToggleField)
+// -----------------------------------------------------------------------------
+func (l *LauncherUI) renderSettingsAppearance(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
+	palette := c.Theme()
 
-	applyBinding := func(next model.HotkeyBinding) {
-		if next.Trigger == model.HotkeyTriggerDoubleTap && (next.ThresholdMs < 150 || next.ThresholdMs > 1000) {
-			next.ThresholdMs = 350
+	curMat := vm.Material
+	if curMat == "" {
+		curMat = model.MaterialSystem
+	}
+	curScheme := vm.ColorScheme
+	if curScheme == "" {
+		curScheme = model.ColorSchemeSystem
+	}
+	curLang := vm.Language
+	if curLang == "" {
+		curLang = model.LangSystem
+	}
+
+	uk.SettingsSectionCard(c, loc.T("settings.group.appearance"), nil, func() {
+		// Row 1: Surface Material — authentic uikit.Select dropdown (default: Follow System!)
+		matSig := ui.NewSignal(string(curMat))
+		matFirst := true
+		ui.Watch(matSig.Get, func(next, _ string) {
+			if matFirst {
+				matFirst = false
+				return
+			}
+			m := model.ThemeMaterial(next)
+			if m.IsValid() && m != l.vm.Peek().Material {
+				l.core.Dispatch(appcore.Action{Type: appcore.ActionSetMaterial, Material: m})
+			}
+		})
+		matOpts := []uikit.SelectOption{
+			{Value: string(model.MaterialSystem), Label: loc.T("settings.material.system")},
+			{Value: string(model.MaterialFlat), Label: loc.T("settings.material.flat")},
+			{Value: string(model.MaterialLiquidGlass), Label: loc.T("settings.material.liquid_glass")},
+			{Value: string(model.MaterialMica), Label: loc.T("settings.material.mica")},
+			{Value: string(model.MaterialAcrylic), Label: loc.T("settings.material.acrylic")},
 		}
-		if next.Trigger == model.HotkeyTriggerLongPress && (next.ThresholdMs < 200 || next.ThresholdMs > 2000) {
-			next.ThresholdMs = 450
+		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
+			uk.SettingsFieldLabel(c, loc.T("settings.appearance.material"), "", loc.T("settings.material."+string(curMat)+".desc"))
+			ui.Box().Style(style.Width(210), style.Shrink(0)).Children(func() {
+				uk.Select(c, matSig, loc.T("settings.appearance.material"), matOpts, false)
+			})
+		})
+
+		// Row 2: Color Scheme — authentic uikit.Select dropdown (Follow System / Light / Dark)
+		schemeSig := ui.NewSignal(string(curScheme))
+		schemeFirst := true
+		ui.Watch(schemeSig.Get, func(next, _ string) {
+			if schemeFirst {
+				schemeFirst = false
+				return
+			}
+			cs := model.ColorScheme(next)
+			if cs != l.vm.Peek().ColorScheme {
+				l.core.Dispatch(appcore.Action{Type: appcore.ActionSetTheme, ColorScheme: cs})
+			}
+		})
+		schemeOpts := []uikit.SelectOption{
+			{Value: string(model.ColorSchemeSystem), Label: loc.T("settings.color_scheme.system")},
+			{Value: string(model.ColorSchemeLight), Label: loc.T("settings.color_scheme.light")},
+			{Value: string(model.ColorSchemeDark), Label: loc.T("settings.color_scheme.dark")},
 		}
-		if next.Trigger != model.HotkeyTriggerCombo && next.Key == "" {
-			next.Key = "Ctrl"
+		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
+			uk.SettingsFieldLabel(c, loc.T("settings.appearance.color_scheme"), "", "")
+			ui.Box().Style(style.Width(210), style.Shrink(0)).Children(func() {
+				uk.Select(c, schemeSig, loc.T("settings.appearance.color_scheme"), schemeOpts, false)
+			})
+		})
+
+		// Row 3: Interface Language — authentic uikit.Select dropdown (Follow System / zh-CN / en / eo)
+		langSig := ui.NewSignal(string(curLang))
+		langFirst := true
+		ui.Watch(langSig.Get, func(next, _ string) {
+			if langFirst {
+				langFirst = false
+				return
+			}
+			lang := model.Language(next)
+			if lang != l.vm.Peek().Language {
+				l.core.Dispatch(appcore.Action{Type: appcore.ActionSetLanguage, Language: lang})
+			}
+		})
+		langOpts := []uikit.SelectOption{
+			{Value: string(model.LangSystem), Label: loc.T("settings.language.system")},
+			{Value: string(model.LangZhCN), Label: loc.T("settings.language.zh-CN")},
+			{Value: string(model.LangEn), Label: loc.T("settings.language.en")},
+			{Value: string(model.LangEo), Label: loc.T("settings.language.eo")},
 		}
-		if next.Trigger == model.HotkeyTriggerCombo && strings.TrimSpace(next.Combo) == "" {
-			next.Combo = "Alt+Space"
+		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
+			uk.SettingsFieldLabel(c, loc.T("settings.appearance.language"), "", "")
+			ui.Box().Style(style.Width(210), style.Shrink(0)).Children(func() {
+				uk.Select(c, langSig, loc.T("settings.appearance.language"), langOpts, false)
+			})
+		})
+
+		// Row 4: Interface Density — authentic uikit.SettingsChoices segmented control
+		curDensity := string(ParseDensity(vm.Config.Appearance.Density))
+		densityOpts := []uikit.SelectOption{
+			{Value: string(DensityComfortable), Label: loc.T("settings.density.comfortable")},
+			{Value: string(DensityCompact), Label: loc.T("settings.density.compact")},
 		}
-		b := next
+		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
+			uk.SettingsFieldLabel(c, loc.T("settings.appearance.density"), "", "")
+			uk.SettingsChoices(c, loc.T("settings.appearance.density"), func() string { return curDensity }, densityOpts, true, nil, func(val string) {
+				app := vm.Config.Appearance
+				app.Density = val
+				l.core.Dispatch(appcore.Action{Type: appcore.ActionUpdateAppearance, Appearance: &app})
+			})
+		})
+
+		// Row 5: Font Scale — authentic uikit.Slider (0.85 .. 1.30, step 0.05)
+		curScale := vm.Config.Appearance.FontScale
+		if curScale < 0.85 || curScale > 1.35 {
+			curScale = 1.0
+		}
+		scaleSig := ui.NewSignal(curScale)
+		scaleFirst := true
+		ui.Watch(scaleSig.Get, func(next, _ float64) {
+			if scaleFirst {
+				scaleFirst = false
+				return
+			}
+			rounded := math.Round(next*20) / 20
+			if math.Abs(rounded-l.vm.Peek().Config.Appearance.FontScale) >= 0.04 {
+				app := l.vm.Peek().Config.Appearance
+				app.FontScale = rounded
+				l.core.Dispatch(appcore.Action{Type: appcore.ActionUpdateAppearance, Appearance: &app})
+			}
+		})
+		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
+			uk.SettingsFieldLabel(c, fmt.Sprintf("%s (%d%%)", loc.T("settings.appearance.font_scale"), int(math.Round(curScale*100))), "", "")
+			ui.Box().Style(style.Width(190), style.Shrink(0)).Children(func() {
+				uk.Slider(scaleSig, 0.85, 1.30, 0.05, loc.T("settings.appearance.font_scale"))
+			})
+		})
+
+		// Row 6: Reduce Motion — authentic uikit.SettingsToggleField switch
+		rmSig := ui.NewSignal(vm.Config.Appearance.ReducedMotion)
+		rmFirst := true
+		ui.Watch(rmSig.Get, func(next, _ bool) {
+			if rmFirst {
+				rmFirst = false
+				return
+			}
+			app := l.vm.Peek().Config.Appearance
+			if app.ReducedMotion != next {
+				app.ReducedMotion = next
+				l.core.Dispatch(appcore.Action{Type: appcore.ActionUpdateAppearance, Appearance: &app})
+			}
+		})
+		uk.SettingsField(c, uikit.SettingsFieldOptions{Last: true}).Children(func() {
+			uk.SettingsToggleField(c, rmSig, loc.T("settings.appearance.reduced_motion"), "", "", nil)
+		})
+	})
+	_ = mat
+	_ = sem
+	_ = palette
+}
+
+// -----------------------------------------------------------------------------
+// 2. Startup & Dual Gesture Hotkeys (real uikit HotkeyBindingWithOptions + Select + Slider + Toggle)
+// -----------------------------------------------------------------------------
+func (l *LauncherUI) renderSettingsStartup(c *ui.Context, uk uikit.Kit, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
+	// Section A: Launch on Login switch
+	uk.SettingsSectionCard(c, loc.T("settings.group.startup"), nil, func() {
+		autoSig := ui.NewSignal(vm.AutostartEnabled)
+		autoFirst := true
+		ui.Watch(autoSig.Get, func(next, _ bool) {
+			if autoFirst {
+				autoFirst = false
+				return
+			}
+			if next != l.vm.Peek().AutostartEnabled {
+				l.core.Dispatch(appcore.Action{Type: appcore.ActionSetAutostart, Enabled: next})
+			}
+		})
+		uk.SettingsField(c, uikit.SettingsFieldOptions{Last: true}).Children(func() {
+			uk.SettingsToggleField(c, autoSig, loc.T("settings.startup.login"), "", "", nil)
+		})
+	})
+
+	// Section B: Search Hotkey (flat section, zero nested card!)
+	l.renderSurfaceHotkeySection(c, uk, sem, loc, model.SurfaceSearch, loc.T("settings.hotkey.search"), vm.SearchHotkey, vm.SearchHotkeyStatus)
+
+	// Section C: Launchpad Hotkey (flat section, zero nested card!)
+	l.renderSurfaceHotkeySection(c, uk, sem, loc, model.SurfaceLaunchpad, loc.T("settings.hotkey.launchpad"), vm.LaunchpadHotkey, vm.LaunchpadHotkeyStatus)
+}
+
+func (l *LauncherUI) renderSurfaceHotkeySection(c *ui.Context, uk uikit.Kit, sem SemanticColors, loc i18n.Localizer, surface model.SurfaceMode, title string, binding model.HotkeyBinding, st desktop.HotkeyStatus) {
+	palette := c.Theme()
+	curTrigger := binding.Trigger
+	if curTrigger == "" {
+		curTrigger = model.HotkeyTriggerDoubleTap
+	}
+	curKey := binding.Key
+	if curKey == "" {
+		if surface == model.SurfaceLaunchpad {
+			curKey = "Alt"
+		} else {
+			curKey = "Ctrl"
+		}
+	}
+	curThreshold := binding.ThresholdMs
+	if curThreshold <= 0 {
+		curThreshold = 350
+	}
+
+	dispatchBinding := func(next model.HotkeyBinding) {
 		l.core.Dispatch(appcore.Action{
 			Type:          appcore.ActionSetSurfaceHotkey,
 			Surface:       surface,
-			HotkeyBinding: &b,
+			HotkeyBinding: &next,
 		})
 	}
 
-	card := ui.Column().Key(prefix + "card").Style(style.Width(style.Percent(100)), style.Padding(12), style.Gap(8))
-	mat.ApplyCardSurface(card, false, palette.Accent, sem.AccentSoft, false)
-	card.Children(func() {
-		ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(8)).Children(func() {
-			ui.Text(title).Style(style.TextColor(palette.Text), style.FontWeight(style.Weight(600)))
-			l.renderTag(palette, sem, mat, HotkeyStateLabelLoc(loc, status.State), sem.AccentSoft, palette.Accent)
-			ui.Text(FormatHotkeyBindingLoc(loc, binding)).Style(style.TextColor(palette.TextMuted), style.FontSize(12))
-		})
-		if status.Reason != "" {
-			ui.Text(status.Reason).Style(style.TextColor(sem.WarnText), style.FontSize(11), style.Wrap(true))
-		}
+	surfaceID := string(surface)
+	recording := func() bool { return l.recordingSurface.Get() == surfaceID }
 
-		// Trigger selector: Double-Tap / Long-Press / Combo
-		ui.Row().Style(style.Wrap(true), style.Align(style.Center), style.Gap(6)).Children(func() {
-			ui.Text(loc.T("settings.hotkey.trigger") + ":").Style(style.TextColor(palette.TextMuted), style.FontSize(12))
-			for _, tr := range []struct {
-				val model.HotkeyTrigger
-				key string
-			}{
-				{model.HotkeyTriggerDoubleTap, "settings.hotkey.trigger.double"},
-				{model.HotkeyTriggerLongPress, "settings.hotkey.trigger.long"},
-				{model.HotkeyTriggerCombo, "settings.hotkey.trigger.combo"},
-			} {
-				tr := tr
-				active := binding.Trigger == tr.val
-				l.renderChipButton(c, kit, palette, sem, mat, prefix+"tr-"+string(tr.val), loc.T(tr.key), active, func() {
-					next := binding
-					next.Trigger = tr.val
-					if tr.val == model.HotkeyTriggerDoubleTap {
-						next.ThresholdMs = 350
-						if next.Key == "" {
-							next.Key = "Ctrl"
+	uk.SettingsSectionCard(c, title, nil, func() {
+		// Row 1: Authentic uikit HotkeyRowWithOptions + HotkeyBindingWithOptions interactive keycap recorder + status badge!
+		uk.HotkeyRowWithOptions(c, title, uikit.HotkeyRowOptions{
+			ClearLabel: loc.T("hotkey.record.clear"),
+			CanClear:   func() bool { return binding.Combo != "" && curTrigger == model.HotkeyTriggerCombo },
+			ErrorText: func() string {
+				if st.State == model.HotkeyConflict || st.State == model.HotkeyUnavailable {
+					return st.Reason
+				}
+				return ""
+			},
+			OnClear: func() {
+				l.recordingSurface.Set("")
+				dispatchBinding(model.HotkeyBinding{
+					Trigger:     model.HotkeyTriggerDoubleTap,
+					Key:         curKey,
+					ThresholdMs: 350,
+				})
+			},
+		}, func() {
+			ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+				uk.SettingsStatusBadge(c, HotkeyStateLabelLoc(loc, st.State), st.State == model.HotkeyActive)
+				uk.HotkeyBindingWithOptions(c, uikit.HotkeyBindingOptions{
+					Label:       title,
+					Placeholder: loc.T("hotkey.record.listening"),
+					Value: func() string {
+						if curTrigger == model.HotkeyTriggerCombo && binding.Combo != "" {
+							return binding.Combo
 						}
-					} else if tr.val == model.HotkeyTriggerLongPress {
-						next.ThresholdMs = 450
-						if next.Key == "" {
-							next.Key = "Ctrl"
-						}
-					} else if next.Combo == "" {
-						next.Combo = comboDraft.Peek()
+						return FormatHotkeyBindingLoc(loc, binding)
+					},
+					Recording: recording,
+				}).OnClick(func() {
+					if l.recordingSurface.Peek() == surfaceID {
+						l.recordingSurface.Set("")
+					} else {
+						l.recordingSurface.Set(surfaceID)
 					}
-					applyBinding(next)
 				})
-			}
+			})
 		})
 
-		if binding.Trigger == model.HotkeyTriggerCombo {
-			ui.Row().Style(style.Wrap(true), style.Align(style.Center), style.Gap(8)).Children(func() {
-				ui.Box().Style(style.Width(200)).Children(func() {
-					kit.Field(c, comboDraft, controls.FieldOptions{
-						Label:       loc.T("settings.hotkey.trigger.combo"),
-						Placeholder: "Alt+Space",
-					})
-				})
-				kit.Button(c, controls.ButtonOptions{Label: loc.T("modal.save"), Primary: true}).OnClick(func() {
-					next := binding
-					next.Trigger = model.HotkeyTriggerCombo
-					next.Combo = strings.TrimSpace(comboDraft.Peek())
-					applyBinding(next)
-				})
-			})
-		} else {
-			// Modifier Key selector (Ctrl / Alt / Shift / Super)
-			ui.Row().Style(style.Wrap(true), style.Align(style.Center), style.Gap(6)).Children(func() {
-				ui.Text(loc.T("settings.hotkey.key") + ":").Style(style.TextColor(palette.TextMuted), style.FontSize(12))
-				for _, k := range []string{"Ctrl", "Alt", "Shift", "Super"} {
-					k := k
-					active := strings.EqualFold(binding.Key, k)
-					l.renderChipButton(c, kit, palette, sem, mat, prefix+"k-"+k, k, active, func() {
-						next := binding
-						next.Key = k
-						applyBinding(next)
-					})
+		// Row 2: Trigger Style dropdown (Double-Tap / Long-Press / Key Combo)
+		trigSig := ui.NewSignal(string(curTrigger))
+		trigFirst := true
+		ui.Watch(trigSig.Get, func(next, _ string) {
+			if trigFirst {
+				trigFirst = false
+				return
+			}
+			tr := model.HotkeyTrigger(next)
+			if tr != curTrigger {
+				b := binding
+				b.Trigger = tr
+				if tr == model.HotkeyTriggerCombo && b.Combo == "" {
+					if surface == model.SurfaceLaunchpad {
+						b.Combo = "Alt+L"
+					} else {
+						b.Combo = "Alt+Space"
+					}
+				} else if tr != model.HotkeyTriggerCombo {
+					b.Key = curKey
+					if b.ThresholdMs <= 0 {
+						b.ThresholdMs = 350
+					}
 				}
+				dispatchBinding(b)
+			}
+		})
+		trigOpts := []uikit.SelectOption{
+			{Value: string(model.HotkeyTriggerDoubleTap), Label: loc.T("settings.hotkey.trigger.double")},
+			{Value: string(model.HotkeyTriggerLongPress), Label: loc.T("settings.hotkey.trigger.long")},
+			{Value: string(model.HotkeyTriggerCombo), Label: loc.T("settings.hotkey.trigger.combo")},
+		}
+		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
+			uk.SettingsFieldLabel(c, loc.T("settings.hotkey.trigger"), "", "")
+			ui.Box().Style(style.Width(190), style.Shrink(0)).Children(func() {
+				uk.Select(c, trigSig, loc.T("settings.hotkey.trigger"), trigOpts, false)
+			})
+		})
+
+		// Row 3 & 4 (for Double-Tap / Long-Press): Modifier Key dropdown + Threshold Slider
+		if curTrigger != model.HotkeyTriggerCombo {
+			keySig := ui.NewSignal(curKey)
+			keyFirst := true
+			ui.Watch(keySig.Get, func(next, _ string) {
+				if keyFirst {
+					keyFirst = false
+					return
+				}
+				if next != curKey {
+					b := binding
+					b.Trigger = curTrigger
+					b.Key = next
+					b.ThresholdMs = curThreshold
+					dispatchBinding(b)
+				}
+			})
+			keyOpts := []uikit.SelectOption{
+				{Value: "Ctrl", Label: "Ctrl"},
+				{Value: "Alt", Label: "Alt"},
+				{Value: "Shift", Label: "Shift"},
+				{Value: "Super", Label: "Super"},
+			}
+			uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
+				uk.SettingsFieldLabel(c, loc.T("settings.hotkey.key"), "", "")
+				ui.Box().Style(style.Width(190), style.Shrink(0)).Children(func() {
+					uk.Select(c, keySig, loc.T("settings.hotkey.key"), keyOpts, false)
+				})
 			})
 
-			// Threshold selector (ms)
-			ui.Row().Style(style.Wrap(true), style.Align(style.Center), style.Gap(6)).Children(func() {
-				ui.Text(loc.T("settings.hotkey.threshold") + ":").Style(style.TextColor(palette.TextMuted), style.FontSize(12))
-				presets := []int{250, 350, 450, 600, 800}
-				for _, ms := range presets {
-					ms := ms
-					active := binding.ThresholdMs == ms
-					l.renderChipButton(c, kit, palette, sem, mat, fmt.Sprintf("%sms-%d", prefix, ms), fmt.Sprintf("%d ms", ms), active, func() {
-						next := binding
-						next.ThresholdMs = ms
-						applyBinding(next)
-					})
+			msSig := ui.NewSignal(float64(curThreshold))
+			msFirst := true
+			ui.Watch(msSig.Get, func(next, _ float64) {
+				if msFirst {
+					msFirst = false
+					return
 				}
+				ms := int(math.Round(next/50.0)) * 50
+				if ms < 200 {
+					ms = 200
+				}
+				if ms > 800 {
+					ms = 800
+				}
+				if ms != curThreshold {
+					b := binding
+					b.Trigger = curTrigger
+					b.Key = curKey
+					b.ThresholdMs = ms
+					dispatchBinding(b)
+				}
+			})
+			uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
+				uk.SettingsFieldLabel(c, fmt.Sprintf("%s (%d ms)", loc.T("settings.hotkey.threshold"), curThreshold), "", "")
+				ui.Box().Style(style.Width(190), style.Shrink(0)).Children(func() {
+					uk.Slider(msSig, 200, 800, 50, loc.T("settings.hotkey.threshold"))
+				})
 			})
 		}
 
-		// Copyable fallback desktop command (Wayland / conflict fallback)
-		cmd := status.CustomCommand
-		if cmd == "" {
+		// Last Row: Copyable Custom Desktop Shortcut Command with sleek copy icon button
+		customCmd := st.CustomCommand
+		if customCmd == "" {
 			if surface == model.SurfaceLaunchpad {
-				cmd = "deziromenu --launchpad"
+				customCmd = "deziromenu --launchpad"
 			} else {
-				cmd = "deziromenu --search"
+				customCmd = "deziromenu --search"
 			}
 		}
-		ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(8)).Children(func() {
-			ui.Text(loc.T("settings.hotkey.custom_cmd")+": "+cmd).
-				Style(style.TextColor(palette.TextMuted), style.FontSize(11), style.Grow(1), style.Wrap(true))
-			kit.WithCompactControls().Button(c, controls.ButtonOptions{Label: loc.T("settings.hotkey.copy_cmd")}).OnClick(func() {
-				l.core.Dispatch(appcore.Action{
-					Type:    appcore.ActionCopySurfaceHotkeyCommand,
-					Surface: surface,
-				})
+		uk.SettingsField(c, uikit.SettingsFieldOptions{Last: true}).Children(func() {
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+				ui.Text(loc.T("settings.hotkey.custom_cmd")).Style(style.TextColor(palette.Text), style.FontSize(12), style.FontWeight(style.Weight(500)))
+				ui.Text(customCmd).Style(style.TextColor(palette.TextMuted), style.FontSize(11))
+			})
+			renderIconBtn("copy-cmd-"+surfaceID, svgCopy, loc.T("settings.hotkey.copy_cmd"), 28, palette, sem, false, false, false, func() {
+				l.core.Dispatch(appcore.Action{Type: appcore.ActionCopySurfaceHotkeyCommand, Surface: surface})
 			})
 		})
 	})
 }
 
-// Search Locations & Indexing (including IDX-005 NTFS Helper status & Windows mode toggle).
-func (l *LauncherUI) renderSettingsSources(c *ui.Context, kit controls.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
-	palette := kit.Theme(c)
+// -----------------------------------------------------------------------------
+// 3. Search Locations & Indexing (IDX-005 NTFS Helper + Multi-Select Content Formats)
+// -----------------------------------------------------------------------------
+func (l *LauncherUI) renderSettingsSources(c *ui.Context, uk uikit.Kit, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
+	palette := c.Theme()
 
-	// IDX-005 NTFS Helper Status Card
-	ntfsCard := ui.Column().Key("ntfs-helper-card").Style(style.Width(style.Percent(100)), style.Padding(12), style.Gap(6))
-	mat.ApplyCardSurface(ntfsCard, false, palette.Accent, sem.AccentSoft, false)
-	ntfsCard.Children(func() {
-		ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(8)).Children(func() {
-			ui.Text(loc.T("settings.indexing.ntfs_helper")).Style(
-				style.TextColor(palette.Text),
-				style.FontWeight(style.Weight(600)),
-			)
-			helperTag := loc.T("settings.indexing.ntfs_fallback")
-			tagBg, tagFg := sem.BadgeBg, palette.TextMuted
-			if vm.NTFSHelper != nil && vm.NTFSHelper.Available && vm.NTFSHelper.Running {
-				helperTag = loc.T("settings.indexing.ntfs_ready")
-				tagBg, tagFg = sem.OkBg, sem.OkText
-			}
-			l.renderTag(palette, sem, mat, helperTag, tagBg, tagFg)
+	// Section A: Windows NTFS Metadata Acceleration Helper (IDX-005)
+	ntfsAvail := vm.NTFSHelper != nil && vm.NTFSHelper.Available
+	uk.SettingsSectionCard(c, loc.T("settings.indexing.ntfs_helper"), nil, func() {
+		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
+			uk.SettingsFieldLabel(c, loc.T("settings.indexing.ntfs_helper"), "", loc.T("settings.indexing.ntfs_disclosure"))
+			uk.SettingsStatusBadge(c, NTFSHelperStatusTextLoc(loc, vm.NTFSHelper), ntfsAvail)
 		})
-		ui.Text(NTFSHelperStatusTextLoc(loc, vm.NTFSHelper)).Style(style.TextColor(palette.Text), style.FontSize(12), style.Wrap(true))
-		ui.Text(loc.T("settings.indexing.ntfs_disclosure")).Style(style.TextColor(palette.TextMuted), style.FontSize(11), style.Wrap(true))
 
-		if runtime.GOOS == "windows" {
-			ui.Row().Style(style.Wrap(true), style.Align(style.Center), style.Gap(6)).Children(func() {
-				for _, opt := range []struct {
-					mode model.SourceMode
-					key  string
-				}{
-					{model.SourceModeDirectoryWalk, "settings.indexing.mode.walk"},
-					{model.SourceModeAuto, "settings.indexing.mode.auto"},
-					{model.SourceModeNTFSAccelerated, "settings.indexing.mode.ntfs"},
-				} {
-					opt := opt
-					active := vm.Config.Indexing.DefaultMode == opt.mode
-					l.renderChipButton(c, kit, palette, sem, mat, "def-mode-"+string(opt.mode), loc.T(opt.key), active, func() {
-						m := opt.mode
-						l.core.Dispatch(appcore.Action{Type: appcore.ActionSetDefaultIndexMode, SourceMode: &m})
-					})
-				}
-			})
+		curMode := string(vm.Config.Indexing.DefaultMode)
+		if curMode == "" {
+			curMode = string(model.SourceModeAuto)
 		}
+		modeSig := ui.NewSignal(curMode)
+		modeFirst := true
+		ui.Watch(modeSig.Get, func(next, _ string) {
+			if modeFirst {
+				modeFirst = false
+				return
+			}
+			m := model.SourceMode(next)
+			if m != l.vm.Peek().Config.Indexing.DefaultMode {
+				l.core.Dispatch(appcore.Action{Type: appcore.ActionSetDefaultIndexMode, SourceMode: &m})
+			}
+		})
+		modeOpts := []uikit.SelectOption{
+			{Value: string(model.SourceModeAuto), Label: loc.T("settings.indexing.mode.auto")},
+			{Value: string(model.SourceModeNTFSAccelerated), Label: loc.T("settings.indexing.mode.ntfs")},
+			{Value: string(model.SourceModeDirectoryWalk), Label: loc.T("settings.indexing.mode.walk")},
+		}
+		uk.SettingsField(c, uikit.SettingsFieldOptions{Last: true}).Children(func() {
+			uk.SettingsFieldLabel(c, loc.T("settings.indexing.mode.auto"), "", "")
+			ui.Box().Style(style.Width(220), style.Shrink(0)).Children(func() {
+				uk.Select(c, modeSig, loc.T("settings.indexing.mode.auto"), modeOpts, false)
+			})
+		})
 	})
 
-	// Source Action Buttons
-	ui.Row().Style(style.Wrap(true), style.Gap(8)).Children(func() {
-		kit.Button(c, controls.ButtonOptions{Label: "+ " + loc.T("settings.indexing.add_source"), Primary: true}).OnClick(func() {
-			if l.hooks.PickDirectory != nil {
-				l.runWithNativeDialog(func() {
-					if dir, ok := l.hooks.PickDirectory(loc.T("settings.indexing.add_source")); ok && dir != "" {
-						np := model.NamePolicy{Enabled: true}
-						cp := model.DefaultContentPolicy()
-						l.core.Dispatch(appcore.Action{
-							Type:          appcore.ActionAddSource,
-							NativeRoot:    dir,
-							DisplayName:   shortBase(dir),
-							NamePolicy:    &np,
-							ContentPolicy: &cp,
+	// Section B: Configured Search Locations (icon buttons for Pause/Resume/Rebuild/Remove + Add Folder!)
+	uk.SettingsSectionCard(c, loc.T("settings.indexing.sources"), nil, func() {
+		uk.SettingsField(c, uikit.SettingsFieldOptions{Last: len(vm.Sources) == 0}).Children(func() {
+			uk.SettingsFieldLabel(c, loc.T("settings.indexing.sources"), "", "")
+			uk.CompactSettingsAction(c, "+ "+loc.T("settings.indexing.add_source"), false).OnClick(func() {
+				l.pickDirectory(loc.T("settings.indexing.add_source"), func(picked string) {
+					np := model.NamePolicy{Enabled: true}
+					m := vm.Config.Indexing.DefaultMode
+					if m == "" {
+						m = model.SourceModeAuto
+					}
+					l.core.Dispatch(appcore.Action{
+						Type:        appcore.ActionAddSource,
+						NativeRoot:  picked,
+						DisplayName: shortBase(picked),
+						SourceMode:  &m,
+						NamePolicy:  &np,
+					})
+				})
+			})
+		})
+
+		statusByID := make(map[string]model.IndexStatus, len(vm.IndexStatuses))
+		for _, ist := range vm.IndexStatuses {
+			statusByID[ist.SourceID] = ist
+		}
+		modeByID := make(map[string]appcore.SourceModeView, len(vm.SourceModeViews))
+		for _, mv := range vm.SourceModeViews {
+			modeByID[mv.SourceID] = mv
+		}
+		for i, src := range vm.Sources {
+			src := src
+			st := statusByID[src.SourceID]
+			mv := modeByID[src.SourceID]
+			isLast := i == len(vm.Sources)-1
+			uk.SettingsField(c, uikit.SettingsFieldOptions{Last: isLast}).Children(func() {
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+					title := src.DisplayName
+					if title == "" {
+						title = src.NativeRoot
+					}
+					ui.Text(title).Style(style.TextColor(palette.Text), style.FontSize(12), style.FontWeight(style.Weight(500)), style.MaxLines(1), style.Ellipsis("…"))
+					sub := fmt.Sprintf("%s · %s · %d", src.NativeRoot, SourceModeLabelLoc(loc, mv.EffectiveMode), st.Counts.Indexed)
+					ui.Text(sub).Style(style.TextColor(palette.TextMuted), style.FontSize(11), style.MaxLines(1), style.Ellipsis("…"))
+				})
+				ui.Row().Style(style.Align(style.Center), style.Gap(2), style.Shrink(0)).Children(func() {
+					if st.State == model.SourceStatePaused {
+						renderIconBtn("src-resume-"+src.SourceID, svgPlay, loc.T("settings.indexing.resume"), 26, palette, sem, false, false, false, func() {
+							l.core.Dispatch(appcore.Action{Type: appcore.ActionResumeIndex, SourceID: src.SourceID})
+						})
+					} else {
+						renderIconBtn("src-pause-"+src.SourceID, svgPause, loc.T("settings.indexing.pause"), 26, palette, sem, false, false, false, func() {
+							l.core.Dispatch(appcore.Action{Type: appcore.ActionPauseIndex, SourceID: src.SourceID})
 						})
 					}
+					renderIconBtn("src-rebuild-"+src.SourceID, svgRefresh, loc.T("settings.indexing.rebuild"), 26, palette, sem, false, false, false, func() {
+						l.core.Dispatch(appcore.Action{Type: appcore.ActionRebuildIndex, SourceID: src.SourceID, RebuildScope: "all"})
+					})
+					renderIconBtn("src-remove-"+src.SourceID, svgTrash, loc.T("action.delete"), 26, palette, sem, false, true, false, func() {
+						l.core.Dispatch(appcore.Action{Type: appcore.ActionRemoveSource, SourceID: src.SourceID})
+					})
 				})
-			}
-		})
-		kit.Button(c, controls.ButtonOptions{Label: loc.T("search.content.unconfigured.cta")}).OnClick(func() {
-			l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenModal, Modal: appcore.ModalContentSetup})
-		})
-		kit.Button(c, controls.ButtonOptions{Label: loc.T("settings.indexing.pause")}).OnClick(func() {
-			l.core.Dispatch(appcore.Action{Type: appcore.ActionPauseIndex})
-		})
-		kit.Button(c, controls.ButtonOptions{Label: loc.T("settings.indexing.resume")}).OnClick(func() {
-			l.core.Dispatch(appcore.Action{Type: appcore.ActionResumeIndex})
-		})
-		kit.Button(c, controls.ButtonOptions{Label: loc.T("settings.indexing.content_clear")}).OnClick(func() {
-			l.core.Dispatch(appcore.Action{Type: appcore.ActionClearContentIndex})
-		})
+			})
+		}
 	})
 
-	statusByID := make(map[string]model.IndexStatus, len(vm.IndexStatuses))
-	for _, st := range vm.IndexStatuses {
-		statusByID[st.SourceID] = st
-	}
-
-	for _, src := range vm.Sources {
-		src := src
-		st := statusByID[src.SourceID]
-		modeView := vm.SourceModeFor(src.SourceID)
-		effLabel := SourceModeLabelLoc(loc, modeView.EffectiveMode)
-
-		srcCard := ui.Column().Key("src-card-"+src.SourceID).Style(style.Width(style.Percent(100)), style.Padding(10), style.Gap(6))
-		mat.ApplyCardSurface(srcCard, false, palette.Accent, sem.AccentSoft, false)
-		srcCard.Children(func() {
-			ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Wrap(true), style.Gap(6)).Children(func() {
-				title := src.DisplayName
-				if title == "" {
-					title = shortBase(src.NativeRoot)
-				}
-				ui.Text(title).Style(style.TextColor(palette.Text), style.FontWeight(style.Weight(600)))
-				l.renderTag(palette, sem, mat, SourceStateLabel(st.State), sem.BadgeBg, palette.Accent)
-				modeBg, modeFg := sem.BadgeBg, palette.TextMuted
-				if modeView.EffectiveMode == model.SourceModeNTFSAccelerated {
-					modeBg, modeFg = sem.OkBg, sem.OkText
-				}
-				l.renderTag(palette, sem, mat, effLabel, modeBg, modeFg)
-				if src.ContentPolicy.Enabled {
-					l.renderTag(palette, sem, mat, loc.T("search.scope.content"), sem.OkBg, sem.OkText)
-				}
-			})
-			ui.Text(src.NativeRoot).Style(style.TextColor(palette.TextMuted), style.FontSize(12))
-			if modeView.FallbackActive && modeView.FallbackReason != "" {
-				ui.Text(modeView.FallbackReason).Style(style.TextColor(sem.WarnText), style.FontSize(11), style.Wrap(true))
+	// Section C: Content Indexing + Multi-Select Format Checkboxes (real uikit.Checkbox!)
+	uk.SettingsSectionCard(c, loc.T("settings.indexing.content_toggle"), nil, func() {
+		ceSig := ui.NewSignal(vm.ContentConfigured)
+		ceFirst := true
+		ui.Watch(ceSig.Get, func(next, _ bool) {
+			if ceFirst {
+				ceFirst = false
+				return
 			}
+			for _, src := range l.vm.Peek().Sources {
+				cp := src.ContentPolicy
+				cp.Enabled = next
+				l.core.Dispatch(appcore.Action{
+					Type:          appcore.ActionConfigureContent,
+					SourceID:      src.SourceID,
+					ContentPolicy: &cp,
+				})
+			}
+		})
+		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
+			uk.SettingsToggleField(c, ceSig, loc.T("settings.indexing.content_toggle"), "", "", nil)
+		})
 
-			compact := kit.WithCompactControls()
-			ui.Row().Style(style.Wrap(true), style.Gap(6)).Children(func() {
-				if runtime.GOOS == "windows" {
-					wantNTFS := src.Mode != model.SourceModeNTFSAccelerated
-					btnLbl := loc.T("settings.indexing.mode.ntfs")
-					if !wantNTFS {
-						btnLbl = loc.T("settings.indexing.mode.walk")
-					}
-					compact.Button(c, controls.ButtonOptions{Label: btnLbl}).OnClick(func() {
-						nextMode := model.SourceModeDirectoryWalk
-						if wantNTFS {
-							nextMode = model.SourceModeNTFSAccelerated
+		// Multi-select content formats using authentic uikit.Checkbox
+		allFmts := []string{"txt", "md", "pdf", "docx", "xlsx", "pptx", "code"}
+		activeFmts := defaultContentFormatsForSources(vm.Sources)
+		uk.SettingsField(c, uikit.SettingsFieldOptions{Stacked: true}).Children(func() {
+			uk.SettingsFieldLabel(c, loc.T("diag.formats"), "", "")
+			ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(10)).Children(func() {
+				for _, fmtName := range allFmts {
+					fmtName := fmtName
+					enabled := slices.Contains(activeFmts, fmtName)
+					fSig := ui.NewSignal(enabled)
+					fFirst := true
+					ui.Watch(fSig.Get, func(checked, _ bool) {
+						if fFirst {
+							fFirst = false
+							return
 						}
-						l.core.Dispatch(appcore.Action{Type: appcore.ActionUpdateSource, SourceID: src.SourceID, SourceMode: &nextMode})
+						for _, src := range l.vm.Peek().Sources {
+							cp := src.ContentPolicy
+							if checked && !slices.Contains(cp.FormatGroups, fmtName) {
+								cp.FormatGroups = append(cp.FormatGroups, fmtName)
+							} else if !checked {
+								cp.FormatGroups = removeSliceItem(cp.FormatGroups, fmtName)
+							}
+							l.core.Dispatch(appcore.Action{
+								Type:          appcore.ActionConfigureContent,
+								SourceID:      src.SourceID,
+								ContentPolicy: &cp,
+							})
+						}
 					})
+					uk.Checkbox(c, fSig, strings.ToUpper(fmtName))
 				}
-				compact.Button(c, controls.ButtonOptions{Label: loc.T("settings.indexing.content_toggle")}).OnClick(func() {
-					cp := src.ContentPolicy
-					cp.Enabled = !cp.Enabled
-					if cp.Enabled && len(cp.FormatGroups) == 0 {
-						cp.FormatGroups = []string{"text", "html", "pdf", "ooxml"}
-					}
-					l.core.Dispatch(appcore.Action{Type: appcore.ActionUpdateSource, SourceID: src.SourceID, ContentPolicy: &cp})
-				})
-				compact.Button(c, controls.ButtonOptions{Label: loc.T("settings.indexing.rebuild")}).OnClick(func() {
-					l.core.Dispatch(appcore.Action{Type: appcore.ActionRebuildIndex, SourceID: src.SourceID, RebuildScope: "all"})
-				})
-				compact.Button(c, controls.ButtonOptions{Label: loc.T("action.remove_source")}).OnClick(func() {
-					l.core.Dispatch(appcore.Action{Type: appcore.ActionRemoveSource, SourceID: src.SourceID})
-				})
 			})
 		})
-	}
+
+		uk.SettingsField(c, uikit.SettingsFieldOptions{Last: true}).Children(func() {
+			uk.SettingsFieldLabel(c, loc.T("settings.indexing.content_clear"), "", "")
+			uk.SettingsRemoveButton(c, loc.T("settings.indexing.content_clear"), false, false).OnClick(func() {
+				l.core.Dispatch(appcore.Action{Type: appcore.ActionClearContentIndex})
+			})
+		})
+	})
 }
 
-// History & Data
-func (l *LauncherUI) renderSettingsHistory(c *ui.Context, kit controls.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
-	palette := kit.Theme(c)
-
-	histSig := ui.NewSignal(vm.Config.History.Enabled)
-	kit.Checkbox(c, histSig, controls.CheckboxOptions{Label: loc.T("settings.history.enabled")})
-	histFirst := true
-	ui.Watch(histSig.Get, func(on, _ bool) {
-		if histFirst {
-			histFirst = false
-			return
+func defaultContentFormatsForSources(sources []model.Source) []string {
+	for _, s := range sources {
+		if len(s.ContentPolicy.FormatGroups) > 0 {
+			return s.ContentPolicy.FormatGroups
 		}
-		l.core.Dispatch(appcore.Action{Type: appcore.ActionSetHistoryEnabled, Enabled: on})
-	})
+	}
+	return []string{"txt", "md", "pdf", "docx", "xlsx", "pptx", "code"}
+}
 
-	incSig := ui.NewSignal(vm.Incognito)
-	kit.Checkbox(c, incSig, controls.CheckboxOptions{Label: loc.T("settings.history.incognito")})
-	incFirst := true
-	ui.Watch(incSig.Get, func(on, _ bool) {
-		if incFirst {
-			incFirst = false
-			return
-		}
-		l.core.Dispatch(appcore.Action{Type: appcore.ActionSetIncognito, Enabled: on})
-	})
+func shortBase(p string) string {
+	p = strings.TrimRight(p, `/\`)
+	if i := strings.LastIndexAny(p, `/\`); i >= 0 && i+1 < len(p) {
+		return p[i+1:]
+	}
+	return p
+}
 
-	kit.Checkbox(c, l.resetRankingChk, controls.CheckboxOptions{Label: loc.T("settings.history.reset_ranking")})
+// -----------------------------------------------------------------------------
+// 4. History & Data (uikit SettingsToggleField + Checkbox + SettingsDataActions)
+// -----------------------------------------------------------------------------
+func (l *LauncherUI) renderSettingsHistory(c *ui.Context, uk uikit.Kit, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
+	uk.SettingsSectionCard(c, loc.T("settings.group.history"), nil, func() {
+		histSig := ui.NewSignal(vm.Config.History.Enabled)
+		histFirst := true
+		ui.Watch(histSig.Get, func(next, _ bool) {
+			if histFirst {
+				histFirst = false
+				return
+			}
+			if next != l.vm.Peek().Config.History.Enabled {
+				l.core.Dispatch(appcore.Action{Type: appcore.ActionSetHistoryEnabled, Enabled: next})
+			}
+		})
+		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
+			uk.SettingsToggleField(c, histSig, loc.T("settings.history.enabled"), "", "", nil)
+		})
 
-	ui.Row().Style(style.Wrap(true), style.Gap(8)).Children(func() {
-		kit.Button(c, controls.ButtonOptions{Label: loc.T("settings.history.clear")}).OnClick(func() {
-			l.core.Dispatch(appcore.Action{
-				Type:              appcore.ActionClearHistory,
-				ResetUsageRanking: l.resetRankingChk.Peek(),
+		incogSig := ui.NewSignal(vm.Incognito)
+		incogFirst := true
+		ui.Watch(incogSig.Get, func(next, _ bool) {
+			if incogFirst {
+				incogFirst = false
+				return
+			}
+			if next != l.vm.Peek().Incognito {
+				l.core.Dispatch(appcore.Action{Type: appcore.ActionSetIncognito, Enabled: next})
+			}
+		})
+		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
+			uk.SettingsToggleField(c, incogSig, loc.T("settings.history.incognito"), "", "", nil)
+		})
+
+		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
+			uk.Checkbox(c, l.resetRankingChk, loc.T("settings.history.reset_ranking"))
+			uk.SettingsRemoveButton(c, loc.T("settings.history.clear"), false, false).OnClick(func() {
+				l.core.Dispatch(appcore.Action{
+					Type:              appcore.ActionClearHistory,
+					ResetUsageRanking: l.resetRankingChk.Peek(),
+				})
 			})
 		})
-		kit.Button(c, controls.ButtonOptions{Label: loc.T("settings.history.reset_ranking")}).OnClick(func() {
-			l.core.Dispatch(appcore.Action{Type: appcore.ActionResetUsageRanking})
-		})
-		kit.Button(c, controls.ButtonOptions{
-			Label: fmt.Sprintf("%s (%d)", loc.T("settings.history.restore_hidden"), len(vm.HiddenApps)),
-		}).OnClick(func() {
-			l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenModal, Modal: appcore.ModalHiddenApps})
-		})
-		kit.Button(c, controls.ButtonOptions{Label: loc.T("settings.data.export")}).OnClick(func() {
-			if l.hooks.SaveFile != nil {
-				l.runWithNativeDialog(func() {
-					if path, ok := l.hooks.SaveFile(loc.T("settings.data.export"), "deziromenu-config.json"); ok && path != "" {
+
+		uk.SettingsField(c, uikit.SettingsFieldOptions{Last: true, Stacked: true}).Children(func() {
+			uk.SettingsDataActions(c, func() {
+				uk.SettingsDataAction(c, loc.T("settings.history.restore_hidden"), "", false).OnClick(func() {
+					for _, h := range l.vm.Peek().HiddenApps {
+						l.core.Dispatch(appcore.Action{Type: appcore.ActionRestoreApp, AppID: h.Entry.AppID})
+					}
+				})
+				uk.SettingsDataAction(c, loc.T("settings.history.export"), "export", false).OnClick(func() {
+					l.saveFile(loc.T("settings.history.export"), "deziromenu-config.toml", func(path string) {
 						l.core.Dispatch(appcore.Action{Type: appcore.ActionExportConfig, ExportPath: path})
-					}
+					})
 				})
-			}
-		})
-		kit.Button(c, controls.ButtonOptions{Label: loc.T("settings.data.import")}).OnClick(func() {
-			if l.hooks.PickFile != nil {
-				l.runWithNativeDialog(func() {
-					if path, ok := l.hooks.PickFile(loc.T("settings.data.import")); ok && path != "" {
-						l.core.Dispatch(appcore.Action{Type: appcore.ActionImportConfig, ImportPath: path})
-					}
+				uk.SettingsDataAction(c, loc.T("settings.history.import"), "import", false).OnClick(func() {
+					l.pickFile(loc.T("settings.history.import"), func(path string) {
+						l.core.Dispatch(appcore.Action{
+							Type:       appcore.ActionImportConfig,
+							ImportPath: path,
+						})
+					})
 				})
-			}
+			})
 		})
 	})
-	_ = palette
-	_ = mat
 	_ = sem
 }
 
-// Software Updates (GitHub Releases Auto-Updater, v0.1.0)
-func (l *LauncherUI) renderSettingsUpdates(c *ui.Context, kit controls.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
-	palette := kit.Theme(c)
-	st := vm.UpdateStatus
-	curVer := st.CurrentVersion
+// -----------------------------------------------------------------------------
+// 5. Software Updates (Authentic uikit.UpdateVersionRow, UpdateProgress, UpdateAction)
+// -----------------------------------------------------------------------------
+func (l *LauncherUI) renderSettingsUpdates(c *ui.Context, uk uikit.Kit, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
+	palette := c.Theme()
+	us := vm.UpdateStatus
+	curVer := us.CurrentVersion
 	if curVer == "" {
 		curVer = model.AppVersion
 	}
 
-	card := ui.Column().Key("update-card").Style(style.Width(style.Percent(100)), style.Padding(14), style.Gap(10))
-	mat.ApplyCardSurface(card, false, palette.Accent, sem.AccentSoft, false)
-	card.Children(func() {
-		ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(10)).Children(func() {
-			if l.logoBitmap != nil {
-				ui.Image(l.logoBitmap).Style(style.Width(36), style.Height(36), style.Shrink(0))
+	uk.SettingsSectionCard(c, loc.T("settings.group.updates"), nil, func() {
+		// Authentic uikit UpdateVersionRow
+		uk.UpdateVersionRow(c, loc.T("app.name"), "v"+curVer)
+
+		// Live Update status & progress
+		switch us.State {
+		case model.UpdateStateDownloading, model.UpdateStateVerifying, model.UpdateStateInstalling:
+			statusText := loc.Tf("update.downloading", us.ProgressPct)
+			if us.State == model.UpdateStateVerifying {
+				statusText = loc.T("update.verifying")
+			} else if us.State == model.UpdateStateInstalling {
+				statusText = loc.T("update.ready")
 			}
-			ui.Column().Style(style.Grow(1), style.Gap(2)).Children(func() {
-				ui.Text(loc.Tf("update.current_version", curVer)).Style(
-					style.TextColor(palette.Text),
-					style.FontWeight(style.Weight(600)),
-				)
-				ui.Text(updateStatusLine(loc, st)).Style(
-					style.TextColor(palette.TextMuted),
-					style.FontSize(12),
-					style.Wrap(true),
-				)
+			uk.UpdateProgress(c, uikit.UpdateProgressOptions{
+				Status:   statusText,
+				Amount:   fmt.Sprintf("%d%%", us.ProgressPct),
+				Fraction: float64(us.ProgressPct) / 100.0,
 			})
-			kit.Button(c, controls.ButtonOptions{
-				Label:   loc.T("update.check_now"),
-				Primary: st.State != model.UpdateStateAvailable && st.State != model.UpdateStateReadyToInstall,
-				Busy:    st.State == model.UpdateStateChecking || st.State == model.UpdateStateDownloading || st.State == model.UpdateStateVerifying,
-			}).OnClick(func() {
+		case model.UpdateStateAvailable:
+			if us.Available != nil {
+				uk.SettingsField(c, uikit.SettingsFieldOptions{Stacked: true}).Children(func() {
+					ui.Text(loc.Tf("update.available", us.Available.Version)).Style(
+						style.TextColor(palette.Accent),
+						style.FontSize(13),
+						style.FontWeight(style.Weight(600)),
+					)
+					if us.Available.ReleaseNotes != "" {
+						ui.Text(us.Available.ReleaseNotes).Style(style.TextColor(palette.TextMuted), style.FontSize(12), style.MaxLines(6))
+					}
+					if us.Available.InstallHint != "" {
+						ui.Text(loc.Tf("update.aur_hint", us.Available.InstallHint)).Style(style.TextColor(palette.TextMuted), style.FontSize(11))
+					}
+				})
+			}
+		case model.UpdateStateError:
+			if us.Error != "" {
+				uk.HotkeyError(c, loc.Tf("update.error", us.Error))
+			}
+		case model.UpdateStateUpToDate:
+			ui.Text(loc.T("update.up_to_date")).Style(style.TextColor(sem.Success), style.FontSize(12), style.Padding(4, 0))
+		}
+
+		// Authentic uikit UpdateActions row
+		uk.UpdateActions(c, func() {
+			uk.UpdateAction(c, uikit.UpdateCheck, loc.T("update.check_now"), us.State == model.UpdateStateChecking).OnClick(func() {
 				l.core.Dispatch(appcore.Action{Type: appcore.ActionCheckUpdates, ManualCheck: true})
 			})
-		})
-
-		autoUpdSig := ui.NewSignal(vm.AutoUpdate.Enabled)
-		kit.Checkbox(c, autoUpdSig, controls.CheckboxOptions{Label: loc.T("update.auto_check")})
-		autoUpdFirst := true
-		ui.Watch(autoUpdSig.Get, func(on, _ bool) {
-			if autoUpdFirst {
-				autoUpdFirst = false
-				return
-			}
-			l.core.Dispatch(appcore.Action{
-				Type:               appcore.ActionSetAutoUpdate,
-				Enabled:            on,
-				CheckIntervalHours: vm.AutoUpdate.CheckIntervalHours,
-			})
-		})
-
-		if st.Available != nil {
-			if st.Available.ReleaseNotes != "" {
-				ui.Text(st.Available.ReleaseNotes).Style(
-					style.TextColor(palette.TextMuted),
-					style.FontSize(12),
-					style.Wrap(true),
-				)
-			}
-			if st.Available.PackageKind == "aur" && st.Available.InstallHint != "" {
-				ui.Text(loc.Tf("update.aur_hint", st.Available.InstallHint)).Style(
-					style.TextColor(sem.OkText),
-					style.FontSize(12),
-					style.Wrap(true),
-				)
-			}
-			ui.Row().Style(style.Wrap(true), style.Gap(8)).Children(func() {
-				if st.Available.PackageKind != "aur" {
-					kit.Button(c, controls.ButtonOptions{
-						Label:   loc.T("update.install_now"),
-						Primary: true,
-					}).OnClick(func() {
-						l.core.Dispatch(appcore.Action{Type: appcore.ActionInstallUpdate})
-					})
-				}
-				kit.Button(c, controls.ButtonOptions{Label: loc.T("update.skip_version")}).OnClick(func() {
+			if us.State == model.UpdateStateAvailable && us.Available != nil {
+				uk.UpdateAction(c, uikit.UpdateInstall, loc.T("update.install_now"), false).OnClick(func() {
+					l.core.Dispatch(appcore.Action{Type: appcore.ActionInstallUpdate})
+				})
+				uk.CompactSettingsAction(c, loc.T("update.skip_version"), false).OnClick(func() {
 					l.core.Dispatch(appcore.Action{Type: appcore.ActionSkipUpdate})
 				})
-			})
-		}
+			}
+		})
 
-		if st.Error != "" {
-			ui.Text(loc.Tf("update.error", st.Error)).Role(ui.RoleAlert).Style(style.TextColor(sem.ErrorText), style.Wrap(true))
-		}
+		// Auto-check toggle switch
+		auSig := ui.NewSignal(vm.AutoUpdate.Enabled)
+		auFirst := true
+		ui.Watch(auSig.Get, func(next, _ bool) {
+			if auFirst {
+				auFirst = false
+				return
+			}
+			if next != l.vm.Peek().AutoUpdate.Enabled {
+				l.core.Dispatch(appcore.Action{
+					Type:               appcore.ActionSetAutoUpdate,
+					Enabled:            next,
+					CheckIntervalHours: vm.AutoUpdate.CheckIntervalHours,
+				})
+			}
+		})
+		uk.SettingsField(c, uikit.SettingsFieldOptions{Last: true}).Children(func() {
+			uk.SettingsToggleField(c, auSig, loc.T("update.auto_check"), "", "", nil)
+		})
 	})
-}
-
-func updateStatusLine(loc i18n.Localizer, st model.UpdateStatus) string {
-	switch st.State {
-	case model.UpdateStateChecking:
-		return loc.T("update.checking")
-	case model.UpdateStateUpToDate:
-		return loc.T("update.up_to_date")
-	case model.UpdateStateAvailable:
-		if st.Available != nil {
-			return loc.Tf("update.available", st.Available.Version)
-		}
-		return loc.T("update.up_to_date")
-	case model.UpdateStateDownloading:
-		return loc.Tf("update.downloading", st.ProgressPct)
-	case model.UpdateStateVerifying:
-		return loc.T("update.verifying")
-	case model.UpdateStateReadyToInstall, model.UpdateStateInstalling:
-		return loc.T("update.ready")
-	case model.UpdateStateError:
-		return loc.Tf("update.error", st.Error)
-	default:
-		return loc.T("update.up_to_date")
-	}
 }

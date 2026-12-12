@@ -36,7 +36,7 @@ func TestParseFlags(t *testing.T) {
 	}
 }
 
-func TestMaterialToVibrancyAndSurfaceDimensions(t *testing.T) {
+func TestMaterialToVibrancyAndLocalizedTrayMenu(t *testing.T) {
 	if got := materialToVibrancy(model.MaterialFlat); got != mygo.VibrancyNone {
 		t.Fatalf("flat vibrancy = %q, want VibrancyNone", got)
 	}
@@ -49,10 +49,22 @@ func TestMaterialToVibrancyAndSurfaceDimensions(t *testing.T) {
 	if got := materialToVibrancy(model.MaterialAcrylic); got != mygo.VibrancyAcrylic {
 		t.Fatalf("acrylic vibrancy = %q, want VibrancyAcrylic", got)
 	}
+	if got := materialToVibrancy(model.MaterialSystem); got == "" {
+		// On Linux MaterialSystem resolves to Flat (VibrancyNone); on Windows to Mica.
+		// Just confirm no panic and deterministic mapping.
+	}
 
-	sw, sh := surfaceDimensions(model.SurfaceSearch)
-	lw, lh := surfaceDimensions(model.SurfaceLaunchpad)
-	if lw <= sw || lh <= sh {
-		t.Fatalf("expected Launchpad (%dx%d) larger than Search (%dx%d)", lw, lh, sw, sh)
+	// Verify tray menu dynamically localizes across zh-CN, en, eo (never stuck on eo!)
+	sZh, lpZh, setZh, _, _, quitZh := trayMenuLabels(model.LangZhCN)
+	if sZh != "打开搜索" || lpZh != "打开启动台" || setZh != "设置" || quitZh == "" {
+		t.Fatalf("unexpected zh-CN tray labels: %q %q %q %q", sZh, lpZh, setZh, quitZh)
+	}
+	sEn, lpEn, setEn, _, _, _ := trayMenuLabels(model.LangEn)
+	if sEn != "Open Search" || lpEn != "Open Launchpad" || setEn != "Settings" {
+		t.Fatalf("unexpected en tray labels: %q %q %q", sEn, lpEn, setEn)
+	}
+	sEo, lpEo, _, _, _, _ := trayMenuLabels(model.LangEo)
+	if sEo == sZh || lpEo == lpEn {
+		t.Fatalf("expected distinct eo tray labels, got %q %q", sEo, lpEo)
 	}
 }

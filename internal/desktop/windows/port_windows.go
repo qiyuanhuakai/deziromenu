@@ -300,8 +300,9 @@ func (p *Port) LaunchApp(ctx context.Context, entry model.AppEntry) error {
 			}
 			return nil
 		}
-		// Headless fallback: explorer.exe shell:AppsFolder\<AUMID> without shell command parsing.
+		// Headless fallback: explorer.exe shell:AppsFolder\<AUMID> without shell command parsing or console flash.
 		cmd := exec.Command("explorer.exe", `shell:AppsFolder\`+ref.PlatformID)
+		configureLaunchCmd(cmd, false)
 		if err := cmd.Start(); err != nil {
 			return model.NewError(model.ErrLaunchFailed, fmt.Sprintf("launch system app %q: %v", entry.DisplayName, err))
 		}
@@ -314,11 +315,7 @@ func (p *Port) LaunchApp(ctx context.Context, entry model.AppEntry) error {
 		if ref.CWD != "" {
 			cmd.Dir = ref.CWD
 		}
-		if ref.RequiresTerminal {
-			cmd.SysProcAttr = &syscall.SysProcAttr{
-				CreationFlags: createNewConsole,
-			}
-		}
+		configureLaunchCmd(cmd, ref.RequiresTerminal)
 		if err := cmd.Start(); err != nil {
 			return model.NewError(model.ErrLaunchFailed, fmt.Sprintf("launch executable %q: %v", ref.Path, err))
 		}
@@ -368,10 +365,11 @@ func (p *Port) RevealPath(ctx context.Context, nativePath string, nativeBytes []
 		mygo.Shell.ShowItemInFolder(nativePath)
 		return desktop.RevealResult{SelectedInManager: true}, nil
 	}
-	// Pass /select,<path> directly to explorer.exe via CreateProcess without shell parsing.
+	// Pass /select,<path> directly to explorer.exe via CreateProcess without shell parsing or console flash.
 	cmd := exec.Command("explorer.exe")
 	cmd.SysProcAttr = &syscall.SysProcAttr{
-		CmdLine: fmt.Sprintf(`explorer.exe /select,"%s"`, strings.ReplaceAll(nativePath, `"`, "")),
+		CmdLine:       fmt.Sprintf(`explorer.exe /select,"%s"`, strings.ReplaceAll(nativePath, `"`, "")),
+		CreationFlags: windows.CREATE_NO_WINDOW,
 	}
 	if err := cmd.Start(); err != nil {
 		// Fallback to opening parent directory.
@@ -793,6 +791,23 @@ func (p *Port) DispatchMain(fn func()) {
 		return
 	}
 	fn()
+}
+
+// configureLaunchCmd sets Windows process creation flags so non-terminal launches never flash
+// an unintended console window (CREATE_NO_WINDOW does not suppress GUI windows), while
+// requiresTerminal=true explicitly allocates a fresh console (CREATE_NEW_CONSOLE).
+func configureLaunchCmd(cmd *exec.Cmd, requiresTerminal bool) {
+	if cmd == nil {
+		return
+	}
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	if requiresTerminal {
+		cmd.SysProcAttr.CreationFlags |= createNewConsole
+	} else {
+		cmd.SysProcAttr.CreationFlags |= windows.CREATE_NO_WINDOW
+	}
 }
 
 func startMenuDirs() []string {

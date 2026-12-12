@@ -2,7 +2,6 @@ package i18n
 
 import (
 	"fmt"
-	"os"
 	"sort"
 	"strings"
 
@@ -14,8 +13,15 @@ func SupportedLocales() []model.Language {
 	return []model.Language{model.LangZhCN, model.LangEn, model.LangEo}
 }
 
+// DetectSystemLocale returns the host OS locale string (e.g. "zh-CN", "en-US", "eo").
+// On Windows it queries Win32 GetUserDefaultLocaleName; on Unix it reads LC_ALL/LC_MESSAGES/LANG.
+func DetectSystemLocale() string {
+	return detectOSLocale()
+}
+
 // ResolveLocale resolves a user preference (including "system") into a concrete locale.
-// If envLocale is empty, it inspects LC_ALL, LC_MESSAGES, and LANG.
+// When pref is "system" and envLocale is empty, it queries DetectSystemLocale().
+// Unknown locales safely fall back to English (never Esperanto by accident).
 func ResolveLocale(pref model.Language, envLocale string) model.Language {
 	switch pref {
 	case model.LangZhCN, model.LangEn, model.LangEo:
@@ -23,26 +29,17 @@ func ResolveLocale(pref model.Language, envLocale string) model.Language {
 	}
 	raw := strings.TrimSpace(envLocale)
 	if raw == "" {
-		for _, k := range []string{"DEZIROMENU_LANG", "LC_ALL", "LC_MESSAGES", "LANG"} {
-			if v := strings.TrimSpace(os.Getenv(k)); v != "" {
-				raw = v
-				break
-			}
-		}
+		raw = DetectSystemLocale()
 	}
-	low := strings.ToLower(raw)
+	low := strings.ToLower(strings.ReplaceAll(raw, "_", "-"))
 	switch {
 	case strings.HasPrefix(low, "zh"):
 		return model.LangZhCN
-	case strings.HasPrefix(low, "eo"):
+	case low == "eo" || strings.HasPrefix(low, "eo-") || strings.HasPrefix(low, "eo."):
 		return model.LangEo
 	case strings.HasPrefix(low, "en"):
 		return model.LangEn
 	default:
-		// Default to Simplified Chinese when unspecified on Chinese systems, or English otherwise.
-		if raw == "" {
-			return model.LangZhCN
-		}
 		return model.LangEn
 	}
 }

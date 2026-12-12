@@ -961,3 +961,81 @@ func TestCoreThemesMaterialsI18nGestureHotkeysAndUpdater(t *testing.T) {
 			checkpointCalled.Load(), stopCalled.Load(), launchCalled.Load())
 	}
 }
+
+func TestCoreFollowSystemDefaultsLocaleCallbackAndInstantLaunchpadPaging(t *testing.T) {
+	desk := newMockDesktop()
+	for i := 0; i < 240; i++ {
+		desk.apps = append(desk.apps, model.AppEntry{
+			AppID:       "app:item-" + string(rune('a'+(i%26))) + "-" + time.Duration(i).String(),
+			SourceKind:  model.AppSourceSystem,
+			DisplayName: "App " + time.Duration(i).String(),
+			LaunchTarget: model.LaunchTarget{
+				Kind:      model.LaunchTargetSystemApp,
+				SystemApp: &model.SystemAppRef{PlatformID: "p-" + time.Duration(i).String()},
+			},
+			Available: true,
+		})
+	}
+
+	core := newTestCore(t, desk, nil)
+	vm := core.Snapshot()
+
+	// 1. ALL appearance defaults are Follow System (v0.1.1); NEVER Esperanto by default!
+	if vm.Material != model.MaterialSystem {
+		t.Fatalf("expected default Material=system, got %q", vm.Material)
+	}
+	if vm.ResolvedMaterial != model.MaterialMica {
+		t.Fatalf("expected Windows MaterialSystem resolved to mica, got %q", vm.ResolvedMaterial)
+	}
+	if vm.ColorScheme != model.ColorSchemeSystem || vm.ResolvedTheme != "dark" {
+		t.Fatalf("expected default ColorScheme=system resolved to mock dark, got scheme=%q resolved=%q", vm.ColorScheme, vm.ResolvedTheme)
+	}
+	if vm.Language != model.LangSystem {
+		t.Fatalf("expected default Language=system, got %q", vm.Language)
+	}
+	if vm.ActiveLocale == model.LangEo {
+		t.Fatalf("ActiveLocale must NEVER default to Esperanto (eo) on follow-system")
+	}
+
+	// 2. OnLocaleChanged callback triggers immediately when switching languages (for tray rebuild).
+	localeCh := make(chan model.Language, 4)
+	core.SetOnLocaleChanged(func(loc model.Language) {
+		localeCh <- loc
+	})
+	targetLocale := model.LangEn
+	if vm.ActiveLocale == model.LangEn {
+		targetLocale = model.LangZhCN
+	}
+	_ = core.DispatchSync(Action{Type: ActionSetLanguage, Language: targetLocale})
+	select {
+	case got := <-localeCh:
+		if got != targetLocale {
+			t.Fatalf("expected OnLocaleChanged(%s), got %q", targetLocale, got)
+		}
+	case <-time.After(time.Second):
+		t.Fatalf("timed out waiting for OnLocaleChanged(%s) callback", targetLocale)
+	}
+
+	// 3. Default Launchpad PageSize = 24 (6x4 fixed grid) and O(1) instant paging across 240 apps (10 pages).
+	_ = core.DispatchSync(Action{Type: ActionOpenLaunchpad})
+	vm = core.Snapshot()
+	if vm.Launchpad.PageSize != 24 || vm.Launchpad.TotalPages != 10 || len(vm.Launchpad.PageApps) != 24 {
+		t.Fatalf("expected 24/page × 10 pages, got pageSize=%d totalPages=%d pageApps=%d",
+			vm.Launchpad.PageSize, vm.Launchpad.TotalPages, len(vm.Launchpad.PageApps))
+	}
+
+	start := time.Now()
+	for i := 0; i < 100; i++ {
+		if err := core.DispatchSync(Action{Type: ActionLaunchpadSetPage, Page: i % 10}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	elapsed := time.Since(start)
+	if elapsed > time.Second {
+		t.Fatalf("expected O(1) instant Launchpad paging (<1s for 100 page switches under -race), took %v", elapsed)
+	}
+	if core.Snapshot().Launchpad.Page != 9 || len(core.Snapshot().Launchpad.PageApps) != 24 {
+		t.Fatalf("unexpected final Launchpad page state: page=%d apps=%d",
+			core.Snapshot().Launchpad.Page, len(core.Snapshot().Launchpad.PageApps))
+	}
+}

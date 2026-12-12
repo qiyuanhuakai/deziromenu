@@ -546,7 +546,8 @@ func (c *AppCatalog) Views(activeCategoryID string) (pinned, catalog, hidden []A
 	sortViews(pinned)
 	sortViews(catalog)
 	sortViews(hidden)
-	return pinned, catalog, hidden
+	// Cap slice capacities so snapshots can share immutable views in O(1) time safely.
+	return pinned[:len(pinned):len(pinned)], catalog[:len(catalog):len(catalog)], hidden[:len(hidden):len(hidden)]
 }
 
 func (c *AppCatalog) ensureIndex() {

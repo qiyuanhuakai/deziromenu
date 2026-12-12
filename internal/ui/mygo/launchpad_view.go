@@ -6,15 +6,17 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/controls"
+	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/uikit"
 	"github.com/qiyuanhuakai/deziromenu/internal/appcore"
 	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 )
 
-// renderLaunchpadView renders the separated macOS / tablet-desktop style paged Launchpad surface (v0.1.0).
-// Built 100% with deziro-ui themed controls and active MaterialSpec (Flat / Liquid Glass / Mica / Acrylic).
-func (l *LauncherUI) renderLaunchpadView(c *ui.Context, kit controls.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
-	palette := kit.Theme(c)
+// renderLaunchpadView renders the fixed, non-scrolling 6x4 paged macOS/tablet-style Launchpad tab
+// inside the unified DeziroMenu window (ZERO vertical ScrollView, ZERO card-inside-card nesting,
+// O(1) instant page switching, right-click uikit.AttachContextMenu on every tile).
+func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit controls.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
+	palette := c.Theme()
 	lp := vm.Launchpad
 
 	ui.Column().Key("launchpad-surface").
@@ -22,33 +24,20 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, kit controls.Kit, mat Ma
 			style.Width(style.Percent(100)),
 			style.Height(style.Percent(100)),
 			style.MinHeight(0),
-			style.Padding(20, 24),
-			style.Gap(16),
+			style.Padding(12, 20),
+			style.Gap(10),
+			style.Overflow(style.Clip),
 		).Children(func() {
-		// 1. Top Floating Glass/Material Bar: Deziro Brand + Centered Pill Filter + Surface Switch & Controls
-		topBar := ui.Row().Key("lp-topbar").
+		// 1. Flat inline toolbar: pill filter + category tabs + icon buttons (+ Add App, Manage Categories)
+		ui.Row().Key("lp-toolbar").
 			Style(
 				style.Width(style.Percent(100)),
-				style.Padding(10, 14),
 				style.Align(style.Center),
-				style.Gap(12),
-			)
-		mat.ApplyCardSurface(topBar, false, palette.Accent, sem.AccentSoft, false)
-		topBar.Children(func() {
-			// Brand icon + Launchpad Title
-			ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Shrink(0)).Children(func() {
-				if l.logoBitmap != nil {
-					ui.Image(l.logoBitmap).Style(style.Width(28), style.Height(28), style.Shrink(0))
-				}
-				ui.Text(loc.T("launchpad.title")).Style(
-					style.TextColor(palette.Text),
-					style.FontSize(float32(mat.Tokens.FontSize+3)),
-					style.FontWeight(style.Weight(700)),
-				)
-			})
-
-			// Centered macOS-style pill search/filter input
-			ui.Box().Key("lp-filter-wrap").Style(style.Grow(1), style.MaxWidth(360), style.MinWidth(180)).Children(func() {
+				style.Gap(10),
+				style.Shrink(0),
+			).Children(func() {
+			// Compact inline app filter
+			ui.Box().Key("lp-filter-wrap").Style(style.Width(220), style.Shrink(0)).Children(func() {
 				in := kit.SearchField(c, l.lpFilterText, controls.SearchFieldOptions{
 					Label:       loc.T("launchpad.search"),
 					Placeholder: loc.T("launchpad.search"),
@@ -73,293 +62,302 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, kit controls.Kit, mat Ma
 				l.lpInput = in
 			})
 
-			ui.Box().Style(style.Grow(1))
-
-			// Quick Light/Dark Toggle
-			nextScheme := model.ColorSchemeDark
-			schemeLabel := loc.T("settings.color_scheme.dark")
-			if mat.Dark {
-				nextScheme = model.ColorSchemeLight
-				schemeLabel = loc.T("settings.color_scheme.light")
-			}
-			kit.Button(c, controls.ButtonOptions{Label: schemeLabel}).
-				Tooltip(loc.T("settings.appearance.color_scheme")).
-				OnClick(func() {
-					l.core.Dispatch(appcore.Action{
-						Type:        appcore.ActionSetTheme,
-						ColorScheme: nextScheme,
+			// Flat category filter pills (horizontal row, no nested card)
+			ui.Row().Key("lp-categories").
+				Role(ui.RoleTabList).
+				Label(loc.T("launchpad.title")).
+				Style(style.Grow(1), style.MinWidth(0), style.Align(style.Center), style.Gap(5), style.Overflow(style.Clip)).
+				Children(func() {
+					l.renderFlatPill("lp-cat-all", loc.T("launchpad.category.all"), lp.ActiveCategoryID == "", palette, sem, func() {
+						l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetCategory, CategoryID: ""})
 					})
+					l.renderFlatPill("lp-cat-pinned", loc.T("launchpad.category.pinned"), lp.ActiveCategoryID == "__pinned__", palette, sem, func() {
+						l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetCategory, CategoryID: "__pinned__"})
+					})
+					for _, cat := range vm.Categories {
+						cat := cat
+						l.renderFlatPill("lp-cat-"+cat.ID, cat.Name, lp.ActiveCategoryID == cat.ID, palette, sem, func() {
+							l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetCategory, CategoryID: cat.ID})
+						})
+					}
 				})
 
-			// Switch to Card-List Search surface
-			kit.Button(c, controls.ButtonOptions{
-				Label:   loc.T("surface.switch_search"),
-				Primary: true,
-			}).Tooltip(FormatHotkeyBindingLoc(loc, vm.SearchHotkey)).OnClick(func() {
-				l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenSearch})
+			// Icon buttons for Manage Categories and Add Manual App
+			renderIconBtn("lp-manage-cats", svgTags, loc.T("launchpad.manage_categories"), 28, palette, sem, false, false, false, func() {
+				l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenModal, Modal: appcore.ModalManageCategories})
 			})
-
-			// Add Manual App
-			kit.Button(c, controls.ButtonOptions{Label: "+ " + loc.T("launchpad.add_app")}).OnClick(func() {
+			renderIconBtn("lp-add-app", svgAdd, loc.T("launchpad.add_app"), 28, palette, sem, false, false, false, func() {
 				l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenModal, Modal: appcore.ModalAddApp})
-			})
-
-			// Settings
-			kit.Button(c, controls.ButtonOptions{Label: loc.T("nav.settings")}).OnClick(func() {
-				l.core.Dispatch(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewSettings})
 			})
 		})
 
-		// 2. Centered Flat Category Pills Row
-		ui.Row().Key("lp-categories").
-			Role(ui.RoleTabList).
-			Label(loc.T("launchpad.title")).
-			Style(style.Width(style.Percent(100)), style.Justify(style.Center), style.Wrap(true), style.Gap(8)).
-			Children(func() {
-				l.renderThemedPill(c, kit, palette, sem, mat, "lp-cat-all", loc.T("launchpad.category.all"), lp.ActiveCategoryID == "", func() {
-					l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetCategory, CategoryID: ""})
-				})
-				l.renderThemedPill(c, kit, palette, sem, mat, "lp-cat-pinned", loc.T("launchpad.category.pinned"), lp.ActiveCategoryID == "__pinned__", func() {
-					l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetCategory, CategoryID: "__pinned__"})
-				})
-				for _, cat := range vm.Categories {
-					cat := cat
-					l.renderThemedPill(c, kit, palette, sem, mat, "lp-cat-"+cat.ID, cat.Name, lp.ActiveCategoryID == cat.ID, func() {
-						l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetCategory, CategoryID: cat.ID})
-					})
-				}
-				l.renderThemedPill(c, kit, palette, sem, mat, "lp-cat-manage", loc.T("launchpad.manage_categories"), false, func() {
-					l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenModal, Modal: appcore.ModalManageCategories})
-				})
-			})
-
-		// 3. Main Paged Tablet-Desktop App Icon Grid
-		ui.Column().Key("lp-grid-wrap").
-			Style(
-				style.Grow(1),
-				style.Width(style.Percent(100)),
-				style.MinHeight(0),
-				style.Justify(style.Center),
-				style.Align(style.Center),
-			).Children(func() {
+		// 2. Fixed Non-Scrolling 6x4 Viewport Grid (wrapped in WheelHotZone for instant wheel paging!)
+		pageBody := func() {
 			if len(lp.PageApps) == 0 {
-				emptyCard := ui.Column().Style(style.Padding(28, 36), style.Align(style.Center), style.Gap(10))
-				mat.ApplyCardSurface(emptyCard, false, palette.Accent, sem.AccentSoft, false)
-				emptyCard.Children(func() {
+				ui.Column().Key("lp-empty").
+					Style(
+						style.Grow(1),
+						style.Width(style.Percent(100)),
+						style.Justify(style.Center),
+						style.Align(style.Center),
+						style.Gap(10),
+					).Children(func() {
+					ui.Icon(svgLaunchpad).Style(style.Width(36), style.Height(36), style.TextColor(palette.TextMuted.Alpha(0.5)))
 					ui.Text(loc.T("launchpad.empty")).Style(
-						style.TextColor(palette.Text),
-						style.FontSize(float32(mat.Tokens.FontSize+2)),
-						style.FontWeight(style.Weight(600)),
+						style.TextColor(palette.TextMuted),
+						style.FontSize(14),
+						style.FontWeight(style.Weight(500)),
 					)
-					kit.Button(c, controls.ButtonOptions{Label: loc.T("launchpad.add_app"), Primary: true}).OnClick(func() {
+					uk.Button(c, uikit.ButtonOptions{
+						Label:   loc.T("launchpad.add_app"),
+						Primary: true,
+					}).OnClick(func() {
 						l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenModal, Modal: appcore.ModalAddApp})
 					})
 				})
 				return
 			}
 
-			ui.ScrollView().Style(style.Grow(1), style.Width(style.Percent(100)), style.MinHeight(0)).Children(func() {
-				ui.Row().Key("lp-icon-grid").
-					Style(
-						style.Width(style.Percent(100)),
-						style.Justify(style.Center),
-						style.Wrap(true),
-						style.Gap(14),
-						style.Padding(6, 4),
-					).Children(func() {
-					for _, app := range lp.PageApps {
-						app := app
-						l.renderLaunchpadAppTile(c, kit, palette, sem, mat, loc, app)
+			// Exact 6 columns x 4 rows = 24 tiles, zero vertical scroll!
+			const cols = 6
+			const maxRows = 4
+			ui.Column().Key(fmt.Sprintf("lp-grid-p%d", lp.Page)).
+				Role(ui.RoleList).
+				Label(loc.T("launchpad.title")).
+				Style(
+					style.Grow(1),
+					style.Width(style.Percent(100)),
+					style.MinHeight(0),
+					style.Gap(8),
+					style.Justify(style.Start),
+				).Children(func() {
+				for rowIdx := 0; rowIdx < maxRows; rowIdx++ {
+					start := rowIdx * cols
+					if start >= len(lp.PageApps) {
+						break
 					}
-				})
+					end := start + cols
+					if end > len(lp.PageApps) {
+						end = len(lp.PageApps)
+					}
+					rowApps := lp.PageApps[start:end]
+					ui.Row().Key(fmt.Sprintf("lp-row-%d-%d", lp.Page, rowIdx)).
+						Style(
+							style.Width(style.Percent(100)),
+							style.Grow(1),
+							style.MinHeight(0),
+							style.Gap(8),
+						).Children(func() {
+						for colIdx := 0; colIdx < cols; colIdx++ {
+							if colIdx < len(rowApps) {
+								l.renderLaunchpadTile(c, uk, mat, sem, loc, rowApps[colIdx])
+							} else {
+								// Invisible placeholder cell to keep 6-column alignment crisp on partial last row
+								ui.Box().Key(fmt.Sprintf("lp-pad-%d-%d", rowIdx, colIdx)).Style(style.Grow(1), style.MinWidth(0))
+							}
+						}
+					})
+				}
 			})
-		})
+		}
 
-		// 4. Bottom Pagination Bar: Prev + Interactive Page Dots (● ○ ○) + Page Counter + Next
-		totalPages := max(1, lp.TotalPages)
-		curPage := lp.Page
-		ui.Row().Key("lp-pagination").
+		// Wheel paging hot zone: vertical or horizontal mouse wheel flips Launchpad pages instantly!
+		uikit.WheelHotZone(c, func(ev ui.ScrollEvent) {
+			if l.HasOpenContextMenu() {
+				return
+			}
+			delta := ev.DY
+			if delta == 0 {
+				delta = ev.DX
+			}
+			if delta > 0 && lp.Page+1 < lp.TotalPages {
+				l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPage, Page: lp.Page + 1})
+			} else if delta < 0 && lp.Page > 0 {
+				l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPage, Page: lp.Page - 1})
+			}
+		}, pageBody).Style(
+			style.Grow(1),
+			style.Width(style.Percent(100)),
+			style.MinHeight(0),
+			style.Overflow(style.Clip),
+		)
+
+		// 3. Compact Bottom Pagination Dock: < icon + clickable dots + page indicator + > icon
+		ui.Row().Key("lp-pagination-dock").
 			Style(
 				style.Width(style.Percent(100)),
-				style.Align(style.Center),
+				style.Height(34),
 				style.Justify(style.Center),
-				style.Gap(14),
+				style.Align(style.Center),
+				style.Gap(10),
+				style.Shrink(0),
 			).Children(func() {
-			kit.Button(c, controls.ButtonOptions{
-				Label:    "← " + loc.T("launchpad.prev_page"),
-				Disabled: curPage <= 0,
-			}).OnClick(func() {
-				l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPage, MoveDelta: -1})
+			renderIconBtn("lp-prev", svgChevronLeft, loc.T("launchpad.prev_page"), 28, palette, sem, false, false, lp.Page <= 0, func() {
+				l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPage, Page: lp.Page - 1})
 			})
 
-			// Crisp macOS-style page dots
-			dotsBar := ui.Row().Role(ui.RoleGroup).Label(loc.Tf("launchpad.page_indicator", curPage+1, totalPages)).
-				Style(style.Padding(6, 12), style.Align(style.Center), style.Gap(8))
-			mat.ApplyCardSurface(dotsBar, false, palette.Accent, sem.AccentSoft, false)
-			dotsBar.Children(func() {
-				maxDots := min(totalPages, 12)
+			// Clickable page dots
+			ui.Row().Key("lp-page-dots").
+				Style(
+					style.Align(style.Center),
+					style.Gap(6),
+					style.Padding(5, 12),
+					style.Radius(999),
+					style.Background(sem.SurfaceAlt),
+					style.BorderWidth(1),
+					style.BorderColor(sem.Divider),
+				).Children(func() {
+				maxDots := lp.TotalPages
+				if maxDots > 10 {
+					maxDots = 10
+				}
 				for i := 0; i < maxDots; i++ {
 					pageIdx := i
-					active := pageIdx == curPage
-					dotW := float32(8)
-					dotColor := palette.Border
+					active := pageIdx == lp.Page
+					dotW := float32(7)
+					dotBg := palette.TextMuted.Alpha(0.35)
 					if active {
-						dotW = 22
-						dotColor = palette.Accent
+						dotW = 20
+						dotBg = palette.Accent
 					}
 					ui.ButtonBase().
 						Key(fmt.Sprintf("lp-dot-%d", pageIdx)).
-						Label(loc.Tf("launchpad.page_indicator", pageIdx+1, totalPages)).
-						AccessSelected(active).
-						FocusRing(true).
+						Label(loc.Tf("launchpad.page_indicator", pageIdx+1, lp.TotalPages)).
+						Tooltip(loc.Tf("launchpad.page_indicator", pageIdx+1, lp.TotalPages)).
 						Style(
 							style.Width(dotW),
-							style.Height(8),
-							style.Radius(4),
-							style.Background(dotColor),
+							style.Height(7),
+							style.Radius(999),
+							style.Background(dotBg),
 							style.Cursor(style.CursorPointer),
-						).
-						OnClick(func() {
-							l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPage, Page: pageIdx})
-						})
+						).OnClick(func() {
+						l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPage, Page: pageIdx})
+					})
 				}
-				ui.Text(loc.Tf("launchpad.page_indicator", curPage+1, totalPages)).Style(
+				ui.Text(loc.Tf("launchpad.page_indicator", lp.Page+1, lp.TotalPages)).Style(
 					style.TextColor(palette.TextMuted),
 					style.FontSize(11),
+					style.Margin(0, 0, 0, 4),
 				)
 			})
 
-			kit.Button(c, controls.ButtonOptions{
-				Label:    loc.T("launchpad.next_page") + " →",
-				Disabled: curPage+1 >= totalPages,
-			}).OnClick(func() {
-				l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPage, MoveDelta: 1})
+			renderIconBtn("lp-next", svgChevronRight, loc.T("launchpad.next_page"), 28, palette, sem, false, false, lp.Page+1 >= lp.TotalPages, func() {
+				l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPage, Page: lp.Page + 1})
 			})
 		})
 	})
 }
 
-func (l *LauncherUI) renderLaunchpadAppTile(c *ui.Context, kit controls.Kit, palette *ui.Theme, sem SemanticColors, mat MaterialSpec, loc i18n.Localizer, app appcore.AppItemView) {
+func (l *LauncherUI) renderLaunchpadTile(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, app appcore.AppItemView) {
+	palette := c.Theme()
 	item := app.SearchItem
+	menuKey := "lp:" + app.Entry.AppID
+	menuOpen := l.contextMenuSignal(menuKey)
 
-	tile := ui.Column().
-		Key("lp-tile-"+app.Entry.AppID).
-		Role(ui.RoleButton).
+	// Single-level flat interactive tile (no nested inner icon box card, no bulky Pin/Hide text buttons!)
+	tile := ui.Column().Key("lp-tile-"+app.Entry.AppID).
+		Role(ui.RoleListItem).
 		Label(app.Entry.DisplayName).
 		Tooltip(app.Entry.DisplayName).
-		FocusRing(true).
 		Style(
-			style.Width(134),
-			style.Height(124),
-			style.Padding(12, 8, 8, 8),
-			style.Align(style.Center),
-			style.Justify(style.SpaceBetween),
-			style.Gap(6),
-			style.Cursor(style.CursorPointer),
-		).
-		OnClick(func() {
-			l.core.Dispatch(appcore.Action{
-				Type:       appcore.ActionInvokeItem,
-				ResultID:   item.ResultID,
-				ItemAction: model.ActionLaunch,
-			})
-		})
-	mat.ApplyCardSurface(tile, false, palette.Accent, sem.AccentSoft, true)
-
-	tile.Children(func() {
-		// Large 56x56 macOS-style app icon container
-		iconWell := ui.Box().PassThrough(true).Style(
-			style.Width(58),
-			style.Height(58),
-			style.Radius(15),
-			style.Background(sem.SurfaceAlt),
-			style.BorderWidth(1),
-			style.BorderColor(mat.CardBorder),
+			style.Grow(1),
+			style.MinWidth(0),
+			style.Height(style.Percent(100)),
+			style.Padding(10, 8),
 			style.Align(style.Center),
 			style.Justify(style.Center),
+			style.Gap(7),
+			style.Radius(10),
+			style.Background(style.Transparent),
+			style.Cursor(style.CursorPointer),
+			style.Hover(style.Background(mat.RowHoverBg)),
+		).OnClick(func() {
+		l.core.Dispatch(appcore.Action{
+			Type:       appcore.ActionInvokeItem,
+			ResultID:   item.ResultID,
+			ItemAction: model.ActionLaunch,
+		})
+	})
+
+	// Attach authentic deziro-ui right-click context menu directly to the tile!
+	uk.AttachContextMenu(c, tile, menuOpen, func() []uikit.MenuAction {
+		return l.buildAppTileContextActions(loc, app)
+	})
+
+	tile.Children(func() {
+		// 46px OS app icon (no nested border card!)
+		ui.Box().Style(
+			style.Width(46),
+			style.Height(46),
+			style.Justify(style.Center),
+			style.Align(style.Center),
 			style.Shrink(0),
-		)
-		iconWell.Children(func() {
+		).Children(func() {
 			ui.Dynamic(func() {
 				_ = l.iconRev.Get()
-				if bmp := l.resolveItemIcon(item, palette.Dark, 64); bmp != nil {
-					ui.Image(bmp).PassThrough(true).Style(style.Width(44), style.Height(44))
+				if bmp := l.resolveItemIcon(item, 48); bmp != nil {
+					ui.Image(bmp).Style(style.Width(42), style.Height(42))
 				} else {
-					ui.Icon(glyphApp).PassThrough(true).Style(style.Width(32), style.Height(32), style.TextColor(palette.Accent))
+					ui.Icon(svgLaunchpad).Style(style.Width(28), style.Height(28), style.TextColor(palette.Accent))
 				}
 			})
 		})
 
-		// App label + subtle pin badge
-		ui.Row().PassThrough(true).Style(style.Width(style.Percent(100)), style.Justify(style.Center), style.Align(style.Center), style.Gap(4)).Children(func() {
+		// Crisp 1-line centered label (+ subtle pin dot if pinned)
+		ui.Row().Style(style.Align(style.Center), style.Justify(style.Center), style.Gap(4), style.MaxWidth(style.Percent(100))).Children(func() {
 			if app.Override.Pinned {
-				ui.Box().PassThrough(true).Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(sem.MintAccent), style.Shrink(0))
+				ui.Box().Style(style.Width(5), style.Height(5), style.Radius(999), style.Background(palette.Accent), style.Shrink(0))
 			}
-			ui.Text(app.Entry.DisplayName).PassThrough(true).Style(
+			ui.Text(app.Entry.DisplayName).Style(
 				style.TextColor(palette.Text),
-				style.FontSize(float32(max(11, mat.Tokens.FontSize-1))),
+				style.FontSize(12),
 				style.FontWeight(style.Weight(500)),
 				style.MaxLines(1),
 				style.Ellipsis("…"),
 			)
 		})
-
-		// Subtle micro-action row (Pin / Hide)
-		ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
-			pinLabel := loc.T("action.pin")
-			pinAct := model.ActionPin
-			if app.Override.Pinned {
-				pinLabel = loc.T("action.unpin")
-				pinAct = model.ActionUnpin
-			}
-			ui.ButtonBase().Key("lppin-"+app.Entry.AppID).Label(pinLabel).
-				Style(
-					style.Padding(1, 6),
-					style.Radius(5),
-					style.Background(sem.BadgeBg),
-					style.Cursor(style.CursorPointer),
-				).
-				OnClick(func() {
-					l.core.Dispatch(appcore.Action{
-						Type:       appcore.ActionInvokeItem,
-						ResultID:   item.ResultID,
-						ItemAction: pinAct,
-					})
-				}).
-				Children(func() {
-					ui.Text(pinLabel).PassThrough(true).Style(style.TextColor(palette.TextMuted), style.FontSize(10))
-				})
-
-			hideLabel := loc.T("action.hide")
-			ui.ButtonBase().Key("lphide-"+app.Entry.AppID).Label(hideLabel).
-				Style(
-					style.Padding(1, 6),
-					style.Radius(5),
-					style.Background(sem.BadgeBg),
-					style.Cursor(style.CursorPointer),
-				).
-				OnClick(func() {
-					l.core.Dispatch(appcore.Action{
-						Type:       appcore.ActionInvokeItem,
-						ResultID:   item.ResultID,
-						ItemAction: model.ActionHide,
-					})
-				}).
-				Children(func() {
-					ui.Text(hideLabel).PassThrough(true).Style(style.TextColor(palette.TextMuted), style.FontSize(10))
-				})
-		})
 	})
-	_ = kit
+	_ = sem
 }
 
-func (l *LauncherUI) renderThemedPill(c *ui.Context, kit controls.Kit, palette *ui.Theme, sem SemanticColors, mat MaterialSpec, key, label string, active bool, onClick func()) {
-	btn := kit.Button(c, controls.ButtonOptions{
-		Label:   label,
-		Primary: active,
-	}).Key(key).AccessSelected(active).Checked(active).OnClick(onClick)
-	_ = btn
-	_ = palette
-	_ = sem
-	_ = mat
+func (l *LauncherUI) renderFlatPill(key, label string, active bool, palette *ui.Theme, sem SemanticColors, onClick func()) {
+	bg := sem.SurfaceAlt
+	fg := palette.TextMuted
+	borderCol := sem.Divider
+	if active {
+		bg = palette.Accent
+		fg = style.Hex("#ffffff")
+		borderCol = palette.Accent
+	}
+	ui.ButtonBase().
+		Key(key).
+		Role(ui.RoleTab).
+		Label(label).
+		AccessSelected(active).
+		Checked(active).
+		FocusRing(true).
+		Style(
+			style.Height(26),
+			style.Padding(0, 10),
+			style.Radius(999),
+			style.Background(bg),
+			style.BorderWidth(1),
+			style.BorderColor(borderCol),
+			style.Align(style.Center),
+			style.Justify(style.Center),
+			style.Shrink(0),
+			style.Cursor(style.CursorPointer),
+			style.Hover(style.Background(func() style.Color {
+				if active {
+					return palette.Accent
+				}
+				return palette.SurfaceHover
+			}())),
+		).OnClick(onClick).Children(func() {
+		ui.Text(label).Style(
+			style.TextColor(fg),
+			style.FontSize(12),
+			style.FontWeight(style.Weight(500)),
+		).PassThrough(true)
+	})
 }

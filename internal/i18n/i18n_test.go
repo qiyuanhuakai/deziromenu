@@ -49,4 +49,14 @@ func TestResolveLocaleAndFormatting(t *testing.T) {
 	if got := i18n.T(model.LangEn, "settings.hotkey.trigger.double"); got != "Double-Tap" {
 		t.Fatalf("unexpected en hotkey label: %q", got)
 	}
+	// Unknown locale falls back safely to English, never Esperanto by accident.
+	if got := i18n.ResolveLocale(model.LangSystem, "fr_FR.UTF-8"); got != model.LangEn {
+		t.Fatalf("unknown locale should fall back to en, got %q", got)
+	}
+	// Real OS locale detection must return a non-empty locale string.
+	detected := i18n.DetectSystemLocale()
+	if detected == "" {
+		t.Fatalf("DetectSystemLocale returned empty string")
+	}
+	t.Logf("DetectSystemLocale() = %q -> resolved %q", detected, i18n.ResolveLocale(model.LangSystem, ""))
 }

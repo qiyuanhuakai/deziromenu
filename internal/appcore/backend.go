@@ -689,6 +689,7 @@ func (c *Core) handleSetMaterialLocked(mat model.ThemeMaterial) error {
 	c.config.Appearance.Material = mat
 	c.vm.Config = c.config
 	c.vm.Material = mat
+	c.vm.ResolvedMaterial = resolveThemeMaterial(mat, c.vm.Capabilities.Desktop)
 	c.persistConfigLocked()
 	return nil
 }
@@ -714,25 +715,34 @@ func (c *Core) handleSetLanguageLocked(lang model.Language) error {
 		c.setErrorToastLocked(err)
 		return err
 	}
+	prevLocale := c.vm.ActiveLocale
 	c.config.Appearance.Language = lang
 	c.vm.Config = c.config
 	c.vm.Language = lang
-	c.vm.ActiveLocale = i18n.ResolveLocale(lang, "")
+	c.vm.ActiveLocale = i18n.ResolveLocale(lang, i18n.DetectSystemLocale())
 	if c.vm.Scope == model.ScopeAll {
 		c.vm.ScopeSubtitle = i18n.T(c.vm.ActiveLocale, "scope.all.subtitle")
 	}
 	c.persistConfigLocked()
+	if c.vm.ActiveLocale != prevLocale {
+		c.notifyLocaleChangedAsync(c.vm.ActiveLocale)
+	}
 	return nil
 }
 
 func (c *Core) syncAppearanceViewLocked() {
+	prevLocale := c.vm.ActiveLocale
 	c.vm.Material = c.config.Appearance.Material
+	c.vm.ResolvedMaterial = resolveThemeMaterial(c.config.Appearance.Material, c.vm.Capabilities.Desktop)
 	c.vm.ColorScheme = c.config.Appearance.ColorScheme
 	c.vm.ResolvedTheme = resolveColorScheme(c.config.Appearance.ColorScheme, c.desktop.SystemTheme(c.loopCtx))
 	c.vm.Language = c.config.Appearance.Language
-	c.vm.ActiveLocale = i18n.ResolveLocale(c.config.Appearance.Language, "")
+	c.vm.ActiveLocale = i18n.ResolveLocale(c.config.Appearance.Language, i18n.DetectSystemLocale())
 	if c.vm.Scope == model.ScopeAll {
 		c.vm.ScopeSubtitle = i18n.T(c.vm.ActiveLocale, "scope.all.subtitle")
+	}
+	if c.vm.ActiveLocale != prevLocale {
+		c.notifyLocaleChangedAsync(c.vm.ActiveLocale)
 	}
 }
 
@@ -860,6 +870,7 @@ func (c *Core) handleImportConfigLocked(importPath string, raw []byte) error {
 	}
 	c.config = res.Config
 	c.vm.Config = c.config
+	c.syncAppearanceViewLocked()
 	c.persistConfigLocked()
 
 	// Merge imported overrides, categories, and manual apps (cross-OS foreign entries marked PendingRepair).

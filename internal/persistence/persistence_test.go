@@ -116,7 +116,7 @@ func TestConfigLoadSaveMigrationAndDowngradeProtection(t *testing.T) {
 		cfg.Startup.SearchHotkey.Key != "Ctrl" ||
 		cfg.Startup.LaunchpadHotkey.Trigger != model.HotkeyTriggerDoubleTap ||
 		cfg.Startup.LaunchpadHotkey.Key != "Alt" ||
-		cfg.Appearance.Material != model.MaterialLiquidGlass ||
+		cfg.Appearance.Material != model.MaterialSystem ||
 		cfg.Appearance.ColorScheme != model.ColorSchemeSystem ||
 		cfg.Appearance.Language != model.LangSystem ||
 		!cfg.AutoUpdate.Enabled {

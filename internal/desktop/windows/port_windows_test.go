@@ -5,11 +5,13 @@ package windows
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
 	"github.com/qiyuanhuakai/deziromenu/internal/desktop"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
+	"golang.org/x/sys/windows"
 )
 
 func TestWindowsPortCapabilitiesAndValidation(t *testing.T) {
@@ -59,5 +61,25 @@ func TestWindowsPortCapabilitiesAndValidation(t *testing.T) {
 	// Headless Start Menu discovery runs cleanly without panic.
 	if _, err := p.DiscoverApps(context.Background()); err != nil {
 		t.Fatalf("DiscoverApps failed: %v", err)
+	}
+}
+
+func TestConfigureLaunchCmdNoConsoleFlash(t *testing.T) {
+	guiCmd := exec.Command("notepad.exe")
+	configureLaunchCmd(guiCmd, false)
+	if guiCmd.SysProcAttr == nil || guiCmd.SysProcAttr.CreationFlags&windows.CREATE_NO_WINDOW == 0 {
+		t.Fatalf("expected CREATE_NO_WINDOW on non-terminal Windows launch, got %+v", guiCmd.SysProcAttr)
+	}
+	if guiCmd.SysProcAttr.CreationFlags&createNewConsole != 0 {
+		t.Fatalf("non-terminal launch must not set CREATE_NEW_CONSOLE")
+	}
+
+	termCmd := exec.Command("cmd.exe")
+	configureLaunchCmd(termCmd, true)
+	if termCmd.SysProcAttr == nil || termCmd.SysProcAttr.CreationFlags&createNewConsole == 0 {
+		t.Fatalf("expected CREATE_NEW_CONSOLE on requires_terminal launch, got %+v", termCmd.SysProcAttr)
+	}
+	if termCmd.SysProcAttr.CreationFlags&windows.CREATE_NO_WINDOW != 0 {
+		t.Fatalf("requires_terminal launch must not set CREATE_NO_WINDOW")
 	}
 }

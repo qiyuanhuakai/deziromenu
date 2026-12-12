@@ -1,12 +1,12 @@
-; NSIS Per-User Installer for DeziroMenu v0.1.0 (Windows amd64 & arm64, zero elevation required).
+; NSIS Per-User Installer for DeziroMenu v0.1.1 (Windows amd64 & arm64, zero elevation required).
 ; Built with makensis (native or via Docker):
-;   makensis -DVERSION=0.1.0 -DARCH=amd64 -DSTAGE_DIR=... -DICON_PATH=... -DOUT_FILE=... deziromenu.nsi
+;   makensis -DVERSION=0.1.1 -DARCH=amd64 -DSTAGE_DIR=... -DICON_PATH=... -DOUT_FILE=... deziromenu.nsi
 
 Unicode True
 !include "MUI2.nsh"
 
 !ifndef VERSION
-  !define VERSION "0.1.0"
+  !define VERSION "0.1.1"
 !endif
 !ifndef ARCH
   !define ARCH "amd64"
@@ -18,7 +18,7 @@ Unicode True
   !define ICON_PATH "..\icons\deziromenu.ico"
 !endif
 !ifndef OUT_FILE
-  !define OUT_FILE "..\..\dist\DeziroMenu-${VERSION}-windows-${ARCH}-setup.exe"
+  !define OUT_FILE "..\..\dist\deziromenu-${VERSION}-windows-${ARCH}-setup.exe"
 !endif
 
 Name "DeziroMenu ${VERSION} (${ARCH})"

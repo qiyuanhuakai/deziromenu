@@ -2,6 +2,7 @@ package mygoui
 
 import (
 	"bytes"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -10,6 +11,8 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/controls"
 	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/theme"
+	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/uikit"
+	presets "github.com/qiyuanhuakai/deziro-ui/packages/ui-presets"
 	"github.com/qiyuanhuakai/deziro-ui/packages/ui-presets/recipes"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 )
@@ -31,7 +34,7 @@ const (
 	DensityCompact     Density = "compact"
 )
 
-// AppearancePrefs mirrors user appearance settings applied onto compiled deziro-ui recipes.
+// AppearancePrefs mirrors user appearance settings applied onto compiled deziro-ui presets.
 type AppearancePrefs struct {
 	Material      model.ThemeMaterial
 	ThemeMode     ThemeMode
@@ -41,10 +44,10 @@ type AppearancePrefs struct {
 	BlurAvailable bool
 }
 
-// DefaultAppearancePrefs returns the v0.1.0 Deziro default (Liquid Glass + Follow System).
+// DefaultAppearancePrefs returns the v0.1.1 Deziro default: Follow System for everything.
 func DefaultAppearancePrefs() AppearancePrefs {
 	return AppearancePrefs{
-		Material:      model.MaterialLiquidGlass,
+		Material:      model.MaterialSystem,
 		ThemeMode:     ThemeFollowSystem,
 		Density:       DensityComfortable,
 		FontScale:     1.0,
@@ -65,6 +68,32 @@ func ResolveDark(mode ThemeMode, systemDark bool) bool {
 	}
 }
 
+// ResolveMaterial resolves MaterialSystem to the platform-native material (Mica on Windows, Flat on Linux).
+func ResolveMaterial(mat model.ThemeMaterial) model.ThemeMaterial {
+	if !mat.IsValid() || mat == model.MaterialSystem {
+		if runtime.GOOS == "windows" {
+			return model.MaterialMica
+		}
+		return model.MaterialFlat
+	}
+	return mat
+}
+
+func materialPresetName(mat model.ThemeMaterial) string {
+	switch ResolveMaterial(mat) {
+	case model.MaterialFlat:
+		return "macos"
+	case model.MaterialLiquidGlass:
+		return "liquid-glass"
+	case model.MaterialMica:
+		return "mica"
+	case model.MaterialAcrylic:
+		return "acrylic"
+	default:
+		return "mica"
+	}
+}
+
 // deziroFontStack provides crisp CJK + Latin + Esperanto diacritic rendering on Windows and Linux.
 const deziroFontStack = "Segoe UI Variable, Segoe UI, Microsoft YaHei UI, Noto Sans CJK SC, Inter, sans-serif"
 
@@ -77,10 +106,10 @@ func loadCompiledThemes() map[model.ThemeMaterial]controls.CompiledTheme {
 	compiledOnce.Do(func() {
 		compiledThemes = make(map[model.ThemeMaterial]controls.CompiledTheme, 4)
 		mapping := map[model.ThemeMaterial]string{
-			model.MaterialFlat:        "macos",        // FlatWhite (平白)
-			model.MaterialLiquidGlass: "liquid-glass", // Liquid Glass (液态玻璃)
-			model.MaterialMica:        "mica",         // Mica (云母)
-			model.MaterialAcrylic:     "acrylic",      // Acrylic (亚克力)
+			model.MaterialFlat:        "macos",
+			model.MaterialLiquidGlass: "liquid-glass",
+			model.MaterialMica:        "mica",
+			model.MaterialAcrylic:     "acrylic",
 		}
 		for mat, recipeID := range mapping {
 			raw, err := recipes.Read(recipeID)
@@ -99,40 +128,48 @@ func loadCompiledThemes() map[model.ThemeMaterial]controls.CompiledTheme {
 
 // MaterialSpec holds resolved visual styling helpers for the active Deziro material × Light/Dark mode.
 type MaterialSpec struct {
-	Material     model.ThemeMaterial
-	Dark         bool
-	Tokens       theme.Tokens
-	CanvasFrom   style.Color
-	CanvasTo     style.Color
-	CardBg       style.Color
-	CardHoverBg  style.Color
-	CardBorder   style.Color
-	CardRadius   float32
-	GlassTint    style.Color
-	UseGlass     bool
-	UseFrostBlur bool
-	CardShadow   style.BoxShadow
+	Material        model.ThemeMaterial // resolved concrete material (flat/liquid_glass/mica/acrylic)
+	RequestedMat    model.ThemeMaterial // user preference (may be "system")
+	Dark            bool
+	Tokens          theme.Tokens
+	Preset          presets.Preset
+	CanvasBg        style.Color
+	RowBg           style.Color
+	RowHoverBg      style.Color
+	RowBorder       style.Color
+	Hairline        style.Color
+	RowRadius       float32
+	GlassTint       style.Color
+	UseGlass        bool
+	UseFrostBlur    bool
+	SurfaceElevated style.BoxShadow
 }
 
-// BuildKit constructs a compiled deziro-ui Native controls.Kit plus MaterialSpec for the active theme.
+// BuildKit constructs a compiled deziro-ui Native controls.Kit plus tokens for tests and helpers.
 func BuildKit(prefs AppearancePrefs, systemDark bool) (controls.Kit, theme.Tokens, bool) {
-	kit, spec := BuildMaterialKit(prefs, systemDark)
+	_, kit, spec := BuildDeziroKit(prefs, systemDark)
 	return kit, spec.Tokens, spec.Dark
 }
 
-// BuildMaterialKit resolves the authentic compiled deziro-ui controls.Kit and surface material spec.
+// BuildMaterialKit resolves controls.Kit and MaterialSpec.
 func BuildMaterialKit(prefs AppearancePrefs, systemDark bool) (controls.Kit, MaterialSpec) {
+	_, kit, spec := BuildDeziroKit(prefs, systemDark)
+	return kit, spec
+}
+
+// BuildDeziroKit builds BOTH authentic deziro-ui uikit.Kit (for Header, Settings, Select, Hotkey, ContextMenu,
+// Toggle, Slider, Update widgets) AND controls.Kit (for SearchField, VirtualList) from official ui-presets!
+func BuildDeziroKit(prefs AppearancePrefs, systemDark bool) (uikit.Kit, controls.Kit, MaterialSpec) {
 	dark := ResolveDark(prefs.ThemeMode, systemDark)
 	modeStr := "light"
 	if dark {
 		modeStr = "dark"
 	}
-	mat := prefs.Material
-	if !mat.IsValid() {
-		mat = model.MaterialLiquidGlass
-	}
+	resolvedMat := ResolveMaterial(prefs.Material)
+	presetID := materialPresetName(resolvedMat)
 
-	tokens := theme.Select(modeStr)
+	preset := presets.Select(presetID, modeStr)
+	tokens := preset.Tokens()
 	tokens.FontFamilies = []string{
 		"Segoe UI Variable",
 		"Segoe UI",
@@ -146,8 +183,8 @@ func BuildMaterialKit(prefs AppearancePrefs, systemDark bool) (controls.Kit, Mat
 		if scaled < 11 {
 			scaled = 11
 		}
-		if scaled > 24 {
-			scaled = 24
+		if scaled > 22 {
+			scaled = 22
 		}
 		tokens.FontSize = scaled
 	}
@@ -159,14 +196,22 @@ func BuildMaterialKit(prefs AppearancePrefs, systemDark bool) (controls.Kit, Mat
 		tokens.Padding = 10
 		tokens.Gap = 6
 	} else {
-		tokens.Padding = 14
-		tokens.Gap = 10
+		tokens.Padding = 12
+		tokens.Gap = 8
 	}
 
-	// Load compiled deziro-ui preset recipe (FlatWhite / Liquid Glass / Mica / Acrylic)
+	// Build authentic uikit.Kit directly from ui-presets catalog
+	uk := preset.Kit().WithInterfaceFont(deziroFontStack)
+	if runtime.GOOS == "windows" {
+		uk = uk.WithHotkeyPlatform("windows")
+	} else {
+		uk = uk.WithHotkeyPlatform("linux")
+	}
+
+	// Build compiled controls.Kit from ui-presets/recipes
 	var kit controls.Kit
 	loaded := false
-	if ct, ok := loadCompiledThemes()[mat]; ok {
+	if ct, ok := loadCompiledThemes()[resolvedMat]; ok {
 		if k, err := ct.Kit(modeStr); err == nil {
 			kit = k
 			loaded = true
@@ -179,220 +224,173 @@ func BuildMaterialKit(prefs AppearancePrefs, systemDark bool) (controls.Kit, Mat
 	if prefs.Density == DensityCompact {
 		kit = kit.WithCompactControls()
 	}
-	if mat == model.MaterialFlat || !prefs.BlurAvailable {
-		kit = kit.WithOpaqueOverlays()
-	}
 
-	spec := buildMaterialSpec(mat, dark, tokens)
-	return kit, spec
-}
-
-func buildMaterialSpec(mat model.ThemeMaterial, dark bool, tokens theme.Tokens) MaterialSpec {
 	spec := MaterialSpec{
-		Material:   mat,
-		Dark:       dark,
-		Tokens:     tokens,
-		CardRadius: 12,
+		Material:     resolvedMat,
+		RequestedMat: prefs.Material,
+		Dark:         dark,
+		Tokens:       tokens,
+		Preset:       preset,
+		RowRadius:    10,
 	}
-	switch mat {
-	case model.MaterialLiquidGlass:
-		spec.CardRadius = 14
-		spec.UseGlass = true
-		if dark {
-			// Deep Deziro indigo-violet ambient backdrop so Liquid Glass refraction & luminous rims pop
-			spec.CanvasFrom = style.Hex("#161830")
-			spec.CanvasTo = style.Hex("#0f1324")
-			spec.CardBg = style.RGBA(38, 42, 74, 0.56)
-			spec.CardHoverBg = style.RGBA(56, 63, 108, 0.70)
-			spec.CardBorder = style.RGBA(189, 185, 255, 0.24)
-			spec.GlassTint = style.RGBA(36, 40, 72, 0.34)
-			spec.CardShadow = style.BoxShadow{X: 0, Y: 6, Blur: 18, Color: style.RGBA(6, 8, 22, 0.45)}
-		} else {
-			spec.CanvasFrom = style.Hex("#eef2ff")
-			spec.CanvasTo = style.Hex("#e6f4f1")
-			spec.CardBg = style.RGBA(255, 255, 255, 0.72)
-			spec.CardHoverBg = style.RGBA(255, 255, 255, 0.88)
-			spec.CardBorder = style.RGBA(255, 255, 255, 0.85)
-			spec.GlassTint = style.RGBA(255, 255, 255, 0.38)
-			spec.CardShadow = style.BoxShadow{X: 0, Y: 4, Blur: 14, Color: style.RGBA(38, 41, 102, 0.10)}
-		}
 
-	case model.MaterialMica:
-		spec.CardRadius = 10
-		if dark {
-			spec.CanvasFrom = style.Hex("#1d1e24")
-			spec.CanvasTo = style.Hex("#23242c")
-			spec.CardBg = style.RGBA(44, 46, 56, 0.86)
-			spec.CardHoverBg = style.RGBA(56, 59, 72, 0.94)
-			spec.CardBorder = style.RGBA(255, 255, 255, 0.09)
-			spec.CardShadow = style.BoxShadow{X: 0, Y: 2, Blur: 8, Color: style.RGBA(0, 0, 0, 0.28)}
-		} else {
-			spec.CanvasFrom = style.Hex("#f3f5fa")
-			spec.CanvasTo = style.Hex("#edf1f7")
-			spec.CardBg = style.RGBA(255, 255, 255, 0.84)
-			spec.CardHoverBg = style.RGBA(255, 255, 255, 0.96)
-			spec.CardBorder = style.Hex("#d9dfe9")
-			spec.CardShadow = style.BoxShadow{X: 0, Y: 2, Blur: 6, Color: style.RGBA(18, 24, 40, 0.06)}
+	if dark {
+		spec.Hairline = style.RGBA(255, 255, 255, 0.08)
+		switch resolvedMat {
+		case model.MaterialFlat:
+			spec.CanvasBg = style.Hex("#16181e")
+			spec.RowBg = style.Hex("#1e212a")
+			spec.RowHoverBg = style.Hex("#262a36")
+			spec.RowBorder = style.RGBA(255, 255, 255, 0.09)
+			spec.RowRadius = 8
+		case model.MaterialLiquidGlass:
+			spec.CanvasBg = style.Hex("#131726")
+			spec.RowBg = style.RGBA(34, 40, 62, 0.62)
+			spec.RowHoverBg = style.RGBA(48, 56, 86, 0.78)
+			spec.RowBorder = style.RGBA(190, 215, 255, 0.16)
+			spec.GlassTint = style.RGBA(110, 145, 240, 0.10)
+			spec.UseGlass = true
+			spec.RowRadius = 11
+			spec.SurfaceElevated = style.BoxShadow{X: 0, Y: 3, Blur: 12, Color: style.RGBA(0, 0, 0, 0.24)}
+		case model.MaterialMica:
+			spec.CanvasBg = style.Hex("#1c1d23")
+			spec.RowBg = style.RGBA(40, 42, 52, 0.80)
+			spec.RowHoverBg = style.RGBA(54, 57, 70, 0.90)
+			spec.RowBorder = style.RGBA(255, 255, 255, 0.08)
+			spec.RowRadius = 8
+		case model.MaterialAcrylic:
+			spec.CanvasBg = style.Hex("#171923")
+			spec.RowBg = style.RGBA(34, 38, 52, 0.70)
+			spec.RowHoverBg = style.RGBA(48, 54, 72, 0.84)
+			spec.RowBorder = style.RGBA(255, 255, 255, 0.12)
+			spec.UseFrostBlur = true
+			spec.RowRadius = 10
 		}
-
-	case model.MaterialAcrylic:
-		spec.CardRadius = 12
-		spec.UseFrostBlur = true
-		if dark {
-			spec.CanvasFrom = style.Hex("#1a1c28")
-			spec.CanvasTo = style.Hex("#151923")
-			spec.CardBg = style.RGBA(36, 40, 54, 0.72)
-			spec.CardHoverBg = style.RGBA(48, 54, 72, 0.84)
-			spec.CardBorder = style.RGBA(165, 175, 210, 0.20)
-			spec.CardShadow = style.BoxShadow{X: 0, Y: 6, Blur: 16, Color: style.RGBA(0, 0, 0, 0.36)}
-		} else {
-			spec.CanvasFrom = style.Hex("#edf2fc")
-			spec.CanvasTo = style.Hex("#f5f7fc")
-			spec.CardBg = style.RGBA(255, 255, 255, 0.74)
-			spec.CardHoverBg = style.RGBA(255, 255, 255, 0.90)
-			spec.CardBorder = style.Hex("#cdd8ea")
-			spec.CardShadow = style.BoxShadow{X: 0, Y: 4, Blur: 12, Color: style.RGBA(30, 50, 90, 0.08)}
-		}
-
-	default: // MaterialFlat (平白 FlatWhite)
-		spec.CardRadius = 10
-		if dark {
-			spec.CanvasFrom = style.Hex("#1c1d21")
-			spec.CanvasTo = style.Hex("#1c1d21")
-			spec.CardBg = style.Hex("#26272c")
-			spec.CardHoverBg = style.Hex("#2f3138")
-			spec.CardBorder = style.Hex("#3a3c44")
-			spec.CardShadow = style.BoxShadow{X: 0, Y: 1, Blur: 3, Color: style.RGBA(0, 0, 0, 0.22)}
-		} else {
-			spec.CanvasFrom = style.Hex("#f5f6f8")
-			spec.CanvasTo = style.Hex("#f5f6f8")
-			spec.CardBg = style.Hex("#ffffff")
-			spec.CardHoverBg = style.Hex("#f9fafc")
-			spec.CardBorder = style.Hex("#dde1e8")
-			spec.CardShadow = style.BoxShadow{X: 0, Y: 1, Blur: 3, Color: style.RGBA(15, 23, 42, 0.05)}
+	} else {
+		spec.Hairline = style.RGBA(20, 24, 38, 0.08)
+		switch resolvedMat {
+		case model.MaterialFlat:
+			spec.CanvasBg = style.Hex("#f5f6f9")
+			spec.RowBg = style.Hex("#ffffff")
+			spec.RowHoverBg = style.Hex("#eef1f7")
+			spec.RowBorder = style.RGBA(20, 24, 38, 0.09)
+			spec.RowRadius = 8
+		case model.MaterialLiquidGlass:
+			spec.CanvasBg = style.Hex("#eef1f8")
+			spec.RowBg = style.RGBA(255, 255, 255, 0.78)
+			spec.RowHoverBg = style.RGBA(255, 255, 255, 0.94)
+			spec.RowBorder = style.RGBA(90, 108, 170, 0.16)
+			spec.GlassTint = style.RGBA(115, 130, 230, 0.08)
+			spec.UseGlass = true
+			spec.RowRadius = 11
+			spec.SurfaceElevated = style.BoxShadow{X: 0, Y: 3, Blur: 10, Color: style.RGBA(24, 32, 64, 0.08)}
+		case model.MaterialMica:
+			spec.CanvasBg = style.Hex("#f3f4f8")
+			spec.RowBg = style.RGBA(255, 255, 255, 0.88)
+			spec.RowHoverBg = style.RGBA(255, 255, 255, 0.98)
+			spec.RowBorder = style.RGBA(20, 24, 38, 0.07)
+			spec.RowRadius = 8
+		case model.MaterialAcrylic:
+			spec.CanvasBg = style.Hex("#f0f2f8")
+			spec.RowBg = style.RGBA(255, 255, 255, 0.78)
+			spec.RowHoverBg = style.RGBA(255, 255, 255, 0.92)
+			spec.RowBorder = style.RGBA(20, 24, 38, 0.10)
+			spec.UseFrostBlur = true
+			spec.RowRadius = 10
 		}
 	}
-	return spec
+
+	return uk, kit, spec
 }
 
-// ApplyCardSurface applies the active material's card decoration (Liquid Glass refraction, Acrylic frost, Mica elevation, or Flat hairline).
-func (m MaterialSpec) ApplyCardSurface(el ui.Element, selected bool, accent style.Color, accentSoft style.Color, interactive bool) ui.Element {
-	border := m.CardBorder
-	bg := m.CardBg
+// ApplySingleLevelSurface applies crisp single-level Deziro styling to a result row or Launchpad tile
+// (ZERO nested cards — never call inside another card!).
+func (m MaterialSpec) ApplySingleLevelSurface(el ui.Element, selected bool, accent style.Color, accentSoft style.Color, interactive bool) {
+	bg := m.RowBg
+	borderCol := m.RowBorder
 	if selected {
-		border = accent
 		bg = accentSoft
+		borderCol = accent
 	}
-	el.Style(
-		style.Radius(m.CardRadius),
+	attrs := []style.Attr{
+		style.Radius(m.RowRadius),
+		style.Background(bg),
 		style.BorderWidth(1),
-		style.BorderColor(border),
-		style.Shadow(m.CardShadow),
-	)
-	if m.UseGlass && !selected {
+		style.BorderColor(borderCol),
+	}
+	if m.SurfaceElevated.Blur > 0 {
+		attrs = append(attrs, style.Shadow(m.SurfaceElevated))
+	}
+	if interactive {
+		hoverBg := m.RowHoverBg
+		if selected {
+			hoverBg = accentSoft
+		}
+		attrs = append(attrs, style.Hover(style.Background(hoverBg)))
+	}
+	el.Style(attrs...)
+
+	if m.UseGlass {
+		tint := m.GlassTint
+		if selected {
+			tint = accent.Alpha(0.16)
+		}
 		el.Material(glass.Glass{
 			Style:       glass.Regular,
-			Tint:        m.GlassTint,
+			Tint:        tint,
 			Interactive: interactive,
-			Clarity:     0.45,
+			Clarity:     0.22,
 		})
-	} else if m.UseFrostBlur && !selected {
-		el.Style(style.Background(bg))
-		el.Material(glass.Blur{Radius: 12})
-	} else {
-		el.Style(style.Background(bg))
+	} else if m.UseFrostBlur {
+		el.Material(glass.Blur{Radius: 10})
 	}
-	return el
 }
 
-// ApplyCanvasStyle applies the root window backdrop (gradient for Liquid Glass/Mica/Acrylic, crisp solid for Flat).
-func (m MaterialSpec) ApplyCanvasStyle() style.Attr {
-	if m.CanvasFrom == m.CanvasTo {
-		return style.Background(m.CanvasFrom)
-	}
-	return ui.GradientFill(ui.LinearGradient{
-		From:  m.CanvasFrom,
-		To:    m.CanvasTo,
-		Angle: 135,
-	})
-}
-
-// SemanticColors derives semantic status colors from the active theme palette.
+// SemanticColors holds derived light/dark accessible semantic colors.
 type SemanticColors struct {
 	SurfaceAlt  style.Color
-	BadgeBg     style.Color
-	BadgeText   style.Color
-	WarnBg      style.Color
-	WarnBorder  style.Color
-	WarnText    style.Color
-	ErrorBg     style.Color
-	ErrorBorder style.Color
-	ErrorText   style.Color
-	OkBg        style.Color
-	OkText      style.Color
 	AccentSoft  style.Color
-	MintAccent  style.Color
+	Warning     style.Color
+	WarningSoft style.Color
+	Danger      style.Color
+	DangerSoft  style.Color
+	Success     style.Color
+	SuccessSoft style.Color
+	BadgeBg     style.Color
+	Divider     style.Color
 }
 
-// DeriveSemanticColors builds theme-appropriate semantic accents from the active palette.
-func DeriveSemanticColors(p *ui.Theme) SemanticColors {
-	if p != nil && p.Dark {
+// DeriveSemanticColors computes semantic banner/tag/status colors paired to the active kit theme.
+func DeriveSemanticColors(dark bool, palette *ui.Theme) SemanticColors {
+	if dark {
 		return SemanticColors{
-			SurfaceAlt:  style.RGBA(48, 52, 72, 0.72),
-			BadgeBg:     style.RGBA(62, 68, 94, 0.85),
-			BadgeText:   p.TextMuted,
-			WarnBg:      style.Hex("#3b311d"),
-			WarnBorder:  style.Hex("#9a6f1d"),
-			WarnText:    style.Hex("#f5d07a"),
-			ErrorBg:     style.Hex("#3e2226"),
-			ErrorBorder: style.Hex("#b84752"),
-			ErrorText:   style.Hex("#ffb3b8"),
-			OkBg:        style.Hex("#1c382c"),
-			OkText:      style.Hex("#8be2d3"),
-			AccentSoft:  style.RGBA(90, 128, 224, 0.28),
-			MintAccent:  style.Hex("#8be2d3"),
+			SurfaceAlt:  style.RGBA(255, 255, 255, 0.05),
+			AccentSoft:  palette.Accent.Alpha(0.22),
+			Warning:     style.Hex("#f5b942"),
+			WarningSoft: style.RGBA(245, 185, 66, 0.16),
+			Danger:      style.Hex("#ff736e"),
+			DangerSoft:  style.RGBA(255, 115, 110, 0.16),
+			Success:     style.Hex("#58d69a"),
+			SuccessSoft: style.RGBA(88, 214, 154, 0.16),
+			BadgeBg:     style.RGBA(255, 255, 255, 0.08),
+			Divider:     style.RGBA(255, 255, 255, 0.09),
 		}
 	}
-	var textMuted, selection style.Color
-	if p != nil {
-		textMuted = p.TextMuted
-		selection = p.Selection
-	} else {
-		textMuted = style.Hex("#636366")
-		selection = style.Hex("#dfedff")
-	}
 	return SemanticColors{
-		SurfaceAlt:  style.RGBA(243, 245, 252, 0.88),
-		BadgeBg:     style.Hex("#ebeff7"),
-		BadgeText:   textMuted,
-		WarnBg:      style.Hex("#fff7e0"),
-		WarnBorder:  style.Hex("#d99a1e"),
-		WarnText:    style.Hex("#7c5200"),
-		ErrorBg:     style.Hex("#fdecec"),
-		ErrorBorder: style.Hex("#d64545"),
-		ErrorText:   style.Hex("#991b1b"),
-		OkBg:        style.Hex("#e5f8f2"),
-		OkText:      style.Hex("#166534"),
-		AccentSoft:  selection,
-		MintAccent:  style.Hex("#2e9e90"),
+		SurfaceAlt:  style.RGBA(20, 24, 42, 0.04),
+		AccentSoft:  palette.Accent.Alpha(0.13),
+		Warning:     style.Hex("#b26b00"),
+		WarningSoft: style.RGBA(178, 107, 0, 0.11),
+		Danger:      style.Hex("#c42b1c"),
+		DangerSoft:  style.RGBA(196, 43, 28, 0.10),
+		Success:     style.Hex("#0f7b40"),
+		SuccessSoft: style.RGBA(15, 123, 64, 0.10),
+		BadgeBg:     style.RGBA(20, 24, 42, 0.06),
+		Divider:     style.RGBA(20, 24, 42, 0.08),
 	}
 }
 
-// FontScaleLabel formats a font scale value for settings UI.
-func FontScaleLabel(scale float32) string {
-	switch {
-	case scale <= 0.92:
-		return "90%"
-	case scale >= 1.2:
-		return "125%"
-	case scale >= 1.08:
-		return "110%"
-	default:
-		return "100%"
-	}
-}
-
-// ParseThemeMode normalizes persisted theme/color-scheme strings.
+// ParseThemeMode safely normalizes config theme strings into ThemeMode.
 func ParseThemeMode(raw string) ThemeMode {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "light":
@@ -404,18 +402,9 @@ func ParseThemeMode(raw string) ThemeMode {
 	}
 }
 
-// ParseMaterial normalizes persisted material strings.
-func ParseMaterial(raw string) model.ThemeMaterial {
-	m := model.ThemeMaterial(strings.ToLower(strings.TrimSpace(raw)))
-	if m.IsValid() {
-		return m
-	}
-	return model.MaterialLiquidGlass
-}
-
-// ParseDensity normalizes persisted density strings.
+// ParseDensity safely normalizes config density strings into Density.
 func ParseDensity(raw string) Density {
-	if strings.EqualFold(strings.TrimSpace(raw), "compact") {
+	if strings.EqualFold(strings.TrimSpace(raw), string(DensityCompact)) {
 		return DensityCompact
 	}
 	return DensityComfortable

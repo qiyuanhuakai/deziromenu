@@ -127,13 +127,13 @@ func TestDefaultsAndAppError(t *testing.T) {
 	}
 
 	ver := model.CurrentVersionInfo()
-	if ver.AppVersion != "0.1.0" || ver.IndexFormatVersion != 2 {
-		t.Fatalf("expected AppVersion 0.1.0 & IndexFormatVersion 2, got %+v", ver)
+	if ver.AppVersion != "0.1.1" || ver.IndexFormatVersion != 2 {
+		t.Fatalf("expected AppVersion 0.1.1 & IndexFormatVersion 2, got %+v", ver)
 	}
 
-	// Verify v0.1.0 appearance, surface, hotkey, and updater contracts.
-	if len(model.ValidThemeMaterials()) != 4 {
-		t.Fatalf("expected 4 theme materials, got %d", len(model.ValidThemeMaterials()))
+	// Verify v0.1.1 appearance (including MaterialSystem), surface, hotkey, and updater contracts.
+	if len(model.ValidThemeMaterials()) != 5 {
+		t.Fatalf("expected 5 theme materials (system + 4), got %d", len(model.ValidThemeMaterials()))
 	}
 	for _, m := range model.ValidThemeMaterials() {
 		if !m.IsValid() {

@@ -25,6 +25,7 @@ type CoreOptions struct {
 	Updater                   *updater.Client
 	UpgradeHooks              updater.UpgradeHooks
 	OnHidePanel               func()
+	OnLocaleChanged           func(model.Language)
 	OnHotkeyActivate          func()
 	OnSearchHotkeyActivate    func()
 	OnLaunchpadHotkeyActivate func()
@@ -150,9 +151,11 @@ type Core struct {
 	subCancel         context.CancelFunc
 	reconnectAttempt  int
 	reconnectTimer    *time.Timer
-	recentErrors      map[model.ErrorCode]int
-	startedAt         time.Time
-	rawFileResults    []model.SearchItem
+	recentErrors        map[model.ErrorCode]int
+	startedAt           time.Time
+	rawFileResults      []model.SearchItem
+	launchpadFiltered   []AppItemView
+	launchpadCacheDirty bool
 
 	// Lock-free published snapshot & subscriber registry
 	latestSnap atomic.Pointer[ViewModel]
@@ -161,6 +164,7 @@ type Core struct {
 	nextSubID                 uint64
 	subscribers               map[uint64]*subscriber
 	onHidePanel               func()
+	onLocaleChanged           func(model.Language)
 	onHotkeyActivate          func()
 	onSearchHotkeyActivate    func()
 	onLaunchpadHotkeyActivate func()
@@ -230,8 +234,10 @@ func New(opts CoreOptions) (*Core, error) {
 		doneCh:                    make(chan struct{}),
 		recentErrors:              make(map[model.ErrorCode]int),
 		startedAt:                 opts.Now(),
+		launchpadCacheDirty:       true,
 		subscribers:               make(map[uint64]*subscriber),
 		onHidePanel:               opts.OnHidePanel,
+		onLocaleChanged:           opts.OnLocaleChanged,
 		onHotkeyActivate:          opts.OnHotkeyActivate,
 		onSearchHotkeyActivate:    opts.OnSearchHotkeyActivate,
 		onLaunchpadHotkeyActivate: opts.OnLaunchpadHotkeyActivate,
@@ -250,8 +256,9 @@ func New(opts CoreOptions) (*Core, error) {
 	if launchpadHKSt.CustomCommand == "" {
 		launchpadHKSt.CustomCommand = opts.Desktop.CustomShortcutCommandFor(model.SurfaceLaunchpad)
 	}
-	activeLocale := i18n.ResolveLocale(cfg.Appearance.Language, "")
+	activeLocale := i18n.ResolveLocale(cfg.Appearance.Language, i18n.DetectSystemLocale())
 	resolvedTheme := resolveColorScheme(cfg.Appearance.ColorScheme, opts.Desktop.SystemTheme(context.Background()))
+	resolvedMaterial := resolveThemeMaterial(cfg.Appearance.Material, &deskCap)
 
 	c.vm = ViewModel{
 		Revision:              1,
@@ -264,6 +271,7 @@ func New(opts CoreOptions) (*Core, error) {
 		IsEmptyInput:          true,
 		Config:                cfg,
 		Material:              cfg.Appearance.Material,
+		ResolvedMaterial:      resolvedMaterial,
 		ColorScheme:           cfg.Appearance.ColorScheme,
 		ResolvedTheme:         resolvedTheme,
 		Language:              cfg.Appearance.Language,
@@ -354,6 +362,14 @@ func (c *Core) SetOnLaunchpadHotkeyActivate(fn func()) {
 func (c *Core) SetOnHidePanel(fn func()) {
 	c.subMu.Lock()
 	c.onHidePanel = fn
+	c.subMu.Unlock()
+}
+
+// SetOnLocaleChanged sets the callback invoked whenever ActiveLocale changes so the host UI
+// (e.g. tray menu in cmd/deziromenu) can rebuild localized menus immediately.
+func (c *Core) SetOnLocaleChanged(fn func(model.Language)) {
+	c.subMu.Lock()
+	c.onLocaleChanged = fn
 	c.subMu.Unlock()
 }
 
@@ -540,6 +556,7 @@ func (c *Core) handleActionLocked(a Action) error {
 	switch a.Type {
 	case ActionPanelShown:
 		c.vm.PanelVisible = true
+		c.vm.ResolvedTheme = resolveColorScheme(c.config.Appearance.ColorScheme, c.desktop.SystemTheme(c.loopCtx))
 		c.spawnCapabilitiesProbe()
 		return nil
 
@@ -553,6 +570,7 @@ func (c *Core) handleActionLocked(a Action) error {
 		c.vm.Surface = model.SurfaceSearch
 		c.vm.ActiveView = ViewLauncher
 		c.vm.PanelVisible = true
+		c.vm.ResolvedTheme = resolveColorScheme(c.config.Appearance.ColorScheme, c.desktop.SystemTheme(c.loopCtx))
 		c.spawnCapabilitiesProbe()
 		return nil
 
@@ -560,6 +578,7 @@ func (c *Core) handleActionLocked(a Action) error {
 		c.vm.Surface = model.SurfaceLaunchpad
 		c.vm.ActiveView = ViewLauncher
 		c.vm.PanelVisible = true
+		c.vm.ResolvedTheme = resolveColorScheme(c.config.Appearance.ColorScheme, c.desktop.SystemTheme(c.loopCtx))
 		c.refreshLaunchpadLocked()
 		c.spawnCapabilitiesProbe()
 		return nil
@@ -575,32 +594,47 @@ func (c *Core) handleActionLocked(a Action) error {
 		return nil
 
 	case ActionLaunchpadSetPage:
+		// O(1) instant page switch: NEVER re-filter, re-sort, or recompute Pinyin!
 		if a.MoveDelta != 0 {
 			c.vm.Launchpad.Page += a.MoveDelta
 		} else {
 			c.vm.Launchpad.Page = a.Page
 		}
-		c.refreshLaunchpadLocked()
+		if c.launchpadCacheDirty {
+			c.refreshLaunchpadLocked()
+		} else {
+			c.sliceLaunchpadPageLocked()
+		}
 		return nil
 
 	case ActionLaunchpadSetPageSize:
 		if a.PageSize > 0 {
 			c.vm.Launchpad.PageSize = a.PageSize
 			c.vm.Launchpad.Page = 0
-			c.refreshLaunchpadLocked()
+			if c.launchpadCacheDirty {
+				c.refreshLaunchpadLocked()
+			} else {
+				c.sliceLaunchpadPageLocked()
+			}
 		}
 		return nil
 
 	case ActionLaunchpadFilter:
-		c.vm.Launchpad.FilterQuery = a.Query
-		c.vm.Launchpad.Page = 0
-		c.refreshLaunchpadLocked()
+		if c.vm.Launchpad.FilterQuery != a.Query {
+			c.vm.Launchpad.FilterQuery = a.Query
+			c.vm.Launchpad.Page = 0
+			c.markLaunchpadDirtyLocked()
+			c.refreshLaunchpadLocked()
+		}
 		return nil
 
 	case ActionLaunchpadSetCategory:
-		c.vm.Launchpad.ActiveCategoryID = a.CategoryID
-		c.vm.Launchpad.Page = 0
-		c.refreshLaunchpadLocked()
+		if c.vm.Launchpad.ActiveCategoryID != a.CategoryID {
+			c.vm.Launchpad.ActiveCategoryID = a.CategoryID
+			c.vm.Launchpad.Page = 0
+			c.markLaunchpadDirtyLocked()
+			c.refreshLaunchpadLocked()
+		}
 		return nil
 
 	case ActionLaunchpadReorderApp:
@@ -828,6 +862,7 @@ func (c *Core) handleActionLocked(a Action) error {
 		}
 		c.persistAppsStateLocked()
 		c.refreshEmptyStateLocked()
+		c.markLaunchpadDirtyLocked()
 		c.refreshLaunchpadLocked()
 		return nil
 
@@ -1026,6 +1061,7 @@ func (c *Core) handleInternalEventLocked(ev internalEvent) {
 		if ev.desktopCap != nil {
 			cp := *ev.desktopCap
 			c.vm.Capabilities.Desktop = &cp
+			c.vm.ResolvedMaterial = resolveThemeMaterial(c.config.Appearance.Material, &cp)
 		}
 
 	case evHotkeyUpdated:
@@ -1163,10 +1199,33 @@ func (c *Core) refreshEmptyStateLocked() {
 
 func (c *Core) refreshCatalogViewsAndQueryLocked() {
 	c.refreshEmptyStateLocked()
+	c.markLaunchpadDirtyLocked()
 	c.refreshLaunchpadLocked()
 	if !c.vm.IsEmptyInput && (c.vm.Scope == model.ScopeAll || c.vm.Scope == model.ScopeApps) {
 		c.runLocalAppSearchLocked()
 		c.rebuildFlatResultsLocked()
+	}
+}
+
+func resolveThemeMaterial(mat model.ThemeMaterial, deskCap *model.DesktopCapabilities) model.ThemeMaterial {
+	switch mat {
+	case model.MaterialFlat, model.MaterialLiquidGlass, model.MaterialMica, model.MaterialAcrylic:
+		return mat
+	default:
+		// MaterialSystem (or empty): follow OS native desktop aesthetic — Mica on Windows 11, Flat on Linux/other.
+		if deskCap != nil && deskCap.SessionType == model.SessionWindows {
+			return model.MaterialMica
+		}
+		return model.MaterialFlat
+	}
+}
+
+func (c *Core) notifyLocaleChangedAsync(loc model.Language) {
+	c.subMu.RLock()
+	cb := c.onLocaleChanged
+	c.subMu.RUnlock()
+	if cb != nil {
+		go cb(loc)
 	}
 }
 

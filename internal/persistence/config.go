@@ -84,7 +84,7 @@ func DefaultConfig() Config {
 		Appearance: AppearanceConfig{
 			Theme:         string(model.ColorSchemeSystem),
 			ColorScheme:   model.ColorSchemeSystem,
-			Material:      model.MaterialLiquidGlass,
+			Material:      model.MaterialSystem,
 			Language:      model.LangSystem,
 			Density:       "comfortable",
 			FontScale:     1.0,
@@ -134,7 +134,7 @@ func (c *Config) Validate() error {
 	c.Appearance.Theme = string(c.Appearance.ColorScheme)
 
 	if c.Appearance.Material == "" {
-		c.Appearance.Material = model.MaterialLiquidGlass
+		c.Appearance.Material = model.MaterialSystem
 	}
 	if !c.Appearance.Material.IsValid() {
 		return fmt.Errorf("invalid appearance.material %q", c.Appearance.Material)

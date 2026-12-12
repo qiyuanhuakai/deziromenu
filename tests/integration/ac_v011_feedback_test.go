@@ -332,9 +332,13 @@ func TestV011_AppCoreFollowSystemLocaleCallbackAndO1LaunchpadPaging(t *testing.T
 		t.Errorf("LAUNCHPAD VIOLATION: TotalPages=%d for 800 apps, want %d", vm.Launchpad.TotalPages, wantPages)
 	}
 
-	// Verify OnLocaleChanged fires dynamically when language switches.
-	if err := core.DispatchSync(appcore.Action{Type: appcore.ActionSetLanguage, Language: model.LangEn}); err != nil {
-		t.Fatalf("ActionSetLanguage(en): %v", err)
+	// Verify OnLocaleChanged fires dynamically when language switches (locale-independent on zh-CN and en-US hosts).
+	firstTarget := model.LangEn
+	if wantLocale == model.LangEn {
+		firstTarget = model.LangZhCN
+	}
+	if err := core.DispatchSync(appcore.Action{Type: appcore.ActionSetLanguage, Language: firstTarget}); err != nil {
+		t.Fatalf("ActionSetLanguage(%s): %v", firstTarget, err)
 	}
 	if err := core.DispatchSync(appcore.Action{Type: appcore.ActionSetLanguage, Language: model.LangEo}); err != nil {
 		t.Fatalf("ActionSetLanguage(eo): %v", err)
@@ -342,12 +346,11 @@ func TestV011_AppCoreFollowSystemLocaleCallbackAndO1LaunchpadPaging(t *testing.T
 	if err := core.DispatchSync(appcore.Action{Type: appcore.ActionSetLanguage, Language: model.LangSystem}); err != nil {
 		t.Fatalf("ActionSetLanguage(system): %v", err)
 	}
-	mu.Lock()
-	gotChanges := append([]model.Language(nil), localeChanges...)
-	mu.Unlock()
-	if len(gotChanges) < 2 {
-		t.Errorf("TRAY LOCALE CALLBACK VIOLATION: expected dynamic OnLocaleChanged callbacks, got %v", gotChanges)
-	}
+	waitUntil(t, 2*time.Second, "at least 3 async OnLocaleChanged callbacks", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(localeChanges) >= 3
+	})
 	if core.Snapshot().ActiveLocale != wantLocale {
 		t.Errorf("expected returning to system locale -> %q, got %q", wantLocale, core.Snapshot().ActiveLocale)
 	}

@@ -276,21 +276,25 @@ func New(opts CoreOptions) (*Core, error) {
 	resolvedMaterial := resolveThemeMaterial(cfg.Appearance.Material, &deskCap)
 
 	c.vm = ViewModel{
-		Revision:              1,
-		Surface:               model.SurfaceSearch,
-		ActiveView:            initialView,
-		Launchpad:             LaunchpadViewModel{PageSize: defaultLaunchpadPageSize, TotalPages: 1},
-		Scope:                 model.ScopeAll,
-		ScopeSubtitle:         i18n.T(activeLocale, "scope.all.subtitle"),
-		Sort:                  model.SortRelevance,
-		IsEmptyInput:          true,
-		AppsExpanded:          true, // v0.1.3: show all matching apps directly without 5-item cap
-		Config:                cfg,
-		Material:              cfg.Appearance.Material,
-		ResolvedMaterial:      resolvedMaterial,
-		Opacity:               cfg.Appearance.Opacity,
-		LaunchpadIconSize:     cfg.Appearance.LaunchpadIconSize,
-		LowMemory:             cfg.LowMemory,
+		Revision:               1,
+		Surface:                model.SurfaceSearch,
+		ActiveView:             initialView,
+		Launchpad:              LaunchpadViewModel{UnifiedFilter: "all", PageSize: defaultLaunchpadPageSize, TotalPages: 1},
+		Scope:                  model.ScopeAll,
+		ScopeSubtitle:          i18n.T(activeLocale, "scope.all.subtitle"),
+		Sort:                   model.SortRelevance,
+		IsEmptyInput:           true,
+		AppsExpanded:           true, // v0.1.3: show all matching apps directly without 5-item cap
+		Config:                 cfg,
+		Material:               cfg.Appearance.Material,
+		ResolvedMaterial:       resolvedMaterial,
+		Opacity:                cfg.Appearance.Opacity,
+		LaunchpadIconSize:      cfg.Appearance.LaunchpadIconSize,
+		LaunchpadLabelMaxChars: cfg.Appearance.LaunchpadLabelMaxChars,
+		FontFamily:             cfg.Appearance.FontFamily,
+		AvailableFonts:         opts.Desktop.ListSystemFonts(),
+		TaskbarResident:        cfg.Startup.TaskbarResident,
+		LowMemory:              cfg.LowMemory,
 		ColorScheme:           cfg.Appearance.ColorScheme,
 		ResolvedTheme:         resolvedTheme,
 		Language:              cfg.Appearance.Language,
@@ -657,8 +661,10 @@ func (c *Core) handleActionLocked(a Action) error {
 		return nil
 
 	case ActionLaunchpadSetCategory:
-		if c.vm.Launchpad.ActiveCategoryID != a.CategoryID {
+		nextUnified := deriveUnifiedFilter(a.CategoryID, c.vm.Launchpad.OriginFilter)
+		if c.vm.Launchpad.ActiveCategoryID != a.CategoryID || c.vm.Launchpad.UnifiedFilter != nextUnified {
 			c.vm.Launchpad.ActiveCategoryID = a.CategoryID
+			c.vm.Launchpad.UnifiedFilter = nextUnified
 			c.vm.Launchpad.Page = 0
 			c.markLaunchpadDirtyLocked()
 			c.refreshLaunchpadLocked()
@@ -666,8 +672,24 @@ func (c *Core) handleActionLocked(a Action) error {
 		return nil
 
 	case ActionLaunchpadSetOriginFilter:
-		if c.vm.Launchpad.OriginFilter != a.OriginFilter {
+		nextUnified := deriveUnifiedFilter(c.vm.Launchpad.ActiveCategoryID, a.OriginFilter)
+		if c.vm.Launchpad.OriginFilter != a.OriginFilter || c.vm.Launchpad.UnifiedFilter != nextUnified {
 			c.vm.Launchpad.OriginFilter = a.OriginFilter
+			c.vm.Launchpad.UnifiedFilter = nextUnified
+			c.vm.Launchpad.Page = 0
+			c.markLaunchpadDirtyLocked()
+			c.refreshLaunchpadLocked()
+		}
+		return nil
+
+	case ActionLaunchpadSetUnifiedFilter:
+		unified, catID, origin := normalizeUnifiedFilter(a.UnifiedFilter)
+		if c.vm.Launchpad.UnifiedFilter != unified ||
+			c.vm.Launchpad.ActiveCategoryID != catID ||
+			c.vm.Launchpad.OriginFilter != origin {
+			c.vm.Launchpad.UnifiedFilter = unified
+			c.vm.Launchpad.ActiveCategoryID = catID
+			c.vm.Launchpad.OriginFilter = origin
 			c.vm.Launchpad.Page = 0
 			c.markLaunchpadDirtyLocked()
 			c.refreshLaunchpadLocked()
@@ -994,6 +1016,7 @@ func (c *Core) handleActionLocked(a Action) error {
 		}
 		if c.vm.Launchpad.ActiveCategoryID == a.CategoryID {
 			c.vm.Launchpad.ActiveCategoryID = ""
+			c.vm.Launchpad.UnifiedFilter = deriveUnifiedFilter("", c.vm.Launchpad.OriginFilter)
 		}
 		c.persistAppsStateLocked()
 		c.refreshEmptyStateLocked()
@@ -1044,6 +1067,15 @@ func (c *Core) handleActionLocked(a Action) error {
 
 	case ActionSetLaunchpadIconSize:
 		return c.handleSetLaunchpadIconSizeLocked(a.IconSize)
+
+	case ActionSetLaunchpadLabelMaxChars:
+		return c.handleSetLaunchpadLabelMaxCharsLocked(a.LabelMaxChars)
+
+	case ActionSetFontFamily:
+		return c.handleSetFontFamilyLocked(a.FontFamily)
+
+	case ActionSetTaskbarResident:
+		return c.handleSetTaskbarResidentLocked(a.TaskbarResident || a.Enabled)
 
 	case ActionToggleWindowPin:
 		c.vm.WindowPinned = !c.vm.WindowPinned

@@ -226,12 +226,14 @@ func TestV011_UIOverhaulContracts(t *testing.T) {
 		"uk.Select(",
 		"uk.SettingsToggleField(",
 		"uk.Slider(",
-		"uk.Checkbox(",
 		"uk.HotkeyBindingWithOptions(",
 	} {
 		if !strings.Contains(settingsSrc, token) {
 			t.Errorf("UIKIT CONTROLS VIOLATION: settings_view.go missing authentic control %s", token)
 		}
+	}
+	if !strings.Contains(settingsSrc, "uk.Checkbox(") && !strings.Contains(settingsSrc, "renderThemedCheckbox(") {
+		t.Errorf("UIKIT CONTROLS VIOLATION: settings_view.go missing themed checkbox control")
 	}
 
 	topbarBytes, err := os.ReadFile(filepath.Join(root, "internal", "ui", "mygo", "topbar.go"))

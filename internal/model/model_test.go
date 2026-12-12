@@ -127,8 +127,8 @@ func TestDefaultsAndAppError(t *testing.T) {
 	}
 
 	ver := model.CurrentVersionInfo()
-	if ver.AppVersion != "0.1.3" || ver.IndexFormatVersion != 2 {
-		t.Fatalf("expected AppVersion 0.1.3 & IndexFormatVersion 2, got %+v", ver)
+	if ver.AppVersion != "0.1.4" || ver.IndexFormatVersion != 2 {
+		t.Fatalf("expected AppVersion 0.1.4 & IndexFormatVersion 2, got %+v", ver)
 	}
 	if got := model.DefaultSearchHotkey().DisplayLabel(model.LangZhCN); got != "双击 Ctrl" {
 		t.Fatalf("unexpected zh-CN keycap label: %q", got)

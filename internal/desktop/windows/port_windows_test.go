@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/qiyuanhuakai/deziromenu/internal/desktop"
@@ -131,5 +132,47 @@ func TestClassifyWindowsAppOriginAndTrimWorkingSet(t *testing.T) {
 	}
 	if err := p.TrimWorkingSet(); err != nil {
 		t.Fatalf("TrimWorkingSet failed: %v", err)
+	}
+}
+
+func TestWindowsListSystemFontsAndTaskbarBounds(t *testing.T) {
+	// Verify compound TTC & style suffix stripping.
+	got := parseWindowsFontFamilyNames("Microsoft YaHei & Microsoft YaHei UI (TrueType)")
+	if len(got) != 2 || got[0] != "Microsoft YaHei" || got[1] != "Microsoft YaHei UI" {
+		t.Fatalf("unexpected parsed compound font names: %+v", got)
+	}
+	got2 := parseWindowsFontFamilyNames("Segoe UI Bold Italic (TrueType)")
+	if len(got2) != 1 || got2[0] != "Segoe UI" {
+		t.Fatalf("expected 'Segoe UI', got %+v", got2)
+	}
+	if got3 := parseWindowsFontFamilyNames("@SimSun (TrueType)"); len(got3) != 0 {
+		t.Fatalf("expected vertical @font skipped, got %+v", got3)
+	}
+
+	p := NewPort(desktop.PortOptions{UseMyGoRuntime: false})
+	fonts := p.ListSystemFonts()
+	if len(fonts) == 0 {
+		t.Fatalf("expected non-empty installed Windows fonts list")
+	}
+	seen := make(map[string]bool, len(fonts))
+	for _, f := range fonts {
+		if strings.Contains(f, "(TrueType)") || strings.Contains(f, "(OpenType)") || strings.HasPrefix(f, "@") {
+			t.Fatalf("uncleaned font entry returned: %q", f)
+		}
+		low := strings.ToLower(f)
+		if seen[low] {
+			t.Fatalf("duplicate font family returned: %q", f)
+		}
+		seen[low] = true
+	}
+
+	tb := p.TaskbarBounds()
+	switch tb.Edge {
+	case "bottom", "top", "left", "right":
+	default:
+		t.Fatalf("unexpected taskbar edge %q", tb.Edge)
+	}
+	if tb.ScreenW <= 0 || tb.ScreenH <= 0 || tb.WorkW <= 0 || tb.WorkH <= 0 || tb.Scale <= 0 {
+		t.Fatalf("expected positive TaskbarBounds dimensions & scale, got %+v", tb)
 	}
 }

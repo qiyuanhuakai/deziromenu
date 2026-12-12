@@ -2,6 +2,39 @@
 
 All notable changes to DeziroMenu are documented in this file.
 
+## [0.1.4] - 2026-12-12
+
+Critical NTFS helper connectivity & low-IO MFT fix, live directory/NTFS scan progress streaming, `DestroyWindowOnHide` process keep-alive fix, Taskbar Resident slide-out panel, UI Font Family selector, Tablet-style Launchpad Folder Overlay, and 12 real-world visual & UX polish fixes.
+
+### Fixed (Critical Engine, Lifecycle & UX)
+- **Elevated NTFS Helper Connection & Low-IO MFT (`internal/engine/ntfshelper`, `internal/engine/core`):**
+  - Added Medium Mandatory Integrity Label (`S:(ML;;NW;;;ME)`) to the elevated `deziromenu-ntfs-helper.exe` Named Pipe SDDL alongside caller-SID DACL + `PIPE_REJECT_REMOTE_CLIENTS` + `ImpersonateNamedPipeClient`, fixing `ERROR_ACCESS_DENIED` from standard-user `deziromenud.exe` so NTFS helper status now flips to Ready automatically after UAC launch!
+  - Memoized per-directory caller access checks in `BoundedFRNCache` (eliminating per-entry `CreateFileW` disk I/O storms during `FSCTL_ENUM_USN_DATA`), added `256 KiB` MFT batching with cooperative pacing, per-source concurrent-scan guards, drive-root volatile directory pruning, and overflow cooldowns.
+- **Live Directory Walk & NTFS Scan Progress Streaming (`internal/engine/core`, `internal/appcore`, `internal/ui/mygo`):**
+  - Streams live `Counts.Scanned` + active mode (`directory_walk` vs `ntfs_accelerated`) via throttled `250 ms` `EventIndexStatus` updates during both ordinary walk and NTFS MFT scans, displayed live in Search footer and Settings -> Search Locations & Index.
+- **Low-Memory `DestroyWindowOnHide` Never Exits Process (`cmd/deziromenu/main.go`):**
+  - Fixed root cause where destroying the render window terminated the main `deziromenu.exe` process; hiding now releases GPU/window resources while keeping the main process, system tray, and global hotkeys alive (`TestV014_DestroyWindowOnHideKeepsProcessAlive`).
+- **Light-Mode Checkbox Contrast, Uniform Buttons & Zero Dropdown Bounce (`internal/ui/mygo`, `internal/appcore`):**
+  - Fixed Light-mode checked checkbox fill (solid accent blue behind white checkmark in both Light & Dark modes).
+  - Standardized identical button heights and borders across NTFS action cards, Launchpad batch-hide bar, and Launchpad toolbar icon buttons.
+  - Replaced split Launchpad category/origin actions with atomic `ActionLaunchpadSetUnifiedFilter` + `inSync` signal guard eliminating dropdown ping-pong bounce (`TestLaunchpadDropdownNoPingPong`).
+- **Lag-Free Icon Size / Font Scale / Label Length Sliders (`internal/ui/mygo`):**
+  - Dragging `LaunchpadIconSize`, `FontScale`, or `LaunchpadLabelMaxChars` updates only lightweight numeric previews mid-drag and commits via `220 ms` trailing debounce — zero UI freezes or mid-drag grid/font-atlas rebuilds (`TestSlidersRapidDragNoFreeze`).
+- **Distinct True Liquid Glass vs Frosted Acrylic (`internal/ui/mygo/theme.go`, `cmd/deziromenu/main.go`):**
+  - Tuned `liquid_glass` with high optical clarity, bright specular refraction highlights, and `mygo.VibrancyGlass` / `glass.Glass` so it is unmistakably distinct from matte frosted `acrylic`.
+
+### Added
+- **Taskbar Resident Mode & Taskbar Slide-Out (`internal/desktop`, `internal/appcore`, `cmd/deziromenu`, `settings_view.go`):**
+  - Opt-in **"常驻任务栏" (`TaskbarResident`)** in Settings -> Startup keeps DeziroMenu on the taskbar and anchors/slides the panel directly from the real Windows taskbar edge (`SHAppBarMessage(ABM_GETTASKBARPOS)` + `SPI_GETWORKAREA`).
+- **UI Font Family Selector & Adjustable Launchpad Label Length (`internal/desktop`, `internal/persistence`, `settings_view.go`, `launchpad_view.go`):**
+  - Enumerates installed system fonts (`HKLM`/`HKCU` Fonts on Windows, system font dirs on Linux) in Settings -> Appearance (`Follow System` + installed families).
+  - Compact default Launchpad icon label max length (`12` chars, adjustable `6–28`), displaying user **Alias** directly under the Launchpad icon and sorting folders alphabetically alongside apps.
+- **Tablet-Style Launchpad Folder Overlay & Auto-Focused Search (`launchpad_view.go`, `modals.go`):**
+  - Centered glass/themed folder card with icon grid (click to launch, right-click to remove), direct click-to-rename title, `1×1`/`2×1`/`2×2` size switcher, and top-right Ungroup icon + single Close button.
+  - Summoning Launchpad (`--launchpad`, `Double Alt`, Tray, or switching tabs) automatically focuses the Launchpad search input for instant type-to-filter.
+- **GitHub Actions CI & Permanent Historical Regression Suite (`.github/workflows/ci.yml`, `docs/ci-regression-policy.md`, `tests/integration/regression_history_test.go`):**
+  - Automated `windows-latest` & `ubuntu-24.04` (GTK4 + Xvfb) CI running `-race` tests, AST i18n audit, `REG-001`–`REG-025` historical bug regressions, 10-binary PE `.rsrc` icon & `WINDOWS_GUI` verification, zero-WebKitGTK `ldd` check, and multi-arch `.deb` builds on every push and PR.
+
 ## [0.1.3] - 2026-12-12
 
 Real-world UX polish, drag-and-drop Launchpad folders, unified hover actions & conflict-free search filters, true `0%–100%` transparency with lag-free continuous sliders, automatic Windows vs WSL categorization, live NTFS auto-switch, embedded Windows PE icons on every executable & installer, and SHA-256 Authenticode code signing.

@@ -85,12 +85,17 @@ func NewWatcher(opts WatcherOptions) (Watcher, error) {
 		caseSens:    fsID.CaseSensitive,
 	}
 	w.watchActive.Store(1)
+	ready := make(chan struct{})
 	w.wg.Add(1)
-	go w.loop()
+	go w.loop(ready)
+	<-ready
 	return w, nil
 }
 
-func (w *windowsWatcher) loop() {
+func (w *windowsWatcher) loop(ready chan<- struct{}) {
+	var readyOnce sync.Once
+	markReady := func() { readyOnce.Do(func() { close(ready) }) }
+	defer markReady()
 	defer w.wg.Done()
 	defer close(w.events)
 	defer w.watchActive.Store(0)
@@ -139,6 +144,7 @@ func (w *windowsWatcher) loop() {
 			})
 			return
 		}
+		markReady()
 
 		waitRes, werr := windows.WaitForMultipleObjects(handles, false, windows.INFINITE)
 		if werr != nil || waitRes == windows.WAIT_OBJECT_0+1 || w.closed.Load() {

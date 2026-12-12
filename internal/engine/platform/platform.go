@@ -253,6 +253,9 @@ func DefaultDriveExclusions(root string) (excludePaths []string, excludeGlobs []
 		drive + `Windows\Temp`,
 		drive + `Windows\Prefetch`,
 		drive + `Windows\SoftwareDistribution`,
+		drive + `Windows\Logs`,
+		drive + `Windows\Installer`,
+		drive + `ProgramData\Microsoft\Windows Defender`,
 	}
 	excludeGlobs = []string{
 		"**/AppData/Local/Temp",

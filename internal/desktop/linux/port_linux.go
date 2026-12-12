@@ -11,8 +11,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime/debug"
+	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/qiyuanhuakai/deziromenu/internal/desktop"
@@ -904,6 +906,128 @@ func (p *Port) DispatchMain(fn func()) {
 		return
 	}
 	fn()
+}
+
+// ListSystemFonts enumerates installed Linux UI font families via fc-list or font directory scan
+// with curated Linux UI fallbacks, deduplicated and prioritized for crisp CJK/UI rendering (v0.1.4).
+func (p *Port) ListSystemFonts() []string {
+	seen := make(map[string]string)
+	addFont := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" || strings.HasPrefix(name, ".") {
+			return
+		}
+		low := strings.ToLower(name)
+		if _, exists := seen[low]; !exists {
+			seen[low] = name
+		}
+	}
+
+	// Fast Fontconfig lookup when fc-list is available.
+	if fcList, err := exec.LookPath("fc-list"); err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		out, cmdErr := exec.CommandContext(ctx, fcList, ":", "family").Output()
+		cancel()
+		if cmdErr == nil {
+			for _, line := range strings.Split(string(out), "\n") {
+				for _, fam := range strings.Split(line, ",") {
+					addFont(fam)
+				}
+			}
+		}
+	}
+
+	// Fallback: bounded scan of standard Linux font directories.
+	if len(seen) == 0 {
+		fontDirs := []string{"/usr/share/fonts", "/usr/local/share/fonts"}
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			fontDirs = append(fontDirs, filepath.Join(home, ".local", "share", "fonts"))
+		}
+		scanned := 0
+		for _, dir := range fontDirs {
+			_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+				if err != nil || d.IsDir() {
+					return nil
+				}
+				if scanned >= 400 {
+					return filepath.SkipAll
+				}
+				ext := strings.ToLower(filepath.Ext(d.Name()))
+				if ext != ".ttf" && ext != ".otf" && ext != ".ttc" {
+					return nil
+				}
+				scanned++
+				base := strings.TrimSuffix(d.Name(), filepath.Ext(d.Name()))
+				if idx := strings.IndexByte(base, '-'); idx > 0 {
+					base = base[:idx]
+				}
+				addFont(strings.ReplaceAll(base, "_", " "))
+				return nil
+			})
+		}
+	}
+
+	if len(seen) == 0 {
+		for _, fallback := range []string{"Noto Sans CJK SC", "Noto Sans", "Ubuntu", "Cantarell", "DejaVu Sans", "Liberation Sans", "Inter"} {
+			addFont(fallback)
+		}
+	}
+
+	preferred := []string{
+		"Noto Sans CJK SC",
+		"Noto Sans SC",
+		"Source Han Sans SC",
+		"Sarasa UI SC",
+		"Sarasa Gothic SC",
+		"HarmonyOS Sans SC",
+		"Ubuntu",
+		"Cantarell",
+		"Inter",
+		"Noto Sans",
+		"DejaVu Sans",
+		"Liberation Sans",
+		"JetBrains Mono",
+	}
+	priorityRank := make(map[string]int, len(preferred))
+	for i, name := range preferred {
+		priorityRank[strings.ToLower(name)] = i + 1
+	}
+
+	out := make([]string, 0, len(seen))
+	for _, fam := range seen {
+		out = append(out, fam)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		li := strings.ToLower(out[i])
+		lj := strings.ToLower(out[j])
+		ri := priorityRank[li]
+		rj := priorityRank[lj]
+		if ri != 0 && rj != 0 {
+			return ri < rj
+		}
+		if ri != 0 {
+			return true
+		}
+		if rj != 0 {
+			return false
+		}
+		return li < lj
+	})
+	return out
+}
+
+// TaskbarBounds returns a sensible bottom-edge taskbar fallback on Linux desktops (v0.1.4).
+func (p *Port) TaskbarBounds() desktop.TaskbarInfo {
+	return desktop.TaskbarInfo{
+		Edge:    "bottom",
+		WorkX:   0,
+		WorkY:   0,
+		WorkW:   1920,
+		WorkH:   1032,
+		ScreenW: 1920,
+		ScreenH: 1080,
+		Scale:   1.0,
+	}
 }
 
 func resolveNativeString(nativePath string, nativeBytes []byte) string {

@@ -27,12 +27,13 @@ type HostHooks struct {
 	OnShowPanel       func()
 	OnMinimize        func()
 	OnQuit            func()
-	OnMaterialChanged func(model.ThemeMaterial)
-	OnOpacityChanged  func(float64)
-	OnSurfaceChanged  func(model.SurfaceMode)
-	OnLanguageChanged func(model.Language)
-	OnPinChanged      func(bool)
-	PickDirectory     func(title string) (string, bool)
+	OnMaterialChanged        func(model.ThemeMaterial)
+	OnOpacityChanged         func(float64)
+	OnSurfaceChanged         func(model.SurfaceMode)
+	OnLanguageChanged        func(model.Language)
+	OnPinChanged             func(bool)
+	OnTaskbarResidentChanged func(bool)
+	PickDirectory            func(title string) (string, bool)
 	PickFile          func(title string) (string, bool)
 	SaveFile          func(title, defaultName string) (string, bool)
 	OnDialogActive    func(active bool)
@@ -65,6 +66,7 @@ type LauncherUI struct {
 	lpFilterModeSig   *ui.Signal[string]
 	lpHoverDropKey    *ui.Signal[string]
 	folderRenameInput *ui.Signal[string]
+	folderRenaming    *ui.Signal[bool]
 	folderRenameID    string
 	syncingLPFilter   bool
 
@@ -91,15 +93,18 @@ type LauncherUI struct {
 	aliasModalInput *ui.Signal[string]
 
 	// Persistent Settings control signals (NEVER recreated on ViewModel updates -> ZERO ScrollView jump!)
-	syncingSettings      bool
-	setMatSig            *ui.Signal[string]
-	setSchemeSig         *ui.Signal[string]
-	setLangSig           *ui.Signal[string]
-	setOpacityPctSig     *ui.Signal[float64] // 0..100 integer percent for smooth 0%-100% slider
-	setIconSizeSig       *ui.Signal[float64] // 28..64 continuous px slider
-	setScaleSig          *ui.Signal[float64] // 0.85..1.30 continuous scale slider
-	setReducedMotionSig  *ui.Signal[bool]
-	setAutostartSig      *ui.Signal[bool]
+	syncingSettings       bool
+	setMatSig             *ui.Signal[string]
+	setSchemeSig          *ui.Signal[string]
+	setLangSig            *ui.Signal[string]
+	setFontFamilySig      *ui.Signal[string]
+	setOpacityPctSig      *ui.Signal[float64] // 0..100 integer percent for smooth 0%-100% slider
+	setIconSizeSig        *ui.Signal[float64] // 28..64 continuous px slider (220ms trailing debounce -> ZERO freeze!)
+	setLabelMaxCharsSig   *ui.Signal[float64] // 6..28 continuous Launchpad label length slider
+	setScaleSig           *ui.Signal[float64] // 0.85..1.30 continuous scale slider (220ms trailing debounce -> ZERO freeze!)
+	setReducedMotionSig   *ui.Signal[bool]
+	setAutostartSig       *ui.Signal[bool]
+	setTaskbarResidentSig *ui.Signal[bool]
 	setSearchTrigSig     *ui.Signal[string]
 	setSearchMsSig       *ui.Signal[float64]
 	setLPTrigSig         *ui.Signal[string]
@@ -121,12 +126,13 @@ type LauncherUI struct {
 	menuSignals   map[string]*ui.Signal[bool]
 
 	// Local UI interaction state (Spec §11.3)
-	searchInput *ui.TextInputElement
-	lpInput     *ui.TextInputElement
-	listState   *patterns.VirtualListState
-	composing   atomic.Bool
-	visible     atomic.Bool
-	dialogDepth atomic.Int32
+	searchInput     *ui.TextInputElement
+	lpInput         *ui.TextInputElement
+	listState       *patterns.VirtualListState
+	composing       atomic.Bool
+	visible         atomic.Bool
+	destroyedWindow atomic.Bool
+	dialogDepth     atomic.Int32
 
 	// Modal & Settings form signals
 	appFormName      *ui.Signal[string]
@@ -150,9 +156,10 @@ type LauncherUI struct {
 	lastAppliedMaterial model.ThemeMaterial
 	lastAppliedOpacity  float64
 	lastAppliedSurface  model.SurfaceMode
-	lastAppliedLocale   model.Language
-	lastAppliedPinned   bool
-	lastIconsReadySeq   uint64
+	lastAppliedLocale          model.Language
+	lastAppliedPinned          bool
+	lastAppliedTaskbarResident bool
+	lastIconsReadySeq          uint64
 	lastThemeKey        string
 
 	// Subscription & icon loading state
@@ -209,6 +216,10 @@ func NewLauncherUI(core *appcore.Core, hooks HostHooks) *LauncherUI {
 	if iconSz <= 0 {
 		iconSz = 40
 	}
+	labelMaxChars := initial.LaunchpadLabelMaxChars
+	if labelMaxChars < 6 || labelMaxChars > 28 {
+		labelMaxChars = 12
+	}
 	fontScale := initial.Config.Appearance.FontScale
 	if fontScale < 0.85 || fontScale > 1.35 {
 		fontScale = 1.0
@@ -250,27 +261,31 @@ func NewLauncherUI(core *appcore.Core, hooks HostHooks) *LauncherUI {
 		settingsTab:          ui.NewSignal("appearance"),
 		lpMultiSelect:        ui.NewSignal(false),
 		lpSelectedIDs:        ui.NewSignal(&emptySel1),
-		lpFilterModeSig:      ui.NewSignal("all"),
-		lpHoverDropKey:       ui.NewSignal(""),
-		folderRenameInput:    ui.NewSignal(""),
-		hoveredResultID:      ui.NewSignal(""),
-		sliderTimers:         make(map[string]*time.Timer),
-		sliderGuardUntil:     make(map[string]time.Time),
-		hiddenFilterText:     ui.NewSignal(""),
-		hiddenOriginFilt:     ui.NewSignal(""),
-		hiddenSelectedIDs:    ui.NewSignal(&emptySel2),
-		aliasModalOpen:       ui.NewSignal(false),
-		aliasModalAppID:      ui.NewSignal(""),
-		aliasModalName:       ui.NewSignal(""),
-		aliasModalInput:      ui.NewSignal(""),
-		setMatSig:            ui.NewSignal(string(initial.Material)),
-		setSchemeSig:         ui.NewSignal(string(initial.ColorScheme)),
-		setLangSig:           ui.NewSignal(string(initial.Language)),
-		setOpacityPctSig:     ui.NewSignal(opacityPct),
-		setIconSizeSig:       ui.NewSignal(float64(iconSz)),
-		setScaleSig:          ui.NewSignal(fontScale),
-		setReducedMotionSig:  ui.NewSignal(initial.Config.Appearance.ReducedMotion),
-		setAutostartSig:      ui.NewSignal(initial.AutostartEnabled),
+		lpFilterModeSig:       ui.NewSignal("all"),
+		lpHoverDropKey:        ui.NewSignal(""),
+		folderRenameInput:     ui.NewSignal(""),
+		folderRenaming:        ui.NewSignal(false),
+		hoveredResultID:       ui.NewSignal(""),
+		sliderTimers:          make(map[string]*time.Timer),
+		sliderGuardUntil:      make(map[string]time.Time),
+		hiddenFilterText:      ui.NewSignal(""),
+		hiddenOriginFilt:      ui.NewSignal(""),
+		hiddenSelectedIDs:     ui.NewSignal(&emptySel2),
+		aliasModalOpen:        ui.NewSignal(false),
+		aliasModalAppID:       ui.NewSignal(""),
+		aliasModalName:        ui.NewSignal(""),
+		aliasModalInput:       ui.NewSignal(""),
+		setMatSig:             ui.NewSignal(string(initial.Material)),
+		setSchemeSig:          ui.NewSignal(string(initial.ColorScheme)),
+		setLangSig:            ui.NewSignal(string(initial.Language)),
+		setFontFamilySig:      ui.NewSignal(initial.FontFamily),
+		setOpacityPctSig:      ui.NewSignal(opacityPct),
+		setIconSizeSig:        ui.NewSignal(float64(iconSz)),
+		setLabelMaxCharsSig:   ui.NewSignal(float64(labelMaxChars)),
+		setScaleSig:           ui.NewSignal(fontScale),
+		setReducedMotionSig:   ui.NewSignal(initial.Config.Appearance.ReducedMotion),
+		setAutostartSig:       ui.NewSignal(initial.AutostartEnabled),
+		setTaskbarResidentSig: ui.NewSignal(initial.TaskbarResident),
 		setSearchTrigSig:     ui.NewSignal(string(searchTrig)),
 		setSearchMsSig:       ui.NewSignal(float64(searchMs)),
 		setLPTrigSig:         ui.NewSignal(string(lpTrig)),
@@ -310,12 +325,25 @@ func NewLauncherUI(core *appcore.Core, hooks HostHooks) *LauncherUI {
 	return l
 }
 
-// ResetWindowBinding clears the bound ui.Context before recreating a destroyed window in Low-Memory Mode.
+// ResetWindowBinding safely detaches from the dying MyGo window in Low-Memory DestroyWindowOnHide mode (#168):
+// unsubscribes AppCore snapshots and blocks off-thread signal writes until Render() mounts the new window!
 func (l *LauncherUI) ResetWindowBinding() {
+	l.destroyedWindow.Store(true)
 	l.mu.Lock()
+	unsub := l.unsub
+	l.unsub = nil
 	l.uiCtx = nil
 	l.lastThemeKey = ""
 	l.mu.Unlock()
+	if unsub != nil {
+		unsub()
+	}
+	l.listState.List = nil
+	l.searchInput = nil
+	l.lpInput = nil
+	l.menuSignalsMu.Lock()
+	l.menuSignals = make(map[string]*ui.Signal[bool])
+	l.menuSignalsMu.Unlock()
 }
 
 // contextMenuSignal returns a stable *ui.Signal[bool] keyed by item/tile ID for uikit.AttachContextMenu.
@@ -410,11 +438,13 @@ func (l *LauncherUI) NotifyShown() {
 	l.postUI(func() {
 		snap := l.vm.Peek()
 		if snap.Surface == model.SurfaceLaunchpad {
+			l.focusSearch.Set(false)
 			l.focusLP.Set(true)
 			if l.lpInput != nil {
 				l.lpInput.Focus()
 			}
 		} else {
+			l.focusLP.Set(false)
 			l.focusSearchAndSelect()
 		}
 	})
@@ -504,9 +534,9 @@ func (l *LauncherUI) computeShellKey(vm appcore.ViewModel, sysDark bool) string 
 	// NOTE: Opacity is intentionally EXCLUDED from shellKey! Opacity repaints live at 60fps via
 	// WithSurfaceOpacityReader + reactive CanvasBgForOpacity with ZERO widget remounts!
 	// Surface IS included so Search's VirtualList mounts ONCE and NEVER resets scroll on ActionSelectResult!
-	return fmt.Sprintf("%s|%s|%s|%v|%s|%s|%d|%v",
+	return fmt.Sprintf("%s|%s|%s|%v|%s|%s|%s|%d|%v",
 		vm.ActiveView, vm.Surface, mat, dark, vm.ActiveLocale,
-		vm.Config.Appearance.Density, scaleBucket, vm.Config.Appearance.ReducedMotion)
+		vm.Config.Appearance.Density, vm.FontFamily, scaleBucket, vm.Config.Appearance.ReducedMotion)
 }
 
 func (l *LauncherUI) updateShellKey(vm appcore.ViewModel, sysDark bool) {
@@ -519,6 +549,7 @@ func (l *LauncherUI) updateShellKey(vm appcore.ViewModel, sysDark bool) {
 // Render mounts the root DeziroMenu native UI view (called once per window or ui.Tester).
 func (l *LauncherUI) Render() {
 	c := ui.Current()
+	l.destroyedWindow.Store(false)
 	l.mu.Lock()
 	l.uiCtx = c
 	if l.unsub == nil {
@@ -558,37 +589,48 @@ func (l *LauncherUI) Render() {
 		})
 		loc := i18n.New(vm.ActiveLocale, "")
 
-		// Apply authentic deziro-ui theme tokens ONLY when material/dark/scale changes
-		themeKey := fmt.Sprintf("%s:%v:%d", mat.Material, mat.Dark, mat.Tokens.FontSize)
+		// Apply authentic deziro-ui theme tokens ONLY when material/dark/scale/fontFamily changes
+		themeKey := fmt.Sprintf("%s:%v:%d:%s", mat.Material, mat.Dark, mat.Tokens.FontSize, prefs.FontFamily)
 		if l.lastThemeKey != themeKey {
 			l.lastThemeKey = themeKey
 			uk.Apply(c)
+			pal := *c.Theme()
+			if mat.FontStack != "" {
+				pal.Font = mat.FontStack
+			}
 			if mat.Material != model.MaterialFlat {
 				// Keep MyGo's base window palette transparent so 0% opacity paints pure OS vibrancy with ZERO opaque veil!
-				pal := *c.Theme()
 				pal.Background = style.Transparent
-				c.SetTheme(&pal)
 			}
+			c.SetTheme(&pal)
 		}
 		palette := kit.Theme(c)
 		sem := DeriveSemanticColors(mat.Dark, palette)
 
-		// Single unified window surface with live 0%..100% reactive backdrop alpha (ZERO card nesting!)
+		// Single unified window surface with live 0%..100% reactive backdrop alpha + Liquid Glass specular rim!
+		rootAttrs := []style.Attr{
+			style.Width(style.Percent(100)),
+			style.Height(style.Percent(100)),
+			style.MinHeight(0),
+			style.Background(func() style.Color {
+				return mat.CanvasBgForOpacity(l.setOpacityPctSig.Get() / 100.0)
+			}),
+			style.TextColor(palette.Text),
+			style.Font(mat.FontStack),
+			style.FontSize(float32(mat.Tokens.FontSize)),
+			style.Overflow(style.Clip),
+		}
+		if mat.Material == model.MaterialLiquidGlass && mat.SpecularRim.A > 0 {
+			// Crisp bright optical specular edge highlight distinguishing Liquid Glass from matte Acrylic!
+			rootAttrs = append(rootAttrs,
+				style.BorderWidth(1.5, 1, 1, 1),
+				style.BorderColor(mat.SpecularRim),
+			)
+		}
 		root := ui.Column().Key("deziromenu-root").
 			Role(ui.RoleRegion).
 			Label(loc.T("app.name")).
-			Style(
-				style.Width(style.Percent(100)),
-				style.Height(style.Percent(100)),
-				style.MinHeight(0),
-				style.Background(func() style.Color {
-					return mat.CanvasBgForOpacity(l.setOpacityPctSig.Get() / 100.0)
-				}),
-				style.TextColor(palette.Text),
-				style.Font(deziroFontStack),
-				style.FontSize(float32(mat.Tokens.FontSize)),
-				style.Overflow(style.Clip),
-			)
+			Style(rootAttrs...)
 
 		root.Children(func() {
 			// 1. Custom dezirclip-style frameless top bar (dynamically tracks Surface / WindowPinned)
@@ -691,6 +733,7 @@ func (l *LauncherUI) appearancePrefs(vm appcore.ViewModel) AppearancePrefs {
 		ThemeMode:         scheme,
 		Density:           ParseDensity(vm.Config.Appearance.Density),
 		FontScale:         float32(vm.Config.Appearance.FontScale),
+		FontFamily:        vm.FontFamily,
 		Opacity:           opacity,
 		OpacitySet:        true,
 		LaunchpadIconSize: iconSz,
@@ -700,6 +743,9 @@ func (l *LauncherUI) appearancePrefs(vm appcore.ViewModel) AppearancePrefs {
 }
 
 func (l *LauncherUI) postUI(fn func()) {
+	if l.destroyedWindow.Load() {
+		return
+	}
 	l.mu.Lock()
 	c := l.uiCtx
 	l.mu.Unlock()
@@ -774,9 +820,19 @@ func (l *LauncherUI) applySnapshotOnUI(snap appcore.ViewModel) {
 		}
 	}
 
-	// Notify host when active surface tab changes
+	// Notify host when TaskbarResident changes -> updates SkipTaskbar & window anchoring!
+	if snap.TaskbarResident != l.lastAppliedTaskbarResident {
+		l.lastAppliedTaskbarResident = snap.TaskbarResident
+		if l.hooks.OnTaskbarResidentChanged != nil {
+			l.hooks.OnTaskbarResidentChanged(snap.TaskbarResident)
+		}
+	}
+
+	// Notify host when active surface tab changes AND auto-focus active surface's search input (#169)!
+	surfaceChangedTo := model.SurfaceMode("")
 	if snap.Surface != "" && snap.Surface != l.lastAppliedSurface {
 		l.lastAppliedSurface = snap.Surface
+		surfaceChangedTo = snap.Surface
 		if l.hooks.OnSurfaceChanged != nil {
 			l.hooks.OnSurfaceChanged(snap.Surface)
 		}
@@ -823,6 +879,22 @@ func (l *LauncherUI) applySnapshotOnUI(snap appcore.ViewModel) {
 	l.vm.Set(&cp)
 	l.updateShellKey(cp, l.systemDark.Peek())
 
+	// Focus the newly mounted surface's search input on the next UI frame (#169)!
+	if surfaceChangedTo == model.SurfaceLaunchpad {
+		l.postUI(func() {
+			l.focusSearch.Set(false)
+			l.focusLP.Set(true)
+			if l.lpInput != nil {
+				l.lpInput.Focus()
+			}
+		})
+	} else if surfaceChangedTo == model.SurfaceSearch {
+		l.postUI(func() {
+			l.focusLP.Set(false)
+			l.focusSearchAndSelect()
+		})
+	}
+
 	// Honor panel hide signals from AppCore
 	if snap.PanelHideSeq > l.lastHideSeq {
 		l.lastHideSeq = snap.PanelHideSeq
@@ -867,6 +939,9 @@ func (l *LauncherUI) syncSettingsSignalsFromVM(vm appcore.ViewModel) {
 	setStr(l.setMatSig, string(mat))
 	setStr(l.setSchemeSig, string(scheme))
 	setStr(l.setLangSig, string(lang))
+	if l.setFontFamilySig.Peek() != vm.FontFamily {
+		l.setFontFamilySig.Set(vm.FontFamily)
+	}
 
 	if !l.sliderGuarded("opacity") && vm.Opacity >= 0.0 && vm.Opacity <= 1.0 {
 		setF64(l.setOpacityPctSig, math.Round(vm.Opacity*100))
@@ -874,11 +949,15 @@ func (l *LauncherUI) syncSettingsSignalsFromVM(vm appcore.ViewModel) {
 	if !l.sliderGuarded("icon_size") && vm.LaunchpadIconSize >= 28 && vm.LaunchpadIconSize <= 64 {
 		setF64(l.setIconSizeSig, float64(vm.LaunchpadIconSize))
 	}
+	if !l.sliderGuarded("label_chars") && vm.LaunchpadLabelMaxChars >= 6 && vm.LaunchpadLabelMaxChars <= 28 {
+		setF64(l.setLabelMaxCharsSig, float64(vm.LaunchpadLabelMaxChars))
+	}
 	if !l.sliderGuarded("font_scale") && vm.Config.Appearance.FontScale >= 0.85 && vm.Config.Appearance.FontScale <= 1.35 {
 		setF64(l.setScaleSig, vm.Config.Appearance.FontScale)
 	}
 	setBool(l.setReducedMotionSig, vm.Config.Appearance.ReducedMotion)
 	setBool(l.setAutostartSig, vm.AutostartEnabled)
+	setBool(l.setTaskbarResidentSig, vm.TaskbarResident)
 
 	if vm.SearchHotkey.Trigger != "" {
 		setStr(l.setSearchTrigSig, string(vm.SearchHotkey.Trigger))

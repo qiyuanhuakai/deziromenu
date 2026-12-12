@@ -8,7 +8,7 @@ const (
 	AppID               = "io.deziro.DeziroMenu"
 	LinuxXDGDirName     = "deziro-menu"
 	WindowsDataDirName  = "DeziroMenu"
-	AppVersion          = "0.1.3"
+	AppVersion          = "0.1.4"
 	ProtocolVersion     = 1
 	ConfigSchemaVersion = 1
 	IndexFormatVersion  = 2

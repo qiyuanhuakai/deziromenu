@@ -30,7 +30,7 @@ const (
 	maxPendingWatchEvents     = 2048
 	maxEventHistory           = 512
 	defaultDebounceInterval   = 400 * time.Millisecond
-	minOverflowRescanCooldown = 30 * time.Second
+	minOverflowRescanCooldown = 60 * time.Second
 	diskReserveSafetyBytes    = 64 << 20 // Keep 64 MiB headroom for atomic manifest/revocation commits
 )
 
@@ -77,6 +77,9 @@ type sourceRuntime struct {
 	watchCancel     context.CancelFunc
 	ntfsCheckpoint  *ntfshelper.JournalCheckpoint
 	ntfsFallbackAt  time.Time
+	scanning        atomic.Bool
+	rescanQueued    atomic.Bool
+	scanCancel      context.CancelFunc
 	dirtySubtrees   map[string]struct{}
 	dirtyPaths      map[string]struct{}
 	dirtyFull       bool
@@ -825,6 +828,10 @@ func (e *Engine) UpdateSource(params protocol.SourcesUpdateParams) (protocol.Sou
 	sr.status.FallbackReason = fbReason
 	if effMode != prevEffMode {
 		sr.ntfsCheckpoint = nil
+		// Immediately cancel any slow in-flight ordinary walk before starting the new mode scan (v0.1.4).
+		if sr.scanCancel != nil {
+			sr.scanCancel()
+		}
 		if sr.status.State != model.SourceStatePaused && sr.status.State != model.SourceStateOffline {
 			sr.status.State = model.SourceStateScanning
 			sr.status.Reason = ""
@@ -890,6 +897,9 @@ func (e *Engine) RemoveSource(sourceID string) (protocol.SourcesRemoveResult, er
 	if sr.watchCancel != nil {
 		sr.watchCancel()
 	}
+	if sr.scanCancel != nil {
+		sr.scanCancel()
+	}
 	if sr.watcher != nil {
 		_ = sr.watcher.Close()
 		sr.watcher = nil
@@ -925,6 +935,9 @@ func (e *Engine) PauseIndex(sourceID string) protocol.IndexControlResult {
 			continue
 		}
 		if sr.status.State != model.SourceStateOffline && sr.status.State != model.SourceStatePermissionDenied {
+			if sr.scanCancel != nil {
+				sr.scanCancel()
+			}
 			sr.status.State = model.SourceStatePaused
 			sr.status.Reason = "indexing paused by user"
 		}
@@ -1695,10 +1708,63 @@ func (e *Engine) scanAndReconcileSource(sourceID string, inc uint64, jobID strin
 		e.mu.RUnlock()
 		return
 	}
+	e.mu.RUnlock()
+
+	// Prevent overlapping duplicate full scans on the same source (v0.1.4):
+	// coalesce concurrent scan requests into at most one follow-up pass.
+	if !contentOnly {
+		if !sr.scanning.CompareAndSwap(false, true) {
+			sr.rescanQueued.Store(true)
+			return
+		}
+		defer sr.scanning.Store(false)
+	}
+
+	for {
+		e.runSingleSourceScan(sourceID, inc, jobID, contentOnly)
+		if contentOnly || !sr.rescanQueued.Swap(false) {
+			return
+		}
+		if e.closed.Load() || e.ctx.Err() != nil {
+			return
+		}
+		e.mu.RLock()
+		cur, stillOK := e.sources[sourceID]
+		paused := !stillOK || cur.source.Incarnation != inc || cur.status.State == model.SourceStatePaused
+		e.mu.RUnlock()
+		if paused {
+			return
+		}
+	}
+}
+
+func (e *Engine) runSingleSourceScan(sourceID string, inc uint64, jobID string, contentOnly bool) {
+	scanCtx, scanCancel := context.WithCancel(e.ctx)
+	e.mu.Lock()
+	sr, ok := e.sources[sourceID]
+	if !ok || sr.source.Incarnation != inc {
+		e.mu.Unlock()
+		scanCancel()
+		return
+	}
+	if !contentOnly {
+		sr.scanCancel = scanCancel
+	}
 	src := sr.source
 	allSources := e.sourceSliceLocked()
 	globalNameEx := append([]string(nil), e.globalNameExcludeGlobs...)
-	e.mu.RUnlock()
+	e.mu.Unlock()
+
+	defer func() {
+		scanCancel()
+		if !contentOnly {
+			e.mu.Lock()
+			if cur, exists := e.sources[sourceID]; exists && cur.source.Incarnation == inc {
+				cur.scanCancel = nil
+			}
+			e.mu.Unlock()
+		}
+	}()
 
 	rootStat, err := platform.StatFile(src.NativeRoot)
 	if err != nil {
@@ -1766,205 +1832,70 @@ func (e *Engine) scanAndReconcileSource(sourceID string, inc uint64, jobID strin
 	}
 
 	var counts model.IndexCounts
-	discovered := make(map[string]*IndexedEntry)
 	effectiveMode, fallbackReason := e.resolveEffectiveSourceModeLive(e.ctx, src, true)
 	var ntfsCP *ntfshelper.JournalCheckpoint
-	if !contentOnly {
-		usedNTFS := false
-		if effectiveMode == model.SourceModeNTFSAccelerated {
-			cp, nerr := e.enumRootViaNTFSHelper(e.ctx, src, allSources, globalNameEx, discovered, &counts)
-			if nerr == nil {
-				usedNTFS = true
-				ntfsCP = cp
-			} else {
-				// Graceful fallback to ordinary directory walk mode (Spec IDX-005).
-				discovered = make(map[string]*IndexedEntry)
-				counts = model.IndexCounts{}
-				effectiveMode = model.SourceModeDirectoryWalk
-				fallbackReason = fmt.Sprintf("NTFS helper fallback (%v); using ordinary directory walk", nerr)
-				e.mu.Lock()
-				if sr, ok := e.sources[sourceID]; ok && sr.source.Incarnation == inc {
-					sr.ntfsFallbackAt = time.Now()
-				}
-				e.mu.Unlock()
-			}
+
+	// Build source bitmask table once for pointer-free CompactWalkBuilder (shared by NTFS & walk modes!).
+	sourceList := make([]string, 0, len(allSources))
+	for _, s := range allSources {
+		sourceList = append(sourceList, s.SourceID)
+	}
+	sort.Strings(sourceList)
+	sourceBit := make(map[string]uint32, len(sourceList))
+	for i, id := range sourceList {
+		if i < 32 {
+			sourceBit[id] = uint32(1) << uint(i)
 		}
-		if !usedNTFS {
-			// Ordinary directory walk mode: stream directly into pointer-free CompactWalkBuilder
-			// using batched FindFirstFileExW (zero per-file CreateFileW) + low-priority pacing (v0.1.2).
-			sourceList := make([]string, 0, len(allSources))
-			for _, s := range allSources {
-				sourceList = append(sourceList, s.SourceID)
-			}
-			sort.Strings(sourceList)
-			sourceBit := make(map[string]uint32, len(sourceList))
-			for i, id := range sourceList {
-				if i < 32 {
-					sourceBit[id] = uint32(1) << uint(i)
-				}
-			}
-			walkBuilder := NewCompactWalkBuilder(1024)
-			if werr := e.walkDirCompact(src.NativeRoot, src, rootStat.DeviceID, allSources, globalNameEx, sourceBit, walkBuilder, &counts, true); werr != nil {
-				if errors.Is(werr, context.Canceled) {
-					return
-				}
-			}
-			walkedSingle := len(allSources) == 1 && allSources[0].SourceID == src.SourceID
-			e.publishCompactScan(sourceID, inc, src.PolicyRevision, walkBuilder, walkedSingle, counts, effectiveMode, fallbackReason, ntfsCP, jobID)
+	}
+	walkedSingle := len(allSources) == 1 && allSources[0].SourceID == src.SourceID
+	walkBuilder := NewCompactWalkBuilder(1024)
+
+	reportProgress := e.newScanProgressReporter(sourceID, inc, jobID, effectiveMode, &counts)
+	reportProgress(true)
+
+	usedNTFS := false
+	if effectiveMode == model.SourceModeNTFSAccelerated {
+		cp, nerr := e.enumRootViaNTFSHelperCompact(
+			scanCtx, src, allSources, globalNameEx, sourceBit, walkBuilder, &counts,
+			func() { reportProgress(false) },
+		)
+		if nerr == nil {
+			usedNTFS = true
+			ntfsCP = cp
+		} else if errors.Is(nerr, context.Canceled) {
 			return
+		} else {
+			// Graceful fallback to ordinary directory walk mode (Spec IDX-005).
+			walkBuilder = NewCompactWalkBuilder(1024)
+			counts = model.IndexCounts{}
+			effectiveMode = model.SourceModeDirectoryWalk
+			fallbackReason = fmt.Sprintf("NTFS helper fallback (%v); using ordinary directory walk", nerr)
+			e.mu.Lock()
+			if sr, ok := e.sources[sourceID]; ok && sr.source.Incarnation == inc {
+				sr.ntfsFallbackAt = time.Now()
+			}
+			e.mu.Unlock()
+			reportProgress = e.newScanProgressReporter(sourceID, inc, jobID, effectiveMode, &counts)
+			reportProgress(true)
 		}
 	}
-
-	var toExtract []contentTask
-	e.mu.Lock()
-	curSR, ok := e.sources[sourceID]
-	if !ok || curSR.source.Incarnation != inc || curSR.source.PolicyRevision != src.PolicyRevision {
-		// Fenced out by newer source removal/update/re-add (Spec TXT-005, AC-TXT-10).
-		e.mu.Unlock()
+	if !usedNTFS {
+		// Ordinary directory walk mode: stream directly into pointer-free CompactWalkBuilder
+		// using batched FindFirstFileExW (zero per-file CreateFileW) + low-priority pacing (v0.1.2).
+		if werr := e.walkDirCompact(
+			scanCtx, src.NativeRoot, src, rootStat.DeviceID, allSources, globalNameEx, sourceBit,
+			walkBuilder, &counts, true, func() { reportProgress(false) },
+		); werr != nil {
+			if errors.Is(werr, context.Canceled) {
+				return
+			}
+		}
+	}
+	if scanCtx.Err() != nil {
 		return
 	}
-	if curSR.status.State == model.SourceStatePaused {
-		e.mu.Unlock()
-		return
-	}
-	// Refresh latest sources/global excludes for membership calculation in case another overlapping source was added concurrently.
-	latestSources := e.sourceSliceLocked()
-	latestNameEx := append([]string(nil), e.globalNameExcludeGlobs...)
-	latestContentEx := append([]string(nil), e.globalContentExcludeGlobs...)
-	latestPolRev := e.policyRevision
-	latestCE := e.contentEpoch
-
-	if !contentOnly {
-		e.ensureWorkingEntriesLocked()
-		e.entriesDirtySeq++
-		// Remove stale memberships for this source from entries that disappeared on disk.
-		for entryID, ent := range e.entries {
-			if !containsString(ent.FileRef.SourceMemberships, sourceID) {
-				continue
-			}
-			if _, stillPresent := discovered[entryID]; !stillPresent {
-				ent.FileRef.SourceMemberships = removeString(ent.FileRef.SourceMemberships, sourceID)
-				if len(ent.FileRef.SourceMemberships) == 0 {
-					e.removeEntryLocked(entryID)
-				}
-			}
-		}
-		// Upsert all discovered entries (recomputing multi-source memberships against latestSources).
-		for entryID, ent := range discovered {
-			m := EffectiveNameMembership(ent.FileRef.CurrentNativePath, latestSources, latestNameEx, e.protectedPaths)
-			if len(m) == 0 {
-				continue
-			}
-			ent.FileRef.SourceMemberships = m
-			e.entries[entryID] = ent
-		}
-	}
-
-	// Queue content extraction for eligible files whose version, profile, or epoch changed.
-	if curSR.source.ContentPolicy.Enabled {
-		e.ensureWorkingEntriesLocked()
-	}
-	for entryID, ent := range e.entries {
-		if ent.FileRef.IsDir || ent.FileRef.IsSymlink {
-			continue
-		}
-		if !containsString(ent.FileRef.SourceMemberships, sourceID) {
-			continue
-		}
-		cm := EffectiveContentScope(ent.FileRef.CurrentNativePath, latestSources, latestContentEx, e.protectedPaths)
-		if !cm.Eligible {
-			continue
-		}
-		if ent.FileRef.IsOffline {
-			counts.NotLocal++
-			continue
-		}
-		needExtract := false
-		if doc, ok := e.contentDocs[entryID]; !ok {
-			needExtract = true
-		} else if doc.SourceVersion.SizeBytes != ent.FileRef.FileVersion.SizeBytes ||
-			doc.SourceVersion.ModTimeUnixNano != ent.FileRef.FileVersion.ModTimeUnixNano ||
-			doc.SourceVersion.ChangeTimeUnixNano != ent.FileRef.FileVersion.ChangeTimeUnixNano ||
-			doc.ProfileHash != cm.ProfileHash ||
-			doc.ContentEpoch != latestCE ||
-			doc.Status == model.ContentStatusStale {
-			e.markContentDocStaleLocked(doc)
-			needExtract = true
-		}
-		if needExtract {
-			counts.PendingExtract++
-			toExtract = append(toExtract, contentTask{
-				entryOpaqueID:     entryID,
-				fileRef:           ent.FileRef,
-				nativePath:        ent.FileRef.CurrentNativePath,
-				allowedRoot:       cm.AllowedRoot,
-				sourceID:          cm.Source.SourceID,
-				sourceIncarnation: cm.Source.Incarnation,
-				policyRevision:    latestPolRev,
-				contentEpoch:      latestCE,
-				profileHash:       cm.ProfileHash,
-				policy:            cm.Source.ContentPolicy,
-			})
-		}
-	}
-
-	counts.Indexed = e.countEntriesForSourceLocked(sourceID)
-	curSR.status.Counts = counts
-	curSR.status.Mode = effectiveMode
-	curSR.status.RequestedMode = curSR.source.Mode
-	curSR.status.FallbackReason = fallbackReason
-	curSR.ntfsCheckpoint = ntfsCP
-	e.mu.Unlock()
-
-	for _, t := range toExtract {
-		e.enqueueContentTask(t)
-	}
-	e.nameQueryCache.Clear()
-	pubErr := e.publishSnapshot()
-
-	// Transition source to Ready ONLY AFTER publishSnapshot() atomically commits the new generation
-	// and releases build heap, so clients polling IndexStatus == Ready always observe the published shard.
-	var st model.IndexStatus
-	publishStatus := false
-	e.mu.Lock()
-	if curSR, ok := e.sources[sourceID]; ok && curSR.source.Incarnation == inc {
-		now := time.Now().UTC()
-		curSR.lastFullScan = now
-		curSR.overflowPending = false
-		curSR.status.Generation = e.generation
-		curSR.status.LastSyncTime = &now
-		curSR.status.CheckpointTime = &now
-		if pubErr != nil {
-			curSR.status.State = model.SourceStateError
-			curSR.status.ErrorCode = model.ErrInternal
-			curSR.status.Reason = pubErr.Error()
-		} else if curSR.status.State != model.SourceStateDegraded && curSR.status.State != model.SourceStatePaused {
-			curSR.status.State = model.SourceStateReady
-			curSR.status.Reason = ""
-			curSR.status.ErrorCode = ""
-		}
-		curSR.status.Coverage = model.Coverage{
-			Complete: counts.Inaccessible == 0 && curSR.status.State == model.SourceStateReady,
-			State:    model.CoverageComplete,
-		}
-		if counts.Inaccessible > 0 || curSR.status.State == model.SourceStateDegraded {
-			curSR.status.Coverage.State = model.CoveragePartialSourceError
-		}
-		st = curSR.status
-		publishStatus = true
-	}
-	e.mu.Unlock()
-
-	if publishStatus {
-		e.publishEvent(protocol.EventIndexStatus, st)
-	}
-	e.publishEvent(protocol.EventJobProgress, protocol.JobProgressEvent{
-		JobID:    jobID,
-		SourceID: sourceID,
-		Kind:     "scan",
-		Done:     true,
-		Counts:   counts,
-	})
+	e.publishCompactScan(sourceID, inc, src.PolicyRevision, walkBuilder, walkedSingle, counts, effectiveMode, fallbackReason, ntfsCP, jobID)
+	return
 }
 
 func (e *Engine) walkDirInto(

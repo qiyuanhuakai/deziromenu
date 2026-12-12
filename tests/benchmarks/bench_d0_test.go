@@ -71,6 +71,8 @@ func (d *d0BenchDesktop) AutostartEnabled(context.Context) (bool, error) { retur
 func (d *d0BenchDesktop) SetAutostart(context.Context, bool) error     { return nil }
 func (d *d0BenchDesktop) DefaultSearchRoots(context.Context) []desktop.SuggestedRoot { return nil }
 func (d *d0BenchDesktop) SystemTheme(context.Context) string           { return "light" }
+func (d *d0BenchDesktop) ListSystemFonts() []string                    { return nil }
+func (d *d0BenchDesktop) TaskbarBounds() desktop.TaskbarInfo           { return desktop.TaskbarInfo{Edge: "bottom"} }
 func (d *d0BenchDesktop) DispatchMain(fn func())                       { fn() }
 
 // TestBenchmarkD0AppCatalog runs the reproducible D0 (800 apps) matching benchmark against Spec §15.4 target (p95 <= 20ms).

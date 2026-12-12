@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -70,7 +71,7 @@ func parseFlags(args []string) (cliFlags, error) {
 func materialToVibrancy(mat model.ThemeMaterial) mygo.Vibrancy {
 	switch mygoui.ResolveMaterial(mat) {
 	case model.MaterialLiquidGlass:
-		return mygo.VibrancyGlass
+		return mygo.VibrancyGlassClear
 	case model.MaterialMica:
 		return mygo.VibrancyMica
 	case model.MaterialAcrylic:
@@ -80,6 +81,57 @@ func materialToVibrancy(mat model.ThemeMaterial) mygo.Vibrancy {
 	default:
 		return mygo.VibrancyMica
 	}
+}
+
+// computeTaskbarAnchor calculates the DIP target and slide-out start coordinates anchored cleanly
+// flush to the detected OS taskbar edge with a 12px margin (v0.1.4 Taskbar Resident mode).
+func computeTaskbarAnchor(tb desktop.TaskbarInfo, winW, winH int) (targetX, targetY, startX, startY int) {
+	scale := tb.Scale
+	if scale <= 0 {
+		scale = 1.0
+	}
+	workX := int(float64(tb.WorkX) / scale)
+	workY := int(float64(tb.WorkY) / scale)
+	workW := int(float64(tb.WorkW) / scale)
+	workH := int(float64(tb.WorkH) / scale)
+	if workW <= 0 {
+		workW = 1920
+	}
+	if workH <= 0 {
+		workH = 1040
+	}
+	const margin = 12
+	const slideDist = 36
+
+	switch strings.ToLower(strings.TrimSpace(tb.Edge)) {
+	case "top":
+		targetX = workX + (workW-winW)/2
+		targetY = workY + margin
+		startX = targetX
+		startY = targetY - slideDist
+	case "left":
+		targetX = workX + margin
+		targetY = workY + (workH-winH)/2
+		startX = targetX - slideDist
+		startY = targetY
+	case "right":
+		targetX = workX + workW - winW - margin
+		targetY = workY + (workH-winH)/2
+		startX = targetX + slideDist
+		startY = targetY
+	default: // "bottom"
+		targetX = workX + (workW-winW)/2
+		targetY = workY + workH - winH - margin
+		startX = targetX
+		startY = targetY + slideDist
+	}
+	if targetX < workX {
+		targetX = workX
+	}
+	if targetY < workY {
+		targetY = workY
+	}
+	return targetX, targetY, startX, startY
 }
 
 func materialWindowBackground(mat model.ThemeMaterial) string {
@@ -220,8 +272,40 @@ func main() {
 		if w == nil {
 			return
 		}
-		w.Show()
-		w.Focus()
+		snap := core.Snapshot()
+		if snap.TaskbarResident && flags.smokeCapture == "" {
+			tb := deskPort.TaskbarBounds()
+			tx, ty, sx, sy := computeTaskbarAnchor(tb, unifiedWindowWidth, unifiedWindowHeight)
+			if snap.Config.Appearance.ReducedMotion {
+				w.SetPosition(tx, ty)
+				w.Show()
+				w.Focus()
+			} else {
+				w.SetPosition(sx, sy)
+				w.Show()
+				w.Focus()
+				// Smooth 110ms ease-out slide reveal out of the taskbar edge!
+				targetWin := w
+				go func() {
+					const steps = 6
+					for i := 1; i <= steps; i++ {
+						time.Sleep(18 * time.Millisecond)
+						t := float64(i) / float64(steps)
+						ease := 1.0 - (1.0-t)*(1.0-t)
+						cx := sx + int(float64(tx-sx)*ease)
+						cy := sy + int(float64(ty-sy)*ease)
+						mygo.App.WhenReady(func() {
+							if !targetWin.IsDestroyed() && targetWin.IsVisible() {
+								targetWin.SetPosition(cx, cy)
+							}
+						})
+					}
+				}()
+			}
+		} else {
+			w.Show()
+			w.Focus()
+		}
 		if launcherUI != nil {
 			launcherUI.NotifyShown()
 		}
@@ -233,19 +317,25 @@ func main() {
 		}
 		snap := core.Snapshot()
 		if snap.LowMemory.Enabled && snap.LowMemory.DestroyWindowOnHide && flags.smokeCapture == "" && !snap.WindowPinned {
-			// Low-Memory Mode: hide immediately, then destroy the render window on next tick to free GPU/Skia surfaces;
-			// OnWindowAllClosed ignores non-quitting closes so tray icon & global hotkey hook stay 100% alive!
+			// Low-Memory Mode (#168): hide immediately, unsubscribe & detach UI signals, then destroy
+			// oldWin cleanly AFTER the current Win32 event callback unwinds. OnWindowAllClosed keeps the
+			// main process + system tray + global hotkey hook 100% ALIVE (ZERO process exit)!
 			if launcherUI != nil {
 				launcherUI.NotifyHidden()
 				launcherUI.ResetWindowBinding()
 			}
-			w := win
+			oldWin := win
 			win = nil
-			w.Hide()
-			mygo.App.WhenReady(func() {
-				if !w.IsDestroyed() {
-					w.Destroy()
-				}
+			oldWin.Hide()
+			time.AfterFunc(30*time.Millisecond, func() {
+				mygo.App.WhenReady(func() {
+					if !oldWin.IsDestroyed() {
+						oldWin.Destroy()
+					}
+					runtime.GC()
+					debug.FreeOSMemory()
+					_ = deskPort.TrimWorkingSet()
+				})
 			})
 			return
 		}
@@ -404,6 +494,13 @@ func main() {
 				}
 			})
 		},
+		OnTaskbarResidentChanged: func(resident bool) {
+			mygo.App.WhenReady(func() {
+				if win != nil && !win.IsDestroyed() {
+					win.SetSkipTaskbar(!resident)
+				}
+			})
+		},
 		OnLanguageChanged: refreshTrayLocale,
 		OnDialogActive: func(active bool) {
 			dialogOpen.Store(active)
@@ -454,22 +551,25 @@ func main() {
 		}
 
 		// Exact dezirclip custom frameless top-bar window options (Spec §2.2: NEVER DisableFocus!)
+		// When TaskbarResident is enabled, show on the OS Taskbar (SkipTaskbar=false, Panel=false on Windows)!
+		panelFlag := usePanel && !snap.TaskbarResident
+		skipTaskbar := usePanel && !snap.TaskbarResident
 		winOpts := mygo.WindowOptions{
 			Title:             model.AppName,
 			Width:             unifiedWindowWidth,
 			Height:            unifiedWindowHeight,
 			MinWidth:          760,
 			MinHeight:         540,
-			Panel:             usePanel,
+			Panel:             panelFlag,
 			DisableFocus:      false,
-			SkipTaskbar:       usePanel,
+			SkipTaskbar:       skipTaskbar,
 			Transparent:       true,
 			TitleBarStyle:     mygo.TitleBarHidden,
 			HideWindowButtons: true,
 			CornerRadius:      14,
 			Vibrancy:          materialToVibrancy(initMat),
 			BackgroundColor:   materialWindowBackground(initMat),
-			StateKey:          "deziromenu-unified-v013",
+			StateKey:          "deziromenu-unified-v014",
 			Content:           launcherUI.Content(),
 		}
 		if caps.SessionType == model.SessionWayland {
@@ -717,24 +817,32 @@ func runSmokeCapture(outDir string, win *mygo.Window, core *appcore.Core, uiCtrl
 		Onboarding: &appcore.OnboardingInput{},
 	})
 
-	// 1. Clean Empty Search — ZERO useless hero banner, ZERO Minimize button, Pin/Settings/Close topbar!
+	// 1. Liquid Glass Search (crystal-clear specular glass aesthetic, distinct from Acrylic!)
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetMaterial, Material: model.MaterialLiquidGlass})
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenSearch})
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetScope, Scope: model.ScopeAll})
-	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetQuery, Query: ""})
-	capture("01-empty-search-v013-clean.png")
-
-	// 2. Search results — live elapsed time, conflict-free filters, uniform hover action icons, ZERO Load-More/Show-All!
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetQuery, Query: "a"})
 	if snap := core.Snapshot(); len(snap.FlatResults) > 1 {
 		uiCtrl.SetHoveredResultID(snap.FlatResults[1].ResultID)
 	}
-	capture("02-search-v013-hover-filters.png")
-	uiCtrl.SetHoveredResultID("")
+	capture("01-search-v014-liquid-glass.png")
 
-	// 3. Single-Row Launchpad + Drag-Created Folder (wide search + unified filter Select + 1x1 folder preview!)
+	// 2. Acrylic Search (matte frosted translucent aesthetic — side-by-side distinct from Liquid Glass!)
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetMaterial, Material: model.MaterialAcrylic})
+	capture("02-search-v014-acrylic.png")
+	uiCtrl.SetHoveredResultID("")
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetMaterial, Material: model.MaterialSystem})
+
+	// 3. Launchpad: uniform 32x32 bordered toolbar icons + shorter 12-char labels + Alias displayed + alphabetically sorted folder!
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenLaunchpad})
 	var folderID string
-	if snap := core.Snapshot(); len(snap.Launchpad.PageApps) >= 2 {
+	if snap := core.Snapshot(); len(snap.Launchpad.PageApps) >= 3 {
+		// Give 3rd app a custom alias so screenshot proves Alias displays as primary label on Launchpad!
+		_ = core.DispatchSync(appcore.Action{
+			Type:    appcore.ActionSetAppAliases,
+			AppID:   snap.Launchpad.PageApps[2].Entry.AppID,
+			Aliases: []string{"快捷别名"},
+		})
 		_ = core.DispatchSync(appcore.Action{
 			Type:         appcore.ActionCreateLaunchpadFolder,
 			TargetAppID:  snap.Launchpad.PageApps[0].Entry.AppID,
@@ -744,33 +852,37 @@ func runSmokeCapture(outDir string, win *mygo.Window, core *appcore.Core, uiCtrl
 		if after := core.Snapshot(); len(after.Launchpad.Folders) > 0 {
 			folderID = after.Launchpad.Folders[0].Folder.ID
 		}
-		// Close auto-opened folder overlay first so screenshot 03 shows the crisp Launchpad grid + folder tile!
 		_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenLaunchpadFolder, FolderID: ""})
 	}
-	capture("03-launchpad-v013-single-row-folder.png")
+	capture("03-launchpad-v014-uniform-alias-folder.png")
 
-	// 4. Launchpad Themed Folder Overlay (inline rename + 1x1/2x1/2x2 size switcher + member apps!)
+	// 4. Launchpad Multi-Select batch bar (100% uniform 32px button heights, ZERO giant white box!)
+	uiCtrl.ToggleLaunchpadMultiSelect(true)
+	capture("04-launchpad-v014-batch-uniform.png")
+	uiCtrl.ToggleLaunchpadMultiSelect(false)
+
+	// 5. iPadOS / Tablet-Style Folder Overlay (icon grid + clickable title + top-right Dissolve & single Close icon!)
 	if folderID != "" {
 		_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenLaunchpadFolder, FolderID: folderID})
-		capture("04-launchpad-v013-folder-overlay.png")
+		capture("05-launchpad-v014-tablet-folder-overlay.png")
 		_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenLaunchpadFolder, FolderID: ""})
 	}
 
-	// 5. Settings — Appearance (0%..100% smooth Opacity slider + Icon Size slider!)
+	// 6. Settings — Appearance (Font Family selector + Launchpad Label Length slider + Opacity/IconSize/FontScale sliders!)
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewSettings})
 	uiCtrl.SetSettingsTab("appearance")
-	capture("05-settings-v013-opacity-0-100.png")
+	capture("06-settings-v014-appearance-font-labels.png")
 
-	// 6. Settings — Sources & Content Indexing (NTFS Admin Launch + Interactive Content Indexing toggle & 4 format checkboxes!)
+	// 7. Settings — Startup (Taskbar Resident "常驻任务栏" toggle + clean hotkeys!)
+	uiCtrl.SetSettingsTab("startup")
+	capture("07-settings-v014-startup-taskbar.png")
+
+	// 8. Settings — Sources (Light Mode uniform 34px NTFS buttons + solid-blue high-contrast checked checkboxes!)
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetTheme, ColorScheme: model.ColorSchemeLight})
 	uiCtrl.SetSettingsTab("sources")
-	capture("06-settings-v013-content-indexing.png")
+	capture("08-settings-v014-sources-uniform-ntfs.png")
 
-	// 7. 100% uikit Themed Portable Add App Modal
-	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenLaunchpad})
-	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenModal, Modal: appcore.ModalAddApp})
-	capture("07-modal-v013-portable-add-uikit.png")
-
-	// 8. 100% uikit Themed Category Manager Modal
-	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenModal, Modal: appcore.ModalManageCategories})
-	capture("08-modal-v013-categories-uikit.png")
+	// 9. Content Indexing Setup Modal in Light Mode (shows all 4 crisp solid-blue checked checkboxes clearly!)
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenModal, Modal: appcore.ModalContentSetup})
+	capture("09-modal-v014-light-checkboxes-contrast.png")
 }

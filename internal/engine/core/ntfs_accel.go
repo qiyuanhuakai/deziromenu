@@ -55,13 +55,33 @@ func (e *Engine) probeNTFSHelper(ctx context.Context, force bool) ntfshelper.Hel
 	st := e.ntfsClient.Probe(ctx)
 
 	e.ntfsProbeMu.Lock()
+	prevRunning := e.ntfsLastState.Running
+	prevAvail := e.ntfsLastState.Available
 	e.ntfsLastState = st
 	e.ntfsProbeAt = time.Now()
 	e.ntfsHasProbe = true
 	e.ntfsProbeMu.Unlock()
 
 	if st.Available {
-		e.autoUpgradeEligibleSourcesToNTFS()
+		upgraded := e.autoUpgradeEligibleSourcesToNTFS()
+		// If helper just came online (Running/Available false -> true) and no source needed upgrading,
+		// still broadcast EventIndexStatus so subscribed UI clients immediately refresh NTFSHelper status!
+		if upgraded == 0 && (!prevRunning || !prevAvail) {
+			e.mu.RLock()
+			statuses := e.statusesLocked("")
+			e.mu.RUnlock()
+			for _, status := range statuses {
+				e.publishEvent(protocol.EventIndexStatus, status)
+			}
+		}
+	} else if prevRunning && !st.Running {
+		// Helper went offline: notify subscribed clients so UI status reflects live helper state.
+		e.mu.RLock()
+		statuses := e.statusesLocked("")
+		e.mu.RUnlock()
+		for _, status := range statuses {
+			e.publishEvent(protocol.EventIndexStatus, status)
+		}
 	}
 	return st
 }
@@ -69,9 +89,9 @@ func (e *Engine) probeNTFSHelper(ctx context.Context, force bool) ntfshelper.Hel
 // autoUpgradeEligibleSourcesToNTFS switches any non-paused local NTFS source whose requested mode
 // is auto or ntfs_accelerated from ordinary directory_walk fallback onto live NTFS acceleration
 // as soon as the privileged helper becomes available, triggering a fresh NTFS scan/checkpoint.
-func (e *Engine) autoUpgradeEligibleSourcesToNTFS() {
+func (e *Engine) autoUpgradeEligibleSourcesToNTFS() int {
 	if e.closed.Load() || e.ctx.Err() != nil {
-		return
+		return 0
 	}
 
 	type upgradeTarget struct {
@@ -108,6 +128,10 @@ func (e *Engine) autoUpgradeEligibleSourcesToNTFS() {
 		sr.status.State = model.SourceStateCatchingUp
 		sr.status.Reason = "NTFS privileged helper online; switching to NTFS acceleration"
 		sr.ntfsCheckpoint = nil
+		// Immediately preempt any in-flight ordinary walk on this source so NTFS upgrade starts cleanly!
+		if sr.scanCancel != nil {
+			sr.scanCancel()
+		}
 		targets = append(targets, upgradeTarget{
 			id:     id,
 			inc:    sr.source.Incarnation,
@@ -130,6 +154,7 @@ func (e *Engine) autoUpgradeEligibleSourcesToNTFS() {
 			e.scanAndReconcileSource(t.id, t.inc, jobID, false)
 		}()
 	}
+	return len(targets)
 }
 
 // probeNTFSHelperInfo probes the optional Windows NTFS privileged metadata helper without blocking
@@ -206,15 +231,18 @@ func (e *Engine) resolveEffectiveSourceModeLive(ctx context.Context, src model.S
 	return model.SourceModeNTFSAccelerated, ""
 }
 
-// enumRootViaNTFSHelper streams caller-authorized metadata batches from the optional NTFS helper
-// into discovered and returns the captured USN journal checkpoint.
-func (e *Engine) enumRootViaNTFSHelper(
+// enumRootViaNTFSHelperCompact streams caller-authorized MFT metadata batches directly into a
+// pointer-free CompactWalkBuilder (zero giant map[string]*IndexedEntry heap allocation!) and
+// fires onProgress continuously for live UI scan progress reporting (v0.1.4).
+func (e *Engine) enumRootViaNTFSHelperCompact(
 	ctx context.Context,
 	src model.Source,
 	allSources []model.Source,
 	globalNameEx []string,
-	discovered map[string]*IndexedEntry,
+	sourceBit map[string]uint32,
+	out *CompactWalkBuilder,
 	counts *model.IndexCounts,
+	onProgress func(),
 ) (*ntfshelper.JournalCheckpoint, error) {
 	if e.ntfsClient == nil {
 		return nil, ntfshelper.ErrHelperUnavailable
@@ -222,6 +250,12 @@ func (e *Engine) enumRootViaNTFSHelper(
 
 	var checkpoint *ntfshelper.JournalCheckpoint
 	cs := src.FilesystemIdentity.CaseSensitive
+	singleSource := len(allSources) == 1 && allSources[0].SourceID == src.SourceID
+	selfBit := sourceBit[src.SourceID]
+	if selfBit == 0 {
+		selfBit = 1
+	}
+
 	err := e.ntfsClient.EnumRoot(ctx, ntfshelper.EnumRootParams{
 		RootPath:     src.NativeRoot,
 		ExcludePaths: append(append([]string(nil), e.protectedPaths...), src.NamePolicy.ExcludePaths...),
@@ -234,15 +268,73 @@ func (e *Engine) enumRootViaNTFSHelper(
 			if counts != nil {
 				counts.Scanned++
 			}
-			memberships := EffectiveNameMembership(rec.NativePath, allSources, globalNameEx, e.protectedPaths)
-			if len(memberships) == 0 {
-				if counts != nil {
-					counts.Excluded++
+			var mask uint32
+			if singleSource {
+				if !src.NamePolicy.Enabled ||
+					platform.IsVirtualOrExcludedMount(rec.NativePath) ||
+					matchesAnyExclude(rec.NativePath, src.NativeRoot, src.NamePolicy.ExcludePaths, src.NamePolicy.ExcludeGlobs, cs) ||
+					matchesAnyGlob(rec.NativePath, src.NativeRoot, globalNameEx, cs) {
+					if counts != nil {
+						counts.Excluded++
+					}
+					continue
 				}
-				continue
+				excludedProt := false
+				for _, prot := range e.protectedPaths {
+					if prot != "" && platform.PathUnderRoot(rec.NativePath, prot, platform.DefaultCaseSensitive()) {
+						excludedProt = true
+						break
+					}
+				}
+				if excludedProt {
+					if counts != nil {
+						counts.Excluded++
+					}
+					continue
+				}
+				mask = selfBit
+			} else {
+				memberships := EffectiveNameMembership(rec.NativePath, allSources, globalNameEx, e.protectedPaths)
+				if len(memberships) == 0 {
+					if counts != nil {
+						counts.Excluded++
+					}
+					continue
+				}
+				for _, sid := range memberships {
+					mask |= sourceBit[sid]
+				}
 			}
-			ent := metadataRecordToIndexedEntry(rec, src, memberships, cs)
-			discovered[ent.FileRef.OpaqueEntryID] = ent
+
+			name := rec.Name
+			if name == "" {
+				name = filepath.Base(rec.NativePath)
+			}
+			parent := filepath.Dir(rec.NativePath)
+			isDir := rec.IsDir && !rec.IsReparse
+			cls := query.ClassifyFile(name, isDir)
+			out.Add(
+				parent,
+				name,
+				rec.FRN,
+				rec.SizeBytes,
+				rec.ModTimeUnixNano,
+				cls.TypeGroup,
+				cls.CompoundExt,
+				mask,
+				isDir,
+				rec.IsReparse,
+				rec.IsOffline,
+				rec.SizeKnown && !isDir,
+				rec.FRN != 0,
+				cs,
+			)
+			if onProgress != nil && counts != nil && counts.Scanned&255 == 0 {
+				onProgress()
+			}
+		}
+		if onProgress != nil {
+			onProgress()
 		}
 		if batch.Checkpoint != nil {
 			cpCopy := *batch.Checkpoint

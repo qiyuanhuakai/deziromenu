@@ -83,8 +83,13 @@ func (l *LauncherUI) bindSettingsWatches() {
 			l.core.Dispatch(appcore.Action{Type: appcore.ActionSetLanguage, Language: lang})
 		}
 	})
-	// Continuous non-freezing sliders (Fix #11): update UI preview immediately at 60fps,
-	// debounce non-blocking AppCore persistence by 150ms (ZERO DispatchSync, ZERO SaveConfig spam!).
+	watchStr(l.setFontFamilySig, func(next string) {
+		if next != l.vm.Peek().FontFamily {
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionSetFontFamily, FontFamily: next})
+		}
+	})
+	// Continuous non-freezing sliders (Fix #5 & #11): during drag, update ONLY lightweight numeric label;
+	// ZERO kit rebuild, ZERO font atlas regeneration, ZERO grid rebuild mid-drag — commit on trailing debounce!
 	watchF64(l.setOpacityPctSig, func(next float64) {
 		pct := math.Round(next)
 		if pct < 0 {
@@ -106,8 +111,20 @@ func (l *LauncherUI) bindSettingsWatches() {
 		if sz > 64 {
 			sz = 64
 		}
-		l.debounceSlider("icon_size", 150*time.Millisecond, func() {
+		l.debounceSlider("icon_size", 220*time.Millisecond, func() {
 			l.core.Dispatch(appcore.Action{Type: appcore.ActionSetLaunchpadIconSize, IconSize: sz})
+		})
+	})
+	watchF64(l.setLabelMaxCharsSig, func(next float64) {
+		n := int(math.Round(next))
+		if n < 6 {
+			n = 6
+		}
+		if n > 28 {
+			n = 28
+		}
+		l.debounceSlider("label_chars", 220*time.Millisecond, func() {
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionSetLaunchpadLabelMaxChars, LabelMaxChars: n})
 		})
 	})
 	watchF64(l.setScaleSig, func(next float64) {
@@ -118,14 +135,26 @@ func (l *LauncherUI) bindSettingsWatches() {
 		if rounded > 1.30 {
 			rounded = 1.30
 		}
-		l.debounceSlider("font_scale", 150*time.Millisecond, func() {
-			app := l.vm.Peek().Config.Appearance
-			app.FontScale = rounded
-			l.core.Dispatch(appcore.Action{Type: appcore.ActionUpdateAppearance, Appearance: &app})
+		l.debounceSlider("font_scale", 220*time.Millisecond, func() {
+			l.postUI(func() {
+				// Preserve live sibling slider values on UI thread so concurrent commits never overwrite each other!
+				app := l.core.Snapshot().Config.Appearance
+				app.FontScale = rounded
+				if sz := int(math.Round(l.setIconSizeSig.Peek())); sz >= 28 && sz <= 64 {
+					app.LaunchpadIconSize = sz
+				}
+				if lc := int(math.Round(l.setLabelMaxCharsSig.Peek())); lc >= 6 && lc <= 28 {
+					app.LaunchpadLabelMaxChars = lc
+				}
+				if op := math.Round(l.setOpacityPctSig.Peek()) / 100.0; op >= 0 && op <= 1 {
+					app.Opacity = op
+				}
+				l.core.Dispatch(appcore.Action{Type: appcore.ActionUpdateAppearance, Appearance: &app})
+			})
 		})
 	})
 	watchBool(l.setReducedMotionSig, func(next bool) {
-		app := l.vm.Peek().Config.Appearance
+		app := l.core.Snapshot().Config.Appearance
 		if app.ReducedMotion != next {
 			app.ReducedMotion = next
 			l.core.Dispatch(appcore.Action{Type: appcore.ActionUpdateAppearance, Appearance: &app})
@@ -134,6 +163,15 @@ func (l *LauncherUI) bindSettingsWatches() {
 	watchBool(l.setAutostartSig, func(next bool) {
 		if next != l.vm.Peek().AutostartEnabled {
 			l.core.Dispatch(appcore.Action{Type: appcore.ActionSetAutostart, Enabled: next})
+		}
+	})
+	watchBool(l.setTaskbarResidentSig, func(next bool) {
+		if next != l.vm.Peek().TaskbarResident {
+			l.core.Dispatch(appcore.Action{
+				Type:            appcore.ActionSetTaskbarResident,
+				TaskbarResident: next,
+				Enabled:         next,
+			})
 		}
 	})
 	watchStr(l.setSearchTrigSig, func(next string) {
@@ -407,7 +445,27 @@ func (l *LauncherUI) renderSettingsAppearance(c *ui.Context, uk uikit.Kit, mat M
 			})
 		})
 
-		// Continuous Launchpad Icon Size Slider (28px .. 64px, step=1, debounced!)
+		// UI Font Family Selector (Fix #8: Follow System + real installed system fonts!)
+		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
+			uk.SettingsFieldLabel(c, loc.T("settings.appearance.font_family"), "", "")
+			ui.Box().Style(style.Width(210), style.Shrink(0)).Children(func() {
+				fontOpts := []uikit.SelectOption{
+					{Value: "", Label: loc.T("settings.appearance.font_system")},
+				}
+				if snap := l.vm.Peek(); snap != nil {
+					limit := len(snap.AvailableFonts)
+					if limit > 48 {
+						limit = 48
+					}
+					for _, f := range snap.AvailableFonts[:limit] {
+						fontOpts = append(fontOpts, uikit.SelectOption{Value: f, Label: f, FontFamily: f})
+					}
+				}
+				uk.Select(c, l.setFontFamilySig, loc.T("settings.appearance.font_family"), fontOpts, false)
+			})
+		})
+
+		// Continuous Launchpad Icon Size Slider (28px .. 64px, step=1, 220ms trailing debounce -> ZERO freeze!)
 		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
 			ui.Dynamic(func() {
 				px := int(math.Round(l.setIconSizeSig.Get()))
@@ -415,6 +473,17 @@ func (l *LauncherUI) renderSettingsAppearance(c *ui.Context, uk uikit.Kit, mat M
 			})
 			ui.Box().Style(style.Width(200), style.Shrink(0)).Children(func() {
 				uk.Slider(l.setIconSizeSig, 28, 64, 1, loc.T("settings.appearance.icon_size"))
+			})
+		})
+
+		// Launchpad Icon Label Max Length Slider (Fix #2: default 12 chars, adjustable 6..28!)
+		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
+			ui.Dynamic(func() {
+				n := int(math.Round(l.setLabelMaxCharsSig.Get()))
+				uk.SettingsFieldLabel(c, fmt.Sprintf("%s (%d)", loc.T("settings.appearance.label_length"), n), "", "")
+			})
+			ui.Box().Style(style.Width(200), style.Shrink(0)).Children(func() {
+				uk.Slider(l.setLabelMaxCharsSig, 6, 28, 1, loc.T("settings.appearance.label_length"))
 			})
 		})
 
@@ -456,9 +525,8 @@ func (l *LauncherUI) renderSettingsAppearance(c *ui.Context, uk uikit.Kit, mat M
 // -----------------------------------------------------------------------------
 func (l *LauncherUI) renderSettingsStartup(c *ui.Context, uk uikit.Kit, sem SemanticColors, loc i18n.Localizer) {
 	uk.SettingsSectionCard(c, loc.T("settings.group.startup"), nil, func() {
-		uk.SettingsField(c, uikit.SettingsFieldOptions{Last: true}).Children(func() {
-			uk.SettingsToggleField(c, l.setAutostartSig, loc.T("settings.startup.login"), "", "", nil)
-		})
+		uk.SettingsToggleField(c, l.setAutostartSig, loc.T("settings.startup.login"), "", "", nil)
+		uk.SettingsToggleField(c, l.setTaskbarResidentSig, loc.T("settings.startup.taskbar_resident"), "", loc.T("settings.startup.taskbar_resident.desc"), nil).Key("taskbar-resident-toggle")
 	})
 
 	l.renderSurfaceHotkeySection(c, uk, sem, loc, model.SurfaceSearch, loc.T("settings.hotkey.search"), l.setSearchTrigSig, l.setSearchMsSig)
@@ -615,13 +683,16 @@ func (l *LauncherUI) renderSettingsSources(c *ui.Context, uk uikit.Kit, sem Sema
 					style.Wrap(true),
 				)
 				ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Align(style.Center), style.Gap(8), style.Padding(4, 0, 0, 0)).Children(func() {
+					// Fix #3 Image 3: BOTH sibling buttons use identical uikit.Button with exact fixed 34px height!
 					uk.Button(c, uikit.ButtonOptions{
 						Label:   loc.T("settings.indexing.ntfs_launch_admin"),
 						Primary: true,
-					}).OnClick(func() {
+					}).Key("ntfs-launch-admin-btn").Style(style.Height(34)).OnClick(func() {
 						l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchNTFSHelperElevated})
 					})
-					uk.CompactSettingsAction(c, loc.T("settings.indexing.ntfs_copy_cmd"), false).OnClick(func() {
+					uk.Button(c, uikit.ButtonOptions{
+						Label: loc.T("settings.indexing.ntfs_copy_cmd"),
+					}).Key("ntfs-copy-cmd-btn").Style(style.Height(34)).OnClick(func() {
 						if desk := l.core.Desktop(); desk != nil {
 							_ = desk.CopyText(context.Background(), "deziromenu-ntfs-helper.exe serve --foreground")
 						}
@@ -686,8 +757,23 @@ func (l *LauncherUI) renderSettingsSources(c *ui.Context, uk uikit.Kit, sem Sema
 						if title == "" {
 							title = src.NativeRoot
 						}
-						ui.Text(title).Style(style.TextColor(palette.Text), style.FontSize(12), style.FontWeight(style.Weight(500)), style.MaxLines(1), style.Ellipsis("…"))
-						sub := fmt.Sprintf("%s · %s · %d", src.NativeRoot, SourceModeLabelLoc(loc, mv.EffectiveMode), st.Counts.Indexed)
+						modeTag := loc.T("scan.progress.mode.walk")
+						if mv.EffectiveMode == model.SourceModeNTFSAccelerated {
+							modeTag = loc.T("scan.progress.mode.ntfs")
+						}
+						ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
+							ui.Text(title).Style(style.TextColor(palette.Text), style.FontSize(12), style.FontWeight(style.Weight(500)), style.MaxLines(1), style.Ellipsis("…"))
+							if st.State == model.SourceStateScanning || st.State == model.SourceStateRebuilding || st.State == model.SourceStateCatchingUp {
+								l.renderMiniTag(loc.Tf("scan.progress.scanning", title, st.Counts.Scanned, modeTag), sem.AccentSoft, palette.Accent)
+							} else if st.State == model.SourceStatePaused {
+								l.renderMiniTag(loc.Tf("scan.progress.paused", title), sem.WarningSoft, sem.Warning)
+							}
+						})
+						countVal := st.Counts.Indexed
+						if st.State == model.SourceStateScanning && st.Counts.Scanned > countVal {
+							countVal = st.Counts.Scanned
+						}
+						sub := fmt.Sprintf("%s · %s · %d", src.NativeRoot, SourceModeLabelLoc(loc, mv.EffectiveMode), countVal)
 						ui.Text(sub).Style(style.TextColor(palette.TextMuted), style.FontSize(11), style.MaxLines(1), style.Ellipsis("…"))
 					})
 					ui.Row().Style(style.Align(style.Center), style.Gap(2), style.Shrink(0)).Children(func() {
@@ -798,7 +884,9 @@ func (l *LauncherUI) renderSettingsHistory(c *ui.Context, uk uikit.Kit, sem Sema
 			uk.SettingsToggleField(c, l.setIncogSig, loc.T("settings.history.incognito"), "", "", nil)
 		})
 		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
-			uk.Checkbox(c, l.resetRankingChk, loc.T("settings.history.reset_ranking"))
+			ui.Box().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+				renderThemedCheckbox(c, l.resetRankingChk, loc.T("settings.history.reset_ranking"))
+			})
 			uk.SettingsRemoveButton(c, loc.T("settings.history.clear"), false, false).OnClick(func() {
 				l.core.Dispatch(appcore.Action{
 					Type:              appcore.ActionClearHistory,
@@ -958,7 +1046,7 @@ func (l *LauncherUI) renderContentFormatGrid(c *ui.Context, uk uikit.Kit, loc i1
 		{"pdf", "PDF"},
 		{"ooxml", loc.T("type.document") + " (Office DOCX/XLSX/PPTX)"},
 	}
-	// Clean 2-column grid so uikit.Checkbox (which uses Width(Fill)) NEVER overlaps siblings!
+	// Clean 2-column grid with high-contrast Light/Dark themed checkboxes (Fix #1 Image 1!)
 	ui.Box().Key("content-format-grid").Style(
 		style.Width(style.Percent(100)),
 		style.Columns(style.Repeat(2, style.Fr(1))),
@@ -966,7 +1054,7 @@ func (l *LauncherUI) renderContentFormatGrid(c *ui.Context, uk uikit.Kit, loc i1
 	).Children(func() {
 		for _, item := range formatItems {
 			if sig, ok := l.setContentFmtSigs[item.key]; ok {
-				uk.Checkbox(c, sig, item.label).Key("content-fmt-" + item.key)
+				renderThemedCheckbox(c, sig, item.label).Key("content-fmt-" + item.key)
 			}
 		}
 	})

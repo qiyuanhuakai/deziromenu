@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo"
+	"github.com/qiyuanhuakai/deziromenu/internal/desktop"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 )
 
@@ -40,8 +41,8 @@ func TestMaterialToVibrancyAndLocalizedTrayMenu(t *testing.T) {
 	if got := materialToVibrancy(model.MaterialFlat); got != mygo.VibrancyNone {
 		t.Fatalf("flat vibrancy = %q, want VibrancyNone", got)
 	}
-	if got := materialToVibrancy(model.MaterialLiquidGlass); got != mygo.VibrancyGlass {
-		t.Fatalf("liquid_glass vibrancy = %q, want VibrancyGlass", got)
+	if got := materialToVibrancy(model.MaterialLiquidGlass); got != mygo.VibrancyGlassClear {
+		t.Fatalf("liquid_glass vibrancy = %q, want VibrancyGlassClear", got)
 	}
 	if got := materialToVibrancy(model.MaterialMica); got != mygo.VibrancyMica {
 		t.Fatalf("mica vibrancy = %q, want VibrancyMica", got)
@@ -66,5 +67,28 @@ func TestMaterialToVibrancyAndLocalizedTrayMenu(t *testing.T) {
 	sEo, lpEo, _, _, _ := trayMenuLabels(model.LangEo)
 	if sEo == sZh || lpEo == lpEn {
 		t.Fatalf("expected distinct eo tray labels, got %q %q", sEo, lpEo)
+	}
+}
+
+func TestComputeTaskbarAnchorAllEdges(t *testing.T) {
+	tb := desktop.TaskbarInfo{Edge: "bottom", WorkX: 0, WorkY: 0, WorkW: 1920, WorkH: 1032, ScreenW: 1920, ScreenH: 1080, Scale: 1.0}
+	tx, ty, sx, sy := computeTaskbarAnchor(tb, 920, 640)
+	if tx != 500 || ty != 1032-640-12 || sx != tx || sy <= ty {
+		t.Fatalf("bottom taskbar anchor mismatch: target=(%d,%d) start=(%d,%d)", tx, ty, sx, sy)
+	}
+	tb.Edge = "top"
+	tx, ty, sx, sy = computeTaskbarAnchor(tb, 920, 640)
+	if ty != 12 || sy >= ty {
+		t.Fatalf("top taskbar anchor mismatch: target=(%d,%d) start=(%d,%d)", tx, ty, sx, sy)
+	}
+	tb.Edge = "left"
+	tx, ty, sx, sy = computeTaskbarAnchor(tb, 920, 640)
+	if tx != 12 || sx >= tx {
+		t.Fatalf("left taskbar anchor mismatch: target=(%d,%d) start=(%d,%d)", tx, ty, sx, sy)
+	}
+	tb.Edge = "right"
+	tx, ty, sx, sy = computeTaskbarAnchor(tb, 920, 640)
+	if tx != 1920-920-12 || sx <= tx {
+		t.Fatalf("right taskbar anchor mismatch: target=(%d,%d) start=(%d,%d)", tx, ty, sx, sy)
 	}
 }

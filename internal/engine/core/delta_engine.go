@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -65,10 +66,30 @@ func (e *Engine) deltaCompactionLoop() {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
+	// Lightweight background NTFS helper watcher (v0.1.4): detects UAC-launched
+	// deziromenu-ntfs-helper.exe automatically within ~3s and immediately upgrades
+	// eligible sources + notifies subscribed UI clients without needing a restart.
+	var ntfsTicker *time.Ticker
+	var ntfsTickC <-chan time.Time
+	if e.ntfsClient != nil {
+		ntfsInterval := 3 * time.Second
+		if e.ntfsProbeTTL > 0 && e.ntfsProbeTTL < ntfsInterval {
+			ntfsInterval = e.ntfsProbeTTL
+			if ntfsInterval < 25*time.Millisecond {
+				ntfsInterval = 25 * time.Millisecond
+			}
+		}
+		ntfsTicker = time.NewTicker(ntfsInterval)
+		defer ntfsTicker.Stop()
+		ntfsTickC = ntfsTicker.C
+	}
+
 	for {
 		select {
 		case <-e.ctx.Done():
 			return
+		case <-ntfsTickC:
+			_ = e.probeNTFSHelper(e.ctx, false)
 		case <-ticker.C:
 			// 1. Check deferred quiet-period delta compaction.
 			e.deltaMu.RLock()
@@ -733,9 +754,71 @@ func (e *Engine) swapSnapshotAndPruneDelta(
 	e.deltaMu.Unlock()
 }
 
+const (
+	scanProgressEmitInterval = 250 * time.Millisecond
+	scanProgressEmitEntries  = 2000
+)
+
+// newScanProgressReporter returns a throttled callback that updates sr.status.Counts.Scanned
+// and broadcasts live EventIndexStatus + EventJobProgress every 250ms or 2,000 entries (v0.1.4).
+func (e *Engine) newScanProgressReporter(
+	sourceID string,
+	inc uint64,
+	jobID string,
+	effectiveMode model.SourceMode,
+	counts *model.IndexCounts,
+) func(force bool) {
+	var lastEmit time.Time
+	var lastScanned int64
+	return func(force bool) {
+		if counts == nil {
+			return
+		}
+		now := time.Now()
+		if !force && !lastEmit.IsZero() &&
+			counts.Scanned-lastScanned < scanProgressEmitEntries &&
+			now.Sub(lastEmit) < scanProgressEmitInterval {
+			return
+		}
+		lastEmit = now
+		lastScanned = counts.Scanned
+
+		var st model.IndexStatus
+		var snapCounts model.IndexCounts
+		publish := false
+		e.mu.Lock()
+		if sr, ok := e.sources[sourceID]; ok && sr.source.Incarnation == inc && sr.status.State != model.SourceStatePaused {
+			preservedExtracted := sr.status.Counts.Extracted
+			preservedTruncated := sr.status.Counts.Truncated
+			sr.status.State = model.SourceStateScanning
+			sr.status.Mode = effectiveMode
+			sr.status.RequestedMode = sr.source.Mode
+			sr.status.Counts = *counts
+			sr.status.Counts.Extracted = preservedExtracted
+			sr.status.Counts.Truncated = preservedTruncated
+			st = sr.status
+			snapCounts = sr.status.Counts
+			publish = true
+		}
+		e.mu.Unlock()
+
+		if publish {
+			e.publishEvent(protocol.EventIndexStatus, st)
+			e.publishEvent(protocol.EventJobProgress, protocol.JobProgressEvent{
+				JobID:    jobID,
+				SourceID: sourceID,
+				Kind:     "scan",
+				Done:     false,
+				Counts:   snapCounts,
+			})
+		}
+	}
+}
+
 // walkDirCompact streams an entire directory tree into a pointer-free CompactWalkBuilder using
 // batched OS directory enumeration (zero per-file CreateFileW on Windows) and cooperative CPU pacing.
 func (e *Engine) walkDirCompact(
+	ctx context.Context,
 	startDir string,
 	src model.Source,
 	rootDev uint64,
@@ -745,7 +828,11 @@ func (e *Engine) walkDirCompact(
 	out *CompactWalkBuilder,
 	counts *model.IndexCounts,
 	lowPriority bool,
+	onProgress func(),
 ) error {
+	if ctx == nil {
+		ctx = e.ctx
+	}
 	cs := src.FilesystemIdentity.CaseSensitive
 	singleSource := len(allSources) == 1 && allSources[0].SourceID == src.SourceID
 	selfBit := sourceBit[src.SourceID]
@@ -764,7 +851,7 @@ func (e *Engine) walkDirCompact(
 		YieldSleep:       1 * time.Millisecond,
 	}
 
-	return platform.WalkDirectory(e.ctx, opts, func(we platform.WalkEntry, err error) error {
+	return platform.WalkDirectory(ctx, opts, func(we platform.WalkEntry, err error) error {
 		if err != nil {
 			if counts != nil {
 				counts.Inaccessible++
@@ -773,6 +860,9 @@ func (e *Engine) walkDirCompact(
 		}
 		if counts != nil {
 			counts.Scanned++
+			if onProgress != nil && counts.Scanned&255 == 0 {
+				onProgress()
+			}
 		}
 		p := we.Path
 		if platform.IsVirtualOrExcludedMount(p) {
@@ -1166,9 +1256,13 @@ func (e *Engine) publishCompactScan(
 	e.mu.Lock()
 	if curSR, ok := e.sources[sourceID]; ok && curSR.source.Incarnation == inc {
 		now := time.Now().UTC()
+		preservedExtracted := curSR.status.Counts.Extracted
+		preservedTruncated := curSR.status.Counts.Truncated
 		curSR.lastFullScan = now
 		curSR.overflowPending = false
 		curSR.status.Counts = counts
+		curSR.status.Counts.Extracted = preservedExtracted
+		curSR.status.Counts.Truncated = preservedTruncated
 		curSR.status.Mode = effectiveMode
 		curSR.status.RequestedMode = curSR.source.Mode
 		curSR.status.FallbackReason = fallbackReason

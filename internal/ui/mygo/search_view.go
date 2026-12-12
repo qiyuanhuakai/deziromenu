@@ -155,11 +155,19 @@ func (l *LauncherUI) renderScopeTabsAndStatus(c *ui.Context, palette *ui.Theme, 
 
 				ui.Box().Style(style.Grow(1))
 
-				// Live Indexing Progress Pill (when background engine indexing is running)
+				// Live Directory Scan / NTFS Acceleration Progress Pill (Fix #7)
 				if vm.IndexingActive {
-					srcLabel := vm.IndexingSourceLabel
-					if srcLabel == "" {
-						srcLabel = "…"
+					scanText := vm.IndexingSummaryText
+					if scanText == "" {
+						srcLabel := vm.IndexingSourceLabel
+						if srcLabel == "" {
+							srcLabel = "…"
+						}
+						modeTag := loc.T("scan.progress.mode.walk")
+						if vm.IndexingMode == model.SourceModeNTFSAccelerated {
+							modeTag = loc.T("scan.progress.mode.ntfs")
+						}
+						scanText = loc.Tf("scan.progress.scanning", srcLabel, vm.IndexingScannedCount, modeTag)
 					}
 					ui.Row().Key("indexing-status-pill").
 						Role(ui.RoleStatus).
@@ -172,7 +180,7 @@ func (l *LauncherUI) renderScopeTabsAndStatus(c *ui.Context, palette *ui.Theme, 
 							style.Shrink(0),
 						).Children(func() {
 						ui.Box().Style(style.Width(6), style.Height(6), style.Radius(999), style.Background(palette.Accent))
-						ui.Text(loc.Tf("search.status.indexing", srcLabel, vm.IndexingScannedCount)).Style(
+						ui.Text(scanText).Style(
 							style.TextColor(palette.Accent),
 							style.FontSize(11),
 							style.FontWeight(style.Weight(500)),
@@ -710,6 +718,14 @@ func (l *LauncherUI) renderResultRowCard(c *ui.Context, uk uikit.Kit, kit contro
 								style.Hover(style.Background(sem.AccentSoft)),
 							)
 						}
+						if mat.SurfaceElevated.Blur > 0 {
+							return style.Of(
+								style.Background(mat.RowBg),
+								style.BorderColor(mat.RowBorder),
+								style.Shadow(mat.SurfaceElevated),
+								style.Hover(style.Background(mat.RowHoverBg)),
+							)
+						}
 						return style.Of(
 							style.Background(mat.RowBg),
 							style.BorderColor(mat.RowBorder),
@@ -993,10 +1009,22 @@ func (l *LauncherUI) renderSearchFooter(palette *ui.Theme, sem SemanticColors, m
 			loc.T("shortcut.hint.esc"),
 		)).Style(style.TextColor(palette.TextMuted), style.FontSize(11))
 		ui.Box().Style(style.Grow(1))
+		if vm.IndexingSummaryText != "" {
+			color := palette.TextMuted
+			if vm.IndexingActive {
+				color = palette.Accent
+			}
+			ui.Text(vm.IndexingSummaryText).Key("search-footer-scan-progress").Style(
+				style.TextColor(color),
+				style.FontSize(11),
+				style.MaxLines(1),
+				style.Ellipsis("…"),
+			)
+		}
 		ui.Text(fmt.Sprintf("%s · %s",
 			loc.T("settings.material."+string(mat.Material)),
 			FormatHotkeyBindingLoc(loc, vm.SearchHotkey),
-		)).Style(style.TextColor(palette.TextMuted), style.FontSize(11))
+		)).Style(style.TextColor(palette.TextMuted), style.FontSize(11), style.Shrink(0))
 	})
 }
 

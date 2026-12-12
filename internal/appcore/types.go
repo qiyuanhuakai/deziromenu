@@ -36,9 +36,10 @@ const ScopeSubtitleAll = "应用与文件名"
 
 // AppItemView combines a discovered or manual AppEntry with its merged user AppOverride for UI rendering.
 type AppItemView struct {
-	Entry      model.AppEntry    `json:"entry"`
-	Override   model.AppOverride `json:"override"`
-	SearchItem model.SearchItem  `json:"search_item"`
+	Entry          model.AppEntry    `json:"entry"`
+	Override       model.AppOverride `json:"override"`
+	SearchItem     model.SearchItem  `json:"search_item"`
+	LaunchpadLabel string            `json:"launchpad_label,omitempty"` // Primary alias if set, else Entry.DisplayName (v0.1.4)
 }
 
 // BannerMessage represents a persistent, non-focus-stealing status banner (Spec §17.3).
@@ -140,6 +141,8 @@ type ViewModel struct {
 	IndexingActive       bool                    `json:"indexing_active"`
 	IndexingSourceLabel  string                  `json:"indexing_source_label,omitempty"`
 	IndexingScannedCount int64                   `json:"indexing_scanned_count"`
+	IndexingMode         model.SourceMode        `json:"indexing_mode,omitempty"`
+	IndexingSummaryText  string                  `json:"indexing_summary_text,omitempty"`
 	SourceModeViews      []SourceModeView        `json:"source_mode_views,omitempty"`
 	NTFSHelper           *model.NTFSHelperInfo   `json:"ntfs_helper,omitempty"`
 	SuggestedRoots       []desktop.SuggestedRoot `json:"suggested_roots,omitempty"`
@@ -148,9 +151,13 @@ type ViewModel struct {
 	Config                 persistence.Config     `json:"config"`
 	Material               model.ThemeMaterial    `json:"material"`
 	ResolvedMaterial       model.ThemeMaterial    `json:"resolved_material"` // concrete "flat", "liquid_glass", "mica", or "acrylic"
-	Opacity                float64                `json:"opacity"`           // [0.20, 1.00]
+	Opacity                float64                `json:"opacity"`           // [0.00, 1.00]
 	LaunchpadIconSize      int                    `json:"launchpad_icon_size"`
+	LaunchpadLabelMaxChars int                    `json:"launchpad_label_max_chars"`
+	FontFamily             string                 `json:"font_family,omitempty"`
+	AvailableFonts         []string               `json:"available_fonts,omitempty"`
 	WindowPinned           bool                   `json:"window_pinned"`
+	TaskbarResident        bool                   `json:"taskbar_resident"`
 	LowMemory              model.LowMemoryConfig  `json:"low_memory"`
 	ColorScheme            model.ColorScheme      `json:"color_scheme"`
 	ResolvedTheme          string                 `json:"resolved_theme"` // "light" or "dark"
@@ -200,10 +207,11 @@ const (
 	// Launchpad Surface Actions (v0.1.3 folders + paging)
 	ActionLaunchpadSetPage         ActionType = "launchpad_set_page"
 	ActionLaunchpadSetPageSize     ActionType = "launchpad_set_page_size"
-	ActionLaunchpadFilter          ActionType = "launchpad_filter"
-	ActionLaunchpadSetCategory     ActionType = "launchpad_set_category"
-	ActionLaunchpadSetOriginFilter ActionType = "launchpad_set_origin_filter"
-	ActionLaunchpadReorderApp      ActionType = "launchpad_reorder_app"
+	ActionLaunchpadFilter           ActionType = "launchpad_filter"
+	ActionLaunchpadSetCategory      ActionType = "launchpad_set_category"
+	ActionLaunchpadSetOriginFilter  ActionType = "launchpad_set_origin_filter"
+	ActionLaunchpadSetUnifiedFilter ActionType = "launchpad_set_unified_filter"
+	ActionLaunchpadReorderApp       ActionType = "launchpad_reorder_app"
 	ActionCreateLaunchpadFolder    ActionType = "create_launchpad_folder"
 	ActionAddAppToFolder           ActionType = "add_app_to_folder"
 	ActionRemoveAppFromFolder      ActionType = "remove_app_from_folder"
@@ -265,9 +273,12 @@ const (
 	// Settings (4 groups), Materials, Opacity, LowMemory, i18n, Live Hotkey Capture, Auto-Update, History, Export
 	ActionUpdateAppearance         ActionType = "update_appearance"
 	ActionSetMaterial              ActionType = "set_material"
-	ActionSetOpacity               ActionType = "set_opacity"
-	ActionSetLaunchpadIconSize     ActionType = "set_launchpad_icon_size"
-	ActionToggleWindowPin          ActionType = "toggle_window_pin"
+	ActionSetOpacity                ActionType = "set_opacity"
+	ActionSetLaunchpadIconSize      ActionType = "set_launchpad_icon_size"
+	ActionSetLaunchpadLabelMaxChars ActionType = "set_launchpad_label_max_chars"
+	ActionSetFontFamily             ActionType = "set_font_family"
+	ActionSetTaskbarResident        ActionType = "set_taskbar_resident"
+	ActionToggleWindowPin           ActionType = "toggle_window_pin"
 	ActionSetWindowPin             ActionType = "set_window_pin"
 	ActionSetLowMemoryConfig       ActionType = "set_low_memory_config"
 	ActionSetTheme                 ActionType = "set_theme"
@@ -357,9 +368,10 @@ type Action struct {
 	AppID        string
 	AppIDs       []string
 	ManualApp    *ManualAppInput
-	CategoryID   string
-	OriginFilter model.AppOrigin
-	Name         string
+	CategoryID    string
+	OriginFilter  model.AppOrigin
+	UnifiedFilter string
+	Name          string
 	Pinned       bool
 	Order        int
 	Alias        string
@@ -382,6 +394,9 @@ type Action struct {
 	Material           model.ThemeMaterial
 	Opacity            float64
 	IconSize           int
+	LabelMaxChars      int
+	FontFamily         string
+	TaskbarResident    bool
 	LowMemory          *model.LowMemoryConfig
 	ColorScheme        model.ColorScheme
 	Language           model.Language
@@ -466,6 +481,7 @@ func (vm *ViewModel) Clone() ViewModel {
 	out.IndexStatuses = append([]model.IndexStatus(nil), vm.IndexStatuses...)
 	out.SourceModeViews = append([]SourceModeView(nil), vm.SourceModeViews...)
 	out.SuggestedRoots = append([]desktop.SuggestedRoot(nil), vm.SuggestedRoots...)
+	out.AvailableFonts = append([]string(nil), vm.AvailableFonts...)
 
 	return out
 }

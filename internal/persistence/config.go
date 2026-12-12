@@ -10,25 +10,28 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 )
 
-// StartupConfig maps to Settings Group 2 (Spec §3.4, v0.1.0 gesture hotkeys).
+// StartupConfig maps to Settings Group 2 (Spec §3.4, v0.1.0 gesture hotkeys, v0.1.4 taskbar resident).
 type StartupConfig struct {
 	LaunchOnLogin   bool                `toml:"launch_on_login" json:"launch_on_login"`
+	TaskbarResident bool                `toml:"taskbar_resident" json:"taskbar_resident"`
 	Hotkey          string              `toml:"hotkey" json:"hotkey"` // Legacy mirror of SearchHotkey display
 	SearchHotkey    model.HotkeyBinding `toml:"search_hotkey" json:"search_hotkey"`
 	LaunchpadHotkey model.HotkeyBinding `toml:"launchpad_hotkey" json:"launchpad_hotkey"`
 }
 
-// AppearanceConfig maps to Settings Group 3 (Spec §3.4, v0.1.2 materials + opacity + icon size + i18n).
+// AppearanceConfig maps to Settings Group 3 (Spec §3.4, v0.1.4 materials + opacity + icon size + font + label length + i18n).
 type AppearanceConfig struct {
-	Theme             string              `toml:"theme" json:"theme"` // Legacy alias synced with ColorScheme
-	ColorScheme       model.ColorScheme   `toml:"color_scheme" json:"color_scheme"`
-	Material          model.ThemeMaterial `toml:"material" json:"material"`
-	Language          model.Language      `toml:"language" json:"language"`
-	Opacity           float64             `toml:"opacity" json:"opacity"`                         // 0.00..1.00 (default 0.92)
-	LaunchpadIconSize int                 `toml:"launchpad_icon_size" json:"launchpad_icon_size"` // 28..64 (default 40)
-	Density           string              `toml:"density" json:"density"`                         // "comfortable", "compact"
-	FontScale         float64             `toml:"font_scale" json:"font_scale"`
-	ReducedMotion     bool                `toml:"reduced_motion" json:"reduced_motion"`
+	Theme                  string              `toml:"theme" json:"theme"` // Legacy alias synced with ColorScheme
+	ColorScheme            model.ColorScheme   `toml:"color_scheme" json:"color_scheme"`
+	Material               model.ThemeMaterial `toml:"material" json:"material"`
+	Language               model.Language      `toml:"language" json:"language"`
+	FontFamily             string              `toml:"font_family" json:"font_family"`                               // "" = follow system
+	Opacity                float64             `toml:"opacity" json:"opacity"`                                       // 0.00..1.00 (default 0.92)
+	LaunchpadIconSize      int                 `toml:"launchpad_icon_size" json:"launchpad_icon_size"`               // 28..64 (default 40)
+	LaunchpadLabelMaxChars int                 `toml:"launchpad_label_max_chars" json:"launchpad_label_max_chars"`   // 6..28 (default 12)
+	Density                string              `toml:"density" json:"density"`                                       // "comfortable", "compact"
+	FontScale              float64             `toml:"font_scale" json:"font_scale"`
+	ReducedMotion          bool                `toml:"reduced_motion" json:"reduced_motion"`
 }
 
 // HistoryConfig maps to Settings Group 4 (Spec §3.4, §10).
@@ -82,20 +85,23 @@ func DefaultConfig() Config {
 		SetupComplete: false,
 		Startup: StartupConfig{
 			LaunchOnLogin:   false,
+			TaskbarResident: false,
 			Hotkey:          searchHK.DisplayString(),
 			SearchHotkey:    searchHK,
 			LaunchpadHotkey: launchpadHK,
 		},
 		Appearance: AppearanceConfig{
-			Theme:             string(model.ColorSchemeSystem),
-			ColorScheme:       model.ColorSchemeSystem,
-			Material:          model.MaterialSystem,
-			Language:          model.LangSystem,
-			Opacity:           0.92,
-			LaunchpadIconSize: 40,
-			Density:           "comfortable",
-			FontScale:         1.0,
-			ReducedMotion:     false,
+			Theme:                  string(model.ColorSchemeSystem),
+			ColorScheme:            model.ColorSchemeSystem,
+			Material:               model.MaterialSystem,
+			Language:               model.LangSystem,
+			FontFamily:             "",
+			Opacity:                0.92,
+			LaunchpadIconSize:      40,
+			LaunchpadLabelMaxChars: 12,
+			Density:                "comfortable",
+			FontScale:              1.0,
+			ReducedMotion:          false,
 		},
 		History: HistoryConfig{
 			Enabled:        true,
@@ -172,6 +178,15 @@ func (c *Config) Validate() error {
 	}
 	if c.Appearance.LaunchpadIconSize > 64 {
 		c.Appearance.LaunchpadIconSize = 64
+	}
+	if c.Appearance.LaunchpadLabelMaxChars <= 0 {
+		c.Appearance.LaunchpadLabelMaxChars = 12
+	}
+	if c.Appearance.LaunchpadLabelMaxChars < 6 {
+		c.Appearance.LaunchpadLabelMaxChars = 6
+	}
+	if c.Appearance.LaunchpadLabelMaxChars > 28 {
+		c.Appearance.LaunchpadLabelMaxChars = 28
 	}
 
 	// Normalize v0.1.0 gesture hotkeys.

@@ -1,6 +1,7 @@
 package appcore
 
 import (
+	"sort"
 	"strings"
 
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
@@ -31,7 +32,8 @@ type LaunchpadGridItem struct {
 type LaunchpadViewModel struct {
 	FilterQuery      string                `json:"filter_query,omitempty"`
 	ActiveCategoryID string                `json:"active_category_id,omitempty"`
-	OriginFilter     model.AppOrigin       `json:"origin_filter,omitempty"` // "", "windows", "wsl", "manual"
+	OriginFilter     model.AppOrigin       `json:"origin_filter,omitempty"`  // "", "windows", "wsl", "manual"
+	UnifiedFilter    string                `json:"unified_filter,omitempty"` // "all", "pinned", "origin:windows", "origin:wsl", "origin:manual", "cat:<id>"
 	Page             int                   `json:"page"`
 	PageSize         int                   `json:"page_size"`
 	TotalPages       int                   `json:"total_pages"`
@@ -145,6 +147,11 @@ func (c *Core) sliceLaunchpadPageLocked() {
 
 func (c *Core) rebuildLaunchpadFilteredCacheLocked() {
 	lp := &c.vm.Launchpad
+	if lp.UnifiedFilter == "" {
+		lp.UnifiedFilter = deriveUnifiedFilter(lp.ActiveCategoryID, lp.OriginFilter)
+	}
+	pinnedOnly := lp.UnifiedFilter == "pinned"
+
 	var filtered []AppItemView
 	filterText := strings.TrimSpace(lp.FilterQuery)
 	if filterText != "" {
@@ -161,6 +168,9 @@ func (c *Core) rebuildLaunchpadFilteredCacheLocked() {
 			if !ok || ov.Hidden {
 				continue
 			}
+			if pinnedOnly && !ov.Pinned {
+				continue
+			}
 			if !matchesCategoryFilter(ent, ov, lp.ActiveCategoryID) {
 				continue
 			}
@@ -168,9 +178,10 @@ func (c *Core) rebuildLaunchpadFilteredCacheLocked() {
 				continue
 			}
 			filtered = append(filtered, AppItemView{
-				Entry:      ent,
-				Override:   ov,
-				SearchItem: item,
+				Entry:          ent,
+				Override:       ov,
+				SearchItem:     item,
+				LaunchpadLabel: computeLaunchpadLabel(ent, ov),
 			})
 		}
 	} else {
@@ -178,6 +189,9 @@ func (c *Core) rebuildLaunchpadFilteredCacheLocked() {
 		// Place pinned apps first in Launchpad grid, preserving user custom Order within pinned & unpinned groups.
 		var pinnedGroup, otherGroup []AppItemView
 		for _, av := range catalogApps {
+			if pinnedOnly && !av.Override.Pinned {
+				continue
+			}
 			if !matchesOriginFilter(av.Entry, lp.OriginFilter) {
 				continue
 			}
@@ -187,7 +201,7 @@ func (c *Core) rebuildLaunchpadFilteredCacheLocked() {
 				otherGroup = append(otherGroup, av)
 			}
 		}
-		filtered = make([]AppItemView, 0, len(catalogApps))
+		filtered = make([]AppItemView, 0, len(pinnedGroup)+len(otherGroup))
 		filtered = append(filtered, pinnedGroup...)
 		filtered = append(filtered, otherGroup...)
 	}
@@ -203,7 +217,7 @@ func (c *Core) rebuildLaunchpadFilteredCacheLocked() {
 	folderViews := make([]LaunchpadFolderView, 0, len(rawFolders))
 	inFolder := make(map[string]bool)
 
-	if filterText == "" {
+	if filterText == "" && !pinnedOnly {
 		for _, f := range rawFolders {
 			members := make([]AppItemView, 0, len(f.AppIDs))
 			for _, id := range f.AppIDs {
@@ -214,6 +228,14 @@ func (c *Core) rebuildLaunchpadFilteredCacheLocked() {
 			if len(members) == 0 {
 				continue
 			}
+			sort.SliceStable(members, func(i, j int) bool {
+				ki := launchpadAlphaSortKey(members[i].LaunchpadLabel)
+				kj := launchpadAlphaSortKey(members[j].LaunchpadLabel)
+				if ki != kj {
+					return ki < kj
+				}
+				return members[i].Entry.AppID < members[j].Entry.AppID
+			})
 			for _, m := range members {
 				inFolder[m.Entry.AppID] = true
 			}
@@ -222,10 +244,20 @@ func (c *Core) rebuildLaunchpadFilteredCacheLocked() {
 				Apps:   members[:len(members):len(members)],
 			})
 		}
+		sort.SliceStable(folderViews, func(i, j int) bool {
+			ki := launchpadAlphaSortKey(folderViews[i].Folder.Name)
+			kj := launchpadAlphaSortKey(folderViews[j].Folder.Name)
+			if ki != kj {
+				return ki < kj
+			}
+			return folderViews[i].Folder.ID < folderViews[j].Folder.ID
+		})
 	}
 	c.launchpadFolders = folderViews[:len(folderViews):len(folderViews)]
 
-	// Compose unified top-level GridItems: folders first (or ordered), then ungrouped apps (NO duplicates!).
+	// Compose unified top-level GridItems: both apps and folders sorted together alphabetically
+	// by initial/Pinyin/display name (LaunchpadLabel for apps, Folder.Name for folders, v0.1.4),
+	// with pinned standalone apps kept at the front.
 	grid := make([]LaunchpadGridItem, 0, len(folderViews)+len(filtered))
 	for i := range folderViews {
 		fv := folderViews[i]
@@ -244,7 +276,78 @@ func (c *Core) rebuildLaunchpadFilteredCacheLocked() {
 			App:  &av,
 		})
 	}
+	if filterText == "" {
+		sort.SliceStable(grid, func(i, j int) bool {
+			pi := grid[i].Kind == "app" && grid[i].App != nil && grid[i].App.Override.Pinned
+			pj := grid[j].Kind == "app" && grid[j].App != nil && grid[j].App.Override.Pinned
+			if pi != pj {
+				return pi
+			}
+			li, idi := launchpadGridItemSortMeta(grid[i])
+			lj, idj := launchpadGridItemSortMeta(grid[j])
+			ki := launchpadAlphaSortKey(li)
+			kj := launchpadAlphaSortKey(lj)
+			if ki != kj {
+				return ki < kj
+			}
+			lowI := strings.ToLower(li)
+			lowJ := strings.ToLower(lj)
+			if lowI != lowJ {
+				return lowI < lowJ
+			}
+			return idi < idj
+		})
+	}
 	c.launchpadGridItems = grid[:len(grid):len(grid)]
+}
+
+func launchpadGridItemSortMeta(item LaunchpadGridItem) (label string, id string) {
+	if item.Kind == "folder" && item.Folder != nil {
+		return item.Folder.Folder.Name, item.Folder.Folder.ID
+	}
+	if item.App != nil {
+		lbl := item.App.LaunchpadLabel
+		if lbl == "" {
+			lbl = item.App.Entry.DisplayName
+		}
+		return lbl, item.App.Entry.AppID
+	}
+	return "", ""
+}
+
+func normalizeUnifiedFilter(raw string) (unified string, activeCat string, origin model.AppOrigin) {
+	clean := strings.TrimSpace(raw)
+	switch clean {
+	case "", "all":
+		return "all", "", ""
+	case "pinned":
+		return "pinned", "", ""
+	case "origin:windows":
+		return "origin:windows", "", model.AppOriginWindows
+	case "origin:wsl":
+		return "origin:wsl", "", model.AppOriginWSL
+	case "origin:manual":
+		return "origin:manual", "", model.AppOriginManual
+	case "origin:linux":
+		return "origin:linux", "", model.AppOriginLinux
+	}
+	if strings.HasPrefix(clean, "cat:") {
+		catID := strings.TrimSpace(strings.TrimPrefix(clean, "cat:"))
+		if catID != "" {
+			return "cat:" + catID, catID, ""
+		}
+	}
+	return "all", "", ""
+}
+
+func deriveUnifiedFilter(activeCat string, origin model.AppOrigin) string {
+	if activeCat != "" {
+		return "cat:" + activeCat
+	}
+	if origin != "" {
+		return "origin:" + string(origin)
+	}
+	return "all"
 }
 
 func matchesOriginFilter(ent model.AppEntry, filter model.AppOrigin) bool {

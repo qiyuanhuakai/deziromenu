@@ -34,6 +34,7 @@ type Options struct {
 type Client struct {
 	opts Options
 
+	connectMu    sync.Mutex
 	mu           sync.Mutex
 	conn         platform.IPCConn
 	writeMu      sync.Mutex
@@ -78,6 +79,20 @@ func (c *Client) Connect(ctx context.Context) (*protocol.HelloResult, error) {
 	}
 	c.mu.Unlock()
 
+	c.connectMu.Lock()
+	defer c.connectMu.Unlock()
+
+	if c.closed.Load() {
+		return nil, model.NewError(model.ErrBackendUnavailable, "client is closed")
+	}
+	c.mu.Lock()
+	if c.conn != nil && c.hello != nil {
+		h := *c.hello
+		c.mu.Unlock()
+		return &h, nil
+	}
+	c.mu.Unlock()
+
 	conn, err := platform.DialIPC(ctx, c.opts.IPCAddress)
 	if err != nil && c.opts.AutoStart != nil {
 		if startErr := c.opts.AutoStart(ctx); startErr == nil {
@@ -109,14 +124,10 @@ func (c *Client) Connect(ctx context.Context) (*protocol.HelloResult, error) {
 	}
 
 	c.mu.Lock()
-	if c.conn != nil {
-		_ = conn.Close()
-		h := c.hello
+	if c.closed.Load() {
 		c.mu.Unlock()
-		if h != nil {
-			cp := *h
-			return &cp, nil
-		}
+		_ = conn.Close()
+		return nil, model.NewError(model.ErrBackendUnavailable, "client is closed")
 	}
 	c.conn = conn
 	c.backoff = initialBackoff
@@ -254,7 +265,7 @@ func (c *Client) readLoop(conn platform.IPCConn) {
 
 func (c *Client) ensureConn(ctx context.Context) error {
 	c.mu.Lock()
-	connected := c.conn != nil
+	connected := c.conn != nil && c.hello != nil
 	c.mu.Unlock()
 	if connected {
 		return nil

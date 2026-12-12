@@ -165,6 +165,10 @@ func (s *stubDesktop) AutostartEnabled(context.Context) (bool, error) { return s
 func (s *stubDesktop) SetAutostart(_ context.Context, en bool) error  { s.autostart = en; return nil }
 func (s *stubDesktop) DefaultSearchRoots(context.Context) []desktop.SuggestedRoot { return nil }
 func (s *stubDesktop) SystemTheme(context.Context) string      { return "light" }
+func (s *stubDesktop) ListSystemFonts() []string               { return []string{"Segoe UI", "Microsoft YaHei UI"} }
+func (s *stubDesktop) TaskbarBounds() desktop.TaskbarInfo {
+	return desktop.TaskbarInfo{Edge: "bottom", WorkW: 1920, WorkH: 1032, ScreenW: 1920, ScreenH: 1080, Scale: 1.0}
+}
 func (s *stubDesktop) DispatchMain(fn func())                  { fn() }
 
 type stubEngine struct {

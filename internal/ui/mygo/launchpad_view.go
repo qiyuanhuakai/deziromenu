@@ -36,16 +36,36 @@ func launchpadGridDims(iconSize int) (cols, rows int) {
 	}
 }
 
+// truncateLabelRunes trims s to at most maxRunes Unicode runes with a clean "…" ellipsis (Fix #2).
+func truncateLabelRunes(s string, maxRunes int) string {
+	s = strings.TrimSpace(s)
+	if maxRunes <= 0 {
+		maxRunes = 12
+	}
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	if maxRunes <= 2 {
+		return string(r[:maxRunes])
+	}
+	return strings.TrimSpace(string(r[:maxRunes-1])) + "…"
+}
+
 func (l *LauncherUI) syncLPFilterSignalFromVM(vm appcore.ViewModel) {
-	lp := vm.Launchpad
-	want := "all"
-	switch {
-	case lp.ActiveCategoryID == "__pinned__":
-		want = "pinned"
-	case lp.OriginFilter != "":
-		want = "origin:" + string(lp.OriginFilter)
-	case lp.ActiveCategoryID != "":
-		want = "cat:" + lp.ActiveCategoryID
+	want := vm.Launchpad.UnifiedFilter
+	if want == "" {
+		lp := vm.Launchpad
+		switch {
+		case lp.ActiveCategoryID == "__pinned__":
+			want = "pinned"
+		case lp.OriginFilter != "":
+			want = "origin:" + string(lp.OriginFilter)
+		case lp.ActiveCategoryID != "":
+			want = "cat:" + lp.ActiveCategoryID
+		default:
+			want = "all"
+		}
 	}
 	if l.lpFilterModeSig.Peek() != want {
 		l.syncingLPFilter = true
@@ -54,38 +74,38 @@ func (l *LauncherUI) syncLPFilterSignalFromVM(vm appcore.ViewModel) {
 	}
 }
 
+// applyLPFilterSelection dispatches ONE SINGLE atomic ActionLaunchpadSetUnifiedFilter (Fix #4 Image 6:
+// eliminates split Category+Origin race that caused dropdown ping-pong bounce!).
 func (l *LauncherUI) applyLPFilterSelection(val string) {
 	if l.syncingLPFilter {
 		return
 	}
-	switch {
-	case val == "" || val == "all":
-		l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetOriginFilter, OriginFilter: ""})
-		l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetCategory, CategoryID: ""})
-	case val == "pinned":
-		l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetOriginFilter, OriginFilter: ""})
-		l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetCategory, CategoryID: "__pinned__"})
-	case strings.HasPrefix(val, "origin:"):
-		orig := model.AppOrigin(strings.TrimPrefix(val, "origin:"))
-		l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetCategory, CategoryID: ""})
-		l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetOriginFilter, OriginFilter: orig})
-	case strings.HasPrefix(val, "cat:"):
-		catID := strings.TrimPrefix(val, "cat:")
-		l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetOriginFilter, OriginFilter: ""})
-		l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetCategory, CategoryID: catID})
+	if val == "" {
+		val = "all"
 	}
+	if snap := l.vm.Peek(); snap != nil && snap.Launchpad.UnifiedFilter == val {
+		return
+	}
+	l.core.Dispatch(appcore.Action{
+		Type:          appcore.ActionLaunchpadSetUnifiedFilter,
+		UnifiedFilter: val,
+	})
 }
 
-// renderLaunchpadView renders the fixed, non-scrolling paged Launchpad tab inside the unified window (v0.1.3):
-// - ONE clean single-row control bar: generous wide search + ONE unified category/origin uikit.Select + action icons!
-// - macOS/iPadOS Drag-and-Drop Folders (1x1 / 2x1 / 2x2) + luminous drop-merge ring + themed Folder Overlay!
-// - Pure O(1) non-blocking cached icons, adjustable 28..64px size, multi-select batch hide, right-click menu.
+// renderLaunchpadView renders the fixed, non-scrolling paged Launchpad tab inside the unified window (v0.1.4):
+// - ONE clean single-row control bar: wide auto-focused SearchField + atomic UnifiedFilter Select + 4 uniform 32x32 bordered icon buttons!
+// - Shorter configurable labels (default 12 chars) showing user Alias as primary Launchpad label!
+// - Alphabetically sorted Apps & Drag-and-Drop Folders (1x1 / 2x1 / 2x2) + iPadOS Tablet-style Folder Overlay!
 func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit controls.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
 	palette := c.Theme()
 	lp := vm.Launchpad
 	iconSize := vm.LaunchpadIconSize
 	if iconSize < 28 || iconSize > 64 {
 		iconSize = 40
+	}
+	labelMaxChars := vm.LaunchpadLabelMaxChars
+	if labelMaxChars < 6 || labelMaxChars > 28 {
+		labelMaxChars = 12
 	}
 	cols, maxRows := launchpadGridDims(iconSize)
 	multiSelect := l.lpMultiSelect.Get()
@@ -101,7 +121,7 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 		}
 	}
 
-	// Build ONE unified filter dropdown options list (eliminates 2-row pill clutter from Image 2!)
+	// Build ONE unified filter dropdown options list
 	filterOpts := []uikit.SelectOption{
 		{Value: "all", Label: loc.T("launchpad.category.all")},
 		{Value: "pinned", Label: loc.T("launchpad.category.pinned")},
@@ -120,7 +140,7 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 		})
 	}
 
-	// Unified top-level grid items (folders + ungrouped apps)
+	// Unified top-level grid items (folders + ungrouped apps, already alphabetically sorted by AppCore!)
 	gridItems := lp.GridItems
 	if len(gridItems) == 0 && len(lp.PageApps) > 0 {
 		gridItems = make([]appcore.LaunchpadGridItem, len(lp.PageApps))
@@ -139,7 +159,7 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 			style.Gap(8),
 			style.Overflow(style.Clip),
 		).Children(func() {
-		// 1. SINGLE clean horizontal control row: wide SearchField + ONE unified filter Select + compact action buttons!
+		// 1. SINGLE clean horizontal control row: wide auto-focused Search + atomic Unified Select + 4 uniform 32x32 bordered icons!
 		ui.Row().Key("lp-toolbar").
 			Style(
 				style.Width(style.Percent(100)),
@@ -147,7 +167,6 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 				style.Gap(8),
 				style.Shrink(0),
 			).Children(func() {
-			// Generous wide search box (Grow(1), MinWidth(240) — fixes cramped Image 2 search!)
 			ui.Box().Key("lp-filter-wrap").Style(style.Grow(1), style.MinWidth(240)).Children(func() {
 				uk.ClipboardSearch(c, uikit.HeaderOptions{
 					Query:       l.lpFilterText,
@@ -171,37 +190,38 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 				})
 			})
 
-			// Unified Category / Windows / WSL / Manual filter dropdown (replaces 2 rows of pills!)
 			ui.Box().Key("lp-unified-filter").Style(style.Width(160), style.Shrink(0)).Children(func() {
 				uk.Select(c, l.lpFilterModeSig, loc.T("launchpad.category.all"), filterOpts, false)
 			})
 
-			// Compact right action icon buttons: Multi-select, Hidden Apps Manager, Categories, Add App
-			uk.IconButton(c, "manage", loc.T("launchpad.multiselect.toggle"), multiSelect, false).Key("lp-multi-toggle").OnClick(func() {
-				l.ToggleLaunchpadMultiSelect(!multiSelect)
-			})
-			renderIconBtn("lp-hidden-mgr", svgRestoreEye, loc.T("hidden.title"), 30, palette, sem, false, false, false, func() {
-				l.hiddenFilterText.Set("")
-				l.hiddenOriginFilt.Set("")
-				empty := make(map[string]bool)
-				l.hiddenSelectedIDs.Set(&empty)
-				l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenModal, Modal: appcore.ModalHiddenApps})
-			})
-			uk.IconButton(c, "tag", loc.T("launchpad.manage_categories"), false, false).Key("lp-manage-cats").OnClick(func() {
-				l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenModal, Modal: appcore.ModalManageCategories})
-			})
-			uk.IconButton(c, "add", loc.T("launchpad.add_app"), false, false).Key("lp-add-app").OnClick(func() {
-				l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenModal, Modal: appcore.ModalAddApp})
+			// Fix #3 Image 5: ALL 4 toolbar icon buttons use the EXACT SAME uniform 32x32 bordered renderToolbarIconBtn!
+			ui.Row().Key("lp-toolbar-icons").Style(style.Align(style.Center), style.Gap(5), style.Shrink(0)).Children(func() {
+				renderToolbarIconBtn("lp-multi-toggle", svgMore, loc.T("launchpad.multiselect.toggle"), multiSelect, false, palette, sem, func() {
+					l.ToggleLaunchpadMultiSelect(!multiSelect)
+				})
+				renderToolbarIconBtn("lp-hidden-mgr", svgRestoreEye, loc.T("hidden.title"), false, false, palette, sem, func() {
+					l.hiddenFilterText.Set("")
+					l.hiddenOriginFilt.Set("")
+					empty := make(map[string]bool)
+					l.hiddenSelectedIDs.Set(&empty)
+					l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenModal, Modal: appcore.ModalHiddenApps})
+				})
+				renderToolbarIconBtn("lp-manage-cats", svgTags, loc.T("launchpad.manage_categories"), false, false, palette, sem, func() {
+					l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenModal, Modal: appcore.ModalManageCategories})
+				})
+				renderToolbarIconBtn("lp-add-app", svgAdd, loc.T("launchpad.add_app"), false, false, palette, sem, func() {
+					l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenModal, Modal: appcore.ModalAddApp})
+				})
 			})
 		})
 
-		// 2. Slim Multi-Select Batch Action Bar (ONLY shown while multi-select mode is actively toggled ON!)
+		// 2. Slim Multi-Select Batch Action Bar (Fix #3 Image 4: ALL 3 buttons exact uniform 32px height, ZERO giant white box!)
 		if multiSelect {
 			count := len(selMap)
 			ui.Row().Key("lp-multiselect-bar").
 				Style(
 					style.Width(style.Percent(100)),
-					style.Padding(4, 10),
+					style.Padding(6, 10),
 					style.Radius(8),
 					style.Background(sem.SurfaceAlt),
 					style.BorderWidth(1),
@@ -216,7 +236,9 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 					style.FontWeight(style.Weight(500)),
 				)
 				ui.Box().Style(style.Grow(1))
-				uk.CompactSettingsAction(c, loc.T("launchpad.multiselect.select_page"), false).OnClick(func() {
+				uk.Button(c, uikit.ButtonOptions{
+					Label: loc.T("launchpad.multiselect.select_page"),
+				}).Key("lp-batch-select-page").Style(style.Height(32)).OnClick(func() {
 					next := make(map[string]bool, len(selMap)+len(lp.PageApps))
 					for k, v := range selMap {
 						next[k] = v
@@ -230,7 +252,7 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 					Label:    loc.Tf("launchpad.multiselect.hide_selected", count),
 					Primary:  count > 0,
 					Disabled: count == 0,
-				}).OnClick(func() {
+				}).Key("lp-batch-hide-selected").Style(style.Height(32)).OnClick(func() {
 					ids := make([]string, 0, len(selMap))
 					for id, ok := range selMap {
 						if ok {
@@ -242,7 +264,9 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 					}
 					l.ToggleLaunchpadMultiSelect(false)
 				})
-				uk.CompactSettingsAction(c, loc.T("launchpad.multiselect.cancel"), false).OnClick(func() {
+				uk.Button(c, uikit.ButtonOptions{
+					Label: loc.T("launchpad.multiselect.cancel"),
+				}).Key("lp-batch-cancel").Style(style.Height(32)).OnClick(func() {
 					l.ToggleLaunchpadMultiSelect(false)
 				})
 			})
@@ -275,7 +299,6 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 				return
 			}
 
-			// Pack gridItems into rows honoring 2x1 / 2x2 folder column spans (2 cols) vs 1x1 (1 col)
 			rows := packLaunchpadRows(gridItems, cols, maxRows)
 			ui.Column().Key(fmt.Sprintf("lp-grid-p%d-s%d", lp.Page, iconSize)).
 				Role(ui.RoleList).
@@ -302,9 +325,9 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 							span := launchpadItemColSpan(gi)
 							usedCols += span
 							if gi.Kind == "folder" && gi.Folder != nil {
-								l.renderLaunchpadFolderTile(c, uk, mat, sem, loc, *gi.Folder, iconSize, span)
+								l.renderLaunchpadFolderTile(c, uk, mat, sem, loc, *gi.Folder, iconSize, labelMaxChars, span)
 							} else if gi.App != nil {
-								l.renderLaunchpadTile(c, uk, mat, sem, loc, *gi.App, iconSize, multiSelect, selMap[gi.App.Entry.AppID])
+								l.renderLaunchpadTile(c, uk, mat, sem, loc, *gi.App, iconSize, labelMaxChars, multiSelect, selMap[gi.App.Entry.AppID])
 							}
 						}
 						for pad := usedCols; pad < cols; pad++ {
@@ -436,17 +459,34 @@ func packLaunchpadRows(items []appcore.LaunchpadGridItem, cols, maxRows int) [][
 	return rows
 }
 
-func (l *LauncherUI) renderLaunchpadTile(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, app appcore.AppItemView, iconSize int, multiSelect bool, checked bool) {
+func effectiveLaunchpadLabel(app appcore.AppItemView) string {
+	if strings.TrimSpace(app.LaunchpadLabel) != "" {
+		return strings.TrimSpace(app.LaunchpadLabel)
+	}
+	if aliases := app.Override.AllAliases(); len(aliases) > 0 {
+		return aliases[0]
+	}
+	return app.Entry.DisplayName
+}
+
+func (l *LauncherUI) renderLaunchpadTile(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, app appcore.AppItemView, iconSize int, labelMaxChars int, multiSelect bool, checked bool) {
 	palette := c.Theme()
 	item := app.SearchItem
 	menuKey := "lp:" + app.Entry.AppID
 	menuOpen := l.contextMenuSignal(menuKey)
 	dropKey := "app:" + app.Entry.AppID
 
+	primaryLabel := effectiveLaunchpadLabel(app)
+	displayLabel := truncateLabelRunes(primaryLabel, labelMaxChars)
+	tooltip := app.Entry.DisplayName
+	if primaryLabel != "" && primaryLabel != app.Entry.DisplayName {
+		tooltip = primaryLabel + " (" + app.Entry.DisplayName + ")"
+	}
+
 	tile := ui.Column().Key("lp-tile-"+app.Entry.AppID).
 		Role(ui.RoleListItem).
-		Label(app.Entry.DisplayName).
-		Tooltip(app.Entry.DisplayName).
+		Label(primaryLabel).
+		Tooltip(tooltip).
 		Drag(lpDragApp{AppID: app.Entry.AppID}).
 		OnDragOver(func(d lpDragApp, over bool) {
 			if d.AppID == "" || d.AppID == app.Entry.AppID {
@@ -465,7 +505,6 @@ func (l *LauncherUI) renderLaunchpadTile(c *ui.Context, uk uikit.Kit, mat Materi
 			if d.AppID == "" || d.AppID == app.Entry.AppID {
 				return
 			}
-			// macOS/iPadOS gesture: dropping App A onto App B merges them into a new folder!
 			l.core.Dispatch(appcore.Action{
 				Type:         appcore.ActionCreateLaunchpadFolder,
 				TargetAppID:  app.Entry.AppID,
@@ -533,29 +572,29 @@ func (l *LauncherUI) renderLaunchpadTile(c *ui.Context, uk uikit.Kit, mat Materi
 
 	sz := float32(iconSize)
 	tile.Children(func() {
-		l.renderAppIconBox(item, app.Entry.DisplayName, sz, palette, sem)
+		l.renderAppIconBox(item, primaryLabel, sz, palette, sem)
 
 		ui.Row().Style(style.Align(style.Center), style.Justify(style.Center), style.Gap(4), style.MaxWidth(style.Percent(100))).Children(func() {
 			if multiSelect {
 				boxBg := style.Transparent
 				boxBorder := palette.TextMuted.Alpha(0.5)
 				if checked {
-					boxBg = palette.Accent
-					boxBorder = palette.Accent
+					boxBg = palette.Accent.Alpha(1.0)
+					boxBorder = palette.Accent.Alpha(1.0)
 				}
 				ui.Box().Style(
-					style.Width(12),
-					style.Height(12),
+					style.Width(13),
+					style.Height(13),
 					style.Radius(3),
 					style.Background(boxBg),
-					style.BorderWidth(1),
+					style.BorderWidth(1.5),
 					style.BorderColor(boxBorder),
 					style.Shrink(0),
 				)
 			} else if app.Override.Pinned {
 				ui.Box().Style(style.Width(5), style.Height(5), style.Radius(999), style.Background(palette.Accent), style.Shrink(0))
 			}
-			ui.Text(app.Entry.DisplayName).Style(
+			ui.Text(displayLabel).Style(
 				style.TextColor(palette.Text),
 				style.FontSize(11),
 				style.FontWeight(style.Weight(500)),
@@ -576,8 +615,8 @@ func (l *LauncherUI) renderLaunchpadTile(c *ui.Context, uk uikit.Kit, mat Materi
 	})
 }
 
-// renderLaunchpadFolderTile renders a macOS/iPadOS Launchpad Folder in 1x1, 2x1, or 2x2 size (Fix #12).
-func (l *LauncherUI) renderLaunchpadFolderTile(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, fv appcore.LaunchpadFolderView, iconSize int, colSpan int) {
+// renderLaunchpadFolderTile renders a macOS/iPadOS Launchpad Folder in 1x1, 2x1, or 2x2 size.
+func (l *LauncherUI) renderLaunchpadFolderTile(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, fv appcore.LaunchpadFolderView, iconSize int, labelMaxChars int, colSpan int) {
 	palette := c.Theme()
 	folder := fv.Folder
 	dropKey := "folder:" + folder.ID
@@ -644,6 +683,7 @@ func (l *LauncherUI) renderLaunchpadFolderTile(c *ui.Context, uk uikit.Kit, mat 
 			{
 				Label: loc.T("folder.rename"),
 				Run: func() {
+					l.folderRenaming.Set(true)
 					l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenLaunchpadFolder, FolderID: folder.ID})
 				},
 			},
@@ -666,7 +706,7 @@ func (l *LauncherUI) renderLaunchpadFolderTile(c *ui.Context, uk uikit.Kit, mat 
 				},
 			},
 			{
-				Label: loc.T("folder.delete"),
+				Label: loc.T("folder.ungroup"),
 				Run: func() {
 					l.core.Dispatch(appcore.Action{Type: appcore.ActionDeleteLaunchpadFolder, FolderID: folder.ID})
 				},
@@ -678,7 +718,6 @@ func (l *LauncherUI) renderLaunchpadFolderTile(c *ui.Context, uk uikit.Kit, mat 
 	tile.Children(func() {
 		switch folder.Size {
 		case model.FolderSize2x1:
-			// Wide 2x1 folder card showing up to 4 icons horizontally + folder title
 			ui.Row().Style(
 				style.Align(style.Center),
 				style.Justify(style.Center),
@@ -699,11 +738,10 @@ func (l *LauncherUI) renderLaunchpadFolderTile(c *ui.Context, uk uikit.Kit, mat 
 				}
 				for i := 0; i < limit; i++ {
 					a := fv.Apps[i]
-					l.renderAppIconBox(a.SearchItem, a.Entry.DisplayName, miniSz, palette, sem)
+					l.renderAppIconBox(a.SearchItem, effectiveLaunchpadLabel(a), miniSz, palette, sem)
 				}
 			})
 		case model.FolderSize2x2:
-			// Large 2x2 folder displaying up to 4 directly clickable member app icons!
 			ui.Row().Style(
 				style.Align(style.Center),
 				style.Justify(style.Center),
@@ -724,9 +762,10 @@ func (l *LauncherUI) renderLaunchpadFolderTile(c *ui.Context, uk uikit.Kit, mat 
 				}
 				for i := 0; i < limit; i++ {
 					a := fv.Apps[i]
+					lbl := effectiveLaunchpadLabel(a)
 					ui.ButtonBase().Key("lp-f22-" + folder.ID + "-" + a.Entry.AppID).
-						Label(a.Entry.DisplayName).
-						Tooltip(a.Entry.DisplayName).
+						Label(lbl).
+						Tooltip(lbl).
 						Style(style.Padding(3), style.Radius(7), style.Cursor(style.CursorPointer), style.Hover(style.Background(palette.SurfaceHover))).
 						OnClick(func() {
 							l.core.Dispatch(appcore.Action{
@@ -735,12 +774,11 @@ func (l *LauncherUI) renderLaunchpadFolderTile(c *ui.Context, uk uikit.Kit, mat 
 								ItemAction: model.ActionLaunch,
 							})
 						}).Children(func() {
-						l.renderAppIconBox(a.SearchItem, a.Entry.DisplayName, miniSz, palette, sem)
+						l.renderAppIconBox(a.SearchItem, lbl, miniSz, palette, sem)
 					})
 				}
 			})
 		default:
-			// Classic 1x1 macOS/iPadOS frosted folder icon with crisp 2x2 mini-icon preview!
 			miniSz := (sz - 10) / 2
 			if miniSz < 12 {
 				miniSz = 12
@@ -764,7 +802,7 @@ func (l *LauncherUI) renderLaunchpadFolderTile(c *ui.Context, uk uikit.Kit, mat 
 							idx := r*2 + col
 							if idx < len(fv.Apps) {
 								a := fv.Apps[idx]
-								l.renderAppIconBox(a.SearchItem, a.Entry.DisplayName, miniSz, palette, sem)
+								l.renderAppIconBox(a.SearchItem, effectiveLaunchpadLabel(a), miniSz, palette, sem)
 							} else {
 								ui.Box().Style(style.Width(miniSz), style.Height(miniSz))
 							}
@@ -774,9 +812,8 @@ func (l *LauncherUI) renderLaunchpadFolderTile(c *ui.Context, uk uikit.Kit, mat 
 			})
 		}
 
-		// Folder name + count badge
 		ui.Row().Style(style.Align(style.Center), style.Justify(style.Center), style.Gap(4), style.MaxWidth(style.Percent(100))).Children(func() {
-			ui.Text(folder.Name).Style(
+			ui.Text(truncateLabelRunes(folder.Name, labelMaxChars)).Style(
 				style.TextColor(palette.Text),
 				style.FontSize(11),
 				style.FontWeight(style.Weight(600)),
@@ -790,12 +827,18 @@ func (l *LauncherUI) renderLaunchpadFolderTile(c *ui.Context, uk uikit.Kit, mat 
 	})
 }
 
-// renderFolderOverlay renders the sleek themed Folder Overlay when a Launchpad folder is opened (Fix #12):
-// inline editable folder name, 1x1 / 2x1 / 2x2 size switcher, clickable apps + remove-from-folder, and ungroup button!
+// renderFolderOverlay renders the iPadOS / Tablet-style Folder Overlay (Fix #9):
+// - Rounded centered glass/themed folder card;
+// - Top bar: Click directly on title text -> inline rename input (NO separate form!), compact 1x1/2x1/2x2 switcher,
+//   top-right Dissolve/Ungroup icon button right next to single top-right Close (×) icon button (NO duplicate bottom Close!);
+// - Body: Crisp 4-column APP ICON GRID (click to launch, right-click to remove from folder — NOT a text list!).
 func (l *LauncherUI) renderFolderOverlay(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
 	openID := vm.Launchpad.OpenFolderID
 	if openID == "" {
 		l.folderRenameID = ""
+		if l.folderRenaming.Peek() {
+			l.folderRenaming.Set(false)
+		}
 		return
 	}
 	var active *appcore.LaunchpadFolderView
@@ -812,123 +855,235 @@ func (l *LauncherUI) renderFolderOverlay(c *ui.Context, uk uikit.Kit, mat Materi
 	if l.folderRenameID != openID {
 		l.folderRenameID = openID
 		l.folderRenameInput.Set(active.Folder.Name)
+		l.folderRenaming.Set(false)
 	}
 
+	labelMaxChars := vm.LaunchpadLabelMaxChars
+	if labelMaxChars < 6 || labelMaxChars > 28 {
+		labelMaxChars = 12
+	}
 	palette := c.Theme()
-	openSig := ui.NewSignal(true)
-	first := true
-	ui.Watch(openSig.Get, func(open, _ bool) {
-		if first {
-			first = false
-			return
-		}
-		if !open {
-			l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenLaunchpadFolder, FolderID: ""})
-		}
-	})
 
-	uk.DialogView(c, openSig, uikit.DialogViewOptions{
-		Title:      active.Folder.Name,
-		CloseLabel: loc.T("nav.close"),
-		Layout:     uikit.EditorDialog,
-	}, func() {
-		ui.Column().Key("folder-overlay-body").Style(style.Width(style.Percent(100)), style.Gap(12)).Children(func() {
-			// Inline Rename Row (uikit TextField + Save button)
-			ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(8)).Children(func() {
-				ui.Box().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
-					uk.TextField(c, l.folderRenameInput, loc.T("folder.rename")).Placeholder(loc.T("folder.default_name"))
-				})
-				uk.Button(c, uikit.ButtonOptions{Label: loc.T("modal.save"), Primary: true}).Key("folder-rename-save").OnClick(func() {
-					name := strings.TrimSpace(l.folderRenameInput.Peek())
-					if name != "" {
-						l.core.Dispatch(appcore.Action{
-							Type:     appcore.ActionRenameLaunchpadFolder,
-							FolderID: active.Folder.ID,
-							Name:     name,
-						})
-					}
-				})
+	commitRename := func() {
+		name := strings.TrimSpace(l.folderRenameInput.Peek())
+		l.folderRenaming.Set(false)
+		if name != "" && name != active.Folder.Name {
+			l.core.Dispatch(appcore.Action{
+				Type:     appcore.ActionRenameLaunchpadFolder,
+				FolderID: active.Folder.ID,
+				Name:     name,
+			})
+		}
+	}
+
+	ui.Overlay(func() {
+		// Dimmed backdrop (click outside folder card closes overlay cleanly)
+		ui.Box().Key("tablet-folder-backdrop").
+			Style(
+				style.Position(style.Absolute),
+				style.Top(0),
+				style.Right(0),
+				style.Bottom(0),
+				style.Left(0),
+				style.Background(style.RGBA(0, 0, 0, 0.28)),
+				style.Justify(style.Center),
+				style.Align(style.Center),
+				style.ZIndex(80),
+			).OnClick(func() {
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenLaunchpadFolder, FolderID: ""})
+		}).Children(func() {
+			cardBg := palette.Surface
+			if mat.Dark {
+				cardBg = style.Hex("#20232e")
+			} else {
+				cardBg = style.Hex("#ffffff")
+			}
+			cardBorder := palette.Border
+			if mat.Material == model.MaterialLiquidGlass && mat.SpecularRim.A > 0 {
+				cardBorder = mat.SpecularRim
+			}
+			card := ui.Column().Key("tablet-folder-card").
+				Role(ui.RoleDialog).
+				Label(active.Folder.Name).
+				Style(
+					style.Width(480),
+					style.MaxWidth(style.Percent(92)),
+					style.Padding(18),
+					style.Gap(14),
+					style.Radius(18),
+					style.Background(cardBg),
+					style.BorderWidth(1),
+					style.BorderColor(cardBorder),
+					style.Shadow(style.BoxShadow{X: 0, Y: 14, Blur: 36, Color: style.RGBA(0, 0, 0, 0.24)}),
+				).OnClick(func() {
+				// Stop click propagation to backdrop
 			})
 
-			// Folder Size Switcher (1x1 / 2x1 / 2x2)
-			ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(8)).Children(func() {
-				uk.SettingsLabel(c, loc.T("folder.size"))
-				ui.Box().Style(style.Grow(1))
-				for _, opt := range []struct {
-					sz  model.FolderSize
-					key string
-				}{
-					{model.FolderSize1x1, "folder.size.1x1"},
-					{model.FolderSize2x1, "folder.size.2x1"},
-					{model.FolderSize2x2, "folder.size.2x2"},
-				} {
-					opt := opt
-					l.renderFlatPill("fsize-"+string(opt.sz), loc.T(opt.key), active.Folder.Size == opt.sz, palette, sem, func() {
-						l.core.Dispatch(appcore.Action{
-							Type:       appcore.ActionResizeLaunchpadFolder,
-							FolderID:   active.Folder.ID,
-							FolderSize: opt.sz,
+			card.Children(func() {
+				// Tablet Folder Top Bar: Clickable Title (inline rename!) + Size pills + Dissolve icon + single Close (×) icon!
+				ui.Row().Key("tablet-folder-header").
+					Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(8)).
+					Children(func() {
+						ui.Dynamic(func() {
+							if l.folderRenaming.Get() {
+								ui.Row().Key("tablet-folder-rename-row").Style(style.Grow(1), style.MinWidth(0), style.Align(style.Center), style.Gap(6)).Children(func() {
+									inp := uk.TextField(c, l.folderRenameInput, loc.T("folder.rename")).
+										Placeholder(loc.T("folder.default_name")).
+										AutoFocus()
+									inp.Style(style.Grow(1), style.MinWidth(0))
+									inp.OnKey(func(k ui.KeyEvent) bool {
+										if k.Key == ui.KeyEnter {
+											commitRename()
+											return true
+										}
+										if k.Key == ui.KeyEscape {
+											l.folderRenameInput.Set(active.Folder.Name)
+											l.folderRenaming.Set(false)
+											return true
+										}
+										return false
+									})
+									uk.Button(c, uikit.ButtonOptions{Label: loc.T("modal.save"), Primary: true}).Key("folder-rename-save").Style(style.Height(30)).OnClick(commitRename)
+								})
+							} else {
+								ui.ButtonBase().Key("tablet-folder-title-btn").
+									Label(active.Folder.Name).
+									Tooltip(loc.T("folder.click_to_rename")).
+									Style(
+										style.Grow(1),
+										style.MinWidth(0),
+										style.Padding(4, 8),
+										style.Radius(8),
+										style.Align(style.Center),
+										style.Justify(style.Start),
+										style.Gap(6),
+										style.Cursor(style.CursorPointer),
+										style.Hover(style.Background(palette.SurfaceHover)),
+									).OnClick(func() {
+									l.folderRenameInput.Set(active.Folder.Name)
+									l.folderRenaming.Set(true)
+								}).Children(func() {
+									ui.Text(active.Folder.Name).Style(
+										style.TextColor(palette.Text),
+										style.FontSize(17),
+										style.FontWeight(style.Weight(700)),
+										style.MaxLines(1),
+										style.Ellipsis("…"),
+									).PassThrough(true)
+									ui.Icon(svgEdit).Style(style.Width(13), style.Height(13), style.TextColor(palette.TextMuted)).PassThrough(true)
+								})
+							}
+						})
+
+						// Compact 1x1 / 2x1 / 2x2 size switcher pills
+						ui.Row().Key("tablet-folder-sizes").Style(style.Align(style.Center), style.Gap(4), style.Shrink(0)).Children(func() {
+							for _, opt := range []struct {
+								sz  model.FolderSize
+								key string
+							}{
+								{model.FolderSize1x1, "folder.size.1x1"},
+								{model.FolderSize2x1, "folder.size.2x1"},
+								{model.FolderSize2x2, "folder.size.2x2"},
+							} {
+								opt := opt
+								l.renderCompactChip("fsize-"+string(opt.sz), loc.T(opt.key), active.Folder.Size == opt.sz, palette, sem, func() {
+									l.core.Dispatch(appcore.Action{
+										Type:       appcore.ActionResizeLaunchpadFolder,
+										FolderID:   active.Folder.ID,
+										FolderSize: opt.sz,
+									})
+								})
+							}
+						})
+
+						// Top-right Dissolve/Ungroup icon button right next to single Close (×) icon button!
+						renderToolbarIconBtn("folder-ungroup-btn", svgUngroup, loc.T("folder.ungroup"), false, true, palette, sem, func() {
+							l.core.Dispatch(appcore.Action{Type: appcore.ActionDeleteLaunchpadFolder, FolderID: active.Folder.ID})
+						})
+						renderToolbarIconBtn("folder-close-btn", svgClose, loc.T("nav.close"), false, false, palette, sem, func() {
+							l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenLaunchpadFolder, FolderID: ""})
 						})
 					})
-				}
-			})
 
-			// Member Apps Grid (click to launch; remove icon button to take app out of folder)
-			ui.ScrollView().Key("folder-apps-scroll").Style(style.Width(style.Percent(100)), style.MaxHeight(260)).Children(func() {
-				ui.Column().Style(style.Width(style.Percent(100)), style.Gap(6)).Children(func() {
-					for _, app := range active.Apps {
-						app := app
-						ui.Row().Key("folder-app-"+app.Entry.AppID).
+				// Tablet Folder Body: Crisp 4-column APP ICON GRID (NOT a text list!)
+				ui.ScrollView().Key("tablet-folder-grid-scroll").
+					Style(style.Width(style.Percent(100)), style.MaxHeight(320)).
+					Children(func() {
+						ui.Box().Key("tablet-folder-icon-grid").
 							Style(
 								style.Width(style.Percent(100)),
-								style.Padding(6, 10),
-								style.Radius(8),
-								style.Background(sem.SurfaceAlt),
-								style.Align(style.Center),
+								style.Columns(style.Repeat(4, style.Fr(1))),
 								style.Gap(10),
-								style.Cursor(style.CursorPointer),
-								style.Hover(style.Background(palette.SurfaceHover)),
-							).OnClick(func() {
-							l.core.Dispatch(appcore.Action{
-								Type:       appcore.ActionInvokeItem,
-								ResultID:   app.SearchItem.ResultID,
-								ItemAction: model.ActionLaunch,
-							})
-						}).Children(func() {
-							l.renderAppIconBox(app.SearchItem, app.Entry.DisplayName, 26, palette, sem)
-							ui.Text(app.Entry.DisplayName).Style(
-								style.Grow(1),
-								style.TextColor(palette.Text),
-								style.FontSize(13),
-								style.FontWeight(style.Weight(500)),
-								style.MaxLines(1),
-								style.Ellipsis("…"),
-							)
-							renderIconBtn("folder-rm-"+app.Entry.AppID, svgClose, loc.T("folder.remove_app"), 26, palette, sem, false, true, false, func() {
-								l.core.Dispatch(appcore.Action{
-									Type:     appcore.ActionRemoveAppFromFolder,
-									FolderID: active.Folder.ID,
-									AppID:    app.Entry.AppID,
-								})
-							})
-						})
-					}
-				})
-			})
+								style.Padding(4, 2),
+							).Children(func() {
+							for _, app := range active.Apps {
+								app := app
+								lbl := effectiveLaunchpadLabel(app)
+								shortLbl := truncateLabelRunes(lbl, labelMaxChars)
+								appMenu := l.contextMenuSignal("folder-app-menu:" + active.Folder.ID + ":" + app.Entry.AppID)
 
-			// Footer: Ungroup Folder + Close
-			ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(8), style.Padding(4, 0, 0, 0)).Children(func() {
-				uk.SettingsRemoveButton(c, loc.T("folder.delete"), false, false).Key("folder-ungroup-btn").OnClick(func() {
-					l.core.Dispatch(appcore.Action{Type: appcore.ActionDeleteLaunchpadFolder, FolderID: active.Folder.ID})
-				})
-				ui.Box().Style(style.Grow(1))
-				uk.Button(c, uikit.ButtonOptions{Label: loc.T("nav.close")}).OnClick(func() {
-					l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenLaunchpadFolder, FolderID: ""})
-				})
+								appTile := ui.Column().Key("folder-app-"+app.Entry.AppID).
+									Role(ui.RoleListItem).
+									Label(lbl).
+									Tooltip(lbl).
+									Style(
+										style.Width(style.Percent(100)),
+										style.Padding(8, 6),
+										style.Radius(12),
+										style.Align(style.Center),
+										style.Justify(style.Center),
+										style.Gap(6),
+										style.Cursor(style.CursorPointer),
+										style.Hover(style.Background(palette.SurfaceHover)),
+									).OnClick(func() {
+									l.core.Dispatch(appcore.Action{
+										Type:       appcore.ActionInvokeItem,
+										ResultID:   app.SearchItem.ResultID,
+										ItemAction: model.ActionLaunch,
+									})
+								})
+
+								uk.AttachContextMenu(c, appTile, appMenu, func() []uikit.MenuAction {
+									return []uikit.MenuAction{
+										{
+											Label: loc.T("action.launch"),
+											Run: func() {
+												l.core.Dispatch(appcore.Action{
+													Type:       appcore.ActionInvokeItem,
+													ResultID:   app.SearchItem.ResultID,
+													ItemAction: model.ActionLaunch,
+												})
+											},
+										},
+										{
+											Label: loc.T("folder.remove_app"),
+											Run: func() {
+												l.core.Dispatch(appcore.Action{
+													Type:     appcore.ActionRemoveAppFromFolder,
+													FolderID: active.Folder.ID,
+													AppID:    app.Entry.AppID,
+												})
+											},
+										},
+									}
+								})
+
+								appTile.Children(func() {
+									l.renderAppIconBox(app.SearchItem, lbl, 42, palette, sem)
+									ui.Text(shortLbl).Style(
+										style.TextColor(palette.Text),
+										style.FontSize(11),
+										style.FontWeight(style.Weight(500)),
+										style.MaxLines(1),
+										style.Ellipsis("…"),
+									)
+								})
+							}
+						})
+					})
 			})
 		})
-	}, nil)
-	_ = mat
+	})
 }
 
 func (l *LauncherUI) renderAppIconBox(item model.SearchItem, displayName string, sz float32, palette *ui.Theme, sem SemanticColors) {

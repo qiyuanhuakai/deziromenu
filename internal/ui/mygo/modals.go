@@ -32,45 +32,48 @@ func (l *LauncherUI) renderModals(c *ui.Context, uk uikit.Kit, kit controls.Kit,
 		}
 	})
 
+	// Keep modal panels crisp & legible even when main launcher uses translucent Liquid Glass / low opacity.
+	modalUK := uk.WithSurfaceOpacity(100)
+
 	switch vm.Modal {
 	case appcore.ModalAddApp, appcore.ModalEditApp:
 		title := loc.T("modal.manual_app.add")
 		if vm.Modal == appcore.ModalEditApp {
 			title = loc.T("modal.manual_app.edit")
 		}
-		uk.DialogView(c, openSig, uikit.DialogViewOptions{
+		modalUK.DialogView(c, openSig, uikit.DialogViewOptions{
 			Title:      title,
 			CloseLabel: loc.T("nav.close"),
 			Layout:     uikit.EditorDialog,
 		}, func() {
-			l.renderManualAppForm(c, uk, sem, loc, vm)
+			l.renderManualAppForm(c, modalUK, sem, loc, vm)
 		}, nil)
 
 	case appcore.ModalHiddenApps:
-		uk.DialogView(c, openSig, uikit.DialogViewOptions{
+		modalUK.DialogView(c, openSig, uikit.DialogViewOptions{
 			Title:      loc.T("hidden.title"),
 			CloseLabel: loc.T("nav.close"),
 			Layout:     uikit.EditorDialog,
 		}, func() {
-			l.renderHiddenAppsManager(c, uk, sem, loc, vm)
+			l.renderHiddenAppsManager(c, modalUK, sem, loc, vm)
 		}, nil)
 
 	case appcore.ModalManageCategories:
-		uk.DialogView(c, openSig, uikit.DialogViewOptions{
+		modalUK.DialogView(c, openSig, uikit.DialogViewOptions{
 			Title:      loc.T("launchpad.manage_categories"),
 			CloseLabel: loc.T("nav.close"),
 			Layout:     uikit.EditorDialog,
 		}, func() {
-			l.renderCategoryManager(c, uk, sem, loc, vm)
+			l.renderCategoryManager(c, modalUK, sem, loc, vm)
 		}, nil)
 
 	case appcore.ModalContentSetup:
-		uk.DialogView(c, openSig, uikit.DialogViewOptions{
+		modalUK.DialogView(c, openSig, uikit.DialogViewOptions{
 			Title:      loc.T("settings.indexing.content_toggle"),
 			CloseLabel: loc.T("nav.close"),
 			Layout:     uikit.EditorDialog,
 		}, func() {
-			l.renderContentSetupModal(c, uk, sem, loc)
+			l.renderContentSetupModal(c, modalUK, sem, loc)
 		}, nil)
 	}
 	_ = kit
@@ -118,7 +121,7 @@ func (l *LauncherUI) renderManualAppForm(c *ui.Context, uk uikit.Kit, sem Semant
 
 		ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(12)).Children(func() {
 			ui.Box().Style(style.Width(120), style.Shrink(0)).Children(func() {
-				uk.Checkbox(c, l.appFormPinned, loc.T("action.pin"))
+				renderThemedCheckbox(c, l.appFormPinned, loc.T("action.pin"))
 			})
 			if len(vm.Categories) > 0 {
 				catOpts := []uikit.SelectOption{{Value: "", Label: loc.T("launchpad.category.all")}}
@@ -137,7 +140,7 @@ func (l *LauncherUI) renderManualAppForm(c *ui.Context, uk uikit.Kit, sem Semant
 			ui.Column().Style(style.Width(style.Percent(100)), style.Gap(8), style.Padding(6, 0)).Children(func() {
 				renderUIKitLabeledTextField(c, uk, l.appFormArgs, loc.T("modal.manual_app.args"), "--flag value")
 				renderUIKitLabeledTextField(c, uk, l.appFormCWD, loc.T("modal.manual_app.cwd"), "")
-				uk.Checkbox(c, l.appFormTerminal, loc.T("modal.manual_app.terminal"))
+				renderThemedCheckbox(c, l.appFormTerminal, loc.T("modal.manual_app.terminal"))
 			})
 		})
 
@@ -264,7 +267,7 @@ func (l *LauncherUI) renderHiddenAppsManager(c *ui.Context, uk uikit.Kit, sem Se
 								style.Gap(8),
 							).Children(func() {
 								ui.Box().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
-									uk.Checkbox(c, chkSig, h.Entry.DisplayName)
+									renderThemedCheckbox(c, chkSig, h.Entry.DisplayName)
 								})
 								if h.Entry.Origin == model.AppOriginWSL {
 									l.renderMiniTag(loc.T("badge.wsl"), sem.BadgeBg, palette.TextMuted)
@@ -402,11 +405,6 @@ func (l *LauncherUI) renderContentSetupModal(c *ui.Context, uk uikit.Kit, sem Se
 	ui.Column().Key("modal-content-setup").Style(style.Width(style.Percent(100)), style.Gap(10)).Children(func() {
 		uk.SettingsToggleField(c, l.setContentEnabledSig, loc.T("settings.indexing.content_toggle"), "", loc.T("search.content.unconfigured.desc"), nil)
 		l.renderContentFormatGrid(c, uk, loc)
-		ui.Row().Style(style.Width(style.Percent(100)), style.Justify(style.End), style.Gap(8)).Children(func() {
-			uk.Button(c, uikit.ButtonOptions{Label: loc.T("nav.close"), Primary: true}).OnClick(func() {
-				l.core.Dispatch(appcore.Action{Type: appcore.ActionCloseModal})
-			})
-		})
 	})
 	_ = sem
 }

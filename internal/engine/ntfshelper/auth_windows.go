@@ -125,23 +125,34 @@ func (s *winCallerSession) Close() error {
 	return nil
 }
 
-// buildHelperPipeSecurityAttributes constructs the Windows Named Pipe DACL:
+// HelperPipeSDDL builds the SDDL string for the NTFS helper Named Pipe:
+// - Includes S:(ML;;NW;;;ME) (Medium Mandatory Integrity Label) so standard-user (Medium-integrity)
+//   deziromenud.exe can connect cleanly to an elevated (High-integrity) helper without ERROR_ACCESS_DENIED,
+//   while PIPE_REJECT_REMOTE_CLIENTS + ImpersonateNamedPipeClient still enforce per-caller ACLs (AC-SEC-03).
+func HelperPipeSDDL(elevated bool, userSID string) string {
+	if elevated {
+		return "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)S:(ML;;NW;;;ME)"
+	}
+	return fmt.Sprintf("D:P(A;;GA;;;%s)S:(ML;;NW;;;ME)", userSID)
+}
+
+// buildHelperPipeSecurityAttributes constructs the Windows Named Pipe DACL + Medium Integrity SACL:
 // - Always rejects remote clients (PIPE_REJECT_REMOTE_CLIENTS).
-// - When elevated as service/admin: grants SYSTEM, Administrators, and Interactive/Authenticated local users
-//   read/write connect access, while every request still enforces real caller-token ACL authorization (AC-SEC-03).
-// - When running unprivileged (dev/self-test): restricts exclusively to current user's SID.
+// - When elevated as service/admin: grants SYSTEM, Administrators, and Authenticated local users
+//   read/write connect access with S:(ML;;NW;;;ME) Medium mandatory label so Medium-integrity
+//   deziromenud.exe connects cleanly, while every request still enforces real caller-token ACL authorization (AC-SEC-03).
+// - When running unprivileged (dev/self-test): restricts exclusively to current user's SID + S:(ML;;NW;;;ME).
 func buildHelperPipeSecurityAttributes() (*windows.SecurityAttributes, error) {
-	var sddl string
-	if IsCurrentProcessElevated() {
-		// Protected DACL: SYSTEM + Builtin Admins full access; Interactive/Authenticated Users connect RW.
-		sddl = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)"
-	} else {
+	elevated := IsCurrentProcessElevated()
+	userSID := ""
+	if !elevated {
 		user, err := windows.GetCurrentProcessToken().GetTokenUser()
 		if err != nil {
 			return nil, err
 		}
-		sddl = fmt.Sprintf("D:P(A;;GA;;;%s)", user.User.Sid.String())
+		userSID = user.User.Sid.String()
 	}
+	sddl := HelperPipeSDDL(elevated, userSID)
 	sd, err := windows.SecurityDescriptorFromString(sddl)
 	if err != nil {
 		return nil, err

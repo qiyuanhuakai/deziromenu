@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -211,7 +212,22 @@ func (m *mockDesktop) SetAutostart(_ context.Context, enabled bool) error {
 }
 func (m *mockDesktop) DefaultSearchRoots(context.Context) []desktop.SuggestedRoot { return nil }
 func (m *mockDesktop) SystemTheme(context.Context) string                         { return "dark" }
-func (m *mockDesktop) DispatchMain(fn func())                                     { fn() }
+func (m *mockDesktop) ListSystemFonts() []string {
+	return []string{"Microsoft YaHei UI", "Segoe UI", "Inter"}
+}
+func (m *mockDesktop) TaskbarBounds() desktop.TaskbarInfo {
+	return desktop.TaskbarInfo{
+		Edge:    "bottom",
+		WorkX:   0,
+		WorkY:   0,
+		WorkW:   1920,
+		WorkH:   1032,
+		ScreenW: 1920,
+		ScreenH: 1080,
+		Scale:   1.0,
+	}
+}
+func (m *mockDesktop) DispatchMain(fn func()) { fn() }
 
 // mockEngine implements EngineClient for headless AppCore tests.
 type mockEngine struct {
@@ -1320,5 +1336,146 @@ func TestCoreV013AutoToastFoldersFiltersNTFSAutoSwitchContentAndZeroOpacity(t *t
 	_ = core.DispatchSync(Action{Type: ActionConfigureContent, ContentPolicy: &cp})
 	if !core.Snapshot().ContentConfigured {
 		t.Fatalf("expected ContentConfigured=true immediately after ActionConfigureContent")
+	}
+}
+
+func TestCoreV014UnifiedFilterAliasFolderAlphaSortScanProgressFontAndTaskbar(t *testing.T) {
+	desk := newMockDesktop()
+	desk.apps = []model.AppEntry{
+		{AppID: "win:gamma", DisplayName: "Gamma", Origin: model.AppOriginWindows, SourceKind: model.AppSourceSystem, Available: true, LaunchTarget: model.LaunchTarget{Kind: model.LaunchTargetSystemApp, SystemApp: &model.SystemAppRef{PlatformID: "gamma"}}},
+		{AppID: "win:alpha", DisplayName: "Alpha", Origin: model.AppOriginWindows, SourceKind: model.AppSourceSystem, Available: true, LaunchTarget: model.LaunchTarget{Kind: model.LaunchTargetSystemApp, SystemApp: &model.SystemAppRef{PlatformID: "alpha"}}},
+		{AppID: "win:delta", DisplayName: "Delta", Origin: model.AppOriginWindows, SourceKind: model.AppSourceSystem, Available: true, LaunchTarget: model.LaunchTarget{Kind: model.LaunchTargetSystemApp, SystemApp: &model.SystemAppRef{PlatformID: "delta"}}},
+		{AppID: "win:eps", DisplayName: "Epsilon", Origin: model.AppOriginWindows, SourceKind: model.AppSourceSystem, Available: true, LaunchTarget: model.LaunchTarget{Kind: model.LaunchTargetSystemApp, SystemApp: &model.SystemAppRef{PlatformID: "eps"}}},
+		{AppID: "wsl:wechat", DisplayName: "微信", Origin: model.AppOriginWSL, SourceKind: model.AppSourceSystem, Available: true, LaunchTarget: model.LaunchTarget{Kind: model.LaunchTargetSystemApp, SystemApp: &model.SystemAppRef{PlatformID: "wechat"}}},
+		{AppID: "win:doc1", DisplayName: "DocOne", Origin: model.AppOriginWindows, SourceKind: model.AppSourceSystem, Available: true, LaunchTarget: model.LaunchTarget{Kind: model.LaunchTargetSystemApp, SystemApp: &model.SystemAppRef{PlatformID: "doc1"}}},
+		{AppID: "win:doc2", DisplayName: "DocTwo", Origin: model.AppOriginWindows, SourceKind: model.AppSourceSystem, Available: true, LaunchTarget: model.LaunchTarget{Kind: model.LaunchTargetSystemApp, SystemApp: &model.SystemAppRef{PlatformID: "doc2"}}},
+	}
+	eng := newMockEngine()
+	core := newTestCore(t, desk, eng)
+
+	waitUntil(t, 2*time.Second, func() bool {
+		vm := core.Snapshot()
+		return len(vm.CatalogApps) == 7 && vm.BackendConnected
+	})
+
+	// 1. Alphabetical sorting of LaunchpadGridItems: folders AND apps sorted together by initial/Pinyin!
+	_ = core.DispatchSync(Action{Type: ActionOpenLaunchpad})
+	_ = core.DispatchSync(Action{Type: ActionCreateLaunchpadFolder, TargetAppID: "win:delta", DraggedAppID: "win:eps", Name: "Beta"})
+	_ = core.DispatchSync(Action{Type: ActionCreateLaunchpadFolder, TargetAppID: "win:doc1", DraggedAppID: "win:doc2", Name: "办公"})
+	vm := core.Snapshot()
+	if len(vm.Launchpad.GridItems) != 5 {
+		t.Fatalf("expected 5 top-level grid items (3 apps + 2 folders), got %d", len(vm.Launchpad.GridItems))
+	}
+	gotOrder := make([]string, 0, len(vm.Launchpad.GridItems))
+	for _, gi := range vm.Launchpad.GridItems {
+		if gi.Kind == "folder" {
+			gotOrder = append(gotOrder, "F:"+gi.Folder.Folder.Name)
+		} else {
+			gotOrder = append(gotOrder, "A:"+gi.App.LaunchpadLabel)
+		}
+	}
+	wantOrder := []string{"A:Alpha", "F:办公", "F:Beta", "A:Gamma", "A:微信"}
+	for i := range wantOrder {
+		if gotOrder[i] != wantOrder[i] {
+			t.Fatalf("expected alphabetical app+folder grid order %v, got %v", wantOrder, gotOrder)
+		}
+	}
+
+	// 2. Alias as primary LaunchpadLabel while keeping Entry.DisplayName searchable!
+	_ = core.DispatchSync(Action{Type: ActionSetAppAlias, AppID: "wsl:wechat", Alias: "AAA Chat"})
+	vm = core.Snapshot()
+	if vm.Launchpad.GridItems[0].Kind != "app" || vm.Launchpad.GridItems[0].App.Entry.AppID != "wsl:wechat" ||
+		vm.Launchpad.GridItems[0].App.LaunchpadLabel != "AAA Chat" || vm.Launchpad.GridItems[0].App.Entry.DisplayName != "微信" {
+		t.Fatalf("expected alias 'AAA Chat' to sort first as LaunchpadLabel while preserving DisplayName '微信', got %+v", vm.Launchpad.GridItems[0])
+	}
+	_ = core.DispatchSync(Action{Type: ActionLaunchpadFilter, Query: "weixin"})
+	if lp := core.Snapshot().Launchpad; lp.TotalApps != 1 || lp.PageApps[0].Entry.AppID != "wsl:wechat" || lp.PageApps[0].LaunchpadLabel != "AAA Chat" {
+		t.Fatalf("expected original DisplayName Pinyin 'weixin' to remain searchable, got %+v", lp.PageApps)
+	}
+	_ = core.DispatchSync(Action{Type: ActionLaunchpadFilter, Query: ""})
+
+	// 3. Atomic Launchpad Unified Filter ("all" -> "origin:wsl" -> "pinned" -> "cat:<id>" -> "all").
+	_ = core.DispatchSync(Action{Type: ActionSetAppPin, AppID: "win:gamma", Pinned: true})
+	_ = core.DispatchSync(Action{Type: ActionAddCategory, Name: "Dev"})
+	catID := core.Snapshot().Categories[0].ID
+	_ = core.DispatchSync(Action{Type: ActionSetAppCategory, AppID: "win:alpha", CategoryID: catID})
+
+	_ = core.DispatchSync(Action{Type: ActionLaunchpadSetUnifiedFilter, UnifiedFilter: "origin:wsl"})
+	if lp := core.Snapshot().Launchpad; lp.UnifiedFilter != "origin:wsl" || lp.OriginFilter != model.AppOriginWSL || lp.ActiveCategoryID != "" || lp.TotalApps != 1 {
+		t.Fatalf("unexpected origin:wsl unified filter state: %+v", lp)
+	}
+	_ = core.DispatchSync(Action{Type: ActionLaunchpadSetUnifiedFilter, UnifiedFilter: "pinned"})
+	if lp := core.Snapshot().Launchpad; lp.UnifiedFilter != "pinned" || lp.OriginFilter != "" || lp.ActiveCategoryID != "" || lp.TotalApps != 1 || lp.PageApps[0].Entry.AppID != "win:gamma" {
+		t.Fatalf("unexpected pinned unified filter state: %+v", lp)
+	}
+	_ = core.DispatchSync(Action{Type: ActionLaunchpadSetUnifiedFilter, UnifiedFilter: "cat:" + catID})
+	if lp := core.Snapshot().Launchpad; lp.UnifiedFilter != "cat:"+catID || lp.ActiveCategoryID != catID || lp.OriginFilter != "" || lp.TotalApps != 1 || lp.PageApps[0].Entry.AppID != "win:alpha" {
+		t.Fatalf("unexpected cat unified filter state: %+v", lp)
+	}
+	_ = core.DispatchSync(Action{Type: ActionLaunchpadSetUnifiedFilter, UnifiedFilter: "all"})
+	if lp := core.Snapshot().Launchpad; lp.UnifiedFilter != "all" || lp.ActiveCategoryID != "" || lp.OriginFilter != "" || lp.TotalApps != 7 {
+		t.Fatalf("unexpected reset-to-all unified filter state: %+v", lp)
+	}
+
+	// 4. Live EventIndexStatus scan progress ticks -> IndexingActive, IndexingScannedCount, IndexingMode, IndexingSummaryText.
+	waitUntil(t, 2*time.Second, func() bool {
+		eng.mu.Lock()
+		defer eng.mu.Unlock()
+		return eng.onEventFn != nil
+	})
+	emitStatus := func(seq uint64, st model.IndexStatus) {
+		raw, _ := json.Marshal(st)
+		eng.mu.Lock()
+		cb := eng.onEventFn
+		eng.mu.Unlock()
+		cb(protocol.Frame{Event: protocol.EventIndexStatus, Seq: seq, Payload: raw})
+	}
+	emitStatus(1, model.IndexStatus{
+		SourceID: "src-1",
+		State:    model.SourceStateScanning,
+		Mode:     model.SourceModeNTFSAccelerated,
+		Counts:   model.IndexCounts{Scanned: 12345},
+	})
+	waitUntil(t, 2*time.Second, func() bool {
+		s := core.Snapshot()
+		return s.IndexingActive && s.IndexingScannedCount == 12345 && s.IndexingMode == model.SourceModeNTFSAccelerated && strings.Contains(s.IndexingSummaryText, "12345")
+	})
+	emitStatus(2, model.IndexStatus{
+		SourceID: "src-1",
+		State:    model.SourceStateReady,
+		Mode:     model.SourceModeNTFSAccelerated,
+		Counts:   model.IndexCounts{Scanned: 15000, Indexed: 15000},
+	})
+	waitUntil(t, 2*time.Second, func() bool {
+		s := core.Snapshot()
+		return !s.IndexingActive && s.IndexingScannedCount == 15000 && strings.Contains(s.IndexingSummaryText, "15000")
+	})
+
+	// 5. FontFamily, AvailableFonts, LaunchpadLabelMaxChars (clamped [6, 28]), and TaskbarResident persisted to config.toml.
+	if len(core.Snapshot().AvailableFonts) == 0 {
+		t.Fatalf("expected AvailableFonts populated from DesktopPort")
+	}
+	_ = core.DispatchSync(Action{Type: ActionSetFontFamily, FontFamily: "Microsoft YaHei UI"})
+	_ = core.DispatchSync(Action{Type: ActionSetLaunchpadLabelMaxChars, LabelMaxChars: 2})
+	if core.Snapshot().LaunchpadLabelMaxChars != 6 {
+		t.Fatalf("expected LaunchpadLabelMaxChars clamped to 6, got %d", core.Snapshot().LaunchpadLabelMaxChars)
+	}
+	_ = core.DispatchSync(Action{Type: ActionSetLaunchpadLabelMaxChars, LabelMaxChars: 99})
+	if core.Snapshot().LaunchpadLabelMaxChars != 28 {
+		t.Fatalf("expected LaunchpadLabelMaxChars clamped to 28, got %d", core.Snapshot().LaunchpadLabelMaxChars)
+	}
+	_ = core.DispatchSync(Action{Type: ActionSetLaunchpadLabelMaxChars, LabelMaxChars: 16})
+	_ = core.DispatchSync(Action{Type: ActionSetTaskbarResident, TaskbarResident: true})
+
+	vm = core.Snapshot()
+	if vm.FontFamily != "Microsoft YaHei UI" || vm.LaunchpadLabelMaxChars != 16 || !vm.TaskbarResident {
+		t.Fatalf("unexpected v0.1.4 settings state: font=%q maxChars=%d resident=%v", vm.FontFamily, vm.LaunchpadLabelMaxChars, vm.TaskbarResident)
+	}
+	savedCfg, err := persistence.LoadConfig(core.opts.Paths.ConfigFile)
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+	if savedCfg.Appearance.FontFamily != "Microsoft YaHei UI" || savedCfg.Appearance.LaunchpadLabelMaxChars != 16 || !savedCfg.Startup.TaskbarResident {
+		t.Fatalf("expected v0.1.4 settings persisted to config.toml, got %+v", savedCfg)
 	}
 }

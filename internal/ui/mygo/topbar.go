@@ -67,6 +67,7 @@ func (l *LauncherUI) renderDezirclipTopBar(c *ui.Context, uk uikit.Kit, mat Mate
 					vm.Surface == model.SurfaceLaunchpad,
 					palette, sem,
 					func() {
+						l.focusLP.Set(true)
 						l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenLaunchpad})
 					},
 				)

@@ -121,16 +121,22 @@ func TestConfigLoadSaveMigrationAndDowngradeProtection(t *testing.T) {
 		cfg.Appearance.Language != model.LangSystem ||
 		cfg.Appearance.Opacity != 0.92 ||
 		cfg.Appearance.LaunchpadIconSize != 40 ||
+		cfg.Appearance.LaunchpadLabelMaxChars != 12 ||
+		cfg.Appearance.FontFamily != "" ||
+		cfg.Startup.TaskbarResident ||
 		cfg.LowMemory.Enabled ||
 		!cfg.AutoUpdate.Enabled {
 		t.Fatalf("unexpected default config: %+v err=%v", cfg, err)
 	}
 
-	// Save and reload (including full 0% opacity support in v0.1.3)
+	// Save and reload (including full 0% opacity + v0.1.4 font_family/label_max_chars/taskbar_resident)
 	cfg.Appearance.ColorScheme = model.ColorSchemeDark
 	cfg.Appearance.Material = model.MaterialMica
 	cfg.Appearance.Language = model.LangEo
 	cfg.Appearance.Opacity = 0.0
+	cfg.Appearance.FontFamily = "Microsoft YaHei UI"
+	cfg.Appearance.LaunchpadLabelMaxChars = 16
+	cfg.Startup.TaskbarResident = true
 	cfg.SetupComplete = true
 	if err := persistence.SaveConfig(cfgPath, cfg); err != nil {
 		t.Fatalf("SaveConfig: %v", err)
@@ -141,18 +147,23 @@ func TestConfigLoadSaveMigrationAndDowngradeProtection(t *testing.T) {
 		reloaded.Appearance.Material != model.MaterialMica ||
 		reloaded.Appearance.Language != model.LangEo ||
 		reloaded.Appearance.Opacity != 0.0 ||
+		reloaded.Appearance.FontFamily != "Microsoft YaHei UI" ||
+		reloaded.Appearance.LaunchpadLabelMaxChars != 16 ||
+		!reloaded.Startup.TaskbarResident ||
 		!reloaded.SetupComplete {
 		t.Fatalf("reloaded config mismatch: %+v err=%v", reloaded, err)
 	}
-	// Negative opacity clamps to 0.00, >1.00 clamps to 1.00
+	// Negative opacity clamps to 0.00, >1.00 clamps to 1.00; label max chars clamps [6, 28]
 	clampCfg := persistence.DefaultConfig()
 	clampCfg.Appearance.Opacity = -0.5
-	if err := clampCfg.Validate(); err != nil || clampCfg.Appearance.Opacity != 0.0 {
-		t.Fatalf("expected negative opacity to clamp to 0.0, got %v err=%v", clampCfg.Appearance.Opacity, err)
+	clampCfg.Appearance.LaunchpadLabelMaxChars = 3
+	if err := clampCfg.Validate(); err != nil || clampCfg.Appearance.Opacity != 0.0 || clampCfg.Appearance.LaunchpadLabelMaxChars != 6 {
+		t.Fatalf("expected negative opacity->0.0 and labelMaxChars->6, got opacity=%v label=%d err=%v", clampCfg.Appearance.Opacity, clampCfg.Appearance.LaunchpadLabelMaxChars, err)
 	}
 	clampCfg.Appearance.Opacity = 1.75
-	if err := clampCfg.Validate(); err != nil || clampCfg.Appearance.Opacity != 1.0 {
-		t.Fatalf("expected >1 opacity to clamp to 1.0, got %v err=%v", clampCfg.Appearance.Opacity, err)
+	clampCfg.Appearance.LaunchpadLabelMaxChars = 99
+	if err := clampCfg.Validate(); err != nil || clampCfg.Appearance.Opacity != 1.0 || clampCfg.Appearance.LaunchpadLabelMaxChars != 28 {
+		t.Fatalf("expected >1 opacity->1.0 and labelMaxChars->28, got opacity=%v label=%d err=%v", clampCfg.Appearance.Opacity, clampCfg.Appearance.LaunchpadLabelMaxChars, err)
 	}
 
 	// Legacy v0 migration preserves backup, custom hotkey, and legacy theme -> color_scheme (AC-REL-01)

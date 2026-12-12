@@ -784,9 +784,10 @@ func (c *AppCatalog) Views(activeCategoryID string) (pinned, catalog, hidden []A
 	c.ensureIndex()
 	for _, ia := range c.indexedCache {
 		view := AppItemView{
-			Entry:      ia.entry,
-			Override:   ia.override,
-			SearchItem: appEntryToSearchItem(ia.entry, ia.override, model.MatchInfo{}),
+			Entry:          ia.entry,
+			Override:       ia.override,
+			SearchItem:     appEntryToSearchItem(ia.entry, ia.override, model.MatchInfo{}),
+			LaunchpadLabel: computeLaunchpadLabel(ia.entry, ia.override),
 		}
 		if ia.override.Hidden {
 			hidden = append(hidden, view)
@@ -805,8 +806,13 @@ func (c *AppCatalog) Views(activeCategoryID string) (pinned, catalog, hidden []A
 			if s[i].Override.Order != s[j].Override.Order {
 				return s[i].Override.Order < s[j].Override.Order
 			}
-			li := strings.ToLower(s[i].Entry.DisplayName)
-			lj := strings.ToLower(s[j].Entry.DisplayName)
+			ki := launchpadAlphaSortKey(s[i].LaunchpadLabel)
+			kj := launchpadAlphaSortKey(s[j].LaunchpadLabel)
+			if ki != kj {
+				return ki < kj
+			}
+			li := strings.ToLower(s[i].LaunchpadLabel)
+			lj := strings.ToLower(s[j].LaunchpadLabel)
 			if li != lj {
 				return li < lj
 			}
@@ -1040,6 +1046,30 @@ func computePinyin(s string) pinyinIndex {
 		full:     fullBuf.String(),
 		initials: initBuf.String(),
 	}
+}
+
+// computeLaunchpadLabel returns the primary user alias if configured, falling back to Entry.DisplayName (v0.1.4).
+// Entry.DisplayName remains intact for search, tooltips, and the edit dialog.
+func computeLaunchpadLabel(ent model.AppEntry, ov model.AppOverride) string {
+	for _, a := range ov.AllAliases() {
+		if clean := strings.TrimSpace(a); clean != "" {
+			return clean
+		}
+	}
+	return ent.DisplayName
+}
+
+// launchpadAlphaSortKey normalizes a Launchpad display label (app LaunchpadLabel or folder Name)
+// into a lowercase initial/Pinyin alphabetical sort key so Latin and Chinese tiles sort together A-Z (v0.1.4).
+func launchpadAlphaSortKey(label string) string {
+	clean := strings.TrimSpace(label)
+	if clean == "" {
+		return ""
+	}
+	if py := computePinyin(clean); py.full != "" {
+		return py.full
+	}
+	return strings.ToLower(clean)
 }
 
 // appEntryToSearchItem converts an AppEntry + AppOverride into a UI-ready model.SearchItem (Spec ACT-001, §12.1).

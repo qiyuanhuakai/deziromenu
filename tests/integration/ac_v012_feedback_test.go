@@ -512,10 +512,11 @@ func TestV012_UIControlsAndPackagingContracts(t *testing.T) {
 	if strings.Contains(lpGrid, "ui.ScrollView(") {
 		t.Errorf("LAUNCHPAD VIOLATION: launchpad_view.go grid must NOT contain ui.ScrollView")
 	}
-	for _, tok := range []string{"ActionLaunchpadSetOriginFilter", "ActionBatchHideApps"} {
-		if !strings.Contains(lp, tok) {
-			t.Errorf("LAUNCHPAD VIOLATION: launchpad_view.go missing %s", tok)
-		}
+	if !strings.Contains(lp, "ActionLaunchpadSetOriginFilter") && !strings.Contains(lp, "ActionLaunchpadSetUnifiedFilter") {
+		t.Errorf("LAUNCHPAD VIOLATION: launchpad_view.go missing origin/unified filter action")
+	}
+	if !strings.Contains(lp, "ActionBatchHideApps") {
+		t.Errorf("LAUNCHPAD VIOLATION: launchpad_view.go missing ActionBatchHideApps")
 	}
 
 	settings := read("internal", "ui", "mygo", "settings_view.go")

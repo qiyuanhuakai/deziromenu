@@ -1,0 +1,115 @@
+name: DeziroMenu CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  GOTOOLCHAIN: auto
+
+jobs:
+  windows-ci:
+    name: Windows 11 (Race, Regressions, PE Icons)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Verify zero private keys committed
+        run: |
+          $bad = Get-ChildItem -Recurse -File -Include *.pfx,*.p12,*.key,*.pvk,*.pem -ErrorAction SilentlyContinue
+          if ($bad) {
+            throw "Private key material must NEVER be committed: $($bad.FullName -join ', ')"
+          }
+
+      - name: Run go vet (Windows)
+        run: go vet -tags mygo_nowebview ./internal/... ./cmd/... ./tests/integration/...
+
+      - name: Run full -race test suite + i18n AST audit + REG-001..REG-025 regressions
+        run: go test -race -count=1 -tags mygo_nowebview ./internal/... ./cmd/... ./tests/integration/...
+
+      - name: Cross-compile all 10 Windows binaries (amd64 & arm64) and verify PE icons & GUI subsystem
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:RUNNER_TEMP "deziromenu-win-ci"
+          New-Item -ItemType Directory -Force -Path "$out\amd64","$out\arm64" | Out-Null
+
+          $env:CGO_ENABLED = "0"
+          $env:GOOS = "windows"
+          $ldGui = "-s -w -H=windowsgui"
+          $ldCli = "-s -w"
+
+          foreach ($arch in @("amd64", "arm64")) {
+            $env:GOARCH = $arch
+            $dir = Join-Path $out $arch
+            go build -tags mygo_nowebview -trimpath -ldflags $ldGui -o "$dir\deziromenu.exe" ./cmd/deziromenu
+            go build -trimpath -ldflags $ldCli -o "$dir\deziromenud.exe" ./cmd/deziromenud
+            go build -trimpath -ldflags $ldCli -o "$dir\deziromenuctl.exe" ./cmd/deziromenuctl
+            go build -trimpath -ldflags $ldCli -o "$dir\deziromenu-extractor.exe" ./cmd/deziromenu-extractor
+            go build -trimpath -ldflags $ldCli -o "$dir\deziromenu-ntfs-helper.exe" ./cmd/deziromenu-ntfs-helper
+          }
+
+          $env:GOARCH = "amd64"
+          $exes = Get-ChildItem "$out\amd64","$out\arm64" -Filter "*.exe" | ForEach-Object { $_.FullName }
+          go run ./scripts/verify_winres.go @exes
+
+  linux-ci:
+    name: Linux Ubuntu 24.04 (GTK4, Race, Regressions, Multi-Arch .deb)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install GTK4, Xvfb, and Debian packaging tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libgtk-4-dev libgtk-4-1 xvfb dpkg-dev
+
+      - name: Run go vet (Linux)
+        run: go vet -tags mygo_nowebview ./internal/... ./cmd/... ./tests/integration/...
+
+      - name: Run full -race test suite + i18n AST audit + REG-001..REG-025 regressions (Xvfb)
+        run: xvfb-run -a go test -race -count=1 -tags mygo_nowebview ./internal/... ./cmd/... ./tests/integration/...
+
+      - name: Build linux/amd64 and linux/arm64 .deb packages and verify zero WebKitGTK linkage
+        run: |
+          set -euo pipefail
+          ARCH=amd64 bash ./packaging/linux/build-deb.sh
+          ARCH=arm64 bash ./packaging/linux/build-deb.sh
+
+          LDD_OUT="$(ldd dist/deb-stage-*-amd64/deziromenu_*/usr/bin/deziromenu 2>&1 || true)"
+          echo "$LDD_OUT"
+          if echo "$LDD_OUT" | grep -qiE "webkit|libwebkit"; then
+            echo "ERROR: Forbidden WebKitGTK linkage detected!"
+            exit 1
+          fi
+
+          for deb in dist/deziromenu_*_amd64.deb dist/deziromenu_*_arm64.deb; do
+            echo "=== dpkg-deb --info ${deb} ==="
+            dpkg-deb --info "${deb}"
+            dpkg-deb --contents "${deb}" | head -n 20
+          done

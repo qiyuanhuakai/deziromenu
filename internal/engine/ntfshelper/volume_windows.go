@@ -190,12 +190,32 @@ func (b *WinNTFSVolumeBackend) EnumRoot(
 		return err
 	}
 
-	// Pass 1: Stream FSCTL_ENUM_USN_DATA to collect directory topology into bounded cache
-	// and collect raw candidate records strictly filtered to rootFRN after topology is resolved.
-	// Note: To never leak out-of-scope entries, we resolve every entry's ancestor chain to rootFRN
-	// and verify caller.CanEnumerateDir on every ancestor directory BEFORE emitting!
-	const ioBufSize = 64 * 1024
+	// Pass 1: Stream FSCTL_ENUM_USN_DATA with a 256 KiB IOCTL buffer (4x fewer kernel transitions)
+	// and gentle background pacing so MFT scans stay low-CPU and low-I/O (v0.1.4).
+	const ioBufSize = 256 * 1024
 	buf := make([]byte, ioBufSize)
+
+	// Normalize excludePaths once so excluded OS/volatile subtrees (e.g. WinSxS, Temp, Defender)
+	// are skipped BEFORE ever touching disk via CanEnumerateDir!
+	normExcludes := make([]string, 0, len(excludePaths))
+	for _, ep := range excludePaths {
+		ep = strings.TrimRight(strings.ToLower(strings.ReplaceAll(strings.TrimSpace(ep), "/", `\`)), `\`)
+		if ep != "" {
+			normExcludes = append(normExcludes, ep)
+		}
+	}
+	isExcludedPath := func(nativePath string) bool {
+		if len(normExcludes) == 0 {
+			return false
+		}
+		lp := strings.ToLower(nativePath)
+		for _, ep := range normExcludes {
+			if lp == ep || (len(lp) > len(ep) && lp[len(ep)] == '\\' && strings.HasPrefix(lp, ep)) {
+				return true
+			}
+		}
+		return false
+	}
 
 	// Pass 1a: collect directories first so arbitrary MFT FRN order still resolves full ancestor chains.
 	med := mftEnumDataV0{
@@ -203,6 +223,7 @@ func (b *WinNTFSVolumeBackend) EnumRoot(
 		LowUsn:                   0,
 		HighUsn:                  jinfo.NextUSN,
 	}
+	var pass1Chunks int
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -241,24 +262,17 @@ func (b *WinNTFSVolumeBackend) EnumRoot(
 			}
 		}
 		med.StartFileReferenceNumber = uint64(nextFRN)
+		pass1Chunks++
+		if pass1Chunks&15 == 0 {
+			time.Sleep(1 * time.Millisecond)
+		}
 	}
 
-	// Memoize per-request caller directory authorization checks so each ancestor dir is checked once per stream.
-	authCache := make(map[string]bool, 256)
-	authCache[rootPath] = true
-	canTraverseAll := func(ancestors []string) bool {
-		for _, dir := range ancestors {
-			allowed, seen := authCache[dir]
-			if !seen {
-				allowed = caller.CanEnumerateDir(dir)
-				authCache[dir] = allowed
-			}
-			if !allowed {
-				return false
-			}
-		}
-		return true
-	}
+	// Memoize caller directory authorization by FRN both in BoundedFRNCache and per-stream map
+	// so every unique non-excluded directory FRN is verified at most ONCE (zero redundant disk I/O!).
+	localAuth := make(map[uint64]bool, 512)
+	localAuth[rootFRN] = true
+	cache.SetDirAuth(caller.CallerID(), rootFRN, true)
 
 	// Pass 1b: stream authorized entries strictly under rootFRN in bounded batches (with backpressure).
 	med = mftEnumDataV0{
@@ -282,6 +296,7 @@ func (b *WinNTFSVolumeBackend) EnumRoot(
 		return err
 	}
 
+	var pass2Chunks int
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -309,7 +324,7 @@ func (b *WinNTFSVolumeBackend) EnumRoot(
 			return perr
 		}
 		for _, r := range raws {
-			nativePath, ancestors, under, hitRep, _ := cache.ResolvePathUnderRoot(r.ParentFRN, r.FileName, rootFRN, rootPath)
+			nativePath, ancestors, ancestorFRNs, under, hitRep, _ := cache.ResolvePathWithFRNs(r.ParentFRN, r.FileName, rootFRN, rootPath)
 			if !under {
 				continue
 			}
@@ -317,7 +332,11 @@ func (b *WinNTFSVolumeBackend) EnumRoot(
 				reparseNotFollowed++
 				continue
 			}
-			if !canTraverseAll(ancestors) {
+			// Skip excluded OS/volatile subtrees BEFORE touching disk for caller ACL verification!
+			if isExcludedPath(nativePath) {
+				continue
+			}
+			if !AuthorizeDirChain(caller, cache, ancestors, ancestorFRNs, localAuth) {
 				skippedInacc++
 				continue
 			}
@@ -348,6 +367,10 @@ func (b *WinNTFSVolumeBackend) EnumRoot(
 			}
 		}
 		med.StartFileReferenceNumber = uint64(nextFRN)
+		pass2Chunks++
+		if pass2Chunks&15 == 0 {
+			time.Sleep(1 * time.Millisecond)
+		}
 	}
 
 	cp := &JournalCheckpoint{

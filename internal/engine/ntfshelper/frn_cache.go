@@ -18,12 +18,18 @@ type DirNode struct {
 	IsReparse bool
 }
 
-// BoundedFRNCache is a strictly bounded LRU cache of NTFS directory FRN -> ancestor entries.
+// BoundedFRNCache is a strictly bounded LRU cache of NTFS directory FRN -> ancestor entries
+// plus bounded per-caller FRN directory authorization memoization (v0.1.4).
 type BoundedFRNCache struct {
 	mu       sync.Mutex
 	capacity int
 	ll       *list.List
 	items    map[uint64]*list.Element
+
+	// authByCaller memoizes caller.CanEnumerateDir results keyed by (callerID, dirFRN)
+	// so MFT enumeration never re-opens hundreds of thousands of disk handles (v0.1.4).
+	authByCaller map[string]map[uint64]bool
+	authCount    int
 }
 
 // NewBoundedFRNCache creates an LRU FRN/ancestor cache with hard entry limit capacity.
@@ -32,9 +38,10 @@ func NewBoundedFRNCache(capacity int) *BoundedFRNCache {
 		capacity = DefaultFRNCacheCapacity
 	}
 	return &BoundedFRNCache{
-		capacity: capacity,
-		ll:       list.New(),
-		items:    make(map[uint64]*list.Element, min(capacity, 4096)),
+		capacity:     capacity,
+		ll:           list.New(),
+		items:        make(map[uint64]*list.Element, min(capacity, 4096)),
+		authByCaller: make(map[string]map[uint64]bool),
 	}
 }
 
@@ -46,8 +53,12 @@ func (c *BoundedFRNCache) Put(node DirNode) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if el, ok := c.items[node.FRN]; ok {
+		prev := el.Value.(DirNode)
 		el.Value = node
 		c.ll.MoveToFront(el)
+		if prev.ParentFRN != node.ParentFRN || prev.Name != node.Name || prev.IsReparse != node.IsReparse || prev.Sequence != node.Sequence {
+			c.invalidateDirAuthLocked(node.FRN)
+		}
 		return
 	}
 	el := c.ll.PushFront(node)
@@ -60,6 +71,7 @@ func (c *BoundedFRNCache) Put(node DirNode) {
 		c.ll.Remove(back)
 		old := back.Value.(DirNode)
 		delete(c.items, old.FRN)
+		c.invalidateDirAuthLocked(old.FRN)
 	}
 }
 
@@ -82,14 +94,130 @@ func (c *BoundedFRNCache) Delete(frn uint64) {
 		c.ll.Remove(el)
 		delete(c.items, frn)
 	}
+	c.invalidateDirAuthLocked(frn)
 }
 
-// Clear drops all cached directory nodes.
+// Clear drops all cached directory nodes and memoized caller authorizations.
 func (c *BoundedFRNCache) Clear() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.ll.Init()
 	c.items = make(map[uint64]*list.Element)
+	c.authByCaller = make(map[string]map[uint64]bool)
+	c.authCount = 0
+}
+
+// GetDirAuth returns a memoized caller directory authorization decision for frn.
+func (c *BoundedFRNCache) GetDirAuth(callerID string, frn uint64) (allowed bool, ok bool) {
+	if c == nil || callerID == "" || frn == 0 {
+		return false, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	m, exists := c.authByCaller[callerID]
+	if !exists {
+		return false, false
+	}
+	allowed, ok = m[frn]
+	return allowed, ok
+}
+
+// SetDirAuth memoizes a caller directory authorization decision for frn within the cache's hard bound.
+func (c *BoundedFRNCache) SetDirAuth(callerID string, frn uint64, allowed bool) {
+	if c == nil || callerID == "" || frn == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.authCount >= c.capacity {
+		// Bounded reset keeps memory strictly capped without unbounded growth.
+		c.authByCaller = make(map[string]map[uint64]bool)
+		c.authCount = 0
+	}
+	m, exists := c.authByCaller[callerID]
+	if !exists {
+		m = make(map[uint64]bool, 64)
+		c.authByCaller[callerID] = m
+	}
+	if _, already := m[frn]; !already {
+		c.authCount++
+	}
+	m[frn] = allowed
+}
+
+// InvalidateDirAuth evicts any cached caller authorization for frn (e.g. on USN_REASON_SECURITY_CHANGE).
+func (c *BoundedFRNCache) InvalidateDirAuth(frn uint64) {
+	if c == nil || frn == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.invalidateDirAuthLocked(frn)
+}
+
+func (c *BoundedFRNCache) invalidateDirAuthLocked(frn uint64) {
+	for callerID, m := range c.authByCaller {
+		if _, exists := m[frn]; exists {
+			delete(m, frn)
+			c.authCount--
+			if len(m) == 0 {
+				delete(c.authByCaller, callerID)
+			}
+		}
+	}
+}
+
+// AuthorizeDirChain checks caller.CanEnumerateDir along an ancestor chain while memoizing every
+// unique directory FRN in both localAuth and cache so each directory is checked at most once.
+func AuthorizeDirChain(
+	caller CallerSession,
+	cache *BoundedFRNCache,
+	ancestorDirs []string,
+	ancestorFRNs []uint64,
+	localAuth map[uint64]bool,
+) bool {
+	if caller == nil {
+		return false
+	}
+	callerID := caller.CallerID()
+	for i, dir := range ancestorDirs {
+		var frn uint64
+		if i < len(ancestorFRNs) {
+			frn = ancestorFRNs[i]
+		}
+		if frn != 0 && localAuth != nil {
+			if allowed, ok := localAuth[frn]; ok {
+				if !allowed {
+					return false
+				}
+				continue
+			}
+		}
+		if frn != 0 && cache != nil {
+			if allowed, ok := cache.GetDirAuth(callerID, frn); ok {
+				if localAuth != nil {
+					localAuth[frn] = allowed
+				}
+				if !allowed {
+					return false
+				}
+				continue
+			}
+		}
+		allowed := caller.CanEnumerateDir(dir)
+		if frn != 0 {
+			if localAuth != nil {
+				localAuth[frn] = allowed
+			}
+			if cache != nil {
+				cache.SetDirAuth(callerID, frn, allowed)
+			}
+		}
+		if !allowed {
+			return false
+		}
+	}
+	return true
 }
 
 // Len returns the current number of cached directory nodes.
@@ -115,8 +243,20 @@ func (c *BoundedFRNCache) ResolvePathUnderRoot(
 	rootFRN uint64,
 	rootPath string,
 ) (nativePath string, ancestorDirs []string, underRoot bool, hitReparse bool, complete bool) {
+	nativePath, ancestorDirs, _, underRoot, hitReparse, complete = c.ResolvePathWithFRNs(parentFRN, leafName, rootFRN, rootPath)
+	return nativePath, ancestorDirs, underRoot, hitReparse, complete
+}
+
+// ResolvePathWithFRNs is like ResolvePathUnderRoot and additionally returns ancestorFRNs
+// aligned 1:1 with ancestorDirs for O(1) FRN-keyed authorization memoization.
+func (c *BoundedFRNCache) ResolvePathWithFRNs(
+	parentFRN uint64,
+	leafName string,
+	rootFRN uint64,
+	rootPath string,
+) (nativePath string, ancestorDirs []string, ancestorFRNs []uint64, underRoot bool, hitReparse bool, complete bool) {
 	if parentFRN == 0 || rootFRN == 0 {
-		return "", nil, false, false, false
+		return "", nil, nil, false, false, false
 	}
 	rootTrim := strings.TrimRight(rootPath, `\`)
 	if len(rootTrim) == 2 && rootTrim[1] == ':' {
@@ -124,13 +264,14 @@ func (c *BoundedFRNCache) ResolvePathUnderRoot(
 	}
 
 	if parentFRN == rootFRN {
-		return joinWinPath(rootTrim, leafName), []string{rootPath}, true, false, true
+		return joinWinPath(rootTrim, leafName), []string{rootPath}, []uint64{rootFRN}, true, false, true
 	}
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	var segments []string
+	var segFRNs []uint64
 	visited := make(map[uint64]struct{}, 16)
 	cur := parentFRN
 
@@ -138,40 +279,44 @@ func (c *BoundedFRNCache) ResolvePathUnderRoot(
 		if cur == rootFRN {
 			// Build ancestor directory chain from root downward.
 			ancestors := make([]string, 0, len(segments)+1)
+			frns := make([]uint64, 0, len(segments)+1)
 			acc := rootTrim
 			ancestors = append(ancestors, rootPath)
+			frns = append(frns, rootFRN)
 			for i := len(segments) - 1; i >= 0; i-- {
 				acc = joinWinPath(acc, segments[i])
 				ancestors = append(ancestors, acc)
+				frns = append(frns, segFRNs[i])
 			}
 			full := acc
 			if leafName != "" {
 				full = joinWinPath(acc, leafName)
 			}
-			return full, ancestors, true, false, true
+			return full, ancestors, frns, true, false, true
 		}
 		if _, seen := visited[cur]; seen {
-			return "", nil, false, false, false
+			return "", nil, nil, false, false, false
 		}
 		visited[cur] = struct{}{}
 
 		el, ok := c.items[cur]
 		if !ok {
-			return "", nil, false, false, false
+			return "", nil, nil, false, false, false
 		}
 		node := el.Value.(DirNode)
 		if node.IsReparse {
 			// NEVER follow descendants behind a reparse point / junction (Spec IDX-001, IDX-005).
-			return "", nil, false, true, true
+			return "", nil, nil, false, true, true
 		}
 		if node.ParentFRN == 0 || node.ParentFRN == cur {
 			// Reached volume root without hitting rootFRN => outside requested scope!
-			return "", nil, false, false, true
+			return "", nil, nil, false, false, true
 		}
 		segments = append(segments, node.Name)
+		segFRNs = append(segFRNs, cur)
 		cur = node.ParentFRN
 	}
-	return "", nil, false, false, false
+	return "", nil, nil, false, false, false
 }
 
 func joinWinPath(base, name string) string {

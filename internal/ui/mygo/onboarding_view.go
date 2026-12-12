@@ -52,7 +52,7 @@ func (l *LauncherUI) renderOnboardingView(c *ui.Context, uk uikit.Kit, kit contr
 								}
 								l.onboardingRoots.Set(&cur)
 							})
-							uk.Checkbox(c, sig, sr.Label)
+							renderThemedCheckbox(c, sig, sr.Label)
 						}
 					})
 					uk.CompactSettingsAction(c, "+ "+loc.T("settings.indexing.add_source"), false).OnClick(func() {
@@ -88,7 +88,7 @@ func (l *LauncherUI) renderOnboardingView(c *ui.Context, uk uikit.Kit, kit contr
 								}
 								l.onboardingFmts.Set(&list)
 							})
-							uk.Checkbox(c, sig, strings.ToUpper(fmtName))
+							renderThemedCheckbox(c, sig, strings.ToUpper(fmtName))
 						}
 					})
 				})

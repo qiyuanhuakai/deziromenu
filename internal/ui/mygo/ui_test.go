@@ -55,8 +55,23 @@ func (s *stubDesktop) StartHotkeyCapture(model.HotkeyTrigger, int, func(model.Ho
 func (s *stubDesktop) StopHotkeyCapture()                                       {}
 func (s *stubDesktop) PickFile(string, []string) (string, error)                { return "", nil }
 func (s *stubDesktop) SaveFile(string, string) (string, error)                  { return "", nil }
-func (s *stubDesktop) LaunchNTFSHelperElevated(string) error                    { return nil }
-func (s *stubDesktop) TrimWorkingSet() error                                    { return nil }
+func (s *stubDesktop) LaunchNTFSHelperElevated(string) error { return nil }
+func (s *stubDesktop) TrimWorkingSet() error                 { return nil }
+func (s *stubDesktop) ListSystemFonts() []string {
+	return []string{"Segoe UI", "Microsoft YaHei UI", "Inter", "JetBrains Mono"}
+}
+func (s *stubDesktop) TaskbarBounds() desktop.TaskbarInfo {
+	return desktop.TaskbarInfo{
+		Edge:    "bottom",
+		WorkX:   0,
+		WorkY:   0,
+		WorkW:   1920,
+		WorkH:   1032,
+		ScreenW: 1920,
+		ScreenH: 1080,
+		Scale:   1.0,
+	}
+}
 func (s *stubDesktop) IconCacheStats() desktop.IconCacheStats { return desktop.IconCacheStats{} }
 func (s *stubDesktop) ReleaseHiddenCaches()                   {}
 func (s *stubDesktop) RegisterHotkey(_ context.Context, acc string, _ func()) (desktop.HotkeyStatus, error) {
@@ -301,9 +316,9 @@ func TestLauncherUIViewsSeparatedSurfacesI18nAndIMEGuard(t *testing.T) {
 	}
 
 	lui.SetSettingsTab("updates")
-	waitForText(t, tt, "v0.1.3")
-	if tt.HasText("vv0.1.3") {
-		t.Fatalf("UpdateVersionRow must NEVER render double-v vv0.1.3")
+	waitForText(t, tt, "v0.1.4")
+	if tt.HasText("vv0.1.4") {
+		t.Fatalf("UpdateVersionRow must NEVER render double-v vv0.1.4")
 	}
 
 	lui.SetSettingsTab("performance")
@@ -568,12 +583,166 @@ func TestLaunchpadFoldersAndSingleRowToolbar(t *testing.T) {
 	}
 	folderID := snap.Launchpad.Folders[0].Folder.ID
 
-	// Resize 1x1 -> 2x1 -> 2x2 and open Folder Overlay
+	// Resize 1x1 -> 2x1 -> 2x2 and open Tablet-style Folder Overlay
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionResizeLaunchpadFolder, FolderID: folderID, FolderSize: model.FolderSize2x1})
 	tt.Frame()
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionResizeLaunchpadFolder, FolderID: folderID, FolderSize: model.FolderSize2x2})
 	tt.Frame()
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenLaunchpadFolder, FolderID: folderID})
-	waitForText(t, tt, "解散文件夹")
 	waitForText(t, tt, "2×2")
+	waitForText(t, tt, "Visual Stud…")
+
+	// Verify Tablet Folder Overlay has top-right Dissolve/Ungroup icon button and single Close button (NO duplicate bottom Close!)
+	acc := tt.Access()
+	closeCount := 0
+	foundUngroup := false
+	for _, n := range acc.Nodes {
+		if n.Label == "解散文件夹" {
+			foundUngroup = true
+		}
+		if n.Label == "关闭" {
+			closeCount++
+		}
+	}
+	if !foundUngroup {
+		t.Fatalf("expected top-right Dissolve/Ungroup icon button (解散文件夹) in Tablet Folder Overlay")
+	}
+	if closeCount != 1 {
+		t.Fatalf("expected exactly 1 top-right Close button in Tablet Folder Overlay, got %d", closeCount)
+	}
+}
+
+func TestLaunchpadDropdownNoPingPong(t *testing.T) {
+	core := newTestCore(t)
+	lui := NewLauncherUI(core, HostHooks{})
+	t.Cleanup(lui.Close)
+	tt := ui.NewTester(lui.Render, 920, 640)
+	t.Cleanup(tt.Close)
+
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetLanguage, Language: model.LangZhCN})
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionCompleteOnboarding, Onboarding: &appcore.OnboardingInput{}})
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenLaunchpad})
+	tt.Frame()
+
+	seq := []string{"origin:windows", "origin:wsl", "pinned", "all"}
+	for _, want := range seq {
+		lui.lpFilterModeSig.Set(want)
+		waitForCond(t, tt, "UnifiedFilter=="+want, func() bool {
+			return core.Snapshot().Launchpad.UnifiedFilter == want && lui.lpFilterModeSig.Peek() == want
+		})
+		// Pump extra frames to confirm ZERO ping-pong bounce back to "all"!
+		for i := 0; i < 4; i++ {
+			tt.Frame()
+			if got := lui.lpFilterModeSig.Peek(); got != want {
+				t.Fatalf("Launchpad dropdown ping-ponged from %q to %q!", want, got)
+			}
+		}
+	}
+}
+
+func TestSlidersRapidDragNoFreeze(t *testing.T) {
+	core := newTestCore(t)
+	lui := NewLauncherUI(core, HostHooks{})
+	t.Cleanup(lui.Close)
+	tt := ui.NewTester(lui.Render, 920, 640)
+	t.Cleanup(tt.Close)
+
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetLanguage, Language: model.LangZhCN})
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionCompleteOnboarding, Onboarding: &appcore.OnboardingInput{}})
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewSettings})
+	lui.SetSettingsTab("appearance")
+	waitForText(t, tt, "启动台图标大小")
+
+	beforeKey := lui.shellKey.Peek()
+	start := time.Now()
+	for i := 0; i < 100; i++ {
+		lui.setIconSizeSig.Set(float64(28 + (i % 37)))
+		lui.setScaleSig.Set(0.85 + float64(i%45)*0.01)
+		lui.setLabelMaxCharsSig.Set(float64(6 + (i % 23)))
+		lui.setOpacityPctSig.Set(float64(i))
+	}
+	elapsed := time.Since(start)
+	if elapsed > 50*time.Millisecond {
+		t.Fatalf("100 rapid slider drags took %v (want < 50ms, ZERO freeze!)", elapsed)
+	}
+	// Mid-drag before debounce expires: shellKey MUST NOT have changed (ZERO kit/atlas/grid rebuilds!)
+	if after := lui.shellKey.Peek(); after != beforeKey {
+		t.Fatalf("rapid slider drags unexpectedly changed shellKey mid-drag (%q -> %q)", beforeKey, after)
+	}
+
+	// Wait for 220ms trailing debounce -> final values commit cleanly to AppCore!
+	waitForCond(t, tt, "debounced slider values committed", func() bool {
+		snap := core.Snapshot()
+		return snap.LaunchpadIconSize == 28+(99%37) && snap.LaunchpadLabelMaxChars == 6+(99%23)
+	})
+}
+
+func TestLaunchpadFocusesSearchInputOnOpen(t *testing.T) {
+	core := newTestCore(t)
+	lui := NewLauncherUI(core, HostHooks{})
+	t.Cleanup(lui.Close)
+	tt := ui.NewTester(lui.Render, 920, 640)
+	t.Cleanup(tt.Close)
+
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetLanguage, Language: model.LangZhCN})
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionCompleteOnboarding, Onboarding: &appcore.OnboardingInput{}})
+	tt.Frame()
+
+	// Switch to Launchpad -> Launchpad's search TextInput MUST receive real keyboard focus (#169)!
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenLaunchpad})
+	waitForCond(t, tt, "Launchpad search input focused in accessibility tree", func() bool {
+		acc := tt.Access()
+		if acc == nil || acc.Focus <= 0 {
+			return false
+		}
+		for _, n := range acc.Nodes {
+			if n.ID == acc.Focus && n.Label == "筛选应用…" {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+func TestAliasLabelTruncationAndLiquidGlassDistinctFromAcrylic(t *testing.T) {
+	// Verify label truncation respects LaunchpadLabelMaxChars (default 12)
+	if got := truncateLabelRunes("Administrative Tools", 12); got != "Administrat…" {
+		t.Fatalf("truncateLabelRunes(12) = %q, want Administrat…", got)
+	}
+	if got := truncateLabelRunes("微信", 12); got != "微信" {
+		t.Fatalf("short label should not truncate, got %q", got)
+	}
+
+	// Verify Liquid Glass vs Acrylic are visually distinct (clearer opacity, specular rim, elevated shadow, UseGlass vs UseFrostBlur)
+	_, _, glassSpec := BuildDeziroKit(AppearancePrefs{
+		Material:   model.MaterialLiquidGlass,
+		ThemeMode:  ThemeLight,
+		Opacity:    0.80,
+		OpacitySet: true,
+		FontFamily: "Inter",
+	}, false)
+	_, _, acrylicSpec := BuildDeziroKit(AppearancePrefs{
+		Material:   model.MaterialAcrylic,
+		ThemeMode:  ThemeLight,
+		Opacity:    0.80,
+		OpacitySet: true,
+	}, false)
+	if !glassSpec.UseGlass || glassSpec.UseFrostBlur {
+		t.Fatalf("Liquid Glass must use glass.Glass (UseGlass=true, UseFrostBlur=false)")
+	}
+	if !acrylicSpec.UseFrostBlur || acrylicSpec.UseGlass {
+		t.Fatalf("Acrylic must use frosted blur (UseFrostBlur=true, UseGlass=false)")
+	}
+	if glassSpec.SpecularRim.A == 0 {
+		t.Fatalf("Liquid Glass must have luminous SpecularRim highlight")
+	}
+	if acrylicSpec.SpecularRim.A != 0 {
+		t.Fatalf("Acrylic should remain matte without Liquid Glass SpecularRim")
+	}
+	if glassSpec.CanvasBg.A >= acrylicSpec.CanvasBg.A {
+		t.Fatalf("Liquid Glass CanvasBg.A (%d) should be clearer than matte Acrylic (%d) at equal opacity", glassSpec.CanvasBg.A, acrylicSpec.CanvasBg.A)
+	}
+	if glassSpec.FontStack[:5] != "Inter" {
+		t.Fatalf("expected custom FontFamily prepended to FontStack, got %q", glassSpec.FontStack)
+	}
 }

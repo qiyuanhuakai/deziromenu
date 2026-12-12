@@ -40,11 +40,21 @@ type AppearancePrefs struct {
 	ThemeMode         ThemeMode
 	Density           Density
 	FontScale         float32
+	FontFamily        string  // "" = Follow System (deziroFontStack); non-empty prepended to font stack!
 	Opacity           float64 // 0.00..1.00 (default 0.92) for translucent materials (0% = pure glass/vibrancy!)
 	OpacitySet        bool    // distinguishes explicit 0.00 (0%) from unset zero value
 	LaunchpadIconSize int     // 28..64 (default 40)
 	ReducedMotion     bool
 	BlurAvailable     bool
+}
+
+// ResolveFontStack returns the interface font stack with any user-selected FontFamily prioritized first.
+func ResolveFontStack(customFamily string) string {
+	customFamily = strings.TrimSpace(customFamily)
+	if customFamily == "" {
+		return deziroFontStack
+	}
+	return customFamily + ", " + deziroFontStack
 }
 
 // DefaultAppearancePrefs returns the v0.1.3 Deziro default: Follow System for everything.
@@ -138,6 +148,7 @@ type MaterialSpec struct {
 	RequestedMat    model.ThemeMaterial // user preference (may be "system")
 	Dark            bool
 	Opacity         float64
+	FontStack       string
 	Tokens          theme.Tokens
 	Preset          presets.Preset
 	CanvasBase      style.Color // un-modulated base backdrop color (alpha scaled linearly 0.00..1.00!)
@@ -145,6 +156,7 @@ type MaterialSpec struct {
 	RowBg           style.Color
 	RowHoverBg      style.Color
 	RowBorder       style.Color
+	SpecularRim     style.Color // bright top-edge refraction highlight for Liquid Glass (distinct from Acrylic!)
 	Hairline        style.Color
 	RowRadius       float32
 	GlassTint       style.Color
@@ -155,6 +167,7 @@ type MaterialSpec struct {
 
 // CanvasBgForOpacity computes the exact linear backdrop fill for any opacity in [0.00, 1.00].
 // At opacity == 0.00 on translucent materials, alpha is literally 0 (pure transparent vibrancy, ZERO veil!).
+// Liquid Glass uses noticeably clearer optical transmittance (0.58x veil) vs matte frosted Acrylic (0.92x veil)!
 func (m MaterialSpec) CanvasBgForOpacity(opacity float64) style.Color {
 	if m.Material == model.MaterialFlat {
 		return m.CanvasBase
@@ -162,10 +175,18 @@ func (m MaterialSpec) CanvasBgForOpacity(opacity float64) style.Color {
 	if opacity <= 0 {
 		return style.Transparent
 	}
-	if opacity >= 1.0 {
+	if opacity > 1.0 {
+		opacity = 1.0
+	}
+	effective := opacity
+	if m.Material == model.MaterialLiquidGlass && opacity < 0.995 {
+		// Crystal-clear Liquid Glass keeps higher optical clarity than milky Acrylic!
+		effective = opacity * 0.58
+	}
+	if effective >= 1.0 {
 		return m.CanvasBase
 	}
-	return m.CanvasBase.Alpha(float32(opacity))
+	return m.CanvasBase.Alpha(float32(effective))
 }
 
 // BuildKit constructs a compiled deziro-ui Native controls.Kit plus tokens for tests and helpers.
@@ -198,7 +219,8 @@ func BuildDeziroKitWithOpacityReader(prefs AppearancePrefs, systemDark bool, opa
 
 	preset := presets.Select(presetID, modeStr)
 	tokens := preset.Tokens()
-	tokens.FontFamilies = []string{
+	fontStack := ResolveFontStack(prefs.FontFamily)
+	fontFamilies := []string{
 		"Segoe UI Variable",
 		"Segoe UI",
 		"Microsoft YaHei UI",
@@ -206,6 +228,10 @@ func BuildDeziroKitWithOpacityReader(prefs AppearancePrefs, systemDark bool, opa
 		"Inter",
 		"sans-serif",
 	}
+	if custom := strings.TrimSpace(prefs.FontFamily); custom != "" {
+		fontFamilies = append([]string{custom}, fontFamilies...)
+	}
+	tokens.FontFamilies = fontFamilies
 	if prefs.FontScale >= 0.8 && prefs.FontScale <= 1.6 {
 		scaled := int(float32(tokens.FontSize) * prefs.FontScale)
 		if scaled < 11 {
@@ -242,7 +268,7 @@ func BuildDeziroKitWithOpacityReader(prefs AppearancePrefs, systemDark bool, opa
 	opacityPct := int(opacity*100 + 0.5)
 
 	// Build authentic uikit.Kit directly from ui-presets catalog
-	uk := preset.Kit().WithInterfaceFont(deziroFontStack)
+	uk := preset.Kit().WithInterfaceFont(fontStack)
 	if opacityReader != nil && resolvedMat != model.MaterialFlat {
 		uk = uk.WithSurfaceOpacityReader(opacityReader)
 	} else {
@@ -266,7 +292,7 @@ func BuildDeziroKitWithOpacityReader(prefs AppearancePrefs, systemDark bool, opa
 	if !loaded {
 		kit = controls.NewKit(tokens, dark)
 	}
-	kit = kit.WithInterfaceFont(deziroFontStack).WithSurfaceOpacity(opacityPct)
+	kit = kit.WithInterfaceFont(fontStack).WithSurfaceOpacity(opacityPct)
 	if prefs.Density == DensityCompact {
 		kit = kit.WithCompactControls()
 	}
@@ -276,6 +302,7 @@ func BuildDeziroKitWithOpacityReader(prefs AppearancePrefs, systemDark bool, opa
 		RequestedMat: prefs.Material,
 		Dark:         dark,
 		Opacity:      opacity,
+		FontStack:    fontStack,
 		Tokens:       tokens,
 		Preset:       preset,
 		RowRadius:    10,
@@ -295,15 +322,17 @@ func BuildDeziroKitWithOpacityReader(prefs AppearancePrefs, systemDark bool, opa
 			spec.RowBorder = style.RGBA(255, 255, 255, 0.09)
 			spec.RowRadius = 8
 		case model.MaterialLiquidGlass:
-			spec.CanvasBase = style.Hex("#131726")
+			// True Liquid Glass (Dark): crystal-clear cool glass refraction + luminous specular top rim + floating shadow!
+			spec.CanvasBase = style.Hex("#0d1528")
 			spec.CanvasBg = spec.CanvasBgForOpacity(opacity)
-			spec.RowBg = style.RGBA(34, 40, 62, float32(0.62*rowAlphaScale))
-			spec.RowHoverBg = style.RGBA(48, 56, 86, float32(0.78*rowAlphaScale))
-			spec.RowBorder = style.RGBA(190, 215, 255, 0.16)
-			spec.GlassTint = style.RGBA(110, 145, 240, float32(0.10*opacity))
+			spec.RowBg = style.RGBA(180, 212, 255, float32(0.11*rowAlphaScale))
+			spec.RowHoverBg = style.RGBA(195, 224, 255, float32(0.19*rowAlphaScale))
+			spec.RowBorder = style.RGBA(200, 228, 255, 0.28)
+			spec.SpecularRim = style.RGBA(235, 246, 255, 0.42)
+			spec.GlassTint = style.RGBA(120, 175, 255, float32(0.12*rowAlphaScale))
 			spec.UseGlass = true
-			spec.RowRadius = 11
-			spec.SurfaceElevated = style.BoxShadow{X: 0, Y: 3, Blur: 12, Color: style.RGBA(0, 0, 0, 0.24)}
+			spec.RowRadius = 14
+			spec.SurfaceElevated = style.BoxShadow{X: 0, Y: 6, Blur: 20, Color: style.RGBA(0, 8, 28, 0.36)}
 		case model.MaterialMica:
 			spec.CanvasBase = style.Hex("#1c1d23")
 			spec.CanvasBg = spec.CanvasBgForOpacity(opacity)
@@ -312,13 +341,14 @@ func BuildDeziroKitWithOpacityReader(prefs AppearancePrefs, systemDark bool, opa
 			spec.RowBorder = style.RGBA(255, 255, 255, 0.08)
 			spec.RowRadius = 8
 		case model.MaterialAcrylic:
-			spec.CanvasBase = style.Hex("#171923")
+			// Classic Matte Frosted Acrylic (Dark): warm neutral milky frosted blur, softer matte cards, NO glass specular sheen!
+			spec.CanvasBase = style.Hex("#1e1f24")
 			spec.CanvasBg = spec.CanvasBgForOpacity(opacity)
-			spec.RowBg = style.RGBA(34, 38, 52, float32(0.70*rowAlphaScale))
-			spec.RowHoverBg = style.RGBA(48, 54, 72, float32(0.84*rowAlphaScale))
-			spec.RowBorder = style.RGBA(255, 255, 255, 0.12)
+			spec.RowBg = style.RGBA(44, 46, 54, float32(0.76*rowAlphaScale))
+			spec.RowHoverBg = style.RGBA(58, 60, 70, float32(0.88*rowAlphaScale))
+			spec.RowBorder = style.RGBA(255, 255, 255, 0.10)
 			spec.UseFrostBlur = true
-			spec.RowRadius = 10
+			spec.RowRadius = 9
 		}
 	} else {
 		spec.Hairline = style.RGBA(20, 24, 38, 0.08)
@@ -331,15 +361,17 @@ func BuildDeziroKitWithOpacityReader(prefs AppearancePrefs, systemDark bool, opa
 			spec.RowBorder = style.RGBA(20, 24, 38, 0.09)
 			spec.RowRadius = 8
 		case model.MaterialLiquidGlass:
-			spec.CanvasBase = style.Hex("#eef1f8")
+			// True Liquid Glass (Light): crystal-clear cool optical glass + bright white specular refraction rim + floating shadow!
+			spec.CanvasBase = style.Hex("#e2edff")
 			spec.CanvasBg = spec.CanvasBgForOpacity(opacity)
-			spec.RowBg = style.RGBA(255, 255, 255, float32(0.78*rowAlphaScale))
-			spec.RowHoverBg = style.RGBA(255, 255, 255, float32(0.94*rowAlphaScale))
-			spec.RowBorder = style.RGBA(90, 108, 170, 0.16)
-			spec.GlassTint = style.RGBA(115, 130, 230, float32(0.08*opacity))
+			spec.RowBg = style.RGBA(255, 255, 255, float32(0.56*rowAlphaScale))
+			spec.RowHoverBg = style.RGBA(255, 255, 255, float32(0.78*rowAlphaScale))
+			spec.RowBorder = style.RGBA(255, 255, 255, 0.82)
+			spec.SpecularRim = style.RGBA(255, 255, 255, 0.92)
+			spec.GlassTint = style.RGBA(185, 215, 255, float32(0.14*rowAlphaScale))
 			spec.UseGlass = true
-			spec.RowRadius = 11
-			spec.SurfaceElevated = style.BoxShadow{X: 0, Y: 3, Blur: 10, Color: style.RGBA(24, 32, 64, 0.08)}
+			spec.RowRadius = 14
+			spec.SurfaceElevated = style.BoxShadow{X: 0, Y: 5, Blur: 16, Color: style.RGBA(32, 64, 128, 0.12)}
 		case model.MaterialMica:
 			spec.CanvasBase = style.Hex("#f3f4f8")
 			spec.CanvasBg = spec.CanvasBgForOpacity(opacity)
@@ -348,13 +380,14 @@ func BuildDeziroKitWithOpacityReader(prefs AppearancePrefs, systemDark bool, opa
 			spec.RowBorder = style.RGBA(20, 24, 38, 0.07)
 			spec.RowRadius = 8
 		case model.MaterialAcrylic:
-			spec.CanvasBase = style.Hex("#f0f2f8")
+			// Classic Matte Frosted Acrylic (Light): soft warm-neutral frosted matte blur, NO glossy refraction rim!
+			spec.CanvasBase = style.Hex("#eceef2")
 			spec.CanvasBg = spec.CanvasBgForOpacity(opacity)
-			spec.RowBg = style.RGBA(255, 255, 255, float32(0.78*rowAlphaScale))
-			spec.RowHoverBg = style.RGBA(255, 255, 255, float32(0.92*rowAlphaScale))
-			spec.RowBorder = style.RGBA(20, 24, 38, 0.10)
+			spec.RowBg = style.RGBA(250, 250, 252, float32(0.84*rowAlphaScale))
+			spec.RowHoverBg = style.RGBA(255, 255, 255, float32(0.94*rowAlphaScale))
+			spec.RowBorder = style.RGBA(20, 24, 38, 0.09)
 			spec.UseFrostBlur = true
-			spec.RowRadius = 10
+			spec.RowRadius = 9
 		}
 	}
 
@@ -391,16 +424,16 @@ func (m MaterialSpec) ApplySingleLevelSurface(el ui.Element, selected bool, acce
 	if m.UseGlass {
 		tint := m.GlassTint
 		if selected {
-			tint = accent.Alpha(0.16)
+			tint = accent.Alpha(0.18)
 		}
 		el.Material(glass.Glass{
-			Style:       glass.Regular,
+			Style:       glass.Clear,
 			Tint:        tint,
 			Interactive: interactive,
-			Clarity:     0.22,
+			Clarity:     0.72,
 		})
 	} else if m.UseFrostBlur {
-		el.Material(glass.Blur{Radius: 10})
+		el.Material(glass.Blur{Radius: 18})
 	}
 }
 

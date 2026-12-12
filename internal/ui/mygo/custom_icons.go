@@ -40,6 +40,7 @@ var (
 	svgFile         = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/></svg>`)
 	svgDocText      = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/><path d="M8 13h8"/><path d="M8 17h6"/></svg>`)
 	svgRestoreEye   = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>`)
+	svgUngroup      = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6.5A2.5 2.5 0 0 1 5.5 4h3.8l2 2.4h7.2A2.5 2.5 0 0 1 21 8.9v8.6a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5z"/><path d="M9.5 13h5"/></svg>`)
 	svgLinkURI      = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>`)
 	svgQuoteCopy    = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6 10h4v5H6z"/><path d="M6 10c0-3 1.5-5 4-6"/><path d="M14 10h4v5h-4z"/><path d="M14 10c0-3 1.5-5 4-6"/></svg>`)
 )
@@ -111,4 +112,118 @@ func renderIconBtn(key string, icon *ui.SVG, label string, size float32, palette
 		ui.Icon(icon).Style(style.Width(iconSize), style.Height(iconSize)).PassThrough(true)
 	})
 	return btn
+}
+
+// renderToolbarIconBtn draws a 100% uniform 32x32 bordered toolbar icon button (Fix #3 Image 5:
+// guarantees identical height, width, border, radius, and padding across ALL sibling toolbar icons!).
+func renderToolbarIconBtn(key string, icon *ui.SVG, label string, active, danger bool, palette *ui.Theme, sem SemanticColors, onClick func()) ui.Element {
+	bg := palette.Surface
+	fg := palette.Text
+	border := palette.Border
+	hoverBg := palette.SurfaceHover
+	hoverFg := palette.Text
+	if active {
+		bg = palette.Accent
+		fg = style.Hex("#ffffff")
+		border = palette.Accent
+		hoverBg = palette.Accent
+		hoverFg = style.Hex("#ffffff")
+	}
+	if danger {
+		fg = sem.Danger
+		hoverBg = sem.DangerSoft
+		hoverFg = sem.Danger
+	}
+	btn := ui.ButtonBase().
+		Key(key).
+		Label(label).
+		Tooltip(label).
+		Checked(active).
+		FocusRing(true).
+		Style(
+			style.Width(32),
+			style.Height(32),
+			style.Radius(8),
+			style.Justify(style.Center),
+			style.Align(style.Center),
+			style.Shrink(0),
+			style.Background(bg),
+			style.BorderWidth(1),
+			style.BorderColor(border),
+			style.TextColor(fg),
+			style.Cursor(style.CursorPointer),
+			style.Hover(style.Background(hoverBg), style.TextColor(hoverFg)),
+		)
+	if onClick != nil {
+		btn.OnClick(onClick)
+	}
+	btn.Children(func() {
+		ui.Icon(icon).Style(style.Width(15), style.Height(15)).PassThrough(true)
+	})
+	return btn
+}
+
+// renderThemedCheckbox renders MyGo's native accessible CheckboxBase with guaranteed high-contrast
+// solid accent fill behind a crisp white checkmark in BOTH Light and Dark modes (Fix #1 Image 1:
+// eliminates uikit.Checkbox's FillRange grey-on-white bleed AND eliminates the reactive signal warning!).
+func renderThemedCheckbox(c *ui.Context, checked *ui.Signal[bool], label string) ui.Element {
+	palette := c.Theme()
+	accent := palette.Accent
+	if accent.A == 0 {
+		accent = style.Hex("#006bd6")
+	}
+	// Guarantee full opaque solid accent fill so white ✓ is razor-sharp in Light & Dark modes!
+	solidAccent := accent.Alpha(1.0)
+	checkFg := style.Hex("#ffffff")
+
+	row := ui.CheckboxBase(checked).
+		Label(label).
+		FocusRing(true).
+		Style(
+			style.Width(style.Fill),
+			style.MinHeight(32),
+			style.Align(style.Center),
+			style.Gap(8),
+			style.Cursor(style.CursorPointer),
+			style.Disabled(style.Cursor(style.CursorDefault)),
+		)
+	row.Children(func() {
+		mark := ui.Box().PassThrough(true).Style(
+			style.Width(18),
+			style.Height(18),
+			style.Radius(5),
+			style.Shrink(0),
+			style.Align(style.Center),
+			style.Justify(style.Center),
+			style.BorderWidth(1.5),
+			style.Dynamic(func() style.Attr {
+				if checked.Get() {
+					return style.Of(
+						style.Background(solidAccent),
+						style.BorderColor(solidAccent),
+					)
+				}
+				return style.Of(
+					style.Background(palette.Surface),
+					style.BorderColor(palette.Border),
+					style.Hover(style.BorderColor(solidAccent)),
+				)
+			}),
+		)
+		mark.Children(func() {
+			ui.Show(checked, func() {
+				ui.Text("✓").Style(
+					style.TextColor(checkFg),
+					style.FontSize(12),
+					style.FontWeight(style.Weight(700)),
+				).PassThrough(true)
+			})
+		})
+		ui.Text(label).Style(
+			style.Grow(1),
+			style.TextColor(palette.Text),
+			style.FontSize(13),
+		).PassThrough(true)
+	})
+	return row
 }

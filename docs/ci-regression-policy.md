@@ -1,0 +1,69 @@
+# CI & Permanent Regression Testing Policy
+
+DeziroMenu enforces a strict **"fix once, lock forever"** engineering discipline: every real bug discovered in production, user feedback, or QA MUST be accompanied by an automated regression test that runs on every push and pull request in GitHub Actions CI.
+
+## Continuous Integration Pipeline
+
+[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs automatically on every `push` to `main`, every version tag (`v*`), and every `pull_request`:
+
+1. **`windows-ci` (`windows-latest`):**
+   - Verifies zero private signing keys (`*.pfx`, `*.p12`, `*.key`, `*.pvk`, `*.pem`) are present in the repository.
+   - Runs `go vet -tags mygo_nowebview ./internal/... ./cmd/... ./tests/integration/...`.
+   - Runs the full `-race` test suite (`go test -race -count=1 -tags mygo_nowebview ./internal/... ./cmd/... ./tests/integration/...`), including:
+     - Repo-wide Go AST i18n audit (`TestRepoI18nKeysAndFormatVerbs`) verifying every translation key and printf verb across `zh-CN`, `en`, and `eo`.
+     - All acceptance tests (`AC-*`) and historical bug regression tests (`REG-001`..`REG-025`+).
+   - Cross-compiles all 10 Windows binaries (`windows/amd64` and `windows/arm64` × 5 commands) with `-tags mygo_nowebview` and `-H=windowsgui` on `deziromenu.exe`.
+   - Runs `go run ./scripts/verify_winres.go` asserting every Windows executable contains `.rsrc` with `RT_ICON(3)`, `RT_GROUP_ICON(14)`, and `RT_VERSION(16)`, and both `deziromenu.exe` builds use `IMAGE_SUBSYSTEM_WINDOWS_GUI (Subsystem == 2)`.
+
+2. **`linux-ci` (`ubuntu-24.04` with GTK 4 & Xvfb):**
+   - Runs `go vet -tags mygo_nowebview ./internal/... ./cmd/... ./tests/integration/...`.
+   - Runs the full `-race` test suite under `xvfb-run -a`.
+   - Builds `linux/amd64` and `linux/arm64` `.deb` packages via `packaging/linux/build-deb.sh` (`CGO_ENABLED=0 -tags mygo_nowebview`).
+   - Asserts ZERO WebKitGTK (`libwebkit`) linkage via `ldd` and validates package metadata via `dpkg-deb --info` and `dpkg-deb --contents`.
+
+## Permanent Rule for Future Bug Fixes
+
+Whenever a bug is fixed in any DeziroMenu release or PR:
+
+1. **Assign the next sequential `REG-NNN` ID** in [`tests/integration/regression_history_test.go`](../tests/integration/regression_history_test.go) (or in the owning package's `*_test.go` cross-referenced from `regression_history_test.go` when testing unexported internals).
+2. **Test the true root cause**, not a shallow mock:
+   - The test MUST fail if the bug is reintroduced and pass with the fix applied.
+   - Keep tests deterministic, fast, and clean under `-race` on both Windows and Linux (use build tags or `runtime.GOOS` guards only when asserting OS-specific APIs like Win32 Named Pipe SDDL or PE headers).
+3. **Never skip, weaken, or delete an existing `REG-NNN` test** unless the feature itself is intentionally removed by design decision (documented in an ADR).
+4. **Verify locally before pushing:**
+   ```bash
+   go test -race -count=1 -tags mygo_nowebview ./internal/... ./cmd/... ./tests/integration/...
+   ```
+5. **Confirm GitHub Actions CI passes** on the PR / release commit (`gh run list --limit 3`).
+
+## Historical Regression Index (`REG-001` – `REG-025`)
+
+All regressions from `v0.0.1` through `v0.1.4` are locked permanently in `tests/integration/regression_history_test.go`:
+
+| ID | Originating Bug | Area |
+| --- | --- | --- |
+| `REG-001` | `WaitIdle` content-publish race | Engine / Content |
+| `REG-002` | Windows overlapped Named Pipe disconnect & large-frame reliability | IPC / Transport |
+| `REG-003` | Linux `pathToFileURI` Windows-drive backslash encoding | Desktop / URI |
+| `REG-004` | `DZN2` concurrent `publishSnapshot` `e.entries` data-loss race | Engine / DZN2 |
+| `REG-005` | Legacy `theme="dark"` config migration overwrite | Persistence |
+| `REG-006` | Default language resolving to Esperanto (`eo`) & non-localized tray | i18n / Tray |
+| `REG-007` | Windows GUI console flash (`Subsystem == 2` + `CREATE_NO_WINDOW`) | Windows / PE |
+| `REG-008` | O(N) Launchpad slice deep-copy lag on page flip | AppCore / Launchpad |
+| `REG-009` | Missing i18n keys & `%!(EXTRA ...)` format-verb mismatch (AST audit) | i18n |
+| `REG-010` | Double-`v` version rendering (`vv0.1.1`) | Updater / UI |
+| `REG-011` | GitHub Updater HTTP 403 unauthenticated rate-limit failure | Updater |
+| `REG-012` | Settings toggle/checkbox scroll jump | UI / Settings |
+| `REG-013` | Ordinary-walk per-file `CreateFileW` & watcher full-shard rewrite storm | Engine / Walk + Delta |
+| `REG-014` | Toast never auto-dismissing | AppCore / Toast |
+| `REG-015` | Clicking lower search item jumping scroll to top | UI / Search |
+| `REG-016` | Disabling content indexing permanently closing `extractor.Pool` | Engine / Extractor |
+| `REG-017` | `0%` opacity floor / opaque background veil | Persistence / UI |
+| `REG-018` | Minimize button on floating window & `DestroyWindowOnHide` exiting process | UI / Lifecycle |
+| `REG-019` | Elevated NTFS helper pipe missing `S:(ML;;NW;;;ME)` Medium integrity label | Engine / NTFS Helper |
+| `REG-020` | NTFS MFT enum heap map explosion & concurrent duplicate source scan | Engine / NTFS |
+| `REG-021` | Launchpad dropdown ping-pong bounce between selected option and `"all"` | AppCore / UI |
+| `REG-022` | Light-mode checked Checkbox contrast & sibling button height/border mismatch | UI / Theme |
+| `REG-023` | Rapid slider dragging freezing UI (`LaunchpadIconSize` / `FontScale` / `Opacity`) | UI / Settings |
+| `REG-024` | Launchpad alias not shown as primary label & folders not sorted alphabetically | AppCore / Launchpad |
+| `REG-025` | Launchpad summon not focusing search bar | UI / Launchpad |

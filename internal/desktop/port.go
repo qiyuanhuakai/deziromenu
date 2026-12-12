@@ -89,6 +89,18 @@ type SuggestedRoot struct {
 	Recommended bool   `json:"recommended"`
 }
 
+// TaskbarInfo describes the OS taskbar edge, work area, screen dimensions, and DPI scale (v0.1.4).
+type TaskbarInfo struct {
+	Edge    string  `json:"edge"` // "bottom", "top", "left", "right"
+	WorkX   int     `json:"work_x"`
+	WorkY   int     `json:"work_y"`
+	WorkW   int     `json:"work_w"`
+	WorkH   int     `json:"work_h"`
+	ScreenW int     `json:"screen_w"`
+	ScreenH int     `json:"screen_h"`
+	Scale   float64 `json:"scale"`
+}
+
 // TerminalLauncher launches manual executables that require an interactive terminal on Linux
 // (and console allocation on Windows) without shell string interpolation (Spec APP-002).
 type TerminalLauncher interface {
@@ -200,6 +212,12 @@ type DesktopPort interface {
 
 	// SystemTheme returns the current OS theme ("light" or "dark").
 	SystemTheme(ctx context.Context) string
+
+	// ListSystemFonts enumerates installed system UI font family names (deduped, sorted with crisp UI/CJK fonts first, v0.1.4).
+	ListSystemFonts() []string
+
+	// TaskbarBounds queries the OS taskbar edge, work area, screen size, and DPI scale (v0.1.4).
+	TaskbarBounds() TaskbarInfo
 
 	// DispatchMain schedules fn to execute on the desktop main thread when applicable (non-blocking).
 	DispatchMain(fn func())

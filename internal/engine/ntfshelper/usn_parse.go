@@ -218,8 +218,11 @@ func ReplayUSNRecords(raws []RawUSNRecord, opts ReplayOptions) (out []MetadataRe
 			}
 		}
 
-		// Update bounded directory topology cache on directory create/rename/reparse/delete.
+		// Update bounded directory topology cache on directory create/rename/reparse/delete/security change.
 		if isDir {
+			if r.Reason&USNReasonSecurityChange != 0 {
+				opts.FRNCache.InvalidateDirAuth(r.FRN)
+			}
 			if r.Reason&USNReasonFileDelete != 0 {
 				opts.FRNCache.Delete(r.FRN)
 			} else if r.Reason&(USNReasonFileCreate|USNReasonRenameNewName|USNReasonReparsePointChange) != 0 {

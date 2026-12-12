@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime/debug"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -28,21 +29,27 @@ const (
 	personalizeKey    = `Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`
 	dwmKey            = `Software\Microsoft\Windows\DWM`
 	lxssKeyPath       = `Software\Microsoft\Windows\CurrentVersion\Lxss`
+	fontsKeyPath      = `SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts`
 	createNewConsole  = 0x00000010
 	hotkeyShortcutID  = "toggle-launcher"
 	hotkeyDescription = "Toggle DeziroMenu launcher"
 )
 
 var (
-	user32               = windows.NewLazySystemDLL("user32.dll")
-	kernel32             = windows.NewLazySystemDLL("kernel32.dll")
-	comdlg32             = windows.NewLazySystemDLL("comdlg32.dll")
-	psapi                = windows.NewLazySystemDLL("psapi.dll")
-	procOpenClipboard    = user32.NewProc("OpenClipboard")
-	procCloseClipboard   = user32.NewProc("CloseClipboard")
-	procEmptyClipboard   = user32.NewProc("EmptyClipboard")
-	procSetClipboardData = user32.NewProc("SetClipboardData")
-	procGlobalAlloc      = kernel32.NewProc("GlobalAlloc")
+	user32                    = windows.NewLazySystemDLL("user32.dll")
+	kernel32                  = windows.NewLazySystemDLL("kernel32.dll")
+	shell32                   = windows.NewLazySystemDLL("shell32.dll")
+	comdlg32                  = windows.NewLazySystemDLL("comdlg32.dll")
+	psapi                     = windows.NewLazySystemDLL("psapi.dll")
+	procOpenClipboard         = user32.NewProc("OpenClipboard")
+	procCloseClipboard        = user32.NewProc("CloseClipboard")
+	procEmptyClipboard        = user32.NewProc("EmptyClipboard")
+	procSetClipboardData      = user32.NewProc("SetClipboardData")
+	procSystemParametersInfoW = user32.NewProc("SystemParametersInfoW")
+	procGetSystemMetrics      = user32.NewProc("GetSystemMetrics")
+	procGetDpiForSystem       = user32.NewProc("GetDpiForSystem")
+	procSHAppBarMessage       = shell32.NewProc("SHAppBarMessage")
+	procGlobalAlloc           = kernel32.NewProc("GlobalAlloc")
 	procGlobalLock       = kernel32.NewProc("GlobalLock")
 	procGlobalUnlock     = kernel32.NewProc("GlobalUnlock")
 	procRtlMoveMemory    = kernel32.NewProc("RtlMoveMemory")
@@ -962,6 +969,257 @@ func (p *Port) DispatchMain(fn func()) {
 		return
 	}
 	fn()
+}
+
+// ListSystemFonts enumerates installed Windows font families from HKLM and HKCU Fonts registry keys,
+// strips format/style suffixes, deduplicates, and prioritizes crisp CJK/UI fonts (v0.1.4).
+func (p *Port) ListSystemFonts() []string {
+	seen := make(map[string]string) // lower -> canonical display name
+	readKey := func(root registry.Key) {
+		k, err := registry.OpenKey(root, fontsKeyPath, registry.QUERY_VALUE)
+		if err != nil {
+			return
+		}
+		defer k.Close()
+		names, err := k.ReadValueNames(-1)
+		if err != nil {
+			return
+		}
+		for _, raw := range names {
+			for _, fam := range parseWindowsFontFamilyNames(raw) {
+				low := strings.ToLower(fam)
+				if _, exists := seen[low]; !exists {
+					seen[low] = fam
+				}
+			}
+		}
+	}
+	readKey(registry.LOCAL_MACHINE)
+	readKey(registry.CURRENT_USER)
+
+	if len(seen) == 0 {
+		return []string{"Microsoft YaHei UI", "Segoe UI"}
+	}
+
+	preferred := []string{
+		"Microsoft YaHei UI",
+		"Microsoft YaHei",
+		"Segoe UI Variable",
+		"Segoe UI",
+		"Sarasa UI SC",
+		"Sarasa Gothic SC",
+		"HarmonyOS Sans SC",
+		"MiSans",
+		"PingFang SC",
+		"Noto Sans CJK SC",
+		"Noto Sans SC",
+		"Source Han Sans SC",
+		"Inter",
+		"DengXian",
+		"SimHei",
+		"Cascadia Code",
+		"Consolas",
+		"JetBrains Mono",
+	}
+	priorityRank := make(map[string]int, len(preferred))
+	for i, name := range preferred {
+		priorityRank[strings.ToLower(name)] = i + 1
+	}
+
+	out := make([]string, 0, len(seen))
+	for _, fam := range seen {
+		out = append(out, fam)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		li := strings.ToLower(out[i])
+		lj := strings.ToLower(out[j])
+		ri := priorityRank[li]
+		rj := priorityRank[lj]
+		if ri != 0 && rj != 0 {
+			return ri < rj
+		}
+		if ri != 0 {
+			return true
+		}
+		if rj != 0 {
+			return false
+		}
+		return li < lj
+	})
+	return out
+}
+
+var windowsFontStyleSuffixes = []string{
+	"bold italic",
+	"bold oblique",
+	"semibold italic",
+	"semi bold italic",
+	"semilight italic",
+	"semi light italic",
+	"extralight italic",
+	"extra light italic",
+	"extrabold italic",
+	"extra bold italic",
+	"ultralight italic",
+	"ultrabold italic",
+	"demibold italic",
+	"light italic",
+	"medium italic",
+	"black italic",
+	"heavy italic",
+	"thin italic",
+	"condensed italic",
+	"narrow italic",
+	"semibold",
+	"semi bold",
+	"semilight",
+	"semi light",
+	"extralight",
+	"extra light",
+	"extrabold",
+	"extra bold",
+	"ultralight",
+	"ultrabold",
+	"demibold",
+	"regular",
+	"normal",
+	"medium",
+	"bold",
+	"italic",
+	"oblique",
+	"light",
+	"black",
+	"heavy",
+	"thin",
+	"book",
+	"condensed",
+	"narrow",
+	"extended",
+	"slanted",
+	"variable",
+}
+
+func parseWindowsFontFamilyNames(raw string) []string {
+	s := strings.TrimRight(strings.TrimSpace(raw), ";, \t")
+	if s == "" {
+		return nil
+	}
+	// Strip trailing parenthesized format tag such as " (TrueType)", " (OpenType)", " (All res)".
+	if idx := strings.LastIndex(s, "("); idx > 0 && strings.HasSuffix(s, ")") {
+		s = strings.TrimRight(strings.TrimSpace(s[:idx]), ";, \t")
+	}
+	// TTC collections list multiple families separated by " & ".
+	parts := strings.Split(s, " & ")
+	var out []string
+	for _, part := range parts {
+		fam := strings.TrimRight(strings.TrimSpace(part), ";, \t")
+		if fam == "" || strings.HasPrefix(fam, "@") {
+			continue
+		}
+		if idx := strings.LastIndex(fam, "("); idx > 0 && strings.HasSuffix(fam, ")") {
+			fam = strings.TrimRight(strings.TrimSpace(fam[:idx]), ";, \t")
+		}
+		// Repeatedly strip trailing weight/style suffixes while keeping base family intact.
+		for {
+			trimmed := false
+			low := strings.ToLower(fam)
+			for _, suf := range windowsFontStyleSuffixes {
+				needle := " " + suf
+				if strings.HasSuffix(low, needle) && len(fam) > len(needle) {
+					fam = strings.TrimSpace(fam[:len(fam)-len(needle)])
+					trimmed = true
+					break
+				}
+			}
+			if !trimmed {
+				break
+			}
+		}
+		fam = strings.TrimSpace(fam)
+		if fam != "" && !strings.HasPrefix(fam, "@") {
+			out = append(out, fam)
+		}
+	}
+	return out
+}
+
+type winRect struct {
+	Left   int32
+	Top    int32
+	Right  int32
+	Bottom int32
+}
+
+type appBarData struct {
+	cbSize           uint32
+	hWnd             uintptr
+	uCallbackMessage uint32
+	uEdge            uint32
+	rc               winRect
+	lParam           uintptr
+}
+
+// TaskbarBounds queries real Windows taskbar edge (SHAppBarMessage), monitor work area
+// (SystemParametersInfoW SPI_GETWORKAREA), screen size, and DPI scale (v0.1.4).
+func (p *Port) TaskbarBounds() desktop.TaskbarInfo {
+	const (
+		abmGetTaskbarPos = 0x00000005
+		abeLeft          = 0
+		abeTop           = 1
+		abeRight         = 2
+		abeBottom        = 3
+		spiGetWorkArea   = 0x0030
+		smCxScreen       = 0
+		smCyScreen       = 1
+	)
+
+	info := desktop.TaskbarInfo{
+		Edge:  "bottom",
+		Scale: 1.0,
+	}
+
+	var abd appBarData
+	abd.cbSize = uint32(unsafe.Sizeof(abd))
+	if r, _, _ := procSHAppBarMessage.Call(abmGetTaskbarPos, uintptr(unsafe.Pointer(&abd))); r != 0 {
+		switch abd.uEdge {
+		case abeLeft:
+			info.Edge = "left"
+		case abeTop:
+			info.Edge = "top"
+		case abeRight:
+			info.Edge = "right"
+		case abeBottom:
+			info.Edge = "bottom"
+		}
+	}
+
+	var work winRect
+	if r, _, _ := procSystemParametersInfoW.Call(spiGetWorkArea, 0, uintptr(unsafe.Pointer(&work)), 0); r != 0 {
+		info.WorkX = int(work.Left)
+		info.WorkY = int(work.Top)
+		info.WorkW = int(work.Right - work.Left)
+		info.WorkH = int(work.Bottom - work.Top)
+	}
+
+	if w, _, _ := procGetSystemMetrics.Call(smCxScreen); w > 0 {
+		info.ScreenW = int(w)
+	}
+	if h, _, _ := procGetSystemMetrics.Call(smCyScreen); h > 0 {
+		info.ScreenH = int(h)
+	}
+	if info.WorkW <= 0 && info.ScreenW > 0 {
+		info.WorkW = info.ScreenW
+	}
+	if info.WorkH <= 0 && info.ScreenH > 0 {
+		info.WorkH = info.ScreenH
+	}
+
+	if procGetDpiForSystem.Find() == nil {
+		if dpi, _, _ := procGetDpiForSystem.Call(); dpi > 0 {
+			info.Scale = float64(dpi) / 96.0
+		}
+	}
+	return info
 }
 
 // configureLaunchCmd sets Windows process creation flags so non-terminal launches never flash

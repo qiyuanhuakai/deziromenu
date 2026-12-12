@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/qiyuanhuakai/deziromenu/internal/desktop"
@@ -245,6 +246,7 @@ func (c *Core) handleProtocolEventLocked(f *protocol.Frame) {
 		}
 	case protocol.EventSourceChanged:
 		c.spawnSourcesRefresh()
+		c.spawnDiagnosticsRefresh(false)
 	case protocol.EventJobProgress:
 		var prog protocol.JobProgressEvent
 		if err := f.UnmarshalPayload(&prog); err == nil && prog.SourceID != "" {
@@ -319,34 +321,115 @@ func (c *Core) refreshStatusBannerLocked() {
 	c.vm.Banner = nil
 }
 
-// refreshIndexingProgressLocked updates live indexing progress fields on ViewModel (v0.1.3).
+// refreshIndexingProgressLocked updates live indexing progress fields and localized scan summary text on ViewModel (v0.1.4).
 func (c *Core) refreshIndexingProgressLocked() {
 	labelByID := make(map[string]string, len(c.vm.Sources))
+	modeByID := make(map[string]model.SourceMode, len(c.vm.Sources))
 	for _, src := range c.vm.Sources {
 		lbl := src.DisplayName
 		if lbl == "" {
 			lbl = src.NativeRoot
 		}
 		labelByID[src.SourceID] = lbl
+		modeByID[src.SourceID] = src.Mode
 	}
+	effectiveByID := make(map[string]model.SourceMode, len(c.vm.SourceModeViews))
+	for _, sm := range c.vm.SourceModeViews {
+		effectiveByID[sm.SourceID] = sm.EffectiveMode
+	}
+
+	resolveMode := func(st model.IndexStatus) model.SourceMode {
+		if st.Mode != "" && st.Mode != model.SourceModeAuto {
+			return st.Mode
+		}
+		if eff, ok := effectiveByID[st.SourceID]; ok && eff != "" && eff != model.SourceModeAuto {
+			return eff
+		}
+		if m, ok := modeByID[st.SourceID]; ok && m != "" && m != model.SourceModeAuto {
+			return m
+		}
+		return model.SourceModeDirectoryWalk
+	}
+	resolveLabel := func(sourceID string) string {
+		if lbl := labelByID[sourceID]; lbl != "" {
+			return lbl
+		}
+		return sourceID
+	}
+	localizedMode := func(locale model.Language, m model.SourceMode) string {
+		if m == model.SourceModeNTFSAccelerated {
+			return i18n.T(locale, "scan.progress.mode.ntfs")
+		}
+		return i18n.T(locale, "scan.progress.mode.walk")
+	}
+
+	locale := c.vm.ActiveLocale
 	active := false
 	activeLabel := ""
+	var activeMode model.SourceMode
 	var scanned int64
+
+	pausedLabel := ""
+	readyLabel := ""
+	var readyMode model.SourceMode
+	var readyCount int64
+
 	for _, st := range c.vm.IndexStatuses {
-		if st.State == model.SourceStateScanning || st.State == model.SourceStateRebuilding || st.State == model.SourceStateCatchingUp {
+		switch st.State {
+		case model.SourceStateScanning, model.SourceStateRebuilding, model.SourceStateCatchingUp:
 			active = true
 			if activeLabel == "" {
-				activeLabel = labelByID[st.SourceID]
-				if activeLabel == "" {
-					activeLabel = st.SourceID
-				}
+				activeLabel = resolveLabel(st.SourceID)
+				activeMode = resolveMode(st)
 			}
-			scanned += st.Counts.Scanned + st.Counts.Indexed
+			n := st.Counts.Scanned
+			if st.Counts.Indexed > n {
+				n = st.Counts.Indexed
+			}
+			scanned += n
+		case model.SourceStatePaused:
+			if pausedLabel == "" {
+				pausedLabel = resolveLabel(st.SourceID)
+			}
+		case model.SourceStateReady:
+			if readyLabel == "" {
+				readyLabel = resolveLabel(st.SourceID)
+				readyMode = resolveMode(st)
+			}
+			n := st.Counts.Indexed
+			if n == 0 {
+				n = st.Counts.Scanned
+			}
+			readyCount += n
 		}
 	}
+
 	c.vm.IndexingActive = active
-	c.vm.IndexingSourceLabel = activeLabel
-	c.vm.IndexingScannedCount = scanned
+	if active {
+		c.vm.IndexingSourceLabel = activeLabel
+		c.vm.IndexingScannedCount = scanned
+		c.vm.IndexingMode = activeMode
+		c.vm.IndexingSummaryText = i18n.Tf(locale, "scan.progress.scanning", activeLabel, scanned, localizedMode(locale, activeMode))
+		return
+	}
+	if pausedLabel != "" {
+		c.vm.IndexingSourceLabel = pausedLabel
+		c.vm.IndexingScannedCount = 0
+		c.vm.IndexingMode = ""
+		c.vm.IndexingSummaryText = i18n.Tf(locale, "scan.progress.paused", pausedLabel)
+		return
+	}
+	if readyLabel != "" {
+		c.vm.IndexingSourceLabel = readyLabel
+		c.vm.IndexingScannedCount = readyCount
+		c.vm.IndexingMode = readyMode
+		c.vm.IndexingSummaryText = i18n.Tf(locale, "scan.progress.ready", readyLabel, readyCount, localizedMode(locale, readyMode))
+		return
+	}
+	c.vm.IndexingSourceLabel = ""
+	c.vm.IndexingScannedCount = 0
+	c.vm.IndexingMode = ""
+	c.vm.IndexingSummaryText = ""
 }
 
 // Onboarding, Sources, Indexing, Content, Settings, Export/Import, Diagnostics handlers
@@ -866,6 +949,37 @@ func (c *Core) handleSetLaunchpadIconSizeLocked(size int) error {
 	return nil
 }
 
+func (c *Core) handleSetFontFamilyLocked(family string) error {
+	clean := strings.TrimSpace(family)
+	c.config.Appearance.FontFamily = clean
+	c.vm.Config = c.config
+	c.vm.FontFamily = clean
+	c.persistConfigLocked()
+	return nil
+}
+
+func (c *Core) handleSetLaunchpadLabelMaxCharsLocked(maxChars int) error {
+	if maxChars < 6 {
+		maxChars = 6
+	}
+	if maxChars > 28 {
+		maxChars = 28
+	}
+	c.config.Appearance.LaunchpadLabelMaxChars = maxChars
+	c.vm.Config = c.config
+	c.vm.LaunchpadLabelMaxChars = maxChars
+	c.persistConfigLocked()
+	return nil
+}
+
+func (c *Core) handleSetTaskbarResidentLocked(enabled bool) error {
+	c.config.Startup.TaskbarResident = enabled
+	c.vm.Config = c.config
+	c.vm.TaskbarResident = enabled
+	c.persistConfigLocked()
+	return nil
+}
+
 func (c *Core) handleSetLowMemoryConfigLocked(lm *model.LowMemoryConfig) error {
 	if lm == nil {
 		return nil
@@ -927,13 +1041,14 @@ func (c *Core) handleLaunchNTFSHelperElevatedLocked(helperPath string) error {
 	}
 	c.setToastLocked("success", i18n.T(c.vm.ActiveLocale, "toast.ntfs_helper_launched"))
 
-	// v0.1.3: Poll engine for up to 10s (500ms ticks) until the newly elevated NTFS helper comes online,
-	// then automatically switch existing auto/ntfs_accelerated sources onto live NTFS acceleration!
+	// v0.1.4: Poll engine for up to 15s (500ms ticks) via Hello, IndexStatus, and DiagnosticsSummary
+	// until the newly elevated NTFS helper comes online, then immediately refresh ViewModel.NTFSHelper,
+	// Sources, and SourceModeViews and switch eligible auto/ntfs_accelerated sources onto live NTFS acceleration!
 	if c.engine != nil && c.vm.BackendConnected {
 		if c.ntfsPollCancel != nil {
 			c.ntfsPollCancel()
 		}
-		pollCtx, cancel := context.WithTimeout(c.loopCtx, 10*time.Second)
+		pollCtx, cancel := context.WithTimeout(c.loopCtx, 15*time.Second)
 		c.ntfsPollCancel = cancel
 		eng := c.engine
 		go func() {
@@ -945,15 +1060,38 @@ func (c *Core) handleLaunchNTFSHelperElevatedLocked(helperPath string) error {
 				case <-pollCtx.Done():
 					return
 				case <-ticker.C:
+					var found *model.NTFSHelperInfo
 					hCtx, hCancel := context.WithTimeout(pollCtx, 2*time.Second)
 					hello, err := eng.Hello(hCtx)
 					hCancel()
 					if err == nil && hello != nil && hello.Capabilities.NTFSHelper != nil &&
 						(hello.Capabilities.NTFSHelper.Running || hello.Capabilities.NTFSHelper.Available) {
 						cp := *hello.Capabilities.NTFSHelper
+						found = &cp
+					}
+					if found == nil {
+						dCtx, dCancel := context.WithTimeout(pollCtx, 2*time.Second)
+						diag, dErr := eng.DiagnosticsSummary(dCtx, false)
+						dCancel()
+						if dErr == nil && diag != nil && diag.Capabilities.Engine != nil && diag.Capabilities.Engine.NTFSHelper != nil &&
+							(diag.Capabilities.Engine.NTFSHelper.Running || diag.Capabilities.Engine.NTFSHelper.Available) {
+							cp := *diag.Capabilities.Engine.NTFSHelper
+							found = &cp
+						}
+					}
+					sCtx, sCancel := context.WithTimeout(pollCtx, 2*time.Second)
+					stRes, sErr := eng.IndexStatus(sCtx, "")
+					sCancel()
+					if sErr == nil && stRes != nil {
+						c.emitInternal(internalEvent{
+							kind:        evBackendSourcesLoaded,
+							statusesRes: stRes,
+						})
+					}
+					if found != nil {
 						c.emitInternal(internalEvent{
 							kind:           evNTFSHelperOnline,
-							ntfsHelperInfo: &cp,
+							ntfsHelperInfo: found,
 						})
 						return
 					}
@@ -973,7 +1111,14 @@ func (c *Core) handleNTFSHelperOnlineLocked(info *model.NTFSHelperInfo) {
 			c.vm.Capabilities.Engine.NTFSAccelerationAvailable = cp.Available || cp.Running
 		}
 	}
-	if c.engine == nil || !c.vm.BackendConnected || len(c.vm.Sources) == 0 {
+	c.refreshSourceModeViewsLocked()
+	c.refreshIndexingProgressLocked()
+	if c.engine == nil || !c.vm.BackendConnected {
+		return
+	}
+	c.spawnSourcesRefresh()
+	c.spawnDiagnosticsRefresh(false)
+	if len(c.vm.Sources) == 0 {
 		return
 	}
 	var toSwitch []string
@@ -1095,6 +1240,7 @@ func (c *Core) handleSetLanguageLocked(lang model.Language) error {
 	if c.vm.Scope == model.ScopeAll {
 		c.vm.ScopeSubtitle = i18n.T(c.vm.ActiveLocale, "scope.all.subtitle")
 	}
+	c.refreshIndexingProgressLocked()
 	c.persistConfigLocked()
 	if c.vm.ActiveLocale != prevLocale {
 		c.notifyLocaleChangedAsync(c.vm.ActiveLocale)
@@ -1108,6 +1254,9 @@ func (c *Core) syncAppearanceViewLocked() {
 	c.vm.ResolvedMaterial = resolveThemeMaterial(c.config.Appearance.Material, c.vm.Capabilities.Desktop)
 	c.vm.Opacity = c.config.Appearance.Opacity
 	c.vm.LaunchpadIconSize = c.config.Appearance.LaunchpadIconSize
+	c.vm.LaunchpadLabelMaxChars = c.config.Appearance.LaunchpadLabelMaxChars
+	c.vm.FontFamily = c.config.Appearance.FontFamily
+	c.vm.TaskbarResident = c.config.Startup.TaskbarResident
 	c.vm.LowMemory = c.config.LowMemory
 	c.vm.ColorScheme = c.config.Appearance.ColorScheme
 	c.vm.ResolvedTheme = resolveColorScheme(c.config.Appearance.ColorScheme, c.desktop.SystemTheme(c.loopCtx))
@@ -1116,6 +1265,7 @@ func (c *Core) syncAppearanceViewLocked() {
 	if c.vm.Scope == model.ScopeAll {
 		c.vm.ScopeSubtitle = i18n.T(c.vm.ActiveLocale, "scope.all.subtitle")
 	}
+	c.refreshIndexingProgressLocked()
 	if c.vm.ActiveLocale != prevLocale {
 		c.notifyLocaleChangedAsync(c.vm.ActiveLocale)
 	}
@@ -1324,6 +1474,11 @@ func (c *Core) handleDiagnosticsLoadedLocked(ev internalEvent) {
 	c.vm.Diagnostics = &cp
 	if cp.Capabilities.Engine != nil && cp.Capabilities.Engine.NTFSHelper != nil {
 		c.vm.NTFSHelper = cloneNTFSHelperInfo(cp.Capabilities.Engine.NTFSHelper, cp.Capabilities.Engine.NTFSAccelerationAvailable, cp.Capabilities.Engine.Platform)
+		if c.vm.Capabilities.Engine != nil {
+			c.vm.Capabilities.Engine.NTFSHelper = cloneNTFSHelperInfo(cp.Capabilities.Engine.NTFSHelper, cp.Capabilities.Engine.NTFSAccelerationAvailable, cp.Capabilities.Engine.Platform)
+			c.vm.Capabilities.Engine.NTFSAccelerationAvailable = cp.Capabilities.Engine.NTFSAccelerationAvailable
+		}
+		c.refreshSourceModeViewsLocked()
 	}
 	if raw, err := json.MarshalIndent(cp, "", "  "); err == nil {
 		c.vm.SanitizedDiagnosticsText = string(raw)

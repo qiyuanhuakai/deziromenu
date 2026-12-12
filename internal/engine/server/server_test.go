@@ -147,6 +147,48 @@ func TestIPCServerClientEndToEnd(t *testing.T) {
 		t.Fatalf("IPC file Search after TrimMemory failed: err=%v batch=%+v", err, fileBatchAfterTrim)
 	}
 
+	// 4c. content.configure RPC end-to-end: toggle off -> search 0 -> toggle back on -> search 1.
+	cpOff := cp
+	cpOff.Enabled = false
+	cfgOffRes, err := cli.ContentConfigure(ctx, protocol.ContentConfigureParams{
+		SourceID:      addRes.Source.SourceID,
+		ContentPolicy: &cpOff,
+	})
+	if err != nil || cfgOffRes.Source == nil || cfgOffRes.Source.ContentPolicy.Enabled {
+		t.Fatalf("ContentConfigure(off) failed: err=%v res=%+v", err, cfgOffRes)
+	}
+	contentBatchOff, err := cli.Search(ctx, protocol.SearchParams{
+		QuerySequence: 4,
+		Scope:         model.ScopeContent,
+		Query:         astContent,
+		Limit:         10,
+	})
+	if err != nil || len(contentBatchOff.Items) != 0 {
+		t.Fatalf("expected 0 IPC content results after disabling via content.configure, err=%v got=%d", err, len(contentBatchOff.Items))
+	}
+	cpOn := cp
+	cpOn.Enabled = true
+	cfgOnRes, err := cli.ContentConfigure(ctx, protocol.ContentConfigureParams{
+		SourceID:      addRes.Source.SourceID,
+		ContentPolicy: &cpOn,
+	})
+	if err != nil || cfgOnRes.Source == nil || !cfgOnRes.Source.ContentPolicy.Enabled {
+		t.Fatalf("ContentConfigure(on) failed: err=%v res=%+v", err, cfgOnRes)
+	}
+	if err := eng.WaitIdle(ctx); err != nil {
+		t.Fatalf("WaitIdle after ContentConfigure(on): %v", err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	contentBatchOn, err := cli.Search(ctx, protocol.SearchParams{
+		QuerySequence: 5,
+		Scope:         model.ScopeContent,
+		Query:         astContent,
+		Limit:         10,
+	})
+	if err != nil || len(contentBatchOn.Items) != 1 {
+		t.Fatalf("expected 1 IPC content result after re-enabling via content.configure, err=%v got=%d", err, len(contentBatchOn.Items))
+	}
+
 	if eventCount.Load() == 0 {
 		t.Fatalf("expected at least one subscription event")
 	}

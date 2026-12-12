@@ -184,3 +184,39 @@ type AppCategory struct {
 	Name  string `json:"name"`
 	Order int    `json:"order"`
 }
+
+// FolderSize controls how many grid cells a Launchpad folder occupies (v0.1.3).
+type FolderSize string
+
+const (
+	FolderSize1x1 FolderSize = "1x1"
+	FolderSize2x1 FolderSize = "2x1"
+	FolderSize2x2 FolderSize = "2x2"
+)
+
+// IsValid reports whether s is one of the supported Launchpad folder grid sizes.
+func (s FolderSize) IsValid() bool {
+	switch s {
+	case FolderSize1x1, FolderSize2x1, FolderSize2x2:
+		return true
+	default:
+		return false
+	}
+}
+
+// NormalizeFolderSize coerces empty or unknown folder sizes to 1x1.
+func NormalizeFolderSize(s FolderSize) FolderSize {
+	if s.IsValid() {
+		return s
+	}
+	return FolderSize1x1
+}
+
+// LaunchpadFolder groups multiple applications on the Launchpad grid (v0.1.3).
+type LaunchpadFolder struct {
+	ID     string     `json:"id"`
+	Name   string     `json:"name"`
+	AppIDs []string   `json:"app_ids"`
+	Size   FolderSize `json:"size"`
+	Order  int        `json:"order"`
+}

@@ -322,7 +322,7 @@ func (e *Engine) applyWatchDelta(sourceID string, inc uint64, paths []string) {
 			prevDoc.SourceVersion.ChangeTimeUnixNano != ent.FileRef.FileVersion.ChangeTimeUnixNano ||
 			prevDoc.ProfileHash != cm.ProfileHash ||
 			prevDoc.ContentEpoch != ce {
-			prevDoc.Status = model.ContentStatusStale
+			e.markContentDocStaleLocked(prevDoc)
 			needExtract = true
 		}
 		if needExtract {
@@ -1223,73 +1223,124 @@ func (e *Engine) collectContentTasksFromCurrentSnap(
 	latestPolRev, latestCE uint64,
 ) (tasks []contentTask, notLocal int64, pending int64) {
 	snap, rid := e.acquireCurrentSnapshot(nil)
-	if snap == nil || snap.NameIndex == nil {
+	if snap == nil {
 		return nil, 0, 0
 	}
 	defer snap.Release(rid)
 
+	deltaSnap := e.getDeltaSnapshot(snap.Generation)
 	ni := snap.NameIndex
-	srcIdx := -1
-	for i, sid := range ni.sources {
-		if sid == sourceID {
-			srcIdx = i
-			break
-		}
-	}
-	if srcIdx < 0 || srcIdx >= 32 {
-		return nil, 0, 0
-	}
-	wantBit := uint32(1) << uint(srcIdx)
-
 	scratch := make([]byte, 0, 512)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	for docID := uint32(0); int(docID) < ni.Count(); docID++ {
-		if ni.SourceMask(docID)&wantBit == 0 {
-			continue
+	if ni != nil {
+		srcIdx := -1
+		for i, sid := range ni.sources {
+			if sid == sourceID {
+				srcIdx = i
+				break
+			}
 		}
-		if ni.IsDir(docID) || ni.IsSymlink(docID) {
-			continue
+		if srcIdx >= 0 && srcIdx < 32 {
+			wantBit := uint32(1) << uint(srcIdx)
+			for docID := uint32(0); int(docID) < ni.Count(); docID++ {
+				if deltaSnap != nil && deltaSnap.IsMasked(docID) {
+					continue
+				}
+				if ni.SourceMask(docID)&wantBit == 0 {
+					continue
+				}
+				if ni.IsDir(docID) || ni.IsSymlink(docID) {
+					continue
+				}
+				fullBytes := ni.NativePathInto(docID, scratch)
+				scratch = fullBytes
+				fullPath := unsafe.String(unsafe.SliceData(fullBytes), len(fullBytes))
+				cm := EffectiveContentScope(fullPath, latestSources, latestContentEx, e.protectedPaths)
+				if !cm.Eligible {
+					continue
+				}
+				if ni.IsOffline(docID) {
+					notLocal++
+					continue
+				}
+				ent := ni.MaterializeEntry(docID, scratch)
+				entryID := ent.FileRef.OpaqueEntryID
+				needExtract := false
+				if doc, ok := e.contentDocs[entryID]; !ok {
+					needExtract = true
+				} else if doc.SourceVersion.SizeBytes != ent.FileRef.FileVersion.SizeBytes ||
+					doc.SourceVersion.ModTimeUnixNano != ent.FileRef.FileVersion.ModTimeUnixNano ||
+					doc.ProfileHash != cm.ProfileHash ||
+					doc.ContentEpoch != latestCE ||
+					doc.Status == model.ContentStatusStale {
+					e.markContentDocStaleLocked(doc)
+					needExtract = true
+				}
+				if needExtract {
+					pending++
+					tasks = append(tasks, contentTask{
+						entryOpaqueID:     entryID,
+						fileRef:           ent.FileRef,
+						nativePath:        ent.FileRef.CurrentNativePath,
+						allowedRoot:       cm.AllowedRoot,
+						sourceID:          cm.Source.SourceID,
+						sourceIncarnation: cm.Source.Incarnation,
+						policyRevision:    latestPolRev,
+						contentEpoch:      latestCE,
+						profileHash:       cm.ProfileHash,
+						policy:            cm.Source.ContentPolicy,
+					})
+				}
+			}
 		}
-		fullBytes := ni.NativePathInto(docID, scratch)
-		scratch = fullBytes
-		fullPath := unsafe.String(unsafe.SliceData(fullBytes), len(fullBytes))
-		cm := EffectiveContentScope(fullPath, latestSources, latestContentEx, e.protectedPaths)
-		if !cm.Eligible {
-			continue
-		}
-		if ni.IsOffline(docID) {
-			notLocal++
-			continue
-		}
-		ent := ni.MaterializeEntry(docID, scratch)
-		entryID := ent.FileRef.OpaqueEntryID
-		needExtract := false
-		if doc, ok := e.contentDocs[entryID]; !ok {
-			needExtract = true
-		} else if doc.SourceVersion.SizeBytes != ent.FileRef.FileVersion.SizeBytes ||
-			doc.SourceVersion.ModTimeUnixNano != ent.FileRef.FileVersion.ModTimeUnixNano ||
-			doc.ProfileHash != cm.ProfileHash ||
-			doc.ContentEpoch != latestCE ||
-			doc.Status == model.ContentStatusStale {
-			doc.Status = model.ContentStatusStale
-			needExtract = true
-		}
-		if needExtract {
-			pending++
-			tasks = append(tasks, contentTask{
-				entryOpaqueID:     entryID,
-				fileRef:           ent.FileRef,
-				nativePath:        ent.FileRef.CurrentNativePath,
-				allowedRoot:       cm.AllowedRoot,
-				sourceID:          cm.Source.SourceID,
-				sourceIncarnation: cm.Source.Incarnation,
-				policyRevision:    latestPolRev,
-				contentEpoch:      latestCE,
-				profileHash:       cm.ProfileHash,
-				policy:            cm.Source.ContentPolicy,
-			})
+	}
+
+	// Also evaluate live delta overlay upserts so newly-created files get content-extracted immediately.
+	if deltaSnap != nil {
+		for _, ent := range deltaSnap.Upserts {
+			if ent == nil || ent.FileRef.IsDir || ent.FileRef.IsSymlink {
+				continue
+			}
+			if !containsString(ent.FileRef.SourceMemberships, sourceID) {
+				continue
+			}
+			cm := EffectiveContentScope(ent.FileRef.CurrentNativePath, latestSources, latestContentEx, e.protectedPaths)
+			if !cm.Eligible {
+				continue
+			}
+			if ent.FileRef.IsOffline {
+				notLocal++
+				continue
+			}
+			entryID := ent.FileRef.OpaqueEntryID
+			needExtract := false
+			if doc, ok := e.contentDocs[entryID]; !ok {
+				needExtract = true
+			} else if doc.SourceVersion.SizeBytes != ent.FileRef.FileVersion.SizeBytes ||
+				doc.SourceVersion.ModTimeUnixNano != ent.FileRef.FileVersion.ModTimeUnixNano ||
+				doc.ProfileHash != cm.ProfileHash ||
+				doc.ContentEpoch != latestCE ||
+				doc.Status == model.ContentStatusStale {
+				e.markContentDocStaleLocked(doc)
+				needExtract = true
+			}
+			if needExtract {
+				pending++
+				tasks = append(tasks, contentTask{
+					entryOpaqueID:     entryID,
+					fileRef:           ent.FileRef,
+					nativePath:        ent.FileRef.CurrentNativePath,
+					allowedRoot:       cm.AllowedRoot,
+					sourceID:          cm.Source.SourceID,
+					sourceIncarnation: cm.Source.Incarnation,
+					policyRevision:    latestPolRev,
+					contentEpoch:      latestCE,
+					profileHash:       cm.ProfileHash,
+					policy:            cm.Source.ContentPolicy,
+				})
+			}
 		}
 	}
 	return tasks, notLocal, pending

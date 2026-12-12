@@ -9,10 +9,9 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 )
 
-// renderDezirclipTopBar renders the sleek custom frameless top bar (v0.1.2):
+// renderDezirclipTopBar renders the sleek custom frameless top bar (v0.1.3):
 // App Icon + unified Search|Launchpad tabs (or Back + title) + DragWindow() spacer +
-// authentic deziro-ui uikit.IconButton controls: Pin/Unpin, Settings, Minimize, Close.
-// (Light/Dark toggle & Diagnostics buttons removed per user feedback; Diagnostics JSON export lives in Settings.)
+// authentic deziro-ui uikit.IconButton controls: Pin/Unpin, Settings, Close (NO Minimize button!).
 func (l *LauncherUI) renderDezirclipTopBar(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
 	palette := c.Theme()
 
@@ -109,7 +108,7 @@ func (l *LauncherUI) renderDezirclipTopBar(c *ui.Context, uk uikit.Kit, mat Mate
 				style.Cursor(style.CursorGrab),
 			)
 
-		// Right cluster: Pin/Unpin window + Settings + Minimize + Close (NO Light/Dark toggle, NO Diagnostics!)
+		// Right cluster: Pin/Unpin window + Settings + Close/Hide (NO Minimize, NO Light/Dark toggle, NO Diagnostics!)
 		ui.Row().Key("topbar-actions").Style(style.Align(style.Center), style.Gap(4), style.Shrink(0)).Children(func() {
 			// Window Pin / Unpin (stays Always-On-Top & disables click-outside hide while pinned!)
 			pinIcon := "pin"
@@ -131,7 +130,7 @@ func (l *LauncherUI) renderDezirclipTopBar(c *ui.Context, uk uikit.Kit, mat Mate
 				}
 			})
 
-			// Subtle 1px vertical hairline before window controls
+			// Subtle 1px vertical hairline before close button
 			ui.Box().Style(
 				style.Width(1),
 				style.Height(16),
@@ -140,16 +139,7 @@ func (l *LauncherUI) renderDezirclipTopBar(c *ui.Context, uk uikit.Kit, mat Mate
 				style.Shrink(0),
 			)
 
-			// Minimize Window Button
-			renderIconBtn("topbar-min", svgMinimize, loc.T("window.minimize"), 28, palette, sem, false, false, false, func() {
-				if l.hooks.OnMinimize != nil {
-					l.hooks.OnMinimize()
-				} else if l.hooks.OnHidePanel != nil {
-					l.hooks.OnHidePanel()
-				}
-			})
-
-			// Close / Hide Panel Window Button (authentic deziro-ui uikit.IconButton)
+			// Close / Hide Panel Window Button (hides to tray — NEVER quits app!)
 			uk.IconButton(c, "hide", loc.T("window.close"), false, false).Key("topbar-close").OnClick(func() {
 				if l.hooks.OnHidePanel != nil {
 					l.hooks.OnHidePanel()

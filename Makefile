@@ -1,18 +1,28 @@
-# DeziroMenu Makefile (v0.1.2 multi-arch: Windows amd64/arm64, Linux amd64/arm64; no portable release)
+# DeziroMenu Makefile (v0.1.3 multi-arch: Windows amd64/arm64 with PE icons & Authenticode signing, Linux amd64/arm64; no portable release)
 # Native UI builds MUST use -tags mygo_nowebview (zero WebView2 / WebKitGTK).
 # Windows GUI builds MUST include -H=windowsgui so launching deziromenu.exe never flashes a console window.
 
 GO ?= go
+VERSION ?= 0.1.3
 BUILD_TAGS ?= mygo_nowebview
 BIN_DIR ?= bin
-LDFLAGS ?= -s -w
-WIN_GUI_LDFLAGS ?= -s -w -H=windowsgui
+LDFLAGS ?= -s -w -X main.version=$(VERSION)
+WIN_GUI_LDFLAGS ?= -s -w -H=windowsgui -X main.version=$(VERSION)
 
-.PHONY: all build build-gui build-engine build-cli build-extractor build-ntfs-helper \
+.PHONY: all winres verify-winres sign-windows build build-gui build-engine build-cli build-extractor build-ntfs-helper \
         build-windows-amd64 build-windows-arm64 build-linux-amd64-headless build-linux-arm64-headless \
         test test-race vet clean
 
 all: build
+
+winres:
+	$(GO) run ./scripts/gen_winres.go -version $(VERSION)
+
+verify-winres:
+	$(GO) run ./scripts/verify_winres.go $(BIN_DIR)/windows-amd64/*.exe $(BIN_DIR)/windows-arm64/*.exe
+
+sign-windows:
+	pwsh -NoProfile -ExecutionPolicy Bypass -File ./scripts/sign-windows.ps1 -Paths $(BIN_DIR)/windows-amd64,$(BIN_DIR)/windows-arm64
 
 build: build-gui build-engine build-cli build-extractor build-ntfs-helper
 

@@ -260,7 +260,7 @@ func TestLauncherUIViewsSeparatedSurfacesI18nAndIMEGuard(t *testing.T) {
 	}
 	waitForText(t, tt, "Visual Studio Code")
 	if snap := core.Snapshot(); len(snap.FlatResults) > 0 {
-		lui.OpenContextMenuFor("res:" + snap.FlatResults[0].ResultID)
+		lui.OpenContextMenuFor("rc:" + snap.FlatResults[0].ResultID)
 		waitForText(t, tt, "启动")
 		lui.CloseAllContextMenus()
 	}
@@ -301,9 +301,9 @@ func TestLauncherUIViewsSeparatedSurfacesI18nAndIMEGuard(t *testing.T) {
 	}
 
 	lui.SetSettingsTab("updates")
-	waitForText(t, tt, "v0.1.2")
-	if tt.HasText("vv0.1.2") {
-		t.Fatalf("UpdateVersionRow must NEVER render double-v vv0.1.2")
+	waitForText(t, tt, "v0.1.3")
+	if tt.HasText("vv0.1.3") {
+		t.Fatalf("UpdateVersionRow must NEVER render double-v vv0.1.3")
 	}
 
 	lui.SetSettingsTab("performance")
@@ -373,4 +373,207 @@ func TestSettingsScrollPreservedOnToggleClick(t *testing.T) {
 	if after := lui.shellKey.Peek(); after != before {
 		t.Fatalf("toggling LowMemory switch unexpectedly changed shellKey (%q -> %q), which would reset ScrollView!", before, after)
 	}
+}
+
+func TestSearchSelectLowerItemPreservesScroll(t *testing.T) {
+	dir := t.TempDir()
+	paths, err := persistence.ResolvePaths(persistence.PathOptions{PortableDir: dir})
+	if err != nil {
+		t.Fatalf("ResolvePaths: %v", err)
+	}
+	if err := paths.EnsureAllDirs(); err != nil {
+		t.Fatalf("EnsureAllDirs: %v", err)
+	}
+	// Populate 45 apps so Search VirtualList overflows vertically and requires scrolling
+	apps := make([]model.AppEntry, 45)
+	for i := range apps {
+		apps[i] = model.AppEntry{
+			AppID:       "app-item-" + string(rune('A'+(i/26))) + string(rune('a'+(i%26))),
+			SourceKind:  model.AppSourceSystem,
+			DisplayName: "AppTool " + string(rune('A'+(i/26))) + string(rune('a'+(i%26))),
+			LaunchTarget: model.LaunchTarget{
+				Kind:       model.LaunchTargetExecutable,
+				Executable: &model.ExecutableRef{Path: filepath.Join(dir, "tool.exe")},
+			},
+			Available: true,
+		}
+	}
+	core, err := appcore.New(appcore.CoreOptions{
+		Paths:                paths,
+		Desktop:              &stubDesktop{apps: apps},
+		DisableReconnectLoop: true,
+	})
+	if err != nil {
+		t.Fatalf("appcore.New: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() {
+		cancel()
+		core.Close()
+	})
+	core.Start(ctx)
+
+	lui := NewLauncherUI(core, HostHooks{})
+	t.Cleanup(lui.Close)
+	tt := ui.NewTester(lui.Render, 920, 560)
+	t.Cleanup(tt.Close)
+
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetLanguage, Language: model.LangZhCN})
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionCompleteOnboarding, Onboarding: &appcore.OnboardingInput{}})
+
+	// Verify Image 1 useless hero bar is GONE on empty search!
+	tt.Frame()
+	if tt.HasText("随时开始搜索") {
+		t.Fatalf("empty Search must NOT render the removed hero bar '随时开始搜索'")
+	}
+
+	// Query matching all 45 apps -> ALL 45 must show directly (NO "展开全部" / "显示所有应用" / "加载更多结果"!)
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetQuery, Query: "AppTool"})
+	waitForCond(t, tt, "45 results loaded", func() bool {
+		return len(core.Snapshot().FlatResults) == 45
+	})
+	tt.Frame()
+	if tt.HasText("加载更多结果") || tt.HasText("展开全部") || tt.HasText("显示所有应用") {
+		t.Fatalf("Search must NOT render removed Load More / Show All Apps buttons, got texts: %v", tt.Texts())
+	}
+
+	// Scroll down into the VirtualList
+	if lui.listState.List == nil {
+		t.Fatalf("expected VirtualList to be mounted")
+	}
+	lui.listState.List.ScrollTo(25, 0)
+	tt.Frame()
+	firstBefore, _ := lui.listState.List.Visible()
+	if firstBefore <= 0 {
+		t.Fatalf("expected VirtualList scrolled past top (firstBefore > 0), got %d", firstBefore)
+	}
+
+	// Click / select item #30 -> scroll offset MUST stay pinned (ZERO jump to top!)
+	targetID := core.Snapshot().FlatResults[30].ResultID
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSelectResult, ResultID: targetID})
+	tt.Frame()
+	tt.Frame()
+
+	firstAfter, _ := lui.listState.List.Visible()
+	if firstAfter != firstBefore {
+		t.Fatalf("selecting lower item #30 jumped VirtualList scroll from %d to %d!", firstBefore, firstAfter)
+	}
+}
+
+func TestSettingsContentIndexingAllControlsInteractive(t *testing.T) {
+	core := newTestCore(t)
+	lui := NewLauncherUI(core, HostHooks{})
+	t.Cleanup(lui.Close)
+	tt := ui.NewTester(lui.Render, 920, 640)
+	t.Cleanup(tt.Close)
+
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetLanguage, Language: model.LangZhCN})
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionCompleteOnboarding, Onboarding: &appcore.OnboardingInput{}})
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewSettings})
+	lui.SetSettingsTab("sources")
+	waitForText(t, tt, "启用正文内容索引")
+	waitForText(t, tt, "HTML / HTM")
+	waitForText(t, tt, "PDF")
+
+	// Toggle "启用正文内容索引" ON and uncheck PDF & HTML -> verify live signal state & policy builder
+	lui.setContentEnabledSig.Set(true)
+	lui.setContentFmtSigs["pdf"].Set(false)
+	lui.setContentFmtSigs["html"].Set(false)
+	tt.Frame()
+
+	cp := lui.currentContentPolicyFromSignals()
+	if !cp.Enabled {
+		t.Fatalf("expected ContentPolicy.Enabled=true after toggling switch")
+	}
+	for _, g := range cp.FormatGroups {
+		if g == "pdf" || g == "html" {
+			t.Fatalf("expected pdf & html unchecked, got FormatGroups=%v", cp.FormatGroups)
+		}
+	}
+	if len(cp.FormatGroups) != 2 {
+		t.Fatalf("expected 2 remaining FormatGroups (text, ooxml), got %v", cp.FormatGroups)
+	}
+}
+
+func TestZeroPercentOpacityAlphaAndNoMinimizeButton(t *testing.T) {
+	core := newTestCore(t)
+	lui := NewLauncherUI(core, HostHooks{})
+	t.Cleanup(lui.Close)
+	tt := ui.NewTester(lui.Render, 920, 640)
+	t.Cleanup(tt.Close)
+
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetLanguage, Language: model.LangZhCN})
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionCompleteOnboarding, Onboarding: &appcore.OnboardingInput{}})
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetMaterial, Material: model.MaterialAcrylic})
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewSettings})
+	lui.SetSettingsTab("appearance")
+	waitForText(t, tt, "窗口不透明度")
+
+	// Verify Minimize button is REMOVED from top bar
+	acc := tt.Access()
+	for _, n := range acc.Nodes {
+		if n.Label == "最小化" || n.Label == "Minimize" {
+			t.Fatalf("top bar must NOT contain Minimize button, found accessible node %+v", n)
+		}
+	}
+
+	// Verify dragging Opacity slider to 0% does NOT change shellKey (ZERO remount/freeze!) and paints alpha == 0!
+	beforeKey := lui.shellKey.Peek()
+	lui.setOpacityPctSig.Set(0)
+	tt.Frame()
+	if afterKey := lui.shellKey.Peek(); afterKey != beforeKey {
+		t.Fatalf("dragging Opacity slider must NOT change shellKey (%q -> %q)", beforeKey, afterKey)
+	}
+
+	_, _, spec := BuildDeziroKit(AppearancePrefs{
+		Material:   model.MaterialAcrylic,
+		ThemeMode:  ThemeLight,
+		Opacity:    0.0,
+		OpacitySet: true,
+	}, false)
+	if spec.CanvasBg.A != 0 {
+		t.Fatalf("at 0%% opacity, translucent MaterialSpec.CanvasBg.A must be 0, got %d", spec.CanvasBg.A)
+	}
+
+	// Wait for 150ms debounced async persistence to commit 0.00 to AppCore!
+	waitForCond(t, tt, "debounced Opacity=0.00 persisted to AppCore", func() bool {
+		return core.Snapshot().Opacity == 0.0
+	})
+}
+
+func TestLaunchpadFoldersAndSingleRowToolbar(t *testing.T) {
+	core := newTestCore(t)
+	lui := NewLauncherUI(core, HostHooks{})
+	t.Cleanup(lui.Close)
+	tt := ui.NewTester(lui.Render, 920, 640)
+	t.Cleanup(tt.Close)
+
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetLanguage, Language: model.LangZhCN})
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionCompleteOnboarding, Onboarding: &appcore.OnboardingInput{}})
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenLaunchpad})
+	waitForText(t, tt, "Visual Studio Code")
+
+	// Create a Launchpad folder merging our 2 test apps
+	_ = core.DispatchSync(appcore.Action{
+		Type:         appcore.ActionCreateLaunchpadFolder,
+		TargetAppID:  "app-vscode",
+		DraggedAppID: "app-notepad",
+		Name:         "开发工具",
+	})
+	waitForText(t, tt, "开发工具")
+
+	snap := core.Snapshot()
+	if len(snap.Launchpad.Folders) != 1 {
+		t.Fatalf("expected 1 Launchpad folder, got %d", len(snap.Launchpad.Folders))
+	}
+	folderID := snap.Launchpad.Folders[0].Folder.ID
+
+	// Resize 1x1 -> 2x1 -> 2x2 and open Folder Overlay
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionResizeLaunchpadFolder, FolderID: folderID, FolderSize: model.FolderSize2x1})
+	tt.Frame()
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionResizeLaunchpadFolder, FolderID: folderID, FolderSize: model.FolderSize2x2})
+	tt.Frame()
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenLaunchpadFolder, FolderID: folderID})
+	waitForText(t, tt, "解散文件夹")
+	waitForText(t, tt, "2×2")
 }

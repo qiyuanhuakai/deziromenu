@@ -3,6 +3,7 @@ package persistence
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"os"
 
 	"github.com/BurntSushi/toml"
@@ -23,7 +24,7 @@ type AppearanceConfig struct {
 	ColorScheme       model.ColorScheme   `toml:"color_scheme" json:"color_scheme"`
 	Material          model.ThemeMaterial `toml:"material" json:"material"`
 	Language          model.Language      `toml:"language" json:"language"`
-	Opacity           float64             `toml:"opacity" json:"opacity"`                         // 0.20..1.00 (default 0.92)
+	Opacity           float64             `toml:"opacity" json:"opacity"`                         // 0.00..1.00 (default 0.92)
 	LaunchpadIconSize int                 `toml:"launchpad_icon_size" json:"launchpad_icon_size"` // 28..64 (default 40)
 	Density           string              `toml:"density" json:"density"`                         // "comfortable", "compact"
 	FontScale         float64             `toml:"font_scale" json:"font_scale"`
@@ -154,11 +155,11 @@ func (c *Config) Validate() error {
 	if !c.Appearance.Language.IsValid() {
 		return fmt.Errorf("invalid appearance.language %q", c.Appearance.Language)
 	}
-	if c.Appearance.Opacity <= 0 {
+	if math.IsNaN(c.Appearance.Opacity) || math.IsInf(c.Appearance.Opacity, 0) {
 		c.Appearance.Opacity = 0.92
 	}
-	if c.Appearance.Opacity < 0.20 {
-		c.Appearance.Opacity = 0.20
+	if c.Appearance.Opacity < 0.00 {
+		c.Appearance.Opacity = 0.00
 	}
 	if c.Appearance.Opacity > 1.00 {
 		c.Appearance.Opacity = 1.00

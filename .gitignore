@@ -31,3 +31,10 @@ Thumbs.db
 *.tar.gz
 *.zip
 !testdata/**/*.zip
+
+# Never commit private code-signing keys
+*.pfx
+*.p12
+*.key
+*.pvk
+*.pem

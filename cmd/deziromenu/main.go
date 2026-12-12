@@ -86,14 +86,10 @@ func materialWindowBackground(mat model.ThemeMaterial) string {
 	switch mygoui.ResolveMaterial(mat) {
 	case model.MaterialFlat:
 		return "light-dark(#f5f6f9, #16181e)"
-	case model.MaterialLiquidGlass:
-		return "light-dark(#eef1f8, #131726)"
-	case model.MaterialMica:
-		return "light-dark(#f3f4f8, #1c1d23)"
-	case model.MaterialAcrylic:
-		return "light-dark(#f0f2f8, #171923)"
 	default:
-		return "light-dark(#f3f4f8, #1c1d23)"
+		// Translucent materials MUST use transparent window clear color so 0%..100% opacity
+		// scales linearly from pure OS vibrancy (alpha=0) to solid without an opaque veil!
+		return "transparent"
 	}
 }
 
@@ -237,15 +233,20 @@ func main() {
 		}
 		snap := core.Snapshot()
 		if snap.LowMemory.Enabled && snap.LowMemory.DestroyWindowOnHide && flags.smokeCapture == "" && !snap.WindowPinned {
-			// Low-Memory Mode: destroy the render window cleanly on hide to free GPU/Skia surfaces;
-			// tray icon & global hotkey hook remain alive and ensureWindow() seamlessly recreates on next Show!
+			// Low-Memory Mode: hide immediately, then destroy the render window on next tick to free GPU/Skia surfaces;
+			// OnWindowAllClosed ignores non-quitting closes so tray icon & global hotkey hook stay 100% alive!
 			if launcherUI != nil {
 				launcherUI.NotifyHidden()
 				launcherUI.ResetWindowBinding()
 			}
 			w := win
 			win = nil
-			w.Destroy()
+			w.Hide()
+			mygo.App.WhenReady(func() {
+				if !w.IsDestroyed() {
+					w.Destroy()
+				}
+			})
 			return
 		}
 		win.Hide()
@@ -387,13 +388,6 @@ func main() {
 		OnShowPanel: func() {
 			mygo.App.WhenReady(showPanelSync)
 		},
-		OnMinimize: func() {
-			mygo.App.WhenReady(func() {
-				if win != nil {
-					win.Minimize()
-				}
-			})
-		},
 		OnQuit: func() {
 			quitting.Store(true)
 			mygo.App.Quit()
@@ -475,7 +469,7 @@ func main() {
 			CornerRadius:      14,
 			Vibrancy:          materialToVibrancy(initMat),
 			BackgroundColor:   materialWindowBackground(initMat),
-			StateKey:          "deziromenu-unified-v012",
+			StateKey:          "deziromenu-unified-v013",
 			Content:           launcherUI.Content(),
 		}
 		if caps.SessionType == model.SessionWayland {
@@ -723,37 +717,60 @@ func runSmokeCapture(outDir string, win *mygo.Window, core *appcore.Core, uiCtrl
 		Onboarding: &appcore.OnboardingInput{},
 	})
 
-	// 1. Search tab — uikit ClipboardSearch + clean Pin/Settings topbar + ZERO banner spam + clean "双击 Ctrl" footer!
+	// 1. Clean Empty Search — ZERO useless hero banner, ZERO Minimize button, Pin/Settings/Close topbar!
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenSearch})
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetScope, Scope: model.ScopeAll})
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetQuery, Query: ""})
+	capture("01-empty-search-v013-clean.png")
+
+	// 2. Search results — live elapsed time, conflict-free filters, uniform hover action icons, ZERO Load-More/Show-All!
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetQuery, Query: "a"})
-	capture("01-search-v012-pin-topbar.png")
+	if snap := core.Snapshot(); len(snap.FlatResults) > 1 {
+		uiCtrl.SetHoveredResultID(snap.FlatResults[1].ResultID)
+	}
+	capture("02-search-v013-hover-filters.png")
+	uiCtrl.SetHoveredResultID("")
 
-	// 2. Launchpad tab — compact 40px icons + Windows/WSL/Manual filter pills + multi-select batch hide bar!
+	// 3. Single-Row Launchpad + Drag-Created Folder (wide search + unified filter Select + 1x1 folder preview!)
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenLaunchpad})
-	uiCtrl.ToggleLaunchpadMultiSelect(true)
-	capture("02-launchpad-v012-compact-wsl-multiselect.png")
-	uiCtrl.ToggleLaunchpadMultiSelect(false)
+	var folderID string
+	if snap := core.Snapshot(); len(snap.Launchpad.PageApps) >= 2 {
+		_ = core.DispatchSync(appcore.Action{
+			Type:         appcore.ActionCreateLaunchpadFolder,
+			TargetAppID:  snap.Launchpad.PageApps[0].Entry.AppID,
+			DraggedAppID: snap.Launchpad.PageApps[1].Entry.AppID,
+			Name:         "常用工具",
+		})
+		if after := core.Snapshot(); len(after.Launchpad.Folders) > 0 {
+			folderID = after.Launchpad.Folders[0].Folder.ID
+		}
+		// Close auto-opened folder overlay first so screenshot 03 shows the crisp Launchpad grid + folder tile!
+		_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenLaunchpadFolder, FolderID: ""})
+	}
+	capture("03-launchpad-v013-single-row-folder.png")
 
-	// 3. Settings — Appearance (Opacity slider + Launchpad Icon Size slider + all Follow-System dropdowns!)
+	// 4. Launchpad Themed Folder Overlay (inline rename + 1x1/2x1/2x2 size switcher + member apps!)
+	if folderID != "" {
+		_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenLaunchpadFolder, FolderID: folderID})
+		capture("04-launchpad-v013-folder-overlay.png")
+		_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenLaunchpadFolder, FolderID: ""})
+	}
+
+	// 5. Settings — Appearance (0%..100% smooth Opacity slider + Icon Size slider!)
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewSettings})
 	uiCtrl.SetSettingsTab("appearance")
-	capture("03-settings-v012-appearance-opacity.png")
+	capture("05-settings-v013-opacity-0-100.png")
 
-	// 4. Settings — Hotkeys (Clean "双击 Ctrl" / "双击 Alt" keycaps, NO "已生效" badge, NO Key dropdown!)
-	uiCtrl.SetSettingsTab("startup")
-	capture("04-settings-v012-hotkeys-clean.png")
+	// 6. Settings — Sources & Content Indexing (NTFS Admin Launch + Interactive Content Indexing toggle & 4 format checkboxes!)
+	uiCtrl.SetSettingsTab("sources")
+	capture("06-settings-v013-content-indexing.png")
 
-	// 5. Settings — Performance / Low-Memory Mode (master toggle + 4 granular switches)
-	uiCtrl.SetSettingsTab("performance")
-	capture("05-settings-v012-low-memory.png")
-
-	// 6. Settings — Updates (single "v0.1.2" — NEVER "vv0.1.2"!)
-	uiCtrl.SetSettingsTab("updates")
-	capture("06-settings-v012-updates-single-v.png")
-
-	// 7. Portable-First Add App Modal ("选择程序 (.exe / .lnk)" + collapsible "高级选项")
+	// 7. 100% uikit Themed Portable Add App Modal
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenLaunchpad})
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenModal, Modal: appcore.ModalAddApp})
-	capture("07-modal-v012-portable-add.png")
+	capture("07-modal-v013-portable-add-uikit.png")
+
+	// 8. 100% uikit Themed Category Manager Modal
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenModal, Modal: appcore.ModalManageCategories})
+	capture("08-modal-v013-categories-uikit.png")
 }

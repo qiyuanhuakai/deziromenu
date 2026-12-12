@@ -15,6 +15,18 @@ import (
 )
 
 func TestWindowsPortCapabilitiesAndValidation(t *testing.T) {
+	// Verify Lxss registered distro names catch "(Distro)" WSLg suffix and custom distro Start Menu paths (v0.1.3).
+	distros := []string{"Ubuntu-24.04", "MyCustomLinux"}
+	if got := ClassifyWindowsAppOriginWithDistros("GIMP (Ubuntu-24.04)", "win:gimp", `shell:AppsFolder\gimp`, "", distros); got != model.AppOriginWSL {
+		t.Fatalf("expected WSL for '(Ubuntu-24.04)' suffix, got %q", got)
+	}
+	if got := ClassifyWindowsAppOriginWithDistros("Terminal", "id", `C:\Users\u\Start Menu\Programs\MyCustomLinux\term.lnk`, "", distros); got != model.AppOriginWSL {
+		t.Fatalf("expected WSL for custom Lxss distro folder, got %q", got)
+	}
+	if got := ClassifyWindowsAppOriginWithDistros("Notepad", "id", `C:\Windows\notepad.exe`, "", distros); got != model.AppOriginWindows {
+		t.Fatalf("expected Windows for Notepad, got %q", got)
+	}
+
 	p := NewPort(desktop.PortOptions{UseMyGoRuntime: false})
 
 	caps := p.Capabilities(context.Background())
@@ -99,6 +111,18 @@ func TestClassifyWindowsAppOriginAndTrimWorkingSet(t *testing.T) {
 		if got != tc.want {
 			t.Fatalf("ClassifyWindowsAppOrigin(%q) = %q, want %q", tc.name, got, tc.want)
 		}
+	}
+
+	// Verify Lxss registered distro names catch "(Distro)" WSLg suffix and custom distro Start Menu paths (v0.1.3).
+	distros := []string{"Ubuntu-24.04", "MyCustomLinux"}
+	if got := ClassifyWindowsAppOriginWithDistros("GIMP (Ubuntu-24.04)", "win:gimp", `shell:AppsFolder\gimp`, "", distros); got != model.AppOriginWSL {
+		t.Fatalf("expected WSL for '(Ubuntu-24.04)' suffix, got %q", got)
+	}
+	if got := ClassifyWindowsAppOriginWithDistros("Terminal", "id", `C:\Users\u\Start Menu\Programs\MyCustomLinux\term.lnk`, "", distros); got != model.AppOriginWSL {
+		t.Fatalf("expected WSL for custom Lxss distro folder, got %q", got)
+	}
+	if got := ClassifyWindowsAppOriginWithDistros("Notepad", "id", `C:\Windows\notepad.exe`, "", distros); got != model.AppOriginWindows {
+		t.Fatalf("expected Windows for Notepad, got %q", got)
 	}
 
 	p := NewPort(desktop.PortOptions{UseMyGoRuntime: false})

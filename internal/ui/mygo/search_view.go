@@ -16,10 +16,9 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 )
 
-// renderSearchView renders the flat, zero-nesting Deziro Card-List Search tab inside the unified window:
-// Authentic deziro-ui uikit.ClipboardSearch (IME-safe) + 4 Scope tabs + wrapped Filter chips +
-// single-level rows inside patterns.VirtualList keyed by result_id + uikit.AttachContextMenu & anchored dropdown!
-func (l *LauncherUI) renderSearchView(c *ui.Context, uk uikit.Kit, kit controls.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
+// renderSearchView mounts the Search surface ONCE per surface switch so patterns.VirtualList
+// NEVER tears down or resets scroll offset on ActionSelectResult, OnHover, or automatic LoadMore (v0.1.3).
+func (l *LauncherUI) renderSearchView(c *ui.Context, uk uikit.Kit, kit controls.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer) {
 	palette := c.Theme()
 
 	ui.Column().Key("search-surface").
@@ -28,30 +27,44 @@ func (l *LauncherUI) renderSearchView(c *ui.Context, uk uikit.Kit, kit controls.
 			style.Height(style.Percent(100)),
 			style.MinHeight(0),
 			style.Padding(12, 18),
-			style.Gap(10),
+			style.Gap(8),
 		).Children(func() {
-		// 1. Authentic deziro-ui uikit search bar (ZERO wrapper card!)
-		l.renderSearchInputRow(c, uk, sem, loc, vm)
+		// 1. Authentic deziro-ui uikit search bar (mounted ONCE — never loses focus or IME composition!)
+		l.renderSearchInputRow(c, uk, sem, loc)
 
-		// 2. Scope tabs ("综合 · 应用与文件名" | "应用" | "文件" | "内容") + live result counter
-		l.renderScopeTabs(c, palette, sem, loc, vm)
+		// 2. Scope tabs ("综合 · 应用与文件名" | "应用" | "文件" | "内容") + live search & indexing progress indicator
+		ui.Dynamic(func() {
+			vm := l.vm.Get()
+			if vm == nil {
+				return
+			}
+			l.renderScopeTabsAndStatus(c, palette, sem, loc, *vm)
+		})
 
-		// 3. Compact wrapped filter chips (hidden on ScopeApps)
-		if vm.Scope != model.ScopeApps {
-			l.renderFilterBar(c, palette, sem, loc, vm)
-		}
+		// 3. Context-aware, strictly conflict-free Filter Bar (hidden on ScopeApps!)
+		ui.Dynamic(func() {
+			vm := l.vm.Get()
+			if vm == nil || vm.Scope == model.ScopeApps {
+				return
+			}
+			l.renderFilterBar(c, palette, sem, loc, *vm)
+		})
 
-		// 4. Incompatible filter notice (only when user explicitly enters an incompatible filter)
-		if len(vm.ScopeIncompatible) > 0 {
-			l.renderIncompatibleBanner(c, uk, palette, sem, loc, vm.ScopeIncompatible)
-		}
+		// 4. Incompatible filter notice + critical error-only banner (ZERO top banner spam!)
+		ui.Dynamic(func() {
+			vm := l.vm.Get()
+			if vm == nil {
+				return
+			}
+			if len(vm.ScopeIncompatible) > 0 {
+				l.renderIncompatibleBanner(c, uk, palette, sem, loc, vm.ScopeIncompatible)
+			}
+			if vm.Banner != nil && vm.Banner.Severity == "error" && vm.Banner.Message != "" {
+				l.renderStatusBanner(c, uk, palette, sem, loc, *vm.Banner)
+			}
+		})
 
-		// 5. ZERO top banner spam: ONLY render a status banner for genuine critical errors!
-		if vm.Banner != nil && vm.Banner.Severity == "error" && vm.Banner.Message != "" {
-			l.renderStatusBanner(c, uk, palette, sem, loc, *vm.Banner)
-		}
-
-		// 6. Main content: Clean Search Empty State OR Single-Level Result List
+		// 5. Main content: Clean minimal Empty State OR STABLE VirtualList (NO "加载更多结果", NO "显示所有应用"!)
 		ui.Column().Key("search-results-area").
 			Style(
 				style.Grow(1),
@@ -59,19 +72,35 @@ func (l *LauncherUI) renderSearchView(c *ui.Context, uk uikit.Kit, kit controls.
 				style.MinHeight(0),
 				style.Overflow(style.Clip),
 			).Children(func() {
-			if vm.IsEmptyInput {
-				l.renderSearchEmptyState(c, uk, mat, sem, loc, vm)
-			} else {
-				l.renderCardResultsList(c, uk, kit, mat, sem, loc, vm)
-			}
+			ui.Show(func() bool {
+				vm := l.vm.Get()
+				return vm != nil && vm.IsEmptyInput
+			}, func() {
+				ui.Dynamic(func() {
+					vm := l.vm.Get()
+					if vm == nil {
+						return
+					}
+					l.renderSearchEmptyState(c, uk, mat, sem, loc, *vm)
+				})
+			})
+
+			// STABLE VirtualList mount: ONLY hidden when IsEmptyInput, NEVER recreated on selection/hover!
+			l.renderStableVirtualResultsList(c, uk, kit, mat, sem, loc)
 		})
 
-		// 7. Subtle bottom keyboard hints + resolved material & clean hotkey keycap (NO "(350ms)")
-		l.renderSearchFooter(palette, sem, mat, loc, vm)
+		// 6. Subtle bottom keyboard hints + resolved material & clean hotkey keycap
+		ui.Dynamic(func() {
+			vm := l.vm.Get()
+			if vm == nil {
+				return
+			}
+			l.renderSearchFooter(palette, sem, mat, loc, *vm)
+		})
 	})
 }
 
-func (l *LauncherUI) renderSearchInputRow(c *ui.Context, uk uikit.Kit, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
+func (l *LauncherUI) renderSearchInputRow(c *ui.Context, uk uikit.Kit, sem SemanticColors, loc i18n.Localizer) {
 	ui.Box().Key("search-field-wrap").Style(style.Width(style.Percent(100)), style.Shrink(0)).Children(func() {
 		uk.ClipboardSearch(c, uikit.HeaderOptions{
 			Query:       l.queryText,
@@ -95,62 +124,139 @@ func (l *LauncherUI) renderSearchInputRow(c *ui.Context, uk uikit.Kit, sem Seman
 		})
 	})
 	_ = sem
-	_ = vm
 }
 
-func (l *LauncherUI) renderScopeTabs(c *ui.Context, palette *ui.Theme, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
+func (l *LauncherUI) renderScopeTabsAndStatus(c *ui.Context, palette *ui.Theme, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
 	scopes := AllScopesFor(loc)
-	ui.Row().Key("scope-tabs").
-		Role(ui.RoleTabList).
-		Label(loc.T("surface.search")).
-		FocusGroup(ui.Horizontal).
-		Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(6), style.Shrink(0)).
-		Children(func() {
-			for _, sm := range scopes {
-				sm := sm
-				active := vm.Scope == sm.Scope
-				lbl := sm.Label
-				if sm.Scope == model.ScopeAll {
-					// Spec §3.1: ScopeAll MUST explicitly show "应用与文件名" / "Apps & Filenames"
-					lbl = sm.Label + " · " + sm.Subtitle
-				}
-				l.renderFlatPill("scope-"+string(sm.Scope), lbl, active, palette, sem, func() {
-					l.core.Dispatch(appcore.Action{
-						Type:  appcore.ActionSetScope,
-						Scope: sm.Scope,
+	searching := vm.SearchInProgress || vm.LoadingApps || vm.LoadingFiles || vm.LoadingContent
+
+	ui.Column().Key("scope-tabs-wrap").Style(style.Width(style.Percent(100)), style.Gap(4), style.Shrink(0)).Children(func() {
+		ui.Row().Key("scope-tabs").
+			Role(ui.RoleTabList).
+			Label(loc.T("surface.search")).
+			FocusGroup(ui.Horizontal).
+			Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(6), style.Shrink(0)).
+			Children(func() {
+				for _, sm := range scopes {
+					sm := sm
+					active := vm.Scope == sm.Scope
+					lbl := sm.Label
+					if sm.Scope == model.ScopeAll {
+						// Spec §3.1: ScopeAll explicitly shows "应用与文件名" / "Apps & Filenames"
+						lbl = sm.Label + " · " + sm.Subtitle
+					}
+					l.renderFlatPill("scope-"+string(sm.Scope), lbl, active, palette, sem, func() {
+						l.core.Dispatch(appcore.Action{
+							Type:  appcore.ActionSetScope,
+							Scope: sm.Scope,
+						})
 					})
-				})
-			}
-
-			ui.Box().Style(style.Grow(1))
-
-			loading := vm.LoadingApps || vm.LoadingFiles || vm.LoadingContent
-			if loading {
-				ui.Text(loc.T("search.loading")).Role(ui.RoleStatus).Busy(true).Style(
-					style.TextColor(palette.Accent),
-					style.FontSize(12),
-				)
-			} else if !vm.IsEmptyInput {
-				if cnt := FormatCountLoc(loc, vm.ResultCount); cnt != "" {
-					ui.Text(cnt).Role(ui.RoleStatus).Style(
-						style.TextColor(palette.TextMuted),
-						style.FontSize(12),
-					)
 				}
-			}
-		})
+
+				ui.Box().Style(style.Grow(1))
+
+				// Live Indexing Progress Pill (when background engine indexing is running)
+				if vm.IndexingActive {
+					srcLabel := vm.IndexingSourceLabel
+					if srcLabel == "" {
+						srcLabel = "…"
+					}
+					ui.Row().Key("indexing-status-pill").
+						Role(ui.RoleStatus).
+						Style(
+							style.Padding(2, 8),
+							style.Radius(999),
+							style.Background(sem.AccentSoft),
+							style.Align(style.Center),
+							style.Gap(5),
+							style.Shrink(0),
+						).Children(func() {
+						ui.Box().Style(style.Width(6), style.Height(6), style.Radius(999), style.Background(palette.Accent))
+						ui.Text(loc.Tf("search.status.indexing", srcLabel, vm.IndexingScannedCount)).Style(
+							style.TextColor(palette.Accent),
+							style.FontSize(11),
+							style.FontWeight(style.Weight(500)),
+						)
+					})
+				}
+
+				// Live Search Progress / Elapsed Time Status (Fix #7)
+				if searching {
+					ui.Row().Key("search-status-searching").
+						Role(ui.RoleStatus).
+						Busy(true).
+						Style(style.Align(style.Center), style.Gap(5), style.Shrink(0)).
+						Children(func() {
+							ui.Box().Style(style.Width(6), style.Height(6), style.Radius(999), style.Background(palette.Accent))
+							ui.Text(loc.T("search.status.searching")).Style(
+								style.TextColor(palette.Accent),
+								style.FontSize(11),
+								style.FontWeight(style.Weight(500)),
+							)
+						})
+				} else if !vm.IsEmptyInput {
+					totalShown := int64(len(vm.FlatResults))
+					if vm.ResultCount.Matched != nil && *vm.ResultCount.Matched > totalShown {
+						totalShown = *vm.ResultCount.Matched
+					}
+					ui.Text(loc.Tf("search.status.done", totalShown, vm.SearchElapsedMs)).
+						Key("search-status-done").
+						Role(ui.RoleStatus).
+						Style(
+							style.TextColor(palette.TextMuted),
+							style.FontSize(11),
+							style.Shrink(0),
+						)
+				}
+			})
+
+		// Subtle 2px accent activity strip while searching or indexing
+		if searching || vm.IndexingActive {
+			ui.Box().Key("search-progress-bar").
+				Style(
+					style.Width(style.Percent(100)),
+					style.Height(2),
+					style.Radius(999),
+					style.Background(sem.AccentSoft),
+					style.Overflow(style.Clip),
+				).Children(func() {
+				barWidth := style.Percent(45)
+				if searching {
+					barWidth = style.Percent(68)
+				}
+				ui.Box().Style(
+					style.Width(barWidth),
+					style.Height(2),
+					style.Radius(999),
+					style.Background(palette.Accent),
+				)
+			})
+		}
+	})
 	_ = c
 }
 
+// renderFilterBar renders context-aware, strictly conflict-free filter chips (Fix #3):
+// - ScopeApps: never called (ZERO file chips on Apps scope!)
+// - ScopeContent: ONLY Document/Code, Time (single-select), Size, Sort (NO Folders Only, NO media types!)
+// - ScopeAll / ScopeFiles: mutually exclusive Files Only vs Folders Only; Folders Only clears type/size chips & vice versa.
 func (l *LauncherUI) renderFilterBar(c *ui.Context, palette *ui.Theme, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
 	chips := vm.FilterChips
-	typeChips := []model.TypeGroup{
-		model.TypeGroupDocument,
-		model.TypeGroupCode,
-		model.TypeGroupImage,
-		model.TypeGroupArchive,
-		model.TypeGroupAudio,
-		model.TypeGroupVideo,
+	var typeChips []model.TypeGroup
+	if vm.Scope == model.ScopeContent {
+		typeChips = []model.TypeGroup{
+			model.TypeGroupDocument,
+			model.TypeGroupCode,
+		}
+	} else {
+		typeChips = []model.TypeGroup{
+			model.TypeGroupDocument,
+			model.TypeGroupCode,
+			model.TypeGroupImage,
+			model.TypeGroupArchive,
+			model.TypeGroupAudio,
+			model.TypeGroupVideo,
+		}
 	}
 
 	ui.Row().Key("filter-bar").
@@ -172,6 +278,8 @@ func (l *LauncherUI) renderFilterBar(c *ui.Context, palette *ui.Theme, sem Seman
 					next.Types = removeSliceItem(next.Types, tg)
 				} else {
 					next.Types = append(next.Types, tg)
+					// Selecting any file type conflicts with kind:folder -> clear kind:folder cleanly!
+					next.Kinds = removeSliceItem(next.Kinds, model.EntryKindFolder)
 				}
 				l.core.Dispatch(appcore.Action{Type: appcore.ActionSetFilterChips, FilterChips: next})
 			})
@@ -194,7 +302,11 @@ func (l *LauncherUI) renderFilterBar(c *ui.Context, palette *ui.Theme, sem Seman
 				if isDirOnly {
 					next.Kinds = removeSliceItem(next.Kinds, model.EntryKindFolder)
 				} else {
+					// Selecting kind:folder clears incompatible file types, extensions, and file sizes!
 					next.Kinds = []model.EntryKindFilter{model.EntryKindFolder}
+					next.Types = nil
+					next.Extensions = nil
+					next.Sizes = nil
 				}
 				l.core.Dispatch(appcore.Action{Type: appcore.ActionSetFilterChips, FilterChips: next})
 			})
@@ -228,6 +340,7 @@ func (l *LauncherUI) renderFilterBar(c *ui.Context, palette *ui.Theme, sem Seman
 			} else {
 				minB := int64(10 * 1024 * 1024)
 				next.Sizes = []model.SizeFilter{{MinBytes: &minB, RawExpr: ">10mb"}}
+				next.Kinds = removeSliceItem(next.Kinds, model.EntryKindFolder)
 			}
 			l.core.Dispatch(appcore.Action{Type: appcore.ActionSetFilterChips, FilterChips: next})
 		})
@@ -337,6 +450,7 @@ func (l *LauncherUI) renderStatusBanner(c *ui.Context, uk uikit.Kit, palette *ui
 	})
 }
 
+// renderSearchEmptyState renders a crisp, minimal empty search view (Fix #1: ZERO redundant Launchpad hero bar!).
 func (l *LauncherUI) renderSearchEmptyState(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
 	palette := c.Theme()
 
@@ -345,40 +459,16 @@ func (l *LauncherUI) renderSearchEmptyState(c *ui.Context, uk uikit.Kit, mat Mat
 		return
 	}
 
+	if len(vm.PinnedApps) == 0 && len(vm.RecentQueries) == 0 {
+		// Ultra-clean minimal empty surface: no redundant "随时开始搜索" hero card!
+		ui.Box().Key("search-empty-minimal").Style(style.Grow(1), style.Width(style.Percent(100)))
+		return
+	}
+
 	ui.ScrollView().Key("search-empty-scroll").
 		Style(style.Grow(1), style.Width(style.Percent(100)), style.MinHeight(0)).
 		Children(func() {
-			ui.Column().Style(style.Width(style.Percent(100)), style.Gap(14), style.Padding(6, 2)).Children(func() {
-				ui.Row().Style(
-					style.Width(style.Percent(100)),
-					style.Padding(12, 14),
-					style.Radius(10),
-					style.Background(sem.SurfaceAlt),
-					style.BorderWidth(1),
-					style.BorderColor(sem.Divider),
-					style.Align(style.Center),
-					style.Gap(12),
-				).Children(func() {
-					ui.Icon(svgSearch).Style(style.Width(22), style.Height(22), style.TextColor(palette.Accent), style.Shrink(0))
-					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-						ui.Text(loc.T("search.empty.title")).Style(
-							style.TextColor(palette.Text),
-							style.FontSize(14),
-							style.FontWeight(style.Weight(600)),
-						)
-						ui.Text(loc.T("search.empty.subtitle")).Style(
-							style.TextColor(palette.TextMuted),
-							style.FontSize(12),
-						)
-					})
-					uk.Button(c, uikit.ButtonOptions{
-						Label:   loc.T("surface.launchpad"),
-						Primary: true,
-					}).OnClick(func() {
-						l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenLaunchpad})
-					})
-				})
-
+			ui.Column().Style(style.Width(style.Percent(100)), style.Gap(14), style.Padding(4, 2)).Children(func() {
 				if len(vm.PinnedApps) > 0 {
 					ui.Column().Style(style.Width(style.Percent(100)), style.Gap(8)).Children(func() {
 						ui.Text(loc.T("search.empty.pinned")).Style(
@@ -475,114 +565,128 @@ func (l *LauncherUI) renderContentEmptyState(c *ui.Context, uk uikit.Kit, sem Se
 				l.SetSettingsTab("sources")
 				l.core.Dispatch(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewSettings})
 			})
-		} else {
-			ui.Text(loc.T("search.empty.title")).Style(
-				style.TextColor(palette.Text),
-				style.FontSize(15),
-				style.FontWeight(style.Weight(600)),
+		} else if vm.ContentCoverageSummary != "" {
+			ui.Text(vm.ContentCoverageSummary).Style(
+				style.TextColor(palette.TextMuted),
+				style.FontSize(12),
 			)
-			if vm.ContentCoverageSummary != "" {
-				ui.Text(vm.ContentCoverageSummary).Style(
-					style.TextColor(palette.TextMuted),
-					style.FontSize(12),
-				)
-			}
 		}
 		_ = sem
 	})
 }
 
-func (l *LauncherUI) renderCardResultsList(c *ui.Context, uk uikit.Kit, kit controls.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
+// renderStableVirtualResultsList mounts patterns.VirtualList ONCE outside vm-rebuilding Dynamic blocks (Fix #5 & #6):
+// - Clicking any lower item updates selection in-place WITHOUT tearing down the list or jumping scroll!
+// - NO "显示所有应用" cap/button, NO "加载更多结果" button; automatic pagination triggers via VirtualListOptions.Page!
+func (l *LauncherUI) renderStableVirtualResultsList(c *ui.Context, uk uikit.Kit, kit controls.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer) {
 	palette := c.Theme()
-	items := vm.FlatResults
 
-	if len(items) == 0 && !vm.LoadingApps && !vm.LoadingFiles && !vm.LoadingContent {
-		ui.Column().Key("no-results").
-			Style(
-				style.Grow(1),
-				style.Width(style.Percent(100)),
-				style.Justify(style.Center),
-				style.Align(style.Center),
-				style.Gap(8),
-			).Children(func() {
-			ui.Icon(svgSearch).Style(style.Width(32), style.Height(32), style.TextColor(palette.TextMuted.Alpha(0.5)))
-			ui.Text(loc.T("search.no_results.title")).Style(
-				style.TextColor(palette.Text),
-				style.FontSize(14),
-				style.FontWeight(style.Weight(600)),
-			)
-			ui.Text(loc.T("search.no_results.subtitle")).Style(
-				style.TextColor(palette.TextMuted),
-				style.FontSize(12),
-			)
-		})
-		return
-	}
+	wrap := ui.Column().Key("results-card-list").
+		Hidden(func() bool {
+			vm := l.vm.Get()
+			return vm == nil || vm.IsEmptyInput
+		}).
+		Style(style.Grow(1), style.Width(style.Percent(100)), style.MinHeight(0), style.Gap(6))
 
-	pinnedSet := make(map[string]bool, len(vm.PinnedApps))
-	for _, p := range vm.PinnedApps {
-		pinnedSet[p.Entry.AppID] = true
-	}
-
-	keys := make([]any, len(items))
-	for i, it := range items {
-		keys[i] = it.ResultID
-	}
-
-	ui.Column().Key("results-card-list").
-		Style(style.Grow(1), style.Width(style.Percent(100)), style.MinHeight(0), style.Gap(6)).
-		Children(func() {
-			if vm.Scope == model.ScopeAll && vm.AppResultsTotal > 0 {
-				ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Padding(0, 4), style.Shrink(0)).Children(func() {
-					ui.Text(fmt.Sprintf("%s  %d", loc.T("search.scope.apps"), vm.AppResultsTotal)).Style(
-						style.TextColor(palette.TextMuted),
-						style.FontSize(12),
-						style.FontWeight(style.Weight(600)),
-					)
-					ui.Box().Style(style.Grow(1))
-					if vm.AppResultsTotal > 5 {
-						toggleLbl := loc.Tf("search.expand_apps", vm.AppResultsTotal)
-						if vm.AppsExpanded {
-							toggleLbl = loc.T("search.collapse_apps")
-						}
-						uk.CompactSettingsAction(c, toggleLbl, false).OnClick(func() {
-							l.core.Dispatch(appcore.Action{Type: appcore.ActionToggleExpandApps})
-						})
-					}
-				})
-			}
-
-			patterns.VirtualList(l.listState, patterns.VirtualListOptions{
-				Items: func() []any { return keys },
-				Label: loc.T("surface.search"),
-				Gap:   6,
-				Row: func(row ui.ListRow) {
-					idx := ui.Untrack(row.Index)
-					if idx < 0 || idx >= len(items) {
+	wrap.Children(func() {
+		patterns.VirtualList(l.listState, patterns.VirtualListOptions{
+			Items: func() []any {
+				vm := l.vm.Get()
+				if vm == nil || vm.IsEmptyInput {
+					return nil
+				}
+				keys := make([]any, len(vm.FlatResults))
+				for i, it := range vm.FlatResults {
+					keys[i] = it.ResultID
+				}
+				return keys
+			},
+			Label: loc.T("surface.search"),
+			Gap:   6,
+			Empty: func() {
+				ui.Dynamic(func() {
+					vm := l.vm.Get()
+					if vm == nil || vm.IsEmptyInput || vm.SearchInProgress || vm.LoadingApps || vm.LoadingFiles || vm.LoadingContent {
 						return
 					}
-					item := items[idx]
-					selected := item.ResultID == vm.SelectedResultID
-					l.renderResultRowCard(c, uk, kit, palette, mat, sem, loc, item, selected, pinnedSet[item.AppID])
-				},
-			}).Key("results-vlist").
-				Style(style.Grow(1), style.Width(style.Percent(100)), style.MinHeight(0))
-
-			if vm.HasMore {
-				ui.Row().Style(style.Width(style.Percent(100)), style.Justify(style.Center), style.Padding(4, 0), style.Shrink(0)).Children(func() {
-					uk.Button(c, uikit.ButtonOptions{
-						Label: loc.T("search.load_more"),
-					}).OnClick(func() {
-						l.core.Dispatch(appcore.Action{Type: appcore.ActionLoadMore})
+					ui.Column().Key("no-results").
+						Style(
+							style.Grow(1),
+							style.Width(style.Percent(100)),
+							style.Justify(style.Center),
+							style.Align(style.Center),
+							style.Gap(8),
+							style.Padding(40, 0),
+						).Children(func() {
+						ui.Icon(svgSearch).Style(style.Width(32), style.Height(32), style.TextColor(palette.TextMuted.Alpha(0.5)))
+						ui.Text(loc.T("search.no_results.title")).Style(
+							style.TextColor(palette.Text),
+							style.FontSize(14),
+							style.FontWeight(style.Weight(600)),
+						)
+						ui.Text(loc.T("search.no_results.subtitle")).Style(
+							style.TextColor(palette.TextMuted),
+							style.FontSize(12),
+						)
 					})
 				})
-			}
-		})
+			},
+			Page: func() patterns.VirtualListPage {
+				vm := l.vm.Get()
+				if vm == nil || vm.IsEmptyInput || !vm.HasMore {
+					return patterns.VirtualListPage{Phase: patterns.PageIdle}
+				}
+				phase := patterns.PageReady
+				if vm.LoadingFiles || vm.LoadingContent {
+					phase = patterns.PageLoading
+				}
+				return patterns.VirtualListPage{
+					Key: patterns.PageKey{
+						Revision: vm.QuerySequence,
+						Position: uint64(len(vm.FlatResults)),
+					},
+					Phase: phase,
+					OnRequest: func() {
+						l.core.Dispatch(appcore.Action{Type: appcore.ActionLoadMore})
+					},
+				}
+			},
+			Row: func(row ui.ListRow) {
+				idx := ui.Untrack(row.Index)
+				vm := l.vm.Peek()
+				if vm == nil || idx < 0 || idx >= len(vm.FlatResults) {
+					return
+				}
+				item := vm.FlatResults[idx]
+				l.renderResultRowCard(c, uk, kit, palette, mat, sem, loc, item)
+			},
+		}).Key("results-vlist").
+			Style(style.Grow(1), style.Width(style.Percent(100)), style.MinHeight(0))
+	})
 }
 
-func (l *LauncherUI) renderResultRowCard(c *ui.Context, uk uikit.Kit, kit controls.Kit, palette *ui.Theme, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, item model.SearchItem, selected bool, isPinned bool) {
+func (l *LauncherUI) isAppPinned(appID string) bool {
+	if appID == "" {
+		return false
+	}
+	vm := l.vm.Peek()
+	if vm == nil {
+		return false
+	}
+	for _, p := range vm.PinnedApps {
+		if p.Entry.AppID == appID {
+			return true
+		}
+	}
+	return false
+}
+
+func (l *LauncherUI) renderResultRowCard(c *ui.Context, uk uikit.Kit, kit controls.Kit, palette *ui.Theme, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, item model.SearchItem) {
 	rightClickOpen := l.contextMenuSignal("rc:" + item.ResultID)
-	dropOpen := l.contextMenuSignal("res:" + item.ResultID)
+	isSelected := func() bool {
+		vm := l.vm.Get()
+		return vm != nil && vm.SelectedResultID == item.ResultID
+	}
 
 	ui.Box().Key("row-wrap-" + item.ResultID).
 		Style(style.Width(style.Percent(100)), style.Padding(1, 2)).
@@ -590,34 +694,60 @@ func (l *LauncherUI) renderResultRowCard(c *ui.Context, uk uikit.Kit, kit contro
 			rowEl := ui.Column().Key("row-" + item.ResultID).
 				Role(ui.RoleListItem).
 				Label(item.DisplayName).
-				AccessSelected(selected).
+				AccessSelected(isSelected).
 				Style(
 					style.Width(style.Percent(100)),
 					style.Padding(8, 12),
 					style.Gap(4),
+					style.Radius(mat.RowRadius),
+					style.BorderWidth(1),
 					style.Cursor(style.CursorPointer),
-				).OnClick(func() {
-				if selected {
-					act := model.ActionOpen
-					if item.Kind == model.ItemKindApp {
-						act = model.ActionLaunch
+					style.Dynamic(func() style.Attr {
+						if isSelected() {
+							return style.Of(
+								style.Background(sem.AccentSoft),
+								style.BorderColor(palette.Accent),
+								style.Hover(style.Background(sem.AccentSoft)),
+							)
+						}
+						return style.Of(
+							style.Background(mat.RowBg),
+							style.BorderColor(mat.RowBorder),
+							style.Hover(style.Background(mat.RowHoverBg)),
+						)
+					}),
+				).
+				OnHover(func(in bool) {
+					if in {
+						if l.hoveredResultID.Peek() != item.ResultID {
+							l.hoveredResultID.Set(item.ResultID)
+						}
+					} else if l.hoveredResultID.Peek() == item.ResultID {
+						l.hoveredResultID.Set("")
 					}
-					l.core.Dispatch(appcore.Action{
-						Type:       appcore.ActionInvokeItem,
-						ResultID:   item.ResultID,
-						ItemAction: act,
-					})
-				} else {
-					l.core.Dispatch(appcore.Action{
-						Type:     appcore.ActionSelectResult,
-						ResultID: item.ResultID,
-					})
-				}
-			})
-			mat.ApplySingleLevelSurface(rowEl, selected, palette.Accent, sem.AccentSoft, true)
+				}).
+				OnClick(func() {
+					vm := l.vm.Peek()
+					if vm != nil && vm.SelectedResultID == item.ResultID {
+						act := model.ActionOpen
+						if item.Kind == model.ItemKindApp {
+							act = model.ActionLaunch
+						}
+						l.core.Dispatch(appcore.Action{
+							Type:       appcore.ActionInvokeItem,
+							ResultID:   item.ResultID,
+							ItemAction: act,
+						})
+					} else {
+						l.core.Dispatch(appcore.Action{
+							Type:     appcore.ActionSelectResult,
+							ResultID: item.ResultID,
+						})
+					}
+				})
 
 			uk.AttachContextMenu(c, rowEl, rightClickOpen, func() []uikit.MenuAction {
-				return l.buildItemContextActions(loc, item, isPinned)
+				return l.buildItemContextActions(loc, item, l.isAppPinned(item.AppID))
 			})
 
 			rowEl.Children(func() {
@@ -692,52 +822,70 @@ func (l *LauncherUI) renderResultRowCard(c *ui.Context, uk uikit.Kit, kit contro
 						}
 					}
 
-					ui.Row().Style(style.Align(style.Center), style.Gap(2), style.Shrink(0)).Children(func() {
-						if selected {
-							for _, act := range item.AvailableActions {
-								act := act
-								lbl := ActionLabelLoc(loc, act)
-								if act == model.ActionPin && isPinned {
-									lbl = loc.T("action.unpin")
+					// Uniform 28x28 theme action icon buttons shown on HOVER or KEYBOARD SELECTION (Fix #4)!
+					// Every action has its own distinct custom 24x24 SVG icon — ZERO duplicates, ZERO mixed borders!
+					ui.Dynamic(func() {
+						sel := isSelected()
+						hov := l.hoveredResultID.Get() == item.ResultID
+						pinned := l.isAppPinned(item.AppID)
+						ui.Row().Style(style.Align(style.Center), style.Gap(2), style.Shrink(0)).Children(func() {
+							if hov || sel {
+								for _, act := range item.AvailableActions {
+									act := act
+									lbl := ActionLabelLoc(loc, act)
+									if act == model.ActionPin && pinned {
+										lbl = loc.T("action.unpin")
+									}
+									active := act == model.ActionPin && pinned
+									danger := act == model.ActionHide || act == model.ActionDeleteManual
+									renderIconBtn(
+										"act-"+item.ResultID+"-"+string(act),
+										actionIconSVG(act, pinned),
+										lbl,
+										28,
+										palette,
+										sem,
+										active,
+										danger,
+										false,
+										func() {
+											l.dispatchItemAction(item, act, pinned)
+										},
+									)
 								}
-								active := act == model.ActionOpen || act == model.ActionLaunch || (act == model.ActionPin && isPinned)
-								if ukName := actionUIKitIconName(act, isPinned); ukName != "" {
-									uk.IconButton(c, ukName, lbl, active, false).Key("act-" + item.ResultID + "-" + string(act)).OnClick(func() {
-										l.dispatchItemAction(item, act, isPinned)
-									})
-								} else {
-									renderIconBtn("act-"+item.ResultID+"-"+string(act), actionIconSVG(act, isPinned), lbl, 26, palette, sem, active, act == model.ActionHide, false, func() {
-										l.dispatchItemAction(item, act, isPinned)
-									})
+								if item.Kind == model.ItemKindApp && item.AppID != "" {
+									renderIconBtn(
+										"act-"+item.ResultID+"-alias",
+										svgTags,
+										loc.T("action.set_alias"),
+										28,
+										palette,
+										sem,
+										false,
+										false,
+										false,
+										func() {
+											l.openAliasModal(item.AppID, item.DisplayName)
+										},
+									)
 								}
 							}
-						}
-						choices := make([]controls.MenuChoice, 0, len(item.AvailableActions)+1)
-						for _, act := range item.AvailableActions {
-							lbl := ActionLabelLoc(loc, act)
-							if act == model.ActionPin && isPinned {
-								lbl = loc.T("action.unpin")
-							}
-							choices = append(choices, controls.MenuChoice{
-								ID:    string(act),
-								Label: lbl,
-							})
-						}
-						if item.Kind == model.ItemKindApp && item.AppID != "" {
-							choices = append(choices, controls.MenuChoice{
-								ID:    "__set_alias__",
-								Label: loc.T("action.set_alias"),
-							})
-						}
-						if len(choices) > 0 {
-							kit.WithCompactControls().Menu(c, dropOpen, "⋯", choices, func(pickedID string) {
-								if pickedID == "__set_alias__" {
-									l.openAliasModal(item.AppID, item.DisplayName)
-									return
-								}
-								l.dispatchItemAction(item, model.ActionKind(pickedID), isPinned)
-							}).Tooltip(loc.T("context.menu.more"))
-						}
+							// Uniform "More" icon button (opens the same themed uikit context menu — ZERO heavy border!)
+							renderIconBtn(
+								"act-"+item.ResultID+"-more",
+								svgMore,
+								loc.T("context.menu.more"),
+								28,
+								palette,
+								sem,
+								false,
+								false,
+								false,
+								func() {
+									rightClickOpen.Set(true)
+								},
+							)
+						})
 					})
 				})
 
@@ -771,36 +919,26 @@ func (l *LauncherUI) renderResultRowCard(c *ui.Context, uk uikit.Kit, kit contro
 				}
 			})
 		})
+	_ = kit
 }
 
-func actionUIKitIconName(act model.ActionKind, isPinned bool) string {
-	switch act {
-	case model.ActionOpen, model.ActionLaunch:
-		return "open"
-	case model.ActionPin:
-		if isPinned {
-			return "unpin"
-		}
-		return "pin"
-	case model.ActionUnpin:
-		return "unpin"
-	case model.ActionEdit:
-		return "edit"
-	case model.ActionAddToLauncher:
-		return "add"
-	default:
-		return ""
-	}
-}
-
+// actionIconSVG maps EVERY action to its own unique, unmistakable custom 24x24 SVG icon (Fix #4).
 func actionIconSVG(act model.ActionKind, isPinned bool) *ui.SVG {
 	switch act {
-	case model.ActionOpen, model.ActionLaunch:
+	case model.ActionLaunch:
+		return svgLaunch
+	case model.ActionOpen:
 		return svgOpen
 	case model.ActionReveal:
 		return svgReveal
-	case model.ActionCopyPath, model.ActionCopyAppID:
+	case model.ActionCopyPath:
 		return svgCopy
+	case model.ActionCopyAppID:
+		return svgCopyID
+	case model.ActionCopyURI:
+		return svgLinkURI
+	case model.ActionCopyQuotedPath:
+		return svgQuoteCopy
 	case model.ActionPin:
 		if isPinned {
 			return svgUnpin
@@ -810,12 +948,18 @@ func actionIconSVG(act model.ActionKind, isPinned bool) *ui.SVG {
 		return svgUnpin
 	case model.ActionHide:
 		return svgHide
+	case model.ActionRestore:
+		return svgRestoreEye
 	case model.ActionEdit:
 		return svgEdit
 	case model.ActionAddToLauncher:
-		return svgAdd
+		return svgGridPlus
+	case model.ActionDeleteManual, model.ActionRemoveSource:
+		return svgTrash
+	case model.ActionRetrySource:
+		return svgRefresh
 	default:
-		return svgOpen
+		return svgMore
 	}
 }
 
@@ -834,60 +978,60 @@ func (l *LauncherUI) renderSearchFooter(palette *ui.Theme, sem SemanticColors, m
 	ui.Row().Key("search-footer").
 		Style(
 			style.Width(style.Percent(100)),
-			style.Padding(6, 4, 0, 4),
+			style.Height(24),
+			style.Padding(2, 4, 0, 4),
 			style.BorderWidth(1, 0, 0, 0),
 			style.BorderColor(sem.Divider),
 			style.Align(style.Center),
-			style.Gap(10),
+			style.Gap(12),
 			style.Shrink(0),
 		).Children(func() {
-		hints := fmt.Sprintf("%s · %s · %s · %s",
+		ui.Text(fmt.Sprintf("%s · %s · %s · %s",
 			loc.T("shortcut.hint.enter"),
 			loc.T("shortcut.hint.reveal"),
 			loc.T("shortcut.hint.copy"),
 			loc.T("shortcut.hint.esc"),
-		)
-		ui.Text(hints).Style(style.TextColor(palette.TextMuted), style.FontSize(11))
+		)).Style(style.TextColor(palette.TextMuted), style.FontSize(11))
 		ui.Box().Style(style.Grow(1))
-		matLabel := loc.T("settings.material." + string(mat.Material))
-		if mat.RequestedMat == model.MaterialSystem || mat.RequestedMat == "" {
-			matLabel = loc.T("settings.material.system") + " (" + matLabel + ")"
-		}
-		hk := FormatHotkeyBindingLoc(loc, vm.SearchHotkey)
-		ui.Text(matLabel + " · " + hk).Style(style.TextColor(palette.TextMuted), style.FontSize(11))
+		ui.Text(fmt.Sprintf("%s · %s",
+			loc.T("settings.material."+string(mat.Material)),
+			FormatHotkeyBindingLoc(loc, vm.SearchHotkey),
+		)).Style(style.TextColor(palette.TextMuted), style.FontSize(11))
 	})
 }
 
 func cloneFilters(in model.QueryFilters) model.QueryFilters {
 	out := in
-	out.Types = slices.Clone(in.Types)
-	out.Extensions = slices.Clone(in.Extensions)
-	out.Kinds = slices.Clone(in.Kinds)
-	out.InPaths = slices.Clone(in.InPaths)
-	out.Sizes = slices.Clone(in.Sizes)
-	out.Modified = slices.Clone(in.Modified)
+	out.Types = append([]model.TypeGroup(nil), in.Types...)
+	out.Extensions = append([]string(nil), in.Extensions...)
+	out.Kinds = append([]model.EntryKindFilter(nil), in.Kinds...)
+	out.InPaths = append([]string(nil), in.InPaths...)
+	out.Sizes = append([]model.SizeFilter(nil), in.Sizes...)
+	out.Modified = append([]model.TimeRangeFilter(nil), in.Modified...)
 	return out
 }
 
-func removeSliceItem[T comparable](in []T, target T) []T {
-	out := make([]T, 0, len(in))
-	for _, v := range in {
-		if v != target {
-			out = append(out, v)
+func removeSliceItem[T comparable](items []T, target T) []T {
+	out := make([]T, 0, len(items))
+	for _, it := range items {
+		if it != target {
+			out = append(out, it)
 		}
 	}
 	return out
 }
 
 func nextSortOrder(cur model.SortOrder) model.SortOrder {
-	switch cur {
-	case "", model.SortRelevance:
-		return model.SortModifiedDesc
-	case model.SortModifiedDesc:
-		return model.SortSizeDesc
-	case model.SortSizeDesc:
-		return model.SortNameAsc
-	default:
-		return model.SortRelevance
+	order := []model.SortOrder{
+		model.SortRelevance,
+		model.SortModifiedDesc,
+		model.SortNameAsc,
+		model.SortSizeDesc,
 	}
+	for i, o := range order {
+		if o == cur {
+			return order[(i+1)%len(order)]
+		}
+	}
+	return model.SortModifiedDesc
 }

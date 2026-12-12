@@ -197,8 +197,12 @@ func TestV011_UIOverhaulContracts(t *testing.T) {
 		t.Fatalf("read launchpad_view.go: %v", err)
 	}
 	lpSrc := string(lpBytes)
-	if strings.Contains(lpSrc, "ui.ScrollView(") {
-		t.Errorf("LAUNCHPAD VIOLATION: launchpad_view.go contains ui.ScrollView() (must be non-scrolling 6x4 paged viewport!)")
+	lpGridSrc := lpSrc
+	if idx := strings.Index(lpSrc, "func (l *LauncherUI) renderFolderOverlay("); idx > 0 {
+		lpGridSrc = lpSrc[:idx]
+	}
+	if strings.Contains(lpGridSrc, "ui.ScrollView(") {
+		t.Errorf("LAUNCHPAD VIOLATION: launchpad_view.go grid contains ui.ScrollView() (must be non-scrolling paged viewport!)")
 	}
 	if !strings.Contains(lpSrc, "uk.AttachContextMenu(") {
 		t.Errorf("CONTEXT MENU VIOLATION: launchpad_view.go missing uikit.AttachContextMenu on tiles")

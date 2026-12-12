@@ -117,8 +117,7 @@ func run(args []string) int {
 		poolCfg.WorkerBinary = findSiblingWorkerBinary()
 	}
 	poolCfg.AllowInProcessFallback = poolCfg.WorkerBinary == ""
-	pool := extractor.NewPool(poolCfg)
-	defer pool.Close()
+	extractorAdapter := core.NewExtractorPoolAdapterWithConfig(poolCfg)
 
 	var ntfsCli *ntfshelper.HelperClient
 	if runtime.GOOS == "windows" {
@@ -139,7 +138,7 @@ func run(args []string) int {
 			paths.RuntimeDir,
 			paths.TempDir,
 		},
-		Extractor:        core.NewExtractorPoolAdapter(pool),
+		Extractor:        extractorAdapter,
 		NTFSHelperClient: ntfsCli,
 		Limits:           model.DefaultResourceLimits(),
 	})

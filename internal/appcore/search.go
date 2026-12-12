@@ -33,12 +33,102 @@ func (c *Core) setScopeLocked(scope model.SearchScope) {
 	if c.vm.Scope == scope {
 		return
 	}
-	// Spec §3.1: Preserve RawQuery and compatible filters on scope switch; mark incompatible filters cleanly.
+	// Spec §3.1 + v0.1.3: Preserve RawQuery on scope switch while clearing strictly incompatible filter chips
+	// so the filter bar stays conflict-free (no file chips on Apps, no folders/media on Content).
 	c.vm.Scope = scope
 	c.vm.ScopeSubtitle = c.scopeSubtitleLocked(scope)
+	c.vm.FilterChips = sanitizeFilterChips(c.vm.FilterChips, c.vm.FilterChips, scope)
 	c.userMovedSelect = false
 	c.refreshEmptyStateLocked()
 	c.recomputeQueryLocked()
+}
+
+// sanitizeFilterChips enforces conflict-free filter combinations across scopes (v0.1.3):
+//   - ScopeApps: clears all file-only chips
+//   - ScopeContent: removes kind:folder and non-text media types (image/audio/video/archive)
+//   - kind:file vs kind:folder: mutually exclusive; kind:folder clears Types/Extensions/Sizes,
+//     and adding Types/Extensions/Sizes clears kind:folder
+//   - Modified time presets: mutually exclusive single-select
+func sanitizeFilterChips(prev, next model.QueryFilters, scope model.SearchScope) model.QueryFilters {
+	if scope == model.ScopeApps {
+		return model.QueryFilters{}
+	}
+
+	out := model.QueryFilters{
+		Types:      append([]model.TypeGroup(nil), next.Types...),
+		Extensions: append([]string(nil), next.Extensions...),
+		Kinds:      append([]model.EntryKindFilter(nil), next.Kinds...),
+		InPaths:    append([]string(nil), next.InPaths...),
+		Sizes:      append([]model.SizeFilter(nil), next.Sizes...),
+		Modified:   append([]model.TimeRangeFilter(nil), next.Modified...),
+	}
+
+	// 1. Mutually exclusive kind:file vs kind:folder.
+	if len(out.Kinds) > 1 {
+		// Keep whichever kind was newly added compared to prev; otherwise keep last.
+		kept := out.Kinds[len(out.Kinds)-1]
+		for _, k := range out.Kinds {
+			if !containsKind(prev.Kinds, k) {
+				kept = k
+				break
+			}
+		}
+		out.Kinds = []model.EntryKindFilter{kept}
+	}
+
+	// 2. ScopeContent: strip kind:folder and non-content media type groups.
+	if scope == model.ScopeContent {
+		var validKinds []model.EntryKindFilter
+		for _, k := range out.Kinds {
+			if k != model.EntryKindFolder {
+				validKinds = append(validKinds, k)
+			}
+		}
+		out.Kinds = validKinds
+
+		var validTypes []model.TypeGroup
+		for _, tg := range out.Types {
+			switch tg {
+			case model.TypeGroupImage, model.TypeGroupAudio, model.TypeGroupVideo, model.TypeGroupArchive, model.TypeGroupFolder, model.TypeGroupApp:
+				continue
+			default:
+				validTypes = append(validTypes, tg)
+			}
+		}
+		out.Types = validTypes
+	}
+
+	// 3. Conflict resolution between kind:folder and file-only dimensions (Types / Extensions / Sizes).
+	hasFolderKind := containsKind(out.Kinds, model.EntryKindFolder)
+	hadFolderKind := containsKind(prev.Kinds, model.EntryKindFolder)
+	hasFileAttrs := len(out.Types) > 0 || len(out.Extensions) > 0 || len(out.Sizes) > 0
+	if hasFolderKind && hasFileAttrs {
+		if !hadFolderKind {
+			// User just picked kind:folder -> clear conflicting file-only chips.
+			out.Types = nil
+			out.Extensions = nil
+			out.Sizes = nil
+		} else {
+			// User just picked a file type/ext/size -> clear kind:folder.
+			out.Kinds = nil
+		}
+	}
+
+	// 4. Time presets are mutually exclusive single-select (keep latest selected).
+	if len(out.Modified) > 1 {
+		out.Modified = []model.TimeRangeFilter{out.Modified[len(out.Modified)-1]}
+	}
+
+	return out
+}
+
+func containsKind(list []model.EntryKindFilter, target model.EntryKindFilter) bool {
+	for _, k := range list {
+		if k == target {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Core) cycleScopeLocked(delta int) {
@@ -101,6 +191,8 @@ func (c *Core) cancelInFlightSearchLocked() {
 	c.vm.LoadingApps = false
 	c.vm.LoadingFiles = false
 	c.vm.LoadingContent = false
+	c.vm.SearchInProgress = false
+	c.loadingMoreCursor = ""
 }
 
 // recomputeQueryLocked parses the query, updates query_sequence, cancels previous tasks,
@@ -109,7 +201,10 @@ func (c *Core) recomputeQueryLocked() {
 	c.cancelInFlightSearchLocked()
 	c.querySeq++
 	c.vm.QuerySequence = c.querySeq
+	c.searchStartedAt = c.opts.Now()
+	c.vm.SearchElapsedMs = 0
 	c.nextCursor = ""
+	c.loadingMoreCursor = ""
 	c.vm.HasMore = false
 	c.vm.ResultError = nil
 	c.vm.Coverage = model.Coverage{}
@@ -161,6 +256,8 @@ func (c *Core) recomputeQueryLocked() {
 	}
 
 	if c.vm.Scope == model.ScopeApps {
+		c.vm.SearchInProgress = false
+		c.vm.SearchElapsedMs = max(int64(1), c.opts.Now().Sub(c.searchStartedAt).Milliseconds())
 		c.vm.Coverage = model.Coverage{Complete: true, State: model.CoverageComplete}
 		total := int64(c.vm.AppResultsTotal)
 		c.vm.ResultCount = model.ResultCount{Matched: &total, Shown: len(c.vm.FlatResults), Kind: model.CountExact}
@@ -198,10 +295,12 @@ func (c *Core) recomputeQueryLocked() {
 		targetScope = model.ScopeContent
 		debounce = c.contentDebounce()
 		c.vm.LoadingContent = true
+		c.vm.SearchInProgress = true
 	} else {
 		targetScope = model.ScopeFiles
 		debounce = c.fileDebounce()
 		c.vm.LoadingFiles = true
+		c.vm.SearchInProgress = true
 	}
 
 	qSeq := c.querySeq
@@ -342,6 +441,15 @@ func (c *Core) handleSearchBatchEventLocked(ev internalEvent) {
 
 	c.vm.LoadingFiles = false
 	c.vm.LoadingContent = false
+	c.vm.SearchInProgress = false
+	c.loadingMoreCursor = ""
+	if !c.searchStartedAt.IsZero() {
+		elapsed := c.opts.Now().Sub(c.searchStartedAt).Milliseconds()
+		if elapsed < 1 {
+			elapsed = 1
+		}
+		c.vm.SearchElapsedMs = elapsed
+	}
 	if c.activeRequestID == ev.requestID {
 		c.activeRequestID = ""
 	}
@@ -437,6 +545,10 @@ func (c *Core) triggerLoadMoreLocked() {
 	if c.vm.IsEmptyInput || c.nextCursor == "" || c.vm.LoadingFiles || c.vm.LoadingContent {
 		return
 	}
+	// Dedupe rapid scroll-near-bottom triggers for the exact same pagination cursor (v0.1.3).
+	if c.loadingMoreCursor == c.nextCursor {
+		return
+	}
 	if c.vm.Scope == model.ScopeApps {
 		return
 	}
@@ -448,13 +560,16 @@ func (c *Core) triggerLoadMoreLocked() {
 		}
 		targetScope = model.ScopeContent
 		c.vm.LoadingContent = true
+		c.vm.SearchInProgress = true
 	} else {
 		if len(c.rawFileResults) >= maxUIResultCap {
 			c.vm.HasMore = false
 			return
 		}
 		c.vm.LoadingFiles = true
+		c.vm.SearchInProgress = true
 	}
+	c.loadingMoreCursor = c.nextCursor
 	c.dispatchEngineSearchLocked(
 		c.querySeq, targetScope, c.vm.RawQuery, c.vm.ParsedQuery,
 		c.vm.Sort, c.nextCursor, c.vm.IncludePathMatch, c.vm.EnableFuzzy, true,

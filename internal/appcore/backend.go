@@ -56,6 +56,7 @@ func (c *Core) handleBackendConnectedLocked(ev internalEvent) {
 	c.vm.IndexStatuses = append([]model.IndexStatus(nil), ev.hello.Sources...)
 	c.refreshSourceModeViewsLocked()
 	c.refreshContentCoverageSummaryLocked()
+	c.refreshIndexingProgressLocked()
 	c.refreshStatusBannerLocked()
 
 	// Fetch full sources list & start event stream subscription.
@@ -163,6 +164,7 @@ func (c *Core) handleBackendSourcesLoadedLocked(ev internalEvent) {
 	}
 	c.refreshSourceModeViewsLocked()
 	c.refreshContentCoverageSummaryLocked()
+	c.refreshIndexingProgressLocked()
 	c.refreshStatusBannerLocked()
 	c.maybeSeedDefaultSourceLocked()
 }
@@ -238,6 +240,7 @@ func (c *Core) handleProtocolEventLocked(f *protocol.Frame) {
 			c.upsertIndexStatusLocked(st)
 			c.refreshSourceModeViewsLocked()
 			c.refreshContentCoverageSummaryLocked()
+			c.refreshIndexingProgressLocked()
 			c.refreshStatusBannerLocked()
 		}
 	case protocol.EventSourceChanged:
@@ -252,6 +255,7 @@ func (c *Core) handleProtocolEventLocked(f *protocol.Frame) {
 				}
 			}
 			c.refreshContentCoverageSummaryLocked()
+			c.refreshIndexingProgressLocked()
 		}
 	case protocol.EventDaemonStopping:
 		var stopEv protocol.DaemonStoppingEvent
@@ -313,6 +317,36 @@ func (c *Core) refreshStatusBannerLocked() {
 		}
 	}
 	c.vm.Banner = nil
+}
+
+// refreshIndexingProgressLocked updates live indexing progress fields on ViewModel (v0.1.3).
+func (c *Core) refreshIndexingProgressLocked() {
+	labelByID := make(map[string]string, len(c.vm.Sources))
+	for _, src := range c.vm.Sources {
+		lbl := src.DisplayName
+		if lbl == "" {
+			lbl = src.NativeRoot
+		}
+		labelByID[src.SourceID] = lbl
+	}
+	active := false
+	activeLabel := ""
+	var scanned int64
+	for _, st := range c.vm.IndexStatuses {
+		if st.State == model.SourceStateScanning || st.State == model.SourceStateRebuilding || st.State == model.SourceStateCatchingUp {
+			active = true
+			if activeLabel == "" {
+				activeLabel = labelByID[st.SourceID]
+				if activeLabel == "" {
+					activeLabel = st.SourceID
+				}
+			}
+			scanned += st.Counts.Scanned + st.Counts.Indexed
+		}
+	}
+	c.vm.IndexingActive = active
+	c.vm.IndexingSourceLabel = activeLabel
+	c.vm.IndexingScannedCount = scanned
 }
 
 // Onboarding, Sources, Indexing, Content, Settings, Export/Import, Diagnostics handlers
@@ -485,9 +519,49 @@ func (c *Core) handleSetDefaultIndexModeLocked(mode *model.SourceMode) error {
 		c.setErrorToastLocked(err)
 		return err
 	}
-	c.config.Indexing.DefaultMode = *mode
+	targetMode := *mode
+	c.config.Indexing.DefaultMode = targetMode
 	c.vm.Config = c.config
 	c.persistConfigLocked()
+
+	// v0.1.3: Automatically switch ALL existing configured sources to the newly selected mode!
+	if c.engine != nil && c.vm.BackendConnected && len(c.vm.Sources) > 0 {
+		var toUpdate []string
+		for i := range c.vm.Sources {
+			if c.vm.Sources[i].Mode != targetMode {
+				c.vm.Sources[i].Mode = targetMode
+				toUpdate = append(toUpdate, c.vm.Sources[i].SourceID)
+			}
+		}
+		c.refreshSourceModeViewsLocked()
+		if len(toUpdate) > 0 {
+			ctx := c.loopCtx
+			locale := c.vm.ActiveLocale
+			go func() {
+				switched := 0
+				for _, sid := range toUpdate {
+					rCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+					m := targetMode
+					_, err := c.engine.SourcesUpdate(rCtx, protocol.SourcesUpdateParams{
+						SourceID: sid,
+						Mode:     &m,
+					})
+					cancel()
+					if err == nil {
+						switched++
+					}
+				}
+				c.spawnSourcesRefresh()
+				if switched > 0 && (targetMode == model.SourceModeNTFSAccelerated || targetMode == model.SourceModeAuto) {
+					c.emitInternal(internalEvent{
+						kind:          evToast,
+						toastSeverity: "success",
+						toastMsg:      i18n.Tf(locale, "toast.ntfs_switched", switched),
+					})
+				}
+			}()
+		}
+	}
 	return nil
 }
 
@@ -637,22 +711,79 @@ func (c *Core) handleConfigureContentLocked(a Action) error {
 	if c.engine == nil || !c.vm.BackendConnected {
 		return model.NewError(model.ErrBackendUnavailable, "索引引擎未连接")
 	}
-	params := protocol.ContentConfigureParams{
-		SourceID:               a.SourceID,
-		ContentPolicy:          a.ContentPolicy,
-		ContentDiskBudgetBytes: a.ContentDiskBudget,
-		MaxExtractWorkers:      a.MaxExtractWorkers,
+
+	// Determine target source IDs: explicit SourceID, or apply to all configured sources when empty (v0.1.3).
+	var targetSourceIDs []string
+	if a.SourceID != "" {
+		targetSourceIDs = []string{a.SourceID}
+	} else if a.ContentPolicy != nil && len(c.vm.Sources) > 0 {
+		for _, src := range c.vm.Sources {
+			targetSourceIDs = append(targetSourceIDs, src.SourceID)
+		}
 	}
+
+	// Optimistically update local ViewModel sources immediately so Settings checkboxes/toggles respond without lag.
+	if a.ContentPolicy != nil {
+		targetSet := make(map[string]bool, len(targetSourceIDs))
+		for _, id := range targetSourceIDs {
+			targetSet[id] = true
+		}
+		for i := range c.vm.Sources {
+			if targetSet[c.vm.Sources[i].SourceID] {
+				cp := *a.ContentPolicy
+				cp.IncludePaths = append([]string(nil), a.ContentPolicy.IncludePaths...)
+				cp.ExcludeGlobs = append([]string(nil), a.ContentPolicy.ExcludeGlobs...)
+				cp.ExcludePaths = append([]string(nil), a.ContentPolicy.ExcludePaths...)
+				cp.FormatGroups = append([]string(nil), a.ContentPolicy.FormatGroups...)
+				c.vm.Sources[i].ContentPolicy = cp
+			}
+		}
+		c.refreshContentCoverageSummaryLocked()
+	}
+
+	var policyCopy *model.ContentPolicy
+	if a.ContentPolicy != nil {
+		cp := *a.ContentPolicy
+		cp.IncludePaths = append([]string(nil), a.ContentPolicy.IncludePaths...)
+		cp.ExcludeGlobs = append([]string(nil), a.ContentPolicy.ExcludeGlobs...)
+		cp.ExcludePaths = append([]string(nil), a.ContentPolicy.ExcludePaths...)
+		cp.FormatGroups = append([]string(nil), a.ContentPolicy.FormatGroups...)
+		policyCopy = &cp
+	}
+
 	ctx := c.loopCtx
 	go func() {
-		rCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		defer cancel()
-		if _, err := c.engine.ContentConfigure(rCtx, params); err != nil {
-			c.emitInternal(internalEvent{kind: evToast, toastSeverity: "error", toastMsg: "更新内容索引配置失败: " + err.Error()})
+		if len(targetSourceIDs) == 0 {
+			rCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			_, err := c.engine.ContentConfigure(rCtx, protocol.ContentConfigureParams{
+				SourceID:               a.SourceID,
+				ContentPolicy:          policyCopy,
+				ContentDiskBudgetBytes: a.ContentDiskBudget,
+				MaxExtractWorkers:      a.MaxExtractWorkers,
+			})
+			if err != nil {
+				c.emitInternal(internalEvent{kind: evToast, toastSeverity: "error", toastMsg: err.Error()})
+				return
+			}
+			c.spawnSourcesRefresh()
 			return
 		}
+		for _, sid := range targetSourceIDs {
+			rCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			_, err := c.engine.ContentConfigure(rCtx, protocol.ContentConfigureParams{
+				SourceID:               sid,
+				ContentPolicy:          policyCopy,
+				ContentDiskBudgetBytes: a.ContentDiskBudget,
+				MaxExtractWorkers:      a.MaxExtractWorkers,
+			})
+			cancel()
+			if err != nil {
+				c.emitInternal(internalEvent{kind: evToast, toastSeverity: "error", toastMsg: err.Error()})
+				return
+			}
+		}
 		c.spawnSourcesRefresh()
-		c.emitInternal(internalEvent{kind: evToast, toastSeverity: "success", toastMsg: "内容索引策略已更新"})
 	}()
 	return nil
 }
@@ -707,8 +838,8 @@ func (c *Core) handleSetMaterialLocked(mat model.ThemeMaterial) error {
 }
 
 func (c *Core) handleSetOpacityLocked(opacity float64) error {
-	if opacity < 0.20 {
-		opacity = 0.20
+	if opacity < 0.00 {
+		opacity = 0.00
 	}
 	if opacity > 1.00 {
 		opacity = 1.00
@@ -795,7 +926,90 @@ func (c *Core) handleLaunchNTFSHelperElevatedLocked(helperPath string) error {
 		return err
 	}
 	c.setToastLocked("success", i18n.T(c.vm.ActiveLocale, "toast.ntfs_helper_launched"))
+
+	// v0.1.3: Poll engine for up to 10s (500ms ticks) until the newly elevated NTFS helper comes online,
+	// then automatically switch existing auto/ntfs_accelerated sources onto live NTFS acceleration!
+	if c.engine != nil && c.vm.BackendConnected {
+		if c.ntfsPollCancel != nil {
+			c.ntfsPollCancel()
+		}
+		pollCtx, cancel := context.WithTimeout(c.loopCtx, 10*time.Second)
+		c.ntfsPollCancel = cancel
+		eng := c.engine
+		go func() {
+			defer cancel()
+			ticker := time.NewTicker(500 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-pollCtx.Done():
+					return
+				case <-ticker.C:
+					hCtx, hCancel := context.WithTimeout(pollCtx, 2*time.Second)
+					hello, err := eng.Hello(hCtx)
+					hCancel()
+					if err == nil && hello != nil && hello.Capabilities.NTFSHelper != nil &&
+						(hello.Capabilities.NTFSHelper.Running || hello.Capabilities.NTFSHelper.Available) {
+						cp := *hello.Capabilities.NTFSHelper
+						c.emitInternal(internalEvent{
+							kind:           evNTFSHelperOnline,
+							ntfsHelperInfo: &cp,
+						})
+						return
+					}
+				}
+			}
+		}()
+	}
 	return nil
+}
+
+func (c *Core) handleNTFSHelperOnlineLocked(info *model.NTFSHelperInfo) {
+	if info != nil {
+		cp := *info
+		c.vm.NTFSHelper = &cp
+		if c.vm.Capabilities.Engine != nil {
+			c.vm.Capabilities.Engine.NTFSHelper = &cp
+			c.vm.Capabilities.Engine.NTFSAccelerationAvailable = cp.Available || cp.Running
+		}
+	}
+	if c.engine == nil || !c.vm.BackendConnected || len(c.vm.Sources) == 0 {
+		return
+	}
+	var toSwitch []string
+	for _, src := range c.vm.Sources {
+		if src.Mode == model.SourceModeAuto || src.Mode == model.SourceModeNTFSAccelerated || src.Mode == "" {
+			toSwitch = append(toSwitch, src.SourceID)
+		}
+	}
+	if len(toSwitch) == 0 {
+		return
+	}
+	ctx := c.loopCtx
+	locale := c.vm.ActiveLocale
+	go func() {
+		switched := 0
+		for _, sid := range toSwitch {
+			rCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			m := model.SourceModeNTFSAccelerated
+			_, err := c.engine.SourcesUpdate(rCtx, protocol.SourcesUpdateParams{
+				SourceID: sid,
+				Mode:     &m,
+			})
+			cancel()
+			if err == nil {
+				switched++
+			}
+		}
+		c.spawnSourcesRefresh()
+		if switched > 0 {
+			c.emitInternal(internalEvent{
+				kind:          evToast,
+				toastSeverity: "success",
+				toastMsg:      i18n.Tf(locale, "toast.ntfs_switched", switched),
+			})
+		}
+	}()
 }
 
 func (c *Core) handleExportDiagnosticsJSONLocked(exportPath string) error {

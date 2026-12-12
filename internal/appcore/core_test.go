@@ -676,16 +676,12 @@ func TestCoreAppsTop5ExpandHiddenHistoryExclusionAndDiagnostics(t *testing.T) {
 	})
 	defer unsub()
 
-	// ScopeAll caps apps at top-5 by default and expands on ActionToggleExpandApps (Spec §3.3).
+	// v0.1.3: ScopeAll shows ALL matching apps directly without artificial 5-item cap (AppsExpanded=true by default).
 	_ = core.DispatchSync(Action{Type: ActionSetQuery, Query: "tool"})
 	vm := core.Snapshot()
-	if vm.AppResultsTotal != 8 || len(vm.FlatResults) != 5 {
-		t.Fatalf("expected 8 total apps with 5 shown before expand, got total=%d flat=%d", vm.AppResultsTotal, len(vm.FlatResults))
-	}
-	_ = core.DispatchSync(Action{Type: ActionToggleExpandApps})
-	vm = core.Snapshot()
-	if !vm.AppsExpanded || len(vm.FlatResults) != 8 {
-		t.Fatalf("expected all 8 apps shown after expand, got expanded=%v flat=%d", vm.AppsExpanded, len(vm.FlatResults))
+	if !vm.AppsExpanded || vm.AppResultsTotal != 8 || len(vm.FlatResults) != 8 {
+		t.Fatalf("expected all 8 apps shown by default (AppsExpanded=true), got expanded=%v total=%d flat=%d",
+			vm.AppsExpanded, vm.AppResultsTotal, len(vm.FlatResults))
 	}
 
 	// Launch Tool A -> appears in RecentItems; then Hide Tool A -> MUST disappear from history recommendations (AC-HIS-03)!
@@ -1192,5 +1188,137 @@ func TestCoreV012DefaultSourceOriginBatchHideAliasesCaptureLowMemoryAndExport(t 
 	rawDiag, err := os.ReadFile(diagPath)
 	if err != nil || len(rawDiag) == 0 {
 		t.Fatalf("expected exported diagnostics JSON file at %s, err=%v", diagPath, err)
+	}
+}
+
+func TestCoreV013AutoToastFoldersFiltersNTFSAutoSwitchContentAndZeroOpacity(t *testing.T) {
+	desk := newMockDesktop()
+	desk.apps = []model.AppEntry{
+		{AppID: "win:a", SourceKind: model.AppSourceSystem, Origin: model.AppOriginWindows, DisplayName: "App A", Available: true,
+			LaunchTarget: model.LaunchTarget{Kind: model.LaunchTargetSystemApp, SystemApp: &model.SystemAppRef{PlatformID: "a"}}},
+		{AppID: "win:b", SourceKind: model.AppSourceSystem, Origin: model.AppOriginWindows, DisplayName: "App B", Available: true,
+			LaunchTarget: model.LaunchTarget{Kind: model.LaunchTargetSystemApp, SystemApp: &model.SystemAppRef{PlatformID: "b"}}},
+		{AppID: "wsl:c", SourceKind: model.AppSourceSystem, Origin: model.AppOriginWSL, DisplayName: "App C (Ubuntu)", Available: true,
+			LaunchTarget: model.LaunchTarget{Kind: model.LaunchTargetSystemApp, SystemApp: &model.SystemAppRef{PlatformID: "c"}}},
+	}
+
+	eng := newMockEngine()
+	var updatedSourceModes atomic.Int32
+	eng.updateFn = func(_ context.Context, p protocol.SourcesUpdateParams) (*protocol.SourcesUpdateResult, error) {
+		if p.Mode != nil {
+			updatedSourceModes.Add(1)
+			eng.mu.Lock()
+			eng.sources[0].Mode = *p.Mode
+			eng.statuses[0].Mode = *p.Mode
+			eng.mu.Unlock()
+		}
+		return &protocol.SourcesUpdateResult{Source: eng.sources[0], Status: eng.statuses[0]}, nil
+	}
+
+	tmp := t.TempDir()
+	zero := time.Duration(0)
+	toastDur := 60 * time.Millisecond
+	paths := persistence.Paths{
+		ConfigFile:       filepath.Join(tmp, "config.toml"),
+		AppsStateFile:    filepath.Join(tmp, "apps_state.json"),
+		HistoryStateFile: filepath.Join(tmp, "history_state.json"),
+	}
+	core, err := New(CoreOptions{
+		Paths:                   paths,
+		Desktop:                 desk,
+		Engine:                  eng,
+		FileDebounceOverride:    &zero,
+		ContentDebounceOverride: &zero,
+		ToastDurationOverride:   &toastDur,
+		DisableReconnectLoop:    true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	core.Start(context.Background())
+	defer core.Close()
+
+	waitUntil(t, 2*time.Second, func() bool {
+		vm := core.Snapshot()
+		return len(vm.CatalogApps) == 3 && vm.BackendConnected && len(vm.Sources) == 1
+	})
+
+	// 1. Auto-dismiss toast (60ms) + ToastSeq fencing against stale dismiss.
+	_ = core.DispatchSync(Action{Type: ActionSetAppAliases, AppID: "win:a", Aliases: []string{"aa"}})
+	seq1 := core.Snapshot().ToastSeq
+	_ = core.DispatchSync(Action{Type: ActionSetAppAliases, AppID: "win:b", Aliases: []string{"bb"}})
+	seq2 := core.Snapshot().ToastSeq
+	if core.Snapshot().Toast == nil || seq2 <= seq1 {
+		t.Fatalf("expected active newer toast seq2 > seq1, got seq1=%d seq2=%d", seq1, seq2)
+	}
+	// Stale dismiss for seq1 must NOT dismiss current toast seq2!
+	_ = core.DispatchSync(Action{Type: ActionDismissToast, ToastSeq: seq1})
+	if core.Snapshot().Toast == nil || core.Snapshot().ToastSeq != seq2 {
+		t.Fatalf("stale ToastSeq %d dismissed newer toast %d", seq1, seq2)
+	}
+	// Wait for auto-dismiss timer.
+	waitUntil(t, 2*time.Second, func() bool { return core.Snapshot().Toast == nil })
+
+	// 2. Launchpad Folders: create from 2 apps, add 3rd, rename, resize 1x1 -> 2x2, verify no duplicate grid items, persist, remove -> auto-dissolve!
+	_ = core.DispatchSync(Action{Type: ActionCreateLaunchpadFolder, TargetAppID: "win:a", DraggedAppID: "win:b", Name: "Work"})
+	vm := core.Snapshot()
+	if len(vm.Launchpad.Folders) != 1 || len(vm.Launchpad.GridItems) != 2 {
+		t.Fatalf("expected 1 folder + 1 ungrouped app (2 GridItems), got folders=%d grid=%d", len(vm.Launchpad.Folders), len(vm.Launchpad.GridItems))
+	}
+	folderID := vm.Launchpad.Folders[0].Folder.ID
+	_ = core.DispatchSync(Action{Type: ActionAddAppToFolder, FolderID: folderID, AppID: "wsl:c"})
+	_ = core.DispatchSync(Action{Type: ActionRenameLaunchpadFolder, FolderID: folderID, Name: "Tools"})
+	_ = core.DispatchSync(Action{Type: ActionResizeLaunchpadFolder, FolderID: folderID, FolderSize: model.FolderSize2x2})
+	vm = core.Snapshot()
+	if vm.Launchpad.Folders[0].Folder.Name != "Tools" || vm.Launchpad.Folders[0].Folder.Size != model.FolderSize2x2 || len(vm.Launchpad.Folders[0].Apps) != 3 {
+		t.Fatalf("unexpected folder state: %+v", vm.Launchpad.Folders[0])
+	}
+	// Verify persistence on disk.
+	savedApps, err := persistence.LoadAppsState(paths.AppsStateFile)
+	if err != nil || len(savedApps.Folders) != 1 || savedApps.Folders[0].Size != model.FolderSize2x2 {
+		t.Fatalf("expected folder persisted to AppsState, got %+v err=%v", savedApps.Folders, err)
+	}
+	// Removing 2 apps leaves <= 1 -> auto-dissolves folder cleanly!
+	_ = core.DispatchSync(Action{Type: ActionRemoveAppFromFolder, FolderID: folderID, AppID: "wsl:c"})
+	_ = core.DispatchSync(Action{Type: ActionRemoveAppFromFolder, FolderID: folderID, AppID: "win:b"})
+	if len(core.Snapshot().Launchpad.Folders) != 0 || len(core.Snapshot().Launchpad.GridItems) != 3 {
+		t.Fatalf("expected folder auto-dissolved when <=1 app remained")
+	}
+
+	// 3. Conflict-free filters across scopes & kinds & time presets.
+	_ = core.DispatchSync(Action{Type: ActionSetScope, Scope: model.ScopeFiles})
+	_ = core.DispatchSync(Action{Type: ActionSetFilterChips, FilterChips: model.QueryFilters{
+		Types: []model.TypeGroup{model.TypeGroupDocument},
+		Kinds: []model.EntryKindFilter{model.EntryKindFolder},
+	}})
+	if chips := core.Snapshot().FilterChips; len(chips.Types) != 0 || len(chips.Kinds) != 1 || chips.Kinds[0] != model.EntryKindFolder {
+		t.Fatalf("selecting kind:folder must clear conflicting Types, got %+v", chips)
+	}
+	_ = core.DispatchSync(Action{Type: ActionSetScope, Scope: model.ScopeContent})
+	if chips := core.Snapshot().FilterChips; len(chips.Kinds) != 0 {
+		t.Fatalf("switching to ScopeContent must strip kind:folder, got %+v", chips)
+	}
+	_ = core.DispatchSync(Action{Type: ActionSetScope, Scope: model.ScopeApps})
+	if !core.Snapshot().FilterChips.IsEmpty() {
+		t.Fatalf("switching to ScopeApps must clear file-only chips")
+	}
+
+	// 4. Full 0%..100% Opacity (no 0.20 floor!).
+	_ = core.DispatchSync(Action{Type: ActionSetOpacity, Opacity: 0.0})
+	if core.Snapshot().Opacity != 0.0 {
+		t.Fatalf("expected Opacity=0.0 allowed, got %v", core.Snapshot().Opacity)
+	}
+
+	// 5. NTFS default mode auto-switches existing sources!
+	ntfsMode := model.SourceModeNTFSAccelerated
+	_ = core.DispatchSync(Action{Type: ActionSetDefaultIndexMode, SourceMode: &ntfsMode})
+	waitUntil(t, 2*time.Second, func() bool { return updatedSourceModes.Load() >= 1 })
+
+	// 6. Content configure without SourceID applies to configured sources immediately.
+	cp := model.DefaultContentPolicy()
+	cp.Enabled = true
+	_ = core.DispatchSync(Action{Type: ActionConfigureContent, ContentPolicy: &cp})
+	if !core.Snapshot().ContentConfigured {
+		t.Fatalf("expected ContentConfigured=true immediately after ActionConfigureContent")
 	}
 }

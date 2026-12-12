@@ -27,6 +27,7 @@ const (
 	runValueName      = model.AppName
 	personalizeKey    = `Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`
 	dwmKey            = `Software\Microsoft\Windows\DWM`
+	lxssKeyPath       = `Software\Microsoft\Windows\CurrentVersion\Lxss`
 	createNewConsole  = 0x00000010
 	hotkeyShortcutID  = "toggle-launcher"
 	hotkeyDescription = "Toggle DeziroMenu launcher"
@@ -118,6 +119,33 @@ func (p *Port) DiscoverApps(ctx context.Context) ([]model.AppEntry, error) {
 	var entries []model.AppEntry
 	seenID := make(map[string]struct{})
 	seenName := make(map[string]struct{})
+	wslDistros := enumerateWSLDistros()
+
+	// Pre-index Start Menu .lnk hints by normalized app name so Shell.InstalledApps() entries
+	// (which only provide AUMID + Name) can still be accurately classified as WSL vs Windows (v0.1.3).
+	startMenuHints := make(map[string]struct {
+		lnkPath string
+		hint    string
+	})
+	for _, root := range startMenuDirs() {
+		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil || d == nil || d.IsDir() || !strings.EqualFold(filepath.Ext(d.Name()), ".lnk") {
+				return nil
+			}
+			base := strings.TrimSpace(strings.TrimSuffix(d.Name(), filepath.Ext(d.Name())))
+			if base == "" {
+				return nil
+			}
+			low := strings.ToLower(base)
+			if _, ok := startMenuHints[low]; !ok {
+				startMenuHints[low] = struct {
+					lnkPath string
+					hint    string
+				}{lnkPath: path, hint: sniffLnkTargetHint(path)}
+			}
+			return nil
+		})
+	}
 
 	if p.opts.UseMyGoRuntime {
 		if apps, err := mygo.Shell.InstalledApps(); err == nil {
@@ -141,12 +169,26 @@ func (p *Port) DiscoverApps(ctx context.Context) ([]model.AppEntry, error) {
 				if entryPath == "" {
 					entryPath = `shell:AppsFolder\` + id
 				}
+				lnkHint := ""
+				lnkPath := entryPath
+				if sm, ok := startMenuHints[strings.ToLower(name)]; ok {
+					lnkHint = sm.hint
+					if strings.HasPrefix(strings.ToLower(lnkPath), "shell:") {
+						lnkPath = sm.lnkPath
+					}
+				}
+				origin := ClassifyWindowsAppOriginWithDistros(name, id, lnkPath, lnkHint, wslDistros)
+				sysCats := []string{"Windows"}
+				if origin == model.AppOriginWSL {
+					sysCats = []string{"WSL"}
+				}
 				entries = append(entries, model.AppEntry{
-					AppID:       "win:" + id,
-					SourceKind:  model.AppSourceSystem,
-					Origin:      ClassifyWindowsAppOrigin(name, id, entryPath, ""),
-					PlatformID:  id,
-					DisplayName: name,
+					AppID:            "win:" + id,
+					SourceKind:       model.AppSourceSystem,
+					Origin:           origin,
+					PlatformID:       id,
+					DisplayName:      name,
+					SystemCategories: sysCats,
 					LaunchTarget: model.LaunchTarget{
 						Kind: model.LaunchTargetSystemApp,
 						SystemApp: &model.SystemAppRef{
@@ -202,12 +244,18 @@ func (p *Port) DiscoverApps(ctx context.Context) ([]model.AppEntry, error) {
 			}
 			seenID[appID] = struct{}{}
 
+			origin := ClassifyWindowsAppOriginWithDistros(base, appID, path, sniffLnkTargetHint(path), wslDistros)
+			sysCats := []string{"Windows"}
+			if origin == model.AppOriginWSL {
+				sysCats = []string{"WSL"}
+			}
 			entries = append(entries, model.AppEntry{
-				AppID:       appID,
-				SourceKind:  model.AppSourceSystem,
-				Origin:      ClassifyWindowsAppOrigin(base, appID, path, sniffLnkTargetHint(path)),
-				PlatformID:  path,
-				DisplayName: base,
+				AppID:            appID,
+				SourceKind:       model.AppSourceSystem,
+				Origin:           origin,
+				PlatformID:       path,
+				DisplayName:      base,
+				SystemCategories: sysCats,
 				LaunchTarget: model.LaunchTarget{
 					Kind: model.LaunchTargetShortcut,
 					Shortcut: &model.ShortcutRef{
@@ -933,18 +981,74 @@ func configureLaunchCmd(cmd *exec.Cmd, requiresTerminal bool) {
 	}
 }
 
-// ClassifyWindowsAppOrigin distinguishes native Windows applications from WSLg / WSL entries (v0.1.2).
+// enumerateWSLDistros reads registered WSL distribution names directly from
+// HKCU\Software\Microsoft\Windows\CurrentVersion\Lxss\* with ZERO subprocess spawn (v0.1.3).
+func enumerateWSLDistros() []string {
+	k, err := registry.OpenKey(registry.CURRENT_USER, lxssKeyPath, registry.ENUMERATE_SUB_KEYS)
+	if err != nil {
+		return nil
+	}
+	defer k.Close()
+	subkeys, err := k.ReadSubKeyNames(-1)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	seen := make(map[string]bool)
+	for _, sk := range subkeys {
+		sub, err := registry.OpenKey(registry.CURRENT_USER, lxssKeyPath+`\`+sk, registry.QUERY_VALUE)
+		if err != nil {
+			continue
+		}
+		name, _, valErr := sub.GetStringValue("DistributionName")
+		sub.Close()
+		name = strings.TrimSpace(name)
+		if valErr == nil && name != "" && !seen[strings.ToLower(name)] {
+			seen[strings.ToLower(name)] = true
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// ClassifyWindowsAppOrigin distinguishes native Windows applications from WSLg / WSL entries.
 func ClassifyWindowsAppOrigin(displayName, platformID, entryPath, targetHint string) model.AppOrigin {
+	return ClassifyWindowsAppOriginWithDistros(displayName, platformID, entryPath, targetHint, nil)
+}
+
+// ClassifyWindowsAppOriginWithDistros classifies an app as Windows vs WSL using .lnk/path targets,
+// Start Menu distro folders, and registered Lxss distribution names (incl. Windows 11 WSLg "App (Distro)" suffix, v0.1.3).
+func ClassifyWindowsAppOriginWithDistros(displayName, platformID, entryPath, targetHint string, wslDistros []string) model.AppOrigin {
 	combined := strings.ToLower(displayName + " " + platformID + " " + entryPath + " " + targetHint)
 	if strings.Contains(combined, "wslg.exe") ||
 		strings.Contains(combined, "wsl.exe") ||
 		strings.Contains(combined, `\\wsl$`) ||
 		strings.Contains(combined, `\\wsl.localhost`) ||
 		strings.Contains(combined, "--distro-id") ||
-		strings.Contains(combined, "msrdc.exe") && strings.Contains(combined, "wsl") {
+		(strings.Contains(combined, "msrdc.exe") && strings.Contains(combined, "wsl")) {
 		return model.AppOriginWSL
 	}
+
+	lowName := strings.ToLower(strings.TrimSpace(displayName))
 	lowEntry := strings.ToLower(filepath.ToSlash(entryPath))
+
+	// Check against registered Lxss WSL distro names (both "(Distro)" WSLg suffix and Start Menu folder).
+	for _, distro := range wslDistros {
+		ld := strings.ToLower(strings.TrimSpace(distro))
+		if ld == "" {
+			continue
+		}
+		if strings.HasSuffix(lowName, "("+ld+")") {
+			return model.AppOriginWSL
+		}
+		if strings.Contains(lowEntry, "/programs/"+ld+"/") || strings.Contains(lowEntry, "/"+ld+"/") && strings.Contains(lowEntry, "/start menu/") {
+			return model.AppOriginWSL
+		}
+		if strings.Contains(strings.ToLower(targetHint), "-d "+ld) {
+			return model.AppOriginWSL
+		}
+	}
+
 	if strings.Contains(lowEntry, "/start menu/programs/") {
 		wslDistroFolders := []string{
 			"/programs/ubuntu",
@@ -965,25 +1069,31 @@ func ClassifyWindowsAppOrigin(displayName, platformID, entryPath, targetHint str
 	return model.AppOriginWindows
 }
 
-// sniffLnkTargetHint performs a bounded read (4 KiB) of a .lnk shortcut to detect WSLg targets without shell COM calls.
+// sniffLnkTargetHint performs a bounded read (32 KiB) of a .lnk ShellLink file to extract ASCII & UTF-16LE
+// target path and argument hints (e.g. wslg.exe, --distro-id, -d Ubuntu) without shell COM calls (v0.1.3).
 func sniffLnkTargetHint(lnkPath string) string {
 	f, err := os.Open(lnkPath)
 	if err != nil {
 		return ""
 	}
 	defer f.Close()
-	buf := make([]byte, 4096)
+	buf := make([]byte, 32*1024)
 	n, _ := f.Read(buf)
 	if n <= 0 {
 		return ""
 	}
 	raw := buf[:n]
-	// Extract both ASCII and UTF-16LE printable characters into a lowercase search buffer.
+	// Extract both ASCII and UTF-16LE printable characters (skipping null high bytes in UTF-16LE).
 	var sb strings.Builder
 	sb.Grow(n)
-	for _, b := range raw {
+	for i := 0; i < len(raw); i++ {
+		b := raw[i]
 		if b >= 0x20 && b <= 0x7E {
 			sb.WriteByte(b)
+		} else if b == 0 && i > 0 && raw[i-1] >= 0x20 && raw[i-1] <= 0x7E {
+			continue // UTF-16LE null high byte inside ASCII string
+		} else {
+			sb.WriteByte(' ')
 		}
 	}
 	return sb.String()

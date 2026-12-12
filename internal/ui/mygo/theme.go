@@ -40,13 +40,14 @@ type AppearancePrefs struct {
 	ThemeMode         ThemeMode
 	Density           Density
 	FontScale         float32
-	Opacity           float64 // 0.20..1.00 (default 0.92) for translucent materials
+	Opacity           float64 // 0.00..1.00 (default 0.92) for translucent materials (0% = pure glass/vibrancy!)
+	OpacitySet        bool    // distinguishes explicit 0.00 (0%) from unset zero value
 	LaunchpadIconSize int     // 28..64 (default 40)
 	ReducedMotion     bool
 	BlurAvailable     bool
 }
 
-// DefaultAppearancePrefs returns the v0.1.2 Deziro default: Follow System for everything.
+// DefaultAppearancePrefs returns the v0.1.3 Deziro default: Follow System for everything.
 func DefaultAppearancePrefs() AppearancePrefs {
 	return AppearancePrefs{
 		Material:          model.MaterialSystem,
@@ -54,6 +55,7 @@ func DefaultAppearancePrefs() AppearancePrefs {
 		Density:           DensityComfortable,
 		FontScale:         1.0,
 		Opacity:           0.92,
+		OpacitySet:        true,
 		LaunchpadIconSize: 40,
 		ReducedMotion:     false,
 		BlurAvailable:     true,
@@ -135,8 +137,10 @@ type MaterialSpec struct {
 	Material        model.ThemeMaterial // resolved concrete material (flat/liquid_glass/mica/acrylic)
 	RequestedMat    model.ThemeMaterial // user preference (may be "system")
 	Dark            bool
+	Opacity         float64
 	Tokens          theme.Tokens
 	Preset          presets.Preset
+	CanvasBase      style.Color // un-modulated base backdrop color (alpha scaled linearly 0.00..1.00!)
 	CanvasBg        style.Color
 	RowBg           style.Color
 	RowHoverBg      style.Color
@@ -147,6 +151,21 @@ type MaterialSpec struct {
 	UseGlass        bool
 	UseFrostBlur    bool
 	SurfaceElevated style.BoxShadow
+}
+
+// CanvasBgForOpacity computes the exact linear backdrop fill for any opacity in [0.00, 1.00].
+// At opacity == 0.00 on translucent materials, alpha is literally 0 (pure transparent vibrancy, ZERO veil!).
+func (m MaterialSpec) CanvasBgForOpacity(opacity float64) style.Color {
+	if m.Material == model.MaterialFlat {
+		return m.CanvasBase
+	}
+	if opacity <= 0 {
+		return style.Transparent
+	}
+	if opacity >= 1.0 {
+		return m.CanvasBase
+	}
+	return m.CanvasBase.Alpha(float32(opacity))
 }
 
 // BuildKit constructs a compiled deziro-ui Native controls.Kit plus tokens for tests and helpers.
@@ -161,9 +180,14 @@ func BuildMaterialKit(prefs AppearancePrefs, systemDark bool) (controls.Kit, Mat
 	return kit, spec
 }
 
-// BuildDeziroKit builds BOTH authentic deziro-ui uikit.Kit (for Header, Settings, Select, Hotkey, ContextMenu,
-// Toggle, Slider, Update widgets) AND controls.Kit (for SearchField, VirtualList) from official ui-presets!
+// BuildDeziroKit builds BOTH authentic deziro-ui uikit.Kit AND controls.Kit from official ui-presets!
 func BuildDeziroKit(prefs AppearancePrefs, systemDark bool) (uikit.Kit, controls.Kit, MaterialSpec) {
+	return BuildDeziroKitWithOpacityReader(prefs, systemDark, nil)
+}
+
+// BuildDeziroKitWithOpacityReader builds BOTH uikit.Kit and controls.Kit, optionally binding a live
+// opacity reader (0..100) so dragging the Opacity slider repaints materials at 60fps with ZERO remounts!
+func BuildDeziroKitWithOpacityReader(prefs AppearancePrefs, systemDark bool, opacityReader func() int) (uikit.Kit, controls.Kit, MaterialSpec) {
 	dark := ResolveDark(prefs.ThemeMode, systemDark)
 	modeStr := "light"
 	if dark {
@@ -204,13 +228,13 @@ func BuildDeziroKit(prefs AppearancePrefs, systemDark bool) (uikit.Kit, controls
 		tokens.Gap = 8
 	}
 
-	// Resolve surface opacity (0.20..1.00, default 0.92)
+	// Resolve surface opacity (0.00..1.00, default 0.92 ONLY when unset; explicit 0.00 = pure 0% transparency!)
 	opacity := prefs.Opacity
-	if opacity <= 0 {
+	if !prefs.OpacitySet && opacity == 0 {
 		opacity = 0.92
 	}
-	if opacity < 0.20 {
-		opacity = 0.20
+	if opacity < 0.0 {
+		opacity = 0.0
 	}
 	if opacity > 1.0 {
 		opacity = 1.0
@@ -218,7 +242,12 @@ func BuildDeziroKit(prefs AppearancePrefs, systemDark bool) (uikit.Kit, controls
 	opacityPct := int(opacity*100 + 0.5)
 
 	// Build authentic uikit.Kit directly from ui-presets catalog
-	uk := preset.Kit().WithInterfaceFont(deziroFontStack).WithSurfaceOpacity(opacityPct)
+	uk := preset.Kit().WithInterfaceFont(deziroFontStack)
+	if opacityReader != nil && resolvedMat != model.MaterialFlat {
+		uk = uk.WithSurfaceOpacityReader(opacityReader)
+	} else {
+		uk = uk.WithSurfaceOpacity(opacityPct)
+	}
 	if runtime.GOOS == "windows" {
 		uk = uk.WithHotkeyPlatform("windows")
 	} else {
@@ -246,39 +275,47 @@ func BuildDeziroKit(prefs AppearancePrefs, systemDark bool) (uikit.Kit, controls
 		Material:     resolvedMat,
 		RequestedMat: prefs.Material,
 		Dark:         dark,
+		Opacity:      opacity,
 		Tokens:       tokens,
 		Preset:       preset,
 		RowRadius:    10,
 	}
 
+	// Row surface opacity keeps cards legible even near 0% window backdrop opacity
+	rowAlphaScale := 0.28 + 0.72*opacity
+
 	if dark {
 		spec.Hairline = style.RGBA(255, 255, 255, 0.08)
 		switch resolvedMat {
 		case model.MaterialFlat:
-			spec.CanvasBg = style.Hex("#16181e")
+			spec.CanvasBase = style.Hex("#16181e")
+			spec.CanvasBg = spec.CanvasBase
 			spec.RowBg = style.Hex("#1e212a")
 			spec.RowHoverBg = style.Hex("#262a36")
 			spec.RowBorder = style.RGBA(255, 255, 255, 0.09)
 			spec.RowRadius = 8
 		case model.MaterialLiquidGlass:
-			spec.CanvasBg = style.Hex("#131726").Alpha(float32(opacity))
-			spec.RowBg = style.RGBA(34, 40, 62, float32(0.62*opacity))
-			spec.RowHoverBg = style.RGBA(48, 56, 86, float32(0.78*opacity))
+			spec.CanvasBase = style.Hex("#131726")
+			spec.CanvasBg = spec.CanvasBgForOpacity(opacity)
+			spec.RowBg = style.RGBA(34, 40, 62, float32(0.62*rowAlphaScale))
+			spec.RowHoverBg = style.RGBA(48, 56, 86, float32(0.78*rowAlphaScale))
 			spec.RowBorder = style.RGBA(190, 215, 255, 0.16)
-			spec.GlassTint = style.RGBA(110, 145, 240, 0.10)
+			spec.GlassTint = style.RGBA(110, 145, 240, float32(0.10*opacity))
 			spec.UseGlass = true
 			spec.RowRadius = 11
 			spec.SurfaceElevated = style.BoxShadow{X: 0, Y: 3, Blur: 12, Color: style.RGBA(0, 0, 0, 0.24)}
 		case model.MaterialMica:
-			spec.CanvasBg = style.Hex("#1c1d23").Alpha(float32(opacity))
-			spec.RowBg = style.RGBA(40, 42, 52, float32(0.80*opacity))
-			spec.RowHoverBg = style.RGBA(54, 57, 70, float32(0.90*opacity))
+			spec.CanvasBase = style.Hex("#1c1d23")
+			spec.CanvasBg = spec.CanvasBgForOpacity(opacity)
+			spec.RowBg = style.RGBA(40, 42, 52, float32(0.80*rowAlphaScale))
+			spec.RowHoverBg = style.RGBA(54, 57, 70, float32(0.90*rowAlphaScale))
 			spec.RowBorder = style.RGBA(255, 255, 255, 0.08)
 			spec.RowRadius = 8
 		case model.MaterialAcrylic:
-			spec.CanvasBg = style.Hex("#171923").Alpha(float32(opacity))
-			spec.RowBg = style.RGBA(34, 38, 52, float32(0.70*opacity))
-			spec.RowHoverBg = style.RGBA(48, 54, 72, float32(0.84*opacity))
+			spec.CanvasBase = style.Hex("#171923")
+			spec.CanvasBg = spec.CanvasBgForOpacity(opacity)
+			spec.RowBg = style.RGBA(34, 38, 52, float32(0.70*rowAlphaScale))
+			spec.RowHoverBg = style.RGBA(48, 54, 72, float32(0.84*rowAlphaScale))
 			spec.RowBorder = style.RGBA(255, 255, 255, 0.12)
 			spec.UseFrostBlur = true
 			spec.RowRadius = 10
@@ -287,30 +324,34 @@ func BuildDeziroKit(prefs AppearancePrefs, systemDark bool) (uikit.Kit, controls
 		spec.Hairline = style.RGBA(20, 24, 38, 0.08)
 		switch resolvedMat {
 		case model.MaterialFlat:
-			spec.CanvasBg = style.Hex("#f5f6f9")
+			spec.CanvasBase = style.Hex("#f5f6f9")
+			spec.CanvasBg = spec.CanvasBase
 			spec.RowBg = style.Hex("#ffffff")
 			spec.RowHoverBg = style.Hex("#eef1f7")
 			spec.RowBorder = style.RGBA(20, 24, 38, 0.09)
 			spec.RowRadius = 8
 		case model.MaterialLiquidGlass:
-			spec.CanvasBg = style.Hex("#eef1f8").Alpha(float32(opacity))
-			spec.RowBg = style.RGBA(255, 255, 255, float32(0.78*opacity))
-			spec.RowHoverBg = style.RGBA(255, 255, 255, float32(0.94*opacity))
+			spec.CanvasBase = style.Hex("#eef1f8")
+			spec.CanvasBg = spec.CanvasBgForOpacity(opacity)
+			spec.RowBg = style.RGBA(255, 255, 255, float32(0.78*rowAlphaScale))
+			spec.RowHoverBg = style.RGBA(255, 255, 255, float32(0.94*rowAlphaScale))
 			spec.RowBorder = style.RGBA(90, 108, 170, 0.16)
-			spec.GlassTint = style.RGBA(115, 130, 230, 0.08)
+			spec.GlassTint = style.RGBA(115, 130, 230, float32(0.08*opacity))
 			spec.UseGlass = true
 			spec.RowRadius = 11
 			spec.SurfaceElevated = style.BoxShadow{X: 0, Y: 3, Blur: 10, Color: style.RGBA(24, 32, 64, 0.08)}
 		case model.MaterialMica:
-			spec.CanvasBg = style.Hex("#f3f4f8").Alpha(float32(opacity))
-			spec.RowBg = style.RGBA(255, 255, 255, float32(0.88*opacity))
-			spec.RowHoverBg = style.RGBA(255, 255, 255, float32(0.98*opacity))
+			spec.CanvasBase = style.Hex("#f3f4f8")
+			spec.CanvasBg = spec.CanvasBgForOpacity(opacity)
+			spec.RowBg = style.RGBA(255, 255, 255, float32(0.88*rowAlphaScale))
+			spec.RowHoverBg = style.RGBA(255, 255, 255, float32(0.98*rowAlphaScale))
 			spec.RowBorder = style.RGBA(20, 24, 38, 0.07)
 			spec.RowRadius = 8
 		case model.MaterialAcrylic:
-			spec.CanvasBg = style.Hex("#f0f2f8").Alpha(float32(opacity))
-			spec.RowBg = style.RGBA(255, 255, 255, float32(0.78*opacity))
-			spec.RowHoverBg = style.RGBA(255, 255, 255, float32(0.92*opacity))
+			spec.CanvasBase = style.Hex("#f0f2f8")
+			spec.CanvasBg = spec.CanvasBgForOpacity(opacity)
+			spec.RowBg = style.RGBA(255, 255, 255, float32(0.78*rowAlphaScale))
+			spec.RowHoverBg = style.RGBA(255, 255, 255, float32(0.92*rowAlphaScale))
 			spec.RowBorder = style.RGBA(20, 24, 38, 0.10)
 			spec.UseFrostBlur = true
 			spec.RowRadius = 10

@@ -127,8 +127,8 @@ func TestDefaultsAndAppError(t *testing.T) {
 	}
 
 	ver := model.CurrentVersionInfo()
-	if ver.AppVersion != "0.1.2" || ver.IndexFormatVersion != 2 {
-		t.Fatalf("expected AppVersion 0.1.2 & IndexFormatVersion 2, got %+v", ver)
+	if ver.AppVersion != "0.1.3" || ver.IndexFormatVersion != 2 {
+		t.Fatalf("expected AppVersion 0.1.3 & IndexFormatVersion 2, got %+v", ver)
 	}
 	if got := model.DefaultSearchHotkey().DisplayLabel(model.LangZhCN); got != "双击 Ctrl" {
 		t.Fatalf("unexpected zh-CN keycap label: %q", got)
@@ -201,5 +201,31 @@ func TestDefaultsAndAppError(t *testing.T) {
 	_ = json.Unmarshal(stRaw, &stDec)
 	if stDec.RequestedMode != model.SourceModeAuto || stDec.FallbackReason != "helper unavailable" {
 		t.Fatalf("unexpected IndexStatus round-trip: %+v", stDec)
+	}
+
+	// Verify v0.1.3 LaunchpadFolder & FolderSize contracts.
+	if !model.FolderSize1x1.IsValid() || !model.FolderSize2x1.IsValid() || !model.FolderSize2x2.IsValid() || model.FolderSize("3x3").IsValid() {
+		t.Fatalf("unexpected FolderSize validation")
+	}
+	if model.NormalizeFolderSize("") != model.FolderSize1x1 || model.NormalizeFolderSize("bad") != model.FolderSize1x1 || model.NormalizeFolderSize(model.FolderSize2x2) != model.FolderSize2x2 {
+		t.Fatalf("unexpected NormalizeFolderSize behavior")
+	}
+	folder := model.LaunchpadFolder{
+		ID:     "folder-1",
+		Name:   "Utilities",
+		AppIDs: []string{"app-a", "app-b"},
+		Size:   model.FolderSize2x1,
+		Order:  3,
+	}
+	fRaw, fErr := json.Marshal(folder)
+	if fErr != nil {
+		t.Fatalf("marshal LaunchpadFolder: %v", fErr)
+	}
+	var fDec model.LaunchpadFolder
+	if uErr := json.Unmarshal(fRaw, &fDec); uErr != nil {
+		t.Fatalf("unmarshal LaunchpadFolder: %v", uErr)
+	}
+	if fDec.ID != "folder-1" || fDec.Name != "Utilities" || len(fDec.AppIDs) != 2 || fDec.Size != model.FolderSize2x1 || fDec.Order != 3 {
+		t.Fatalf("unexpected LaunchpadFolder round-trip: %+v", fDec)
 	}
 }

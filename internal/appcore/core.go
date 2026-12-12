@@ -33,6 +33,7 @@ type CoreOptions struct {
 	OnLaunchpadHotkeyActivate func()
 	FileDebounceOverride      *time.Duration
 	ContentDebounceOverride   *time.Duration
+	ToastDurationOverride     *time.Duration
 	Now                       func() time.Time
 	DisableReconnectLoop      bool
 }
@@ -63,6 +64,7 @@ const (
 	evHotkeyCaptured
 	evHotkeyCaptureCancelled
 	evIconsPrewarmed
+	evNTFSHelperOnline
 	evToast
 )
 
@@ -106,6 +108,7 @@ type internalEvent struct {
 	hotkeySt        *desktop.HotkeyStatus
 	hotkeySurface   model.SurfaceMode
 	capturedBinding *model.HotkeyBinding
+	ntfsHelperInfo  *model.NTFSHelperInfo
 
 	// Updater state
 	updateInfo      *model.UpdateInfo
@@ -143,24 +146,30 @@ type Core struct {
 	doneCh   chan struct{}
 
 	// Loop-private mutable state (ONLY touched inside run())
-	vm                ViewModel
-	querySeq          uint64
-	requestSeq        uint64
-	toastSeq          uint64
-	userMovedSelect   bool
-	nextCursor        string
-	searchTimer       *time.Timer
-	searchCancel      context.CancelFunc
-	activeRequestID   string
-	backendInstanceID string
-	lastEventSeq      uint64
-	subCancel         context.CancelFunc
-	reconnectAttempt  int
-	reconnectTimer    *time.Timer
+	vm                  ViewModel
+	querySeq            uint64
+	requestSeq          uint64
+	toastSeq            uint64
+	toastTimer          *time.Timer
+	userMovedSelect     bool
+	nextCursor          string
+	loadingMoreCursor   string
+	searchStartedAt     time.Time
+	searchTimer         *time.Timer
+	searchCancel        context.CancelFunc
+	activeRequestID     string
+	backendInstanceID   string
+	lastEventSeq        uint64
+	subCancel           context.CancelFunc
+	reconnectAttempt    int
+	reconnectTimer      *time.Timer
+	ntfsPollCancel      context.CancelFunc
 	recentErrors        map[model.ErrorCode]int
 	startedAt           time.Time
 	rawFileResults      []model.SearchItem
 	launchpadFiltered   []AppItemView
+	launchpadFolders    []LaunchpadFolderView
+	launchpadGridItems  []LaunchpadGridItem
 	launchpadCacheDirty bool
 
 	// Lock-free published snapshot & subscriber registry
@@ -275,6 +284,7 @@ func New(opts CoreOptions) (*Core, error) {
 		ScopeSubtitle:         i18n.T(activeLocale, "scope.all.subtitle"),
 		Sort:                  model.SortRelevance,
 		IsEmptyInput:          true,
+		AppsExpanded:          true, // v0.1.3: show all matching apps directly without 5-item cap
 		Config:                cfg,
 		Material:              cfg.Appearance.Material,
 		ResolvedMaterial:      resolvedMaterial,
@@ -511,6 +521,10 @@ func (c *Core) run() {
 }
 
 func (c *Core) cleanupTimersLocked() {
+	if c.toastTimer != nil {
+		c.toastTimer.Stop()
+		c.toastTimer = nil
+	}
 	if c.searchTimer != nil {
 		c.searchTimer.Stop()
 		c.searchTimer = nil
@@ -522,6 +536,10 @@ func (c *Core) cleanupTimersLocked() {
 	if c.reconnectTimer != nil {
 		c.reconnectTimer.Stop()
 		c.reconnectTimer = nil
+	}
+	if c.ntfsPollCancel != nil {
+		c.ntfsPollCancel()
+		c.ntfsPollCancel = nil
 	}
 	if c.subCancel != nil {
 		c.subCancel()
@@ -659,6 +677,83 @@ func (c *Core) handleActionLocked(a Action) error {
 	case ActionLaunchpadReorderApp:
 		return c.handleLaunchpadReorderLocked(a.AppID, a.Order)
 
+	case ActionCreateLaunchpadFolder:
+		name := strings.TrimSpace(a.Name)
+		if name == "" {
+			name = i18n.T(c.vm.ActiveLocale, "folder.default_name")
+		}
+		f, err := c.catalog.CreateFolder(a.TargetAppID, a.DraggedAppID, name)
+		if err != nil {
+			c.setErrorToastLocked(err)
+			return err
+		}
+		c.persistAppsStateLocked()
+		c.markLaunchpadDirtyLocked()
+		c.refreshLaunchpadLocked()
+		c.vm.Launchpad.OpenFolderID = f.ID
+		return nil
+
+	case ActionAddAppToFolder:
+		if err := c.catalog.AddAppToFolder(a.FolderID, a.AppID); err != nil {
+			c.setErrorToastLocked(err)
+			return err
+		}
+		c.persistAppsStateLocked()
+		c.markLaunchpadDirtyLocked()
+		c.refreshLaunchpadLocked()
+		return nil
+
+	case ActionRemoveAppFromFolder:
+		dissolved, err := c.catalog.RemoveAppFromFolder(a.FolderID, a.AppID)
+		if err != nil {
+			c.setErrorToastLocked(err)
+			return err
+		}
+		if dissolved && c.vm.Launchpad.OpenFolderID == a.FolderID {
+			c.vm.Launchpad.OpenFolderID = ""
+		}
+		c.persistAppsStateLocked()
+		c.markLaunchpadDirtyLocked()
+		c.refreshLaunchpadLocked()
+		return nil
+
+	case ActionRenameLaunchpadFolder:
+		if err := c.catalog.RenameFolder(a.FolderID, a.Name); err != nil {
+			c.setErrorToastLocked(err)
+			return err
+		}
+		c.persistAppsStateLocked()
+		c.markLaunchpadDirtyLocked()
+		c.refreshLaunchpadLocked()
+		return nil
+
+	case ActionResizeLaunchpadFolder:
+		if err := c.catalog.ResizeFolder(a.FolderID, a.FolderSize); err != nil {
+			c.setErrorToastLocked(err)
+			return err
+		}
+		c.persistAppsStateLocked()
+		c.markLaunchpadDirtyLocked()
+		c.refreshLaunchpadLocked()
+		return nil
+
+	case ActionDeleteLaunchpadFolder:
+		if err := c.catalog.DeleteFolder(a.FolderID); err != nil {
+			c.setErrorToastLocked(err)
+			return err
+		}
+		if c.vm.Launchpad.OpenFolderID == a.FolderID {
+			c.vm.Launchpad.OpenFolderID = ""
+		}
+		c.persistAppsStateLocked()
+		c.markLaunchpadDirtyLocked()
+		c.refreshLaunchpadLocked()
+		return nil
+
+	case ActionOpenLaunchpadFolder:
+		c.vm.Launchpad.OpenFolderID = a.FolderID
+		return nil
+
 	case ActionSetView:
 		c.vm.ActiveView = a.View
 		if a.View == ViewDiagnostics {
@@ -688,7 +783,9 @@ func (c *Core) handleActionLocked(a Action) error {
 		return nil
 
 	case ActionDismissToast:
-		c.vm.Toast = nil
+		if a.ToastSeq == 0 || a.ToastSeq == c.vm.ToastSeq {
+			c.vm.Toast = nil
+		}
 		return nil
 
 	// Query / Scope / Filter / Selection / Paging
@@ -707,7 +804,7 @@ func (c *Core) handleActionLocked(a Action) error {
 		return nil
 
 	case ActionSetFilterChips:
-		c.vm.FilterChips = a.FilterChips
+		c.vm.FilterChips = sanitizeFilterChips(c.vm.FilterChips, a.FilterChips, c.vm.Scope)
 		c.recomputeQueryLocked()
 		return nil
 
@@ -1205,6 +1302,9 @@ func (c *Core) handleInternalEventLocked(ev internalEvent) {
 	case evIconsPrewarmed:
 		c.vm.IconsReadySeq++
 
+	case evNTFSHelperOnline:
+		c.handleNTFSHelperOnlineLocked(ev.ntfsHelperInfo)
+
 	case evToast:
 		c.setToastLocked(ev.toastSeverity, ev.toastMsg)
 	}
@@ -1383,11 +1483,25 @@ func (c *Core) persistConfigLocked() {
 
 func (c *Core) setToastLocked(severity, msg string) {
 	c.toastSeq++
+	seq := c.toastSeq
+	c.vm.ToastSeq = seq
 	c.vm.Toast = &ToastMessage{
-		ID:       c.toastSeq,
+		ID:       seq,
 		Severity: severity,
 		Message:  msg,
 		At:       c.opts.Now(),
+	}
+	if c.toastTimer != nil {
+		c.toastTimer.Stop()
+	}
+	dur := 2800 * time.Millisecond
+	if c.opts.ToastDurationOverride != nil {
+		dur = *c.opts.ToastDurationOverride
+	}
+	if dur > 0 {
+		c.toastTimer = time.AfterFunc(dur, func() {
+			c.Dispatch(Action{Type: ActionDismissToast, ToastSeq: seq})
+		})
 	}
 }
 

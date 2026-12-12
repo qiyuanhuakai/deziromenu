@@ -1,12 +1,12 @@
-; NSIS Per-User Installer for DeziroMenu v0.1.2 (Windows amd64 & arm64, zero elevation required).
+; NSIS Per-User Installer for DeziroMenu v0.1.3 (Windows amd64 & arm64, zero elevation required).
 ; Built with makensis (native or via Docker):
-;   makensis -DVERSION=0.1.2 -DARCH=amd64 -DSTAGE_DIR=... -DICON_PATH=... -DOUT_FILE=... deziromenu.nsi
+;   makensis -DVERSION=0.1.3 -DARCH=amd64 -DSTAGE_DIR=... -DICON_PATH=... -DOUT_FILE=... deziromenu.nsi
 
 Unicode True
 !include "MUI2.nsh"
 
 !ifndef VERSION
-  !define VERSION "0.1.2"
+  !define VERSION "0.1.3"
 !endif
 !ifndef ARCH
   !define ARCH "amd64"
@@ -28,6 +28,8 @@ InstallDirRegKey HKCU "Software\DeziroMenu" "InstallDir"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 
+Icon "${ICON_PATH}"
+UninstallIcon "${ICON_PATH}"
 !define MUI_ICON "${ICON_PATH}"
 !define MUI_UNICON "${ICON_PATH}"
 !define MUI_ABORTWARNING

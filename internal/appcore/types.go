@@ -125,19 +125,24 @@ type ViewModel struct {
 	LoadingApps      bool               `json:"loading_apps"`
 	LoadingFiles     bool               `json:"loading_files"`
 	LoadingContent   bool               `json:"loading_content"`
+	SearchInProgress bool               `json:"search_in_progress"`
+	SearchElapsedMs  int64              `json:"search_elapsed_ms"`
 	Coverage         model.Coverage     `json:"coverage"`
 	ResultCount      model.ResultCount  `json:"result_count"`
 	ResultError      *model.AppError    `json:"result_error,omitempty"`
 
 	// Sources & Backend State
-	BackendConnected bool                    `json:"backend_connected"`
-	BackendOwnerMode model.OwnerMode         `json:"backend_owner_mode,omitempty"`
-	BackendVersion   *model.VersionInfo      `json:"backend_version,omitempty"`
-	Sources          []model.Source          `json:"sources,omitempty"`
-	IndexStatuses    []model.IndexStatus     `json:"index_statuses,omitempty"`
-	SourceModeViews  []SourceModeView        `json:"source_mode_views,omitempty"`
-	NTFSHelper       *model.NTFSHelperInfo   `json:"ntfs_helper,omitempty"`
-	SuggestedRoots   []desktop.SuggestedRoot `json:"suggested_roots,omitempty"`
+	BackendConnected     bool                    `json:"backend_connected"`
+	BackendOwnerMode     model.OwnerMode         `json:"backend_owner_mode,omitempty"`
+	BackendVersion       *model.VersionInfo      `json:"backend_version,omitempty"`
+	Sources              []model.Source          `json:"sources,omitempty"`
+	IndexStatuses        []model.IndexStatus     `json:"index_statuses,omitempty"`
+	IndexingActive       bool                    `json:"indexing_active"`
+	IndexingSourceLabel  string                  `json:"indexing_source_label,omitempty"`
+	IndexingScannedCount int64                   `json:"indexing_scanned_count"`
+	SourceModeViews      []SourceModeView        `json:"source_mode_views,omitempty"`
+	NTFSHelper           *model.NTFSHelperInfo   `json:"ntfs_helper,omitempty"`
+	SuggestedRoots       []desktop.SuggestedRoot `json:"suggested_roots,omitempty"`
 
 	// Settings (4 groups), Appearance (v0.1.2 Follow-System + Opacity + IconSize + LowMemory + i18n), Dual Hotkeys, Auto-Update
 	Config                 persistence.Config     `json:"config"`
@@ -172,6 +177,7 @@ type ViewModel struct {
 	// Non-focus-stealing Feedback & Panel Visibility Signal
 	Banner       *BannerMessage `json:"banner,omitempty"`
 	Toast        *ToastMessage  `json:"toast,omitempty"`
+	ToastSeq     uint64         `json:"toast_seq"`
 	PanelVisible bool           `json:"panel_visible"`
 	PanelHideSeq uint64         `json:"panel_hide_seq"`
 }
@@ -191,13 +197,20 @@ const (
 	ActionCloseModal   ActionType = "close_modal"
 	ActionDismissToast ActionType = "dismiss_toast"
 
-	// Launchpad Surface Actions (v0.1.2)
+	// Launchpad Surface Actions (v0.1.3 folders + paging)
 	ActionLaunchpadSetPage         ActionType = "launchpad_set_page"
 	ActionLaunchpadSetPageSize     ActionType = "launchpad_set_page_size"
 	ActionLaunchpadFilter          ActionType = "launchpad_filter"
 	ActionLaunchpadSetCategory     ActionType = "launchpad_set_category"
 	ActionLaunchpadSetOriginFilter ActionType = "launchpad_set_origin_filter"
 	ActionLaunchpadReorderApp      ActionType = "launchpad_reorder_app"
+	ActionCreateLaunchpadFolder    ActionType = "create_launchpad_folder"
+	ActionAddAppToFolder           ActionType = "add_app_to_folder"
+	ActionRemoveAppFromFolder      ActionType = "remove_app_from_folder"
+	ActionRenameLaunchpadFolder    ActionType = "rename_launchpad_folder"
+	ActionResizeLaunchpadFolder    ActionType = "resize_launchpad_folder"
+	ActionDeleteLaunchpadFolder    ActionType = "delete_launchpad_folder"
+	ActionOpenLaunchpadFolder      ActionType = "open_launchpad_folder"
 
 	// Query, Scope, Filter, Selection, Pagination
 	ActionSetQuery                ActionType = "set_query"
@@ -311,12 +324,19 @@ type OnboardingInput struct {
 type Action struct {
 	Type ActionType
 
-	// Navigation, Surface & Modal
+	// Navigation, Surface, Folders & Modal
 	Surface  model.SurfaceMode
 	View     ViewKind
 	Modal    ModalKind
 	Page     int
 	PageSize int
+	ToastSeq uint64
+
+	// Launchpad Folders (v0.1.3)
+	FolderID     string
+	TargetAppID  string
+	DraggedAppID string
+	FolderSize   model.FolderSize
 
 	// Query / Scope / Filters / Selection
 	Query            string

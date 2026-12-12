@@ -12,8 +12,13 @@ import (
 // ExtractorPoolAdapter adapts internal/extractor.Pool to core.ContentExtractor,
 // giving engine/core killable worker governance, PDF/OOXML/HTML/text extraction,
 // encoding policies, and handle-bound SHA-256 freshness verification (Spec TXT-002..005).
+// It safely re-creates an underlying Pool on demand if Close() was invoked when all content
+// indexing was temporarily disabled, ensuring off->on content toggles never brick extraction.
 type ExtractorPoolAdapter struct {
-	pool *extractor.Pool
+	poolMu     sync.RWMutex
+	pool       *extractor.Pool
+	cfg        *extractor.PoolConfig
+	poolClosed bool
 
 	mu       sync.RWMutex
 	identMap map[string]struct{ dev, fid uint64 }
@@ -30,15 +35,54 @@ func NewExtractorPoolAdapter(pool *extractor.Pool) *ExtractorPoolAdapter {
 	}
 }
 
+// NewExtractorPoolAdapterWithConfig creates an ExtractorPoolAdapter from cfg so that
+// disabling all content indexing immediately reaps all workers via Close() while re-enabling
+// content indexing transparently spawns a fresh Pool with the exact same configuration.
+func NewExtractorPoolAdapterWithConfig(cfg extractor.PoolConfig) *ExtractorPoolAdapter {
+	cp := cfg
+	return &ExtractorPoolAdapter{
+		pool:     extractor.NewPool(cp),
+		cfg:      &cp,
+		identMap: make(map[string]struct{ dev, fid uint64 }),
+	}
+}
+
+func (a *ExtractorPoolAdapter) ensurePool() *extractor.Pool {
+	a.poolMu.RLock()
+	if a.pool != nil && !a.poolClosed {
+		p := a.pool
+		a.poolMu.RUnlock()
+		return p
+	}
+	a.poolMu.RUnlock()
+
+	a.poolMu.Lock()
+	defer a.poolMu.Unlock()
+	if a.pool != nil && !a.poolClosed {
+		return a.pool
+	}
+	var cfg extractor.PoolConfig
+	if a.cfg != nil {
+		cfg = *a.cfg
+	} else {
+		cfg = extractor.DefaultPoolConfig()
+		cfg.AllowInProcessFallback = true
+	}
+	a.pool = extractor.NewPool(cfg)
+	a.poolClosed = false
+	return a.pool
+}
+
 func (a *ExtractorPoolAdapter) SupportedFormats() []model.FormatCapability {
-	return a.pool.ModelFormatCapabilities()
+	return a.ensurePool().ModelFormatCapabilities()
 }
 
 func (a *ExtractorPoolAdapter) SupportedEncodings() []string {
-	return a.pool.SupportedEncodings()
+	return a.ensurePool().SupportedEncodings()
 }
 
 func (a *ExtractorPoolAdapter) Extract(ctx context.Context, in ExtractInput) (*ExtractOutput, error) {
+	p := a.ensurePool()
 	prio := extractor.PriorityBackground
 	if in.Priority == PriorityInteractive {
 		prio = extractor.PriorityInteractive
@@ -53,7 +97,7 @@ func (a *ExtractorPoolAdapter) Extract(ctx context.Context, in ExtractInput) (*E
 		maxText = in.MaxContainerTextBytes
 	}
 
-	res, err := a.pool.Extract(ctx, extractor.ExtractRequest{
+	res, err := p.Extract(ctx, extractor.ExtractRequest{
 		NativePath:    in.NativePath,
 		AllowedRoot:   in.AllowedRoot,
 		Encoding:      in.Encoding,
@@ -109,7 +153,7 @@ func (a *ExtractorPoolAdapter) VerifyVersion(ctx context.Context, nativePath, al
 		CoveredBytes:   expected.CoveredBytes,
 	}
 
-	match, cur, st, reason := a.pool.VerifyVersion(ctx, nativePath, allowedRoot, expInfo)
+	match, cur, st, reason := a.ensurePool().VerifyVersion(ctx, nativePath, allowedRoot, expInfo)
 	if st != extractor.StatusOK && st != extractor.StatusMutatedDuringRead {
 		return false, model.FileVersion{}, fmt.Errorf("%s: %s", st, reason)
 	}
@@ -129,10 +173,11 @@ func (a *ExtractorPoolAdapter) BuildSnippets(out *ExtractOutput, terms, phrases 
 	if out == nil {
 		return nil
 	}
+	p := a.ensurePool()
 	if rawRes, ok := out.RawResult.(*extractor.ExtractResult); ok && rawRes != nil {
-		return a.pool.BuildSnippets(rawRes, terms, phrases, maxSnippets)
+		return p.BuildSnippets(rawRes, terms, phrases, maxSnippets)
 	}
-	return a.pool.BuildSnippets(&extractor.ExtractResult{
+	return p.BuildSnippets(&extractor.ExtractResult{
 		Text:             out.Text,
 		Truncated:        out.Truncated,
 		HasVerifiedLines: out.PlainTextLines,
@@ -140,9 +185,23 @@ func (a *ExtractorPoolAdapter) BuildSnippets(out *ExtractOutput, terms, phrases 
 }
 
 func (a *ExtractorPoolAdapter) ActiveWorkers() int {
-	return a.pool.ActiveWorkers()
+	a.poolMu.RLock()
+	p := a.pool
+	closed := a.poolClosed
+	a.poolMu.RUnlock()
+	if p == nil || closed {
+		return 0
+	}
+	return p.ActiveWorkers()
 }
 
 func (a *ExtractorPoolAdapter) Close() error {
-	return a.pool.Close()
+	a.poolMu.Lock()
+	p := a.pool
+	a.poolClosed = true
+	a.poolMu.Unlock()
+	if p == nil {
+		return nil
+	}
+	return p.Close()
 }

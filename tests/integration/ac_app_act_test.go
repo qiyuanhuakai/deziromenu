@@ -172,9 +172,11 @@ type stubEngine struct {
 	helloErr     error
 	searchFn     func(ctx context.Context, params protocol.SearchParams) (*model.SearchBatch, error)
 	cancelledIDs []string
-	searchCalls  atomic.Int32
-	trimCalls    atomic.Int32
-	addedSources []protocol.SourcesAddParams
+	searchCalls    atomic.Int32
+	trimCalls      atomic.Int32
+	addedSources   []protocol.SourcesAddParams
+	updatedSources []protocol.SourcesUpdateParams
+	contentConfigs []protocol.ContentConfigureParams
 }
 
 func (e *stubEngine) Hello(context.Context) (*protocol.HelloResult, error) {
@@ -210,7 +212,19 @@ func (e *stubEngine) Cancel(_ context.Context, params protocol.CancelParams) err
 }
 
 func (e *stubEngine) SourcesList(context.Context) (*protocol.SourcesListResult, error) {
-	return &protocol.SourcesListResult{}, nil
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out := make([]model.Source, 0, len(e.addedSources))
+	for _, p := range e.addedSources {
+		out = append(out, model.Source{
+			SourceID:      "src-seeded",
+			NativeRoot:    p.NativeRoot,
+			Mode:          p.Mode,
+			NamePolicy:    p.NamePolicy,
+			ContentPolicy: p.ContentPolicy,
+		})
+	}
+	return &protocol.SourcesListResult{Sources: out}, nil
 }
 func (e *stubEngine) SourcesAdd(_ context.Context, p protocol.SourcesAddParams) (*protocol.SourcesAddResult, error) {
 	e.mu.Lock()
@@ -218,8 +232,15 @@ func (e *stubEngine) SourcesAdd(_ context.Context, p protocol.SourcesAddParams) 
 	e.mu.Unlock()
 	return &protocol.SourcesAddResult{Source: model.Source{SourceID: "src-seeded", NativeRoot: p.NativeRoot, Mode: p.Mode, ContentPolicy: p.ContentPolicy}}, nil
 }
-func (e *stubEngine) SourcesUpdate(context.Context, protocol.SourcesUpdateParams) (*protocol.SourcesUpdateResult, error) {
-	return &protocol.SourcesUpdateResult{}, nil
+func (e *stubEngine) SourcesUpdate(_ context.Context, p protocol.SourcesUpdateParams) (*protocol.SourcesUpdateResult, error) {
+	e.mu.Lock()
+	e.updatedSources = append(e.updatedSources, p)
+	e.mu.Unlock()
+	src := model.Source{SourceID: p.SourceID}
+	if p.Mode != nil {
+		src.Mode = *p.Mode
+	}
+	return &protocol.SourcesUpdateResult{Source: src}, nil
 }
 func (e *stubEngine) SourcesRemove(context.Context, protocol.SourcesRemoveParams) (*protocol.SourcesRemoveResult, error) {
 	return &protocol.SourcesRemoveResult{}, nil
@@ -236,7 +257,10 @@ func (e *stubEngine) IndexResume(context.Context, string) (*protocol.IndexContro
 func (e *stubEngine) IndexRebuild(context.Context, string, string) (*protocol.IndexControlResult, error) {
 	return &protocol.IndexControlResult{}, nil
 }
-func (e *stubEngine) ContentConfigure(context.Context, protocol.ContentConfigureParams) (*protocol.ContentConfigureResult, error) {
+func (e *stubEngine) ContentConfigure(_ context.Context, p protocol.ContentConfigureParams) (*protocol.ContentConfigureResult, error) {
+	e.mu.Lock()
+	e.contentConfigs = append(e.contentConfigs, p)
+	e.mu.Unlock()
 	return &protocol.ContentConfigureResult{}, nil
 }
 func (e *stubEngine) ContentClear(context.Context, string) (*protocol.ContentClearResult, error) {

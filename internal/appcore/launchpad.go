@@ -8,39 +8,56 @@ import (
 )
 
 const (
-	defaultLaunchpadPageSize = 24 // 6 columns × 4 rows fixed non-scrolling viewport grid (v0.1.1)
+	defaultLaunchpadPageSize = 24 // 6 columns × 4 rows fixed non-scrolling viewport grid (v0.1.3)
 	minLaunchpadPageSize     = 6
 	maxLaunchpadPageSize     = 60
 )
 
-// LaunchpadViewModel holds the separated macOS/tablet-style paged app grid state (v0.1.1).
+// LaunchpadFolderView pairs a persisted LaunchpadFolder with its resolved visible member apps (v0.1.3).
+type LaunchpadFolderView struct {
+	Folder model.LaunchpadFolder `json:"folder"`
+	Apps   []AppItemView         `json:"apps,omitempty"`
+}
+
+// LaunchpadGridItem is a single unified top-level grid tile (either a standalone app or a folder, v0.1.3).
+type LaunchpadGridItem struct {
+	Kind   string               `json:"kind"` // "app" or "folder"
+	App    *AppItemView         `json:"app,omitempty"`
+	Folder *LaunchpadFolderView `json:"folder,omitempty"`
+}
+
+// LaunchpadViewModel holds the separated macOS/tablet-style paged app grid state (v0.1.3).
 // Kept strictly independent from Search's RawQuery and card-list results.
 type LaunchpadViewModel struct {
-	FilterQuery      string          `json:"filter_query,omitempty"`
-	ActiveCategoryID string          `json:"active_category_id,omitempty"`
-	OriginFilter     model.AppOrigin `json:"origin_filter,omitempty"` // "", "windows", "wsl", "manual"
-	Page             int             `json:"page"`
-	PageSize         int             `json:"page_size"`
-	TotalPages       int             `json:"total_pages"`
-	TotalApps        int             `json:"total_apps"`
-	PageApps         []AppItemView   `json:"page_apps,omitempty"`
-	AllFilteredApps  []AppItemView   `json:"all_filtered_apps,omitempty"`
+	FilterQuery      string                `json:"filter_query,omitempty"`
+	ActiveCategoryID string                `json:"active_category_id,omitempty"`
+	OriginFilter     model.AppOrigin       `json:"origin_filter,omitempty"` // "", "windows", "wsl", "manual"
+	Page             int                   `json:"page"`
+	PageSize         int                   `json:"page_size"`
+	TotalPages       int                   `json:"total_pages"`
+	TotalApps        int                   `json:"total_apps"`
+	PageApps         []AppItemView         `json:"page_apps,omitempty"`
+	AllFilteredApps  []AppItemView         `json:"all_filtered_apps,omitempty"`
+	Folders          []LaunchpadFolderView `json:"folders,omitempty"`
+	OpenFolderID     string                `json:"open_folder_id,omitempty"`
+	GridItems        []LaunchpadGridItem   `json:"grid_items,omitempty"`
+	AllGridItems     []LaunchpadGridItem   `json:"all_grid_items,omitempty"`
 }
 
 // clone returns an immutable shallow copy of LaunchpadViewModel in O(1) time.
-// Both PageApps and AllFilteredApps are 3-index-capped (len == cap) immutable slices
-// replaced atomically on rebuild and never mutated in place.
+// PageApps, AllFilteredApps, Folders, GridItems, and AllGridItems are 3-index-capped (len == cap)
+// immutable slices replaced atomically on rebuild and never mutated in place.
 func (l LaunchpadViewModel) clone() LaunchpadViewModel {
 	return l
 }
 
-// markLaunchpadDirty marks the cached filtered Launchpad list stale so the next refresh rebuilds it.
+// markLaunchpadDirtyLocked marks the cached filtered Launchpad list stale so the next refresh rebuilds it.
 func (c *Core) markLaunchpadDirtyLocked() {
 	c.launchpadCacheDirty = true
 }
 
-// refreshLaunchpadLocked rebuilds the cached filtered list ONLY when catalog, filter, or category changed,
-// then slices PageApps in O(1) time.
+// refreshLaunchpadLocked rebuilds the cached filtered list ONLY when catalog, filter, folders, or category changed,
+// then slices PageApps & GridItems in O(1) time.
 func (c *Core) refreshLaunchpadLocked() {
 	lp := &c.vm.Launchpad
 	if lp.PageSize < minLaunchpadPageSize {
@@ -58,8 +75,8 @@ func (c *Core) refreshLaunchpadLocked() {
 	c.sliceLaunchpadPageLocked()
 }
 
-// sliceLaunchpadPageLocked performs O(1) instant page slicing against c.launchpadFiltered
-// with ZERO re-filtering, ZERO re-sorting, and ZERO Pinyin recomputation (v0.1.1).
+// sliceLaunchpadPageLocked performs O(1) instant page slicing against c.launchpadFiltered and c.launchpadGridItems
+// with ZERO re-filtering, ZERO re-sorting, and ZERO Pinyin recomputation (v0.1.3).
 func (c *Core) sliceLaunchpadPageLocked() {
 	lp := &c.vm.Launchpad
 	if lp.PageSize < minLaunchpadPageSize {
@@ -70,10 +87,28 @@ func (c *Core) sliceLaunchpadPageLocked() {
 	}
 
 	filtered := c.launchpadFiltered
+	gridAll := c.launchpadGridItems
 	lp.AllFilteredApps = filtered
+	lp.AllGridItems = gridAll
+	lp.Folders = c.launchpadFolders
 	lp.TotalApps = len(filtered)
 
-	totalPages := (len(filtered) + lp.PageSize - 1) / lp.PageSize
+	// Validate OpenFolderID still exists.
+	if lp.OpenFolderID != "" {
+		found := false
+		for _, fv := range lp.Folders {
+			if fv.Folder.ID == lp.OpenFolderID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			lp.OpenFolderID = ""
+		}
+	}
+
+	totalItems := len(gridAll)
+	totalPages := (totalItems + lp.PageSize - 1) / lp.PageSize
 	if totalPages < 1 {
 		totalPages = 1
 	}
@@ -86,15 +121,26 @@ func (c *Core) sliceLaunchpadPageLocked() {
 	}
 
 	start := lp.Page * lp.PageSize
+	if start >= len(gridAll) {
+		lp.GridItems = nil
+	} else {
+		end := start + lp.PageSize
+		if end > len(gridAll) {
+			end = len(gridAll)
+		}
+		lp.GridItems = gridAll[start:end:end]
+	}
+
+	// Keep PageApps populated for flat app access & backwards compatibility.
 	if start >= len(filtered) {
 		lp.PageApps = nil
-		return
+	} else {
+		end := start + lp.PageSize
+		if end > len(filtered) {
+			end = len(filtered)
+		}
+		lp.PageApps = filtered[start:end:end]
 	}
-	end := start + lp.PageSize
-	if end > len(filtered) {
-		end = len(filtered)
-	}
-	lp.PageApps = filtered[start:end:end]
 }
 
 func (c *Core) rebuildLaunchpadFilteredCacheLocked() {
@@ -102,8 +148,8 @@ func (c *Core) rebuildLaunchpadFilteredCacheLocked() {
 	var filtered []AppItemView
 	filterText := strings.TrimSpace(lp.FilterQuery)
 	if filterText != "" {
-		// Use the full AppCatalog matcher (Exact > Prefix > Alias > Substring > Pinyin > Bounded Fuzzy)
-		// filtered by active category if selected.
+		// When actively filtering inside Launchpad, match ALL visible apps (including inside folders)
+		// so users can always find any app directly by name, alias, or Pinyin.
 		ast, err := query.Parse(filterText)
 		if err != nil {
 			ast = model.QueryAST{Raw: filterText, Terms: strings.Fields(filterText)}
@@ -115,7 +161,7 @@ func (c *Core) rebuildLaunchpadFilteredCacheLocked() {
 			if !ok || ov.Hidden {
 				continue
 			}
-			if lp.ActiveCategoryID != "" && ov.Category != lp.ActiveCategoryID {
+			if !matchesCategoryFilter(ent, ov, lp.ActiveCategoryID) {
 				continue
 			}
 			if !matchesOriginFilter(ent, lp.OriginFilter) {
@@ -146,6 +192,59 @@ func (c *Core) rebuildLaunchpadFilteredCacheLocked() {
 		filtered = append(filtered, otherGroup...)
 	}
 	c.launchpadFiltered = filtered[:len(filtered):len(filtered)]
+
+	// Build resolved folder views from visible filtered apps.
+	byID := make(map[string]AppItemView, len(filtered))
+	for _, av := range filtered {
+		byID[av.Entry.AppID] = av
+	}
+
+	rawFolders := c.catalog.Folders()
+	folderViews := make([]LaunchpadFolderView, 0, len(rawFolders))
+	inFolder := make(map[string]bool)
+
+	if filterText == "" {
+		for _, f := range rawFolders {
+			members := make([]AppItemView, 0, len(f.AppIDs))
+			for _, id := range f.AppIDs {
+				if av, ok := byID[id]; ok {
+					members = append(members, av)
+				}
+			}
+			if len(members) == 0 {
+				continue
+			}
+			for _, m := range members {
+				inFolder[m.Entry.AppID] = true
+			}
+			folderViews = append(folderViews, LaunchpadFolderView{
+				Folder: f,
+				Apps:   members[:len(members):len(members)],
+			})
+		}
+	}
+	c.launchpadFolders = folderViews[:len(folderViews):len(folderViews)]
+
+	// Compose unified top-level GridItems: folders first (or ordered), then ungrouped apps (NO duplicates!).
+	grid := make([]LaunchpadGridItem, 0, len(folderViews)+len(filtered))
+	for i := range folderViews {
+		fv := folderViews[i]
+		grid = append(grid, LaunchpadGridItem{
+			Kind:   "folder",
+			Folder: &fv,
+		})
+	}
+	for i := range filtered {
+		if inFolder[filtered[i].Entry.AppID] {
+			continue // Already grouped inside a top-level folder tile!
+		}
+		av := filtered[i]
+		grid = append(grid, LaunchpadGridItem{
+			Kind: "app",
+			App:  &av,
+		})
+	}
+	c.launchpadGridItems = grid[:len(grid):len(grid)]
 }
 
 func matchesOriginFilter(ent model.AppEntry, filter model.AppOrigin) bool {

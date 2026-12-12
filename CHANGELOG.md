@@ -2,6 +2,32 @@
 
 All notable changes to DeziroMenu are documented in this file.
 
+## [0.1.3] - 2026-12-12
+
+Real-world UX polish, drag-and-drop Launchpad folders, unified hover actions & conflict-free search filters, true `0%–100%` transparency with lag-free continuous sliders, automatic Windows vs WSL categorization, live NTFS auto-switch, embedded Windows PE icons on every executable & installer, and SHA-256 Authenticode code signing.
+
+### Added
+- **Launchpad Drag-and-Drop Folders (`internal/model`, `internal/persistence`, `internal/appcore`, `internal/ui/mygo`):**
+  - Drag one app onto another to create a folder, or drop apps onto existing folders; folders persist in `AppsState.Folders` (`1×1`, `2×1`, and `2×2` grid sizes).
+  - Click any folder to open the themed **Folder Overlay** with inline rename, `1×1` / `2×1` / `2×2` size switcher, app launch & remove (auto-dissolves when `<= 1` app remains), and ungroup.
+- **Windows PE Icons & VersionInfo on ALL 5 Executables + Installers (`scripts/gen_winres.go`, `scripts/verify_winres.go`):**
+  - Pure-Go COFF `.syso` generator embeds `packaging/icons/deziromenu.ico` (`RT_ICON` + `RT_GROUP_ICON`) and Win32 `VS_VERSIONINFO` (`ProductName`, per-binary `FileDescription`, `FileVersion=0.1.3.0`) into both `amd64` and `arm64` builds of `deziromenu.exe`, `deziromenud.exe`, `deziromenuctl.exe`, `deziromenu-extractor.exe`, and `deziromenu-ntfs-helper.exe`, plus NSIS installer/uninstaller icons — every DeziroMenu process displays its icon in Windows Explorer and Task Manager.
+- **Windows Authenticode Code Signing (`scripts/sign-windows.ps1`):**
+  - Signs all 5 Windows executables (`amd64` & `arm64`) and both NSIS installers with SHA-256 Authenticode + RFC 3161 SHA-256 timestamping (`signtool.exe` with `Set-AuthenticodeSignature` fallback).
+  - Supports commercial CA/EV certificates via `DEZIRO_SIGN_PFX` / `DEZIRO_SIGN_PASSWORD` or `DEZIRO_SIGN_THUMBPRINT`, and generates/reuses a dedicated RSA-3072 SHA-256 certificate (`CN=DeziroMenu Code Signing, O=Deziro Project`) stored outside git when no commercial cert is supplied, exporting public `DeziroMenu-CodeSigning.cer`.
+- **Live Search & Indexing Progress Indicator:** Displays inline search progress (`正在搜索…` → `找到 N 项 · X ms`) and active indexing status (`正在索引 <root> (N 项)…`).
+- **Real Windows vs WSL App Detection & Auto-Categorization:** Reads `HKCU\Software\Microsoft\Windows\CurrentVersion\Lxss\*` (`DistributionName`, zero subprocesses) and parses Start Menu `.lnk` targets (`wslg.exe` / `wsl.exe` / `\\wsl$` / `(Distro)` suffix), automatically categorizing Windows and WSL apps out of the box.
+
+### Fixed & Improved
+- **Auto-Dismissing Toasts (`ToastSeq`):** Toasts now sit at bottom-center (never overlapping top toolbar buttons) and auto-dismiss cleanly after `2.8 s` (new toasts supersede older timers).
+- **Clean Empty Search & Single-Row Launchpad Bar:** Removed the redundant empty-search hero banner; widened the Launchpad search input and unified controls into a single clean horizontal row.
+- **Unified Hover Row Actions & Conflict-Free Search Filters:** Replaced mixed row buttons with a single uniform `deziro-ui` icon button style, distinct custom 24×24 SVG icons for every action, and hover reveal (`OnHover`). Context-aware search filters hide file-only chips in `Apps` scope, hide folders/media in `Content` scope, and enforce mutual exclusivity (`kind:file` vs `kind:folder`, time presets).
+- **Search Scroll Stability & Seamless Pagination:** Clicking lower search results no longer resets scroll to the top (`TestSearchSelectLowerItemPreservesScroll`); removed `加载更多结果` and `显示所有应用` buttons in favor of showing all matching apps directly and automatic bottom-proximity pagination.
+- **Top Bar & Tray Lifecycle:** Removed the Minimize button from the floating window; closing or hiding the window never quits DeziroMenu (only Tray → Quit exits).
+- **100% Real `deziro-ui` Modals & Interactive Content Indexing:** Rebuilt all secondary modals (Manage Categories, Add/Edit Portable App, Hidden Apps Manager, Set Alias, Content Indexing Setup, Folder Editor) with authentic `uikit` controls and fixed every toggle/checkbox/button in "启用正文内容索引" so changes persist and invoke `content.configure` immediately.
+- **Lag-Free Continuous Sliders & True `0%–100%` Opacity:** Made Opacity (`0–100`, step `1`), Icon Size (`28–64`, step `1`), and Threshold (`150–1000`, step `10`) smooth continuous sliders with debounced async persistence (`150 ms`, zero UI-thread `SaveConfig` stalls) and true `0%` transparent backdrop support (`[0.00, 1.00]`).
+- **NTFS Acceleration Auto-Switch:** Changing default index mode to `ntfs_accelerated` or launching `deziromenu-ntfs-helper.exe` via UAC now live-probes the helper and automatically switches existing configured sources (e.g. `C:\`) onto NTFS acceleration with an auto-dismissing toast.
+
 ## [0.1.2] - 2026-12-12
 
 Real-world UX polish overhaul, **10.8× faster / 10.1× lower-heap** ordinary-walk indexing with zero-rebuild live delta overlay, rate-limit-free GitHub auto-updater, Low-Memory Mode, and repo-wide AST i18n enforcement.

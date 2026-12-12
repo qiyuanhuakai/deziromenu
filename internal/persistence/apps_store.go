@@ -8,13 +8,14 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 )
 
-// AppsState stores user application overrides, manual entries, and flat categories
-// separately from system-discovered apps (Spec APP-004, §14.2).
+// AppsState stores user application overrides, manual entries, flat categories,
+// and Launchpad folders separately from system-discovered apps (Spec APP-004, §14.2, v0.1.3).
 type AppsState struct {
 	SchemaVersion int                          `json:"schema_version"`
 	Overrides     map[string]model.AppOverride `json:"overrides"`
 	ManualApps    []model.AppEntry             `json:"manual_apps"`
 	Categories    []model.AppCategory          `json:"categories"`
+	Folders       []model.LaunchpadFolder      `json:"folders,omitempty"`
 }
 
 // NewAppsState returns an initialized empty AppsState at the current schema version.
@@ -24,6 +25,7 @@ func NewAppsState() AppsState {
 		Overrides:     make(map[string]model.AppOverride),
 		ManualApps:    nil,
 		Categories:    nil,
+		Folders:       nil,
 	}
 }
 
@@ -50,6 +52,9 @@ func LoadAppsState(path string) (AppsState, error) {
 	if st.Overrides == nil {
 		st.Overrides = make(map[string]model.AppOverride)
 	}
+	for i := range st.Folders {
+		st.Folders[i].Size = model.NormalizeFolderSize(st.Folders[i].Size)
+	}
 	return st, nil
 }
 
@@ -64,6 +69,9 @@ func SaveAppsState(path string, st AppsState) error {
 	}
 	if st.Overrides == nil {
 		st.Overrides = make(map[string]model.AppOverride)
+	}
+	for i := range st.Folders {
+		st.Folders[i].Size = model.NormalizeFolderSize(st.Folders[i].Size)
 	}
 	data, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {

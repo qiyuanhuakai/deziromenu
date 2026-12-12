@@ -6,6 +6,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/qiyuanhuakai/deziromenu/internal/engine/ntfshelper"
 	"github.com/qiyuanhuakai/deziromenu/internal/engine/platform"
@@ -13,6 +16,121 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/protocol"
 	"github.com/qiyuanhuakai/deziromenu/internal/query"
 )
+
+const defaultNTFSProbeTTL = 2 * time.Second
+
+// probeNTFSHelper probes the optional Windows NTFS privileged metadata helper live (with a short
+// throttled cache when force == false) and automatically upgrades eligible configured sources
+// onto NTFS acceleration as soon as the helper comes online (v0.1.3).
+// Must NEVER be called while holding e.mu!
+func (e *Engine) probeNTFSHelper(ctx context.Context, force bool) ntfshelper.HelperStatus {
+	if e.ntfsClient == nil {
+		return ntfshelper.HelperStatus{
+			Installed:       ntfshelper.IsHelperBinaryInstalled(),
+			Running:         false,
+			Available:       false,
+			Elevated:        false,
+			ProtocolVersion: ntfshelper.HelperProtocolVersion,
+			Reason:          "NTFS helper disabled; using ordinary directory walk mode",
+		}
+	}
+
+	ttl := e.ntfsProbeTTL
+	if ttl <= 0 {
+		ttl = defaultNTFSProbeTTL
+	}
+	if !force {
+		e.ntfsProbeMu.Lock()
+		if e.ntfsHasProbe && time.Since(e.ntfsProbeAt) < ttl {
+			cached := e.ntfsLastState
+			e.ntfsProbeMu.Unlock()
+			return cached
+		}
+		e.ntfsProbeMu.Unlock()
+	}
+
+	if ctx == nil {
+		ctx = e.ctx
+	}
+	st := e.ntfsClient.Probe(ctx)
+
+	e.ntfsProbeMu.Lock()
+	e.ntfsLastState = st
+	e.ntfsProbeAt = time.Now()
+	e.ntfsHasProbe = true
+	e.ntfsProbeMu.Unlock()
+
+	if st.Available {
+		e.autoUpgradeEligibleSourcesToNTFS()
+	}
+	return st
+}
+
+// autoUpgradeEligibleSourcesToNTFS switches any non-paused local NTFS source whose requested mode
+// is auto or ntfs_accelerated from ordinary directory_walk fallback onto live NTFS acceleration
+// as soon as the privileged helper becomes available, triggering a fresh NTFS scan/checkpoint.
+func (e *Engine) autoUpgradeEligibleSourcesToNTFS() {
+	if e.closed.Load() || e.ctx.Err() != nil {
+		return
+	}
+
+	type upgradeTarget struct {
+		id     string
+		inc    uint64
+		src    model.Source
+		status model.IndexStatus
+	}
+	var targets []upgradeTarget
+
+	e.mu.Lock()
+	for id, sr := range e.sources {
+		if sr.status.State == model.SourceStatePaused || sr.status.State == model.SourceStateCorrupt {
+			continue
+		}
+		if sr.source.Mode != model.SourceModeNTFSAccelerated && sr.source.Mode != model.SourceModeAuto {
+			continue
+		}
+		if sr.status.Mode == model.SourceModeNTFSAccelerated {
+			continue
+		}
+		if sr.source.FilesystemIdentity.Network {
+			continue
+		}
+		if sr.source.FilesystemIdentity.FSType != "" && !strings.EqualFold(sr.source.FilesystemIdentity.FSType, "NTFS") {
+			continue
+		}
+		if !sr.ntfsFallbackAt.IsZero() && time.Since(sr.ntfsFallbackAt) < 30*time.Second {
+			continue
+		}
+		sr.status.Mode = model.SourceModeNTFSAccelerated
+		sr.status.RequestedMode = sr.source.Mode
+		sr.status.FallbackReason = ""
+		sr.status.State = model.SourceStateCatchingUp
+		sr.status.Reason = "NTFS privileged helper online; switching to NTFS acceleration"
+		sr.ntfsCheckpoint = nil
+		targets = append(targets, upgradeTarget{
+			id:     id,
+			inc:    sr.source.Incarnation,
+			src:    sr.source,
+			status: sr.status,
+		})
+	}
+	e.mu.Unlock()
+
+	for _, t := range targets {
+		t := t
+		e.publishEvent(protocol.EventIndexStatus, t.status)
+		e.publishEvent(protocol.EventSourceChanged, t.src)
+		jobID := "ntfs_upgrade_" + uuid.NewString()[:8]
+		e.inFlightScans.Add(1)
+		e.wg.Add(1)
+		go func() {
+			defer e.wg.Done()
+			defer e.inFlightScans.Add(-1)
+			e.scanAndReconcileSource(t.id, t.inc, jobID, false)
+		}()
+	}
+}
 
 // probeNTFSHelperInfo probes the optional Windows NTFS privileged metadata helper without blocking
 // and returns a structured NTFSHelperInfo for EngineCapabilities & DiagnosticsSummary (Spec IDX-005).
@@ -31,7 +149,7 @@ func (e *Engine) probeNTFSHelperInfo() *model.NTFSHelperInfo {
 		}
 	}
 
-	st := e.ntfsClient.Probe(e.ctx)
+	st := e.probeNTFSHelper(e.ctx, false)
 	activeMode := model.SourceModeDirectoryWalk
 	modeSummary := "普通目录扫描模式（跨平台一致，首次扫描耗时高于 NTFS MFT 加速）"
 	if st.Available {
@@ -54,7 +172,12 @@ func (e *Engine) probeNTFSHelperInfo() *model.NTFSHelperInfo {
 
 // resolveEffectiveSourceMode determines whether a source can use NTFS acceleration right now
 // or must gracefully fall back to ordinary directory walk mode (Spec IDX-005).
+// Must NEVER be called while holding e.mu!
 func (e *Engine) resolveEffectiveSourceMode(src model.Source) (effective model.SourceMode, fallbackReason string) {
+	return e.resolveEffectiveSourceModeLive(e.ctx, src, true)
+}
+
+func (e *Engine) resolveEffectiveSourceModeLive(ctx context.Context, src model.Source, forceProbe bool) (effective model.SourceMode, fallbackReason string) {
 	req := src.Mode
 	if req == "" || req == model.SourceModeDirectoryWalk {
 		return model.SourceModeDirectoryWalk, ""
@@ -72,7 +195,7 @@ func (e *Engine) resolveEffectiveSourceMode(src model.Source) (effective model.S
 		return model.SourceModeDirectoryWalk, fmt.Sprintf("filesystem %q is not NTFS; using ordinary directory walk", src.FilesystemIdentity.FSType)
 	}
 
-	st := e.ntfsClient.Probe(e.ctx)
+	st := e.probeNTFSHelper(ctx, forceProbe)
 	if !st.Available {
 		reason := st.Reason
 		if reason == "" {

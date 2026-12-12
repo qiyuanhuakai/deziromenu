@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -58,9 +59,25 @@ type LauncherUI struct {
 	iconRev      *ui.Signal[uint64]
 	settingsTab  *ui.Signal[string]
 
-	// Launchpad multi-select batch hide state (local UI interaction state)
-	lpMultiSelect *ui.Signal[bool]
-	lpSelectedIDs *ui.Signal[*map[string]bool]
+	// Launchpad multi-select batch hide, drag-drop folders & unified filter state
+	lpMultiSelect     *ui.Signal[bool]
+	lpSelectedIDs     *ui.Signal[*map[string]bool]
+	lpFilterModeSig   *ui.Signal[string]
+	lpHoverDropKey    *ui.Signal[string]
+	folderRenameInput *ui.Signal[string]
+	folderRenameID    string
+	syncingLPFilter   bool
+
+	// Search hover action bar state (shows uniform action buttons on hover WITHOUT remounting VirtualList!)
+	hoveredResultID *ui.Signal[string]
+	lastQuerySeq    uint64
+	lastQueryScope  model.SearchScope
+
+	// Debounced slider persistence timers (prevents UI freeze & disk SaveConfig spam during continuous drag!)
+	sliderTimersMu   sync.Mutex
+	sliderTimers     map[string]*time.Timer
+	sliderGuardUntil map[string]time.Time
+	contentGuardEnd  time.Time
 
 	// Hidden Apps Manager modal state
 	hiddenFilterText  *ui.Signal[string]
@@ -78,9 +95,9 @@ type LauncherUI struct {
 	setMatSig            *ui.Signal[string]
 	setSchemeSig         *ui.Signal[string]
 	setLangSig           *ui.Signal[string]
-	setOpacitySig        *ui.Signal[float64]
-	setIconSizeSig       *ui.Signal[float64]
-	setScaleSig          *ui.Signal[float64]
+	setOpacityPctSig     *ui.Signal[float64] // 0..100 integer percent for smooth 0%-100% slider
+	setIconSizeSig       *ui.Signal[float64] // 28..64 continuous px slider
+	setScaleSig          *ui.Signal[float64] // 0.85..1.30 continuous scale slider
 	setReducedMotionSig  *ui.Signal[bool]
 	setAutostartSig      *ui.Signal[bool]
 	setSearchTrigSig     *ui.Signal[string]
@@ -159,7 +176,7 @@ func NewLauncherUI(core *appcore.Core, hooks HostHooks) *LauncherUI {
 		}
 	}
 	emptyCRoots := make([]string, 0)
-	defaultFmts := []string{"txt", "md", "pdf", "docx", "xlsx", "pptx", "code"}
+	defaultFmts := []string{"text", "html", "pdf", "ooxml"}
 
 	var logoBmp *ui.Bitmap
 	if bmp, err := ui.DecodeBitmapScaled(AppIconPNG(), 64); err == nil {
@@ -181,9 +198,13 @@ func NewLauncherUI(core *appcore.Core, hooks HostHooks) *LauncherUI {
 	}
 
 	opacity := initial.Opacity
-	if opacity <= 0 {
-		opacity = 0.92
+	if opacity < 0 {
+		opacity = 0
 	}
+	if opacity > 1.0 {
+		opacity = 1.0
+	}
+	opacityPct := math.Round(opacity * 100)
 	iconSz := initial.LaunchpadIconSize
 	if iconSz <= 0 {
 		iconSz = 40
@@ -229,6 +250,12 @@ func NewLauncherUI(core *appcore.Core, hooks HostHooks) *LauncherUI {
 		settingsTab:          ui.NewSignal("appearance"),
 		lpMultiSelect:        ui.NewSignal(false),
 		lpSelectedIDs:        ui.NewSignal(&emptySel1),
+		lpFilterModeSig:      ui.NewSignal("all"),
+		lpHoverDropKey:       ui.NewSignal(""),
+		folderRenameInput:    ui.NewSignal(""),
+		hoveredResultID:      ui.NewSignal(""),
+		sliderTimers:         make(map[string]*time.Timer),
+		sliderGuardUntil:     make(map[string]time.Time),
 		hiddenFilterText:     ui.NewSignal(""),
 		hiddenOriginFilt:     ui.NewSignal(""),
 		hiddenSelectedIDs:    ui.NewSignal(&emptySel2),
@@ -239,7 +266,7 @@ func NewLauncherUI(core *appcore.Core, hooks HostHooks) *LauncherUI {
 		setMatSig:            ui.NewSignal(string(initial.Material)),
 		setSchemeSig:         ui.NewSignal(string(initial.ColorScheme)),
 		setLangSig:           ui.NewSignal(string(initial.Language)),
-		setOpacitySig:        ui.NewSignal(opacity),
+		setOpacityPctSig:     ui.NewSignal(opacityPct),
 		setIconSizeSig:       ui.NewSignal(float64(iconSz)),
 		setScaleSig:          ui.NewSignal(fontScale),
 		setReducedMotionSig:  ui.NewSignal(initial.Config.Appearance.ReducedMotion),
@@ -356,6 +383,13 @@ func (l *LauncherUI) SetSettingsTab(tab string) {
 	})
 }
 
+// SetHoveredResultID sets the hovered Search row ResultID (used for QA & live hover screenshot verification).
+func (l *LauncherUI) SetHoveredResultID(resultID string) {
+	l.postUI(func() {
+		l.hoveredResultID.Set(resultID)
+	})
+}
+
 // ToggleLaunchpadMultiSelect toggles Launchpad multi-select batch hide mode (exposed for QA/smoke capture).
 func (l *LauncherUI) ToggleLaunchpadMultiSelect(on bool) {
 	l.postUI(func() {
@@ -404,7 +438,7 @@ func (l *LauncherUI) HasActiveOverlay() bool {
 	if snap.WindowPinned || snap.RecordingHotkeySurface != "" {
 		return true
 	}
-	if snap.Modal != appcore.ModalNone {
+	if snap.Modal != appcore.ModalNone || snap.Launchpad.OpenFolderID != "" {
 		return true
 	}
 	if snap.ActiveView != appcore.ViewLauncher {
@@ -418,8 +452,14 @@ func (l *LauncherUI) GPUTextureBytes() int64 {
 	return l.textures.Bytes()
 }
 
-// Close unsubscribes from AppCore and releases cached GPU textures.
+// Close unsubscribes from AppCore, cancels pending slider timers, and releases cached GPU textures.
 func (l *LauncherUI) Close() {
+	l.sliderTimersMu.Lock()
+	for k, tm := range l.sliderTimers {
+		tm.Stop()
+		delete(l.sliderTimers, k)
+	}
+	l.sliderTimersMu.Unlock()
 	l.mu.Lock()
 	unsub := l.unsub
 	l.unsub = nil
@@ -428,6 +468,25 @@ func (l *LauncherUI) Close() {
 		unsub()
 	}
 	l.textures.ReleaseAll()
+}
+
+// debounceSlider updates local UI signals immediately at 60fps and debounces non-blocking AppCore persistence
+// so continuous slider drags NEVER freeze or spam disk SaveConfig!
+func (l *LauncherUI) debounceSlider(key string, delay time.Duration, fn func()) {
+	l.sliderTimersMu.Lock()
+	defer l.sliderTimersMu.Unlock()
+	l.sliderGuardUntil[key] = time.Now().Add(delay + 350*time.Millisecond)
+	if prev, ok := l.sliderTimers[key]; ok {
+		prev.Stop()
+	}
+	l.sliderTimers[key] = time.AfterFunc(delay, fn)
+}
+
+func (l *LauncherUI) sliderGuarded(key string) bool {
+	l.sliderTimersMu.Lock()
+	until := l.sliderGuardUntil[key]
+	l.sliderTimersMu.Unlock()
+	return !until.IsZero() && time.Now().Before(until)
 }
 
 // Content returns the MyGo ui.Content for mygo.WindowOptions.Content.
@@ -441,11 +500,13 @@ func (l *LauncherUI) computeShellKey(vm appcore.ViewModel, sysDark bool) string 
 		mat = ResolveMaterial(vm.Material)
 	}
 	dark := ResolveDark(vm.ColorScheme, sysDark)
-	opacityBucket := int(math.Round(vm.Opacity * 100))
 	scaleBucket := int(math.Round(vm.Config.Appearance.FontScale * 100))
-	return fmt.Sprintf("%s|%s|%v|%s|%s|%d|%d|%v",
-		vm.ActiveView, mat, dark, vm.ActiveLocale,
-		vm.Config.Appearance.Density, opacityBucket, scaleBucket, vm.Config.Appearance.ReducedMotion)
+	// NOTE: Opacity is intentionally EXCLUDED from shellKey! Opacity repaints live at 60fps via
+	// WithSurfaceOpacityReader + reactive CanvasBgForOpacity with ZERO widget remounts!
+	// Surface IS included so Search's VirtualList mounts ONCE and NEVER resets scroll on ActionSelectResult!
+	return fmt.Sprintf("%s|%s|%s|%v|%s|%s|%d|%v",
+		vm.ActiveView, vm.Surface, mat, dark, vm.ActiveLocale,
+		vm.Config.Appearance.Density, scaleBucket, vm.Config.Appearance.ReducedMotion)
 }
 
 func (l *LauncherUI) updateShellKey(vm appcore.ViewModel, sysDark bool) {
@@ -480,8 +541,9 @@ func (l *LauncherUI) Render() {
 	// Register window-level §9.1 shortcuts + Launchpad paging + in-window hotkey recording fallback
 	l.registerShortcuts()
 
-	// Outer shell ONLY re-renders when ActiveView / Theme / Material / Locale / Opacity / Density / FontScale changes!
-	// Inside Settings, toggling switches/checkboxes updates persistent signals WITHOUT touching the ScrollView -> ZERO scroll jump!
+	// Outer shell ONLY re-renders when ActiveView / Surface / Theme / Material / Locale / Density / FontScale changes!
+	// Inside Search, VirtualList stays STABLE across ActionSelectResult & hover -> ZERO scroll jump!
+	// Inside Settings, toggling switches or dragging Opacity (0%-100%) NEVER rebuilds ScrollView -> ZERO freeze/jump!
 	ui.Dynamic(func() {
 		_ = l.shellKey.Get()
 		snapPtr := l.vm.Peek()
@@ -491,19 +553,27 @@ func (l *LauncherUI) Render() {
 		vm := *snapPtr
 		sysDark := l.systemDark.Peek()
 		prefs := l.appearancePrefs(vm)
-		uk, kit, mat := BuildDeziroKit(prefs, sysDark)
+		uk, kit, mat := BuildDeziroKitWithOpacityReader(prefs, sysDark, func() int {
+			return int(math.Round(l.setOpacityPctSig.Get()))
+		})
 		loc := i18n.New(vm.ActiveLocale, "")
 
-		// Apply authentic deziro-ui theme tokens ONLY when material/dark/scale/opacity changes
-		themeKey := fmt.Sprintf("%s:%v:%d:%d", mat.Material, mat.Dark, mat.Tokens.FontSize, int(math.Round(prefs.Opacity*100)))
+		// Apply authentic deziro-ui theme tokens ONLY when material/dark/scale changes
+		themeKey := fmt.Sprintf("%s:%v:%d", mat.Material, mat.Dark, mat.Tokens.FontSize)
 		if l.lastThemeKey != themeKey {
 			l.lastThemeKey = themeKey
 			uk.Apply(c)
+			if mat.Material != model.MaterialFlat {
+				// Keep MyGo's base window palette transparent so 0% opacity paints pure OS vibrancy with ZERO opaque veil!
+				pal := *c.Theme()
+				pal.Background = style.Transparent
+				c.SetTheme(&pal)
+			}
 		}
 		palette := kit.Theme(c)
 		sem := DeriveSemanticColors(mat.Dark, palette)
 
-		// Single unified window surface (ZERO card-inside-card nesting!)
+		// Single unified window surface with live 0%..100% reactive backdrop alpha (ZERO card nesting!)
 		root := ui.Column().Key("deziromenu-root").
 			Role(ui.RoleRegion).
 			Label(loc.T("app.name")).
@@ -511,7 +581,9 @@ func (l *LauncherUI) Render() {
 				style.Width(style.Percent(100)),
 				style.Height(style.Percent(100)),
 				style.MinHeight(0),
-				style.Background(mat.CanvasBg),
+				style.Background(func() style.Color {
+					return mat.CanvasBgForOpacity(l.setOpacityPctSig.Get() / 100.0)
+				}),
 				style.TextColor(palette.Text),
 				style.Font(deziroFontStack),
 				style.FontSize(float32(mat.Tokens.FontSize)),
@@ -557,21 +629,22 @@ func (l *LauncherUI) Render() {
 						l.renderDiagnosticsView(c, uk, kit, mat, sem, loc, *cur)
 					})
 				default:
-					ui.Dynamic(func() {
-						cur := l.vm.Get()
-						if cur == nil {
-							return
-						}
-						if cur.Surface == model.SurfaceLaunchpad {
+					if vm.Surface == model.SurfaceLaunchpad {
+						ui.Dynamic(func() {
+							cur := l.vm.Get()
+							if cur == nil {
+								return
+							}
 							l.renderLaunchpadView(c, uk, kit, mat, sem, loc, *cur)
-						} else {
-							l.renderSearchView(c, uk, kit, mat, sem, loc, *cur)
-						}
-					})
+						})
+					} else {
+						// Search mounts patterns.VirtualList ONCE (NEVER torn down on ActionSelectResult or hover!)
+						l.renderSearchView(c, uk, kit, mat, sem, loc)
+					}
 				}
 			})
 
-			// 3. Modals (Add/Edit Portable App, Hidden Apps Manager, Categories, Set Alias) & Toast
+			// 3. Modals (Add/Edit Portable App, Hidden Apps Manager, Categories, Content Setup, Set Alias, Folder Overlay) & Toast
 			ui.Dynamic(func() {
 				cur := l.vm.Get()
 				if cur == nil {
@@ -579,6 +652,7 @@ func (l *LauncherUI) Render() {
 				}
 				l.renderModals(c, uk, kit, mat, sem, loc, *cur)
 				l.renderAliasModal(c, uk, kit, sem, loc)
+				l.renderFolderOverlay(c, uk, mat, sem, loc, *cur)
 				l.renderToast(c, uk, mat, sem, *cur)
 			})
 		})
@@ -599,11 +673,11 @@ func (l *LauncherUI) appearancePrefs(vm appcore.ViewModel) AppearancePrefs {
 		blur = vm.Capabilities.Desktop.BlurAvailable
 	}
 	opacity := vm.Opacity
-	if opacity <= 0 {
-		opacity = vm.Config.Appearance.Opacity
+	if opacity < 0 {
+		opacity = 0
 	}
-	if opacity <= 0 {
-		opacity = 0.92
+	if opacity > 1.0 {
+		opacity = 1.0
 	}
 	iconSz := vm.LaunchpadIconSize
 	if iconSz <= 0 {
@@ -618,6 +692,7 @@ func (l *LauncherUI) appearancePrefs(vm appcore.ViewModel) AppearancePrefs {
 		Density:           ParseDensity(vm.Config.Appearance.Density),
 		FontScale:         float32(vm.Config.Appearance.FontScale),
 		Opacity:           opacity,
+		OpacitySet:        true,
 		LaunchpadIconSize: iconSz,
 		ReducedMotion:     vm.Config.Appearance.ReducedMotion,
 		BlurAvailable:     blur,
@@ -670,13 +745,26 @@ func (l *LauncherUI) applySnapshotOnUI(snap appcore.ViewModel) {
 		}
 	}
 
-	// Notify host window when Opacity changes
-	if snap.Opacity > 0 && math.Abs(snap.Opacity-l.lastAppliedOpacity) >= 0.01 {
+	// Notify host window when Opacity changes (including explicit 0.00!)
+	if snap.Opacity >= 0 && math.Abs(snap.Opacity-l.lastAppliedOpacity) >= 0.005 {
 		l.lastAppliedOpacity = snap.Opacity
 		if l.hooks.OnOpacityChanged != nil {
 			l.hooks.OnOpacityChanged(snap.Opacity)
 		}
 	}
+
+	// Reset Search VirtualList scroll ONLY when QuerySequence or Scope genuinely changes —
+	// NEVER on ActionSelectResult, OnHover, or LoadMore! (Fix #5)
+	if snap.QuerySequence != l.lastQuerySeq || snap.Scope != l.lastQueryScope {
+		if l.lastQuerySeq != 0 || l.lastQueryScope != "" {
+			l.listState.Reset()
+		}
+		l.lastQuerySeq = snap.QuerySequence
+		l.lastQueryScope = snap.Scope
+	}
+
+	// Sync unified Launchpad filter dropdown signal from ViewModel
+	l.syncLPFilterSignalFromVM(snap)
 
 	// Notify host when WindowPinned changes -> sets win.SetAlwaysOnTop(pinned)
 	if snap.WindowPinned != l.lastAppliedPinned {
@@ -780,13 +868,13 @@ func (l *LauncherUI) syncSettingsSignalsFromVM(vm appcore.ViewModel) {
 	setStr(l.setSchemeSig, string(scheme))
 	setStr(l.setLangSig, string(lang))
 
-	if vm.Opacity >= 0.20 && vm.Opacity <= 1.0 {
-		setF64(l.setOpacitySig, vm.Opacity)
+	if !l.sliderGuarded("opacity") && vm.Opacity >= 0.0 && vm.Opacity <= 1.0 {
+		setF64(l.setOpacityPctSig, math.Round(vm.Opacity*100))
 	}
-	if vm.LaunchpadIconSize >= 28 && vm.LaunchpadIconSize <= 64 {
+	if !l.sliderGuarded("icon_size") && vm.LaunchpadIconSize >= 28 && vm.LaunchpadIconSize <= 64 {
 		setF64(l.setIconSizeSig, float64(vm.LaunchpadIconSize))
 	}
-	if vm.Config.Appearance.FontScale >= 0.85 && vm.Config.Appearance.FontScale <= 1.35 {
+	if !l.sliderGuarded("font_scale") && vm.Config.Appearance.FontScale >= 0.85 && vm.Config.Appearance.FontScale <= 1.35 {
 		setF64(l.setScaleSig, vm.Config.Appearance.FontScale)
 	}
 	setBool(l.setReducedMotionSig, vm.Config.Appearance.ReducedMotion)
@@ -795,23 +883,24 @@ func (l *LauncherUI) syncSettingsSignalsFromVM(vm appcore.ViewModel) {
 	if vm.SearchHotkey.Trigger != "" {
 		setStr(l.setSearchTrigSig, string(vm.SearchHotkey.Trigger))
 	}
-	if vm.SearchHotkey.ThresholdMs > 0 {
+	if !l.sliderGuarded("search_ms") && vm.SearchHotkey.ThresholdMs > 0 {
 		setF64(l.setSearchMsSig, float64(vm.SearchHotkey.ThresholdMs))
 	}
 	if vm.LaunchpadHotkey.Trigger != "" {
 		setStr(l.setLPTrigSig, string(vm.LaunchpadHotkey.Trigger))
 	}
-	if vm.LaunchpadHotkey.ThresholdMs > 0 {
+	if !l.sliderGuarded("lp_ms") && vm.LaunchpadHotkey.ThresholdMs > 0 {
 		setF64(l.setLPMsSig, float64(vm.LaunchpadHotkey.ThresholdMs))
 	}
 	if vm.Config.Indexing.DefaultMode != "" {
 		setStr(l.setIndexModeSig, string(vm.Config.Indexing.DefaultMode))
 	}
-	setBool(l.setContentEnabledSig, vm.ContentConfigured)
-
-	activeFmts := defaultContentFormatsForSources(vm.Sources)
-	for fmtName, sig := range l.setContentFmtSigs {
-		setBool(sig, slices.Contains(activeFmts, fmtName))
+	if time.Now().After(l.contentGuardEnd) {
+		setBool(l.setContentEnabledSig, vm.ContentConfigured)
+		activeFmts := defaultContentFormatsForSources(vm.Sources)
+		for fmtName, sig := range l.setContentFmtSigs {
+			setBool(sig, slices.Contains(activeFmts, fmtName))
+		}
 	}
 
 	setBool(l.setHistEnabledSig, vm.Config.History.Enabled)
@@ -1128,6 +1217,10 @@ func (l *LauncherUI) handleLaunchpadTextKey(k ui.TextKey) bool {
 
 func (l *LauncherUI) handleEscape() {
 	snap := l.vm.Peek()
+	if snap.Launchpad.OpenFolderID != "" {
+		l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenLaunchpadFolder, FolderID: ""})
+		return
+	}
 	if snap.Modal != appcore.ModalNone {
 		l.core.Dispatch(appcore.Action{Type: appcore.ActionCloseModal})
 		return
@@ -1252,6 +1345,33 @@ func (l *LauncherUI) buildAppTileContextActions(loc i18n.Localizer, app appcore.
 				})
 			},
 		})
+	}
+	// Folder actions in Launchpad tile right-click menu (v0.1.3)
+	if snap := l.vm.Peek(); snap != nil {
+		// Create new folder with another app on the page or standalone folder
+		actions = append(actions, uikit.MenuAction{
+			Label: loc.T("folder.create"),
+			Run: func() {
+				l.core.Dispatch(appcore.Action{
+					Type:        appcore.ActionCreateLaunchpadFolder,
+					TargetAppID: app.Entry.AppID,
+					Name:        loc.T("folder.default_name"),
+				})
+			},
+		})
+		for _, fv := range snap.Launchpad.Folders {
+			fv := fv
+			actions = append(actions, uikit.MenuAction{
+				Label: loc.T("folder.add_to") + ": " + fv.Folder.Name,
+				Run: func() {
+					l.core.Dispatch(appcore.Action{
+						Type:     appcore.ActionAddAppToFolder,
+						FolderID: fv.Folder.ID,
+						AppID:    app.Entry.AppID,
+					})
+				},
+			})
+		}
 	}
 	actions = append(actions, uikit.MenuAction{
 		Label: loc.T("action.hide_app"),
@@ -1473,18 +1593,58 @@ func (l *LauncherUI) renderToast(c *ui.Context, uk uikit.Kit, mat MaterialSpec, 
 	if vm.Toast == nil || vm.Toast.Message == "" {
 		return
 	}
-	ui.Box().Key("toast-overlay").
-		Role(ui.RoleStatus).
-		Style(
-			style.Position(style.Absolute),
-			style.Bottom(14),
-			style.Right(18),
-			style.ZIndex(90),
-		).Children(func() {
-		uk.Toast(c, vm.Toast.Message)
+	palette := c.Theme()
+	bg := palette.Surface
+	fg := palette.Text
+	border := sem.Divider
+	switch vm.Toast.Severity {
+	case "error":
+		bg = sem.DangerSoft
+		fg = sem.Danger
+		border = sem.Danger.Alpha(0.35)
+	case "warning":
+		bg = sem.WarningSoft
+		fg = sem.Warning
+		border = sem.Warning.Alpha(0.35)
+	case "success":
+		border = sem.Success.Alpha(0.35)
+	}
+	// Bottom-center macOS/Deziro toast (NEVER overlaps top toolbar buttons; auto-dismissed after 2.8s by AppCore!)
+	ui.Overlay(func() {
+		ui.Row().Key("toast-overlay").
+			Role(ui.RoleStatus).
+			PassThrough(true).
+			Style(
+				style.Position(style.Absolute),
+				style.Bottom(20),
+				style.Left(0),
+				style.Right(0),
+				style.Justify(style.Center),
+				style.Align(style.Center),
+				style.ZIndex(95),
+			).Children(func() {
+			ui.Row().Style(
+				style.Padding(7, 14),
+				style.Radius(999),
+				style.Background(bg),
+				style.BorderWidth(1),
+				style.BorderColor(border),
+				style.Shadow(style.BoxShadow{X: 0, Y: 4, Blur: 14, Color: style.RGBA(0, 0, 0, 0.16)}),
+				style.Align(style.Center),
+				style.MaxWidth(520),
+			).Children(func() {
+				ui.Text(vm.Toast.Message).Style(
+					style.TextColor(fg),
+					style.FontSize(12),
+					style.FontWeight(style.Weight(500)),
+					style.MaxLines(1),
+					style.Ellipsis("…"),
+				)
+			})
+		})
 	})
+	_ = uk
 	_ = mat
-	_ = sem
 }
 
 func (l *LauncherUI) loadAppFormFromEntry(ent model.AppEntry, ov *model.AppOverride) {

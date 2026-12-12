@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"math"
 	"runtime"
-	"slices"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -62,6 +62,9 @@ func (l *LauncherUI) bindSettingsWatches() {
 		})
 	}
 
+	watchStr(l.lpFilterModeSig, func(next string) {
+		l.applyLPFilterSelection(next)
+	})
 	watchStr(l.setMatSig, func(next string) {
 		m := model.ThemeMaterial(next)
 		if m.IsValid() && m != l.vm.Peek().Material {
@@ -80,37 +83,46 @@ func (l *LauncherUI) bindSettingsWatches() {
 			l.core.Dispatch(appcore.Action{Type: appcore.ActionSetLanguage, Language: lang})
 		}
 	})
-	watchF64(l.setOpacitySig, func(next float64) {
-		rounded := math.Round(next*20) / 20
-		if rounded < 0.20 {
-			rounded = 0.20
+	// Continuous non-freezing sliders (Fix #11): update UI preview immediately at 60fps,
+	// debounce non-blocking AppCore persistence by 150ms (ZERO DispatchSync, ZERO SaveConfig spam!).
+	watchF64(l.setOpacityPctSig, func(next float64) {
+		pct := math.Round(next)
+		if pct < 0 {
+			pct = 0
 		}
-		if rounded > 1.0 {
-			rounded = 1.0
+		if pct > 100 {
+			pct = 100
 		}
-		if math.Abs(rounded-l.vm.Peek().Opacity) >= 0.04 {
-			l.core.Dispatch(appcore.Action{Type: appcore.ActionSetOpacity, Opacity: rounded})
-		}
+		target := pct / 100.0
+		l.debounceSlider("opacity", 150*time.Millisecond, func() {
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionSetOpacity, Opacity: target})
+		})
 	})
 	watchF64(l.setIconSizeSig, func(next float64) {
-		sz := int(math.Round(next/4.0)) * 4
+		sz := int(math.Round(next))
 		if sz < 28 {
 			sz = 28
 		}
 		if sz > 64 {
 			sz = 64
 		}
-		if sz != l.vm.Peek().LaunchpadIconSize {
+		l.debounceSlider("icon_size", 150*time.Millisecond, func() {
 			l.core.Dispatch(appcore.Action{Type: appcore.ActionSetLaunchpadIconSize, IconSize: sz})
-		}
+		})
 	})
 	watchF64(l.setScaleSig, func(next float64) {
-		rounded := math.Round(next*20) / 20
-		if math.Abs(rounded-l.vm.Peek().Config.Appearance.FontScale) >= 0.04 {
+		rounded := math.Round(next*100) / 100
+		if rounded < 0.85 {
+			rounded = 0.85
+		}
+		if rounded > 1.30 {
+			rounded = 1.30
+		}
+		l.debounceSlider("font_scale", 150*time.Millisecond, func() {
 			app := l.vm.Peek().Config.Appearance
 			app.FontScale = rounded
 			l.core.Dispatch(appcore.Action{Type: appcore.ActionUpdateAppearance, Appearance: &app})
-		}
+		})
 	})
 	watchBool(l.setReducedMotionSig, func(next bool) {
 		app := l.vm.Peek().Config.Appearance
@@ -144,19 +156,21 @@ func (l *LauncherUI) bindSettingsWatches() {
 		}
 	})
 	watchF64(l.setSearchMsSig, func(next float64) {
-		cur := l.vm.Peek().SearchHotkey
-		ms := int(math.Round(next/50.0)) * 50
-		if ms < 200 {
-			ms = 200
+		ms := int(math.Round(next/10.0)) * 10
+		if ms < 150 {
+			ms = 150
 		}
-		if ms > 800 {
-			ms = 800
+		if ms > 1000 {
+			ms = 1000
 		}
-		if ms != cur.ThresholdMs && cur.Trigger != model.HotkeyTriggerCombo {
-			b := cur
-			b.ThresholdMs = ms
-			l.core.Dispatch(appcore.Action{Type: appcore.ActionSetSurfaceHotkey, Surface: model.SurfaceSearch, HotkeyBinding: &b})
-		}
+		l.debounceSlider("search_ms", 150*time.Millisecond, func() {
+			cur := l.vm.Peek().SearchHotkey
+			if ms != cur.ThresholdMs && cur.Trigger != model.HotkeyTriggerCombo {
+				b := cur
+				b.ThresholdMs = ms
+				l.core.Dispatch(appcore.Action{Type: appcore.ActionSetSurfaceHotkey, Surface: model.SurfaceSearch, HotkeyBinding: &b})
+			}
+		})
 	})
 	watchStr(l.setLPTrigSig, func(next string) {
 		cur := l.vm.Peek().LaunchpadHotkey
@@ -178,19 +192,21 @@ func (l *LauncherUI) bindSettingsWatches() {
 		}
 	})
 	watchF64(l.setLPMsSig, func(next float64) {
-		cur := l.vm.Peek().LaunchpadHotkey
-		ms := int(math.Round(next/50.0)) * 50
-		if ms < 200 {
-			ms = 200
+		ms := int(math.Round(next/10.0)) * 10
+		if ms < 150 {
+			ms = 150
 		}
-		if ms > 800 {
-			ms = 800
+		if ms > 1000 {
+			ms = 1000
 		}
-		if ms != cur.ThresholdMs && cur.Trigger != model.HotkeyTriggerCombo {
-			b := cur
-			b.ThresholdMs = ms
-			l.core.Dispatch(appcore.Action{Type: appcore.ActionSetSurfaceHotkey, Surface: model.SurfaceLaunchpad, HotkeyBinding: &b})
-		}
+		l.debounceSlider("lp_ms", 150*time.Millisecond, func() {
+			cur := l.vm.Peek().LaunchpadHotkey
+			if ms != cur.ThresholdMs && cur.Trigger != model.HotkeyTriggerCombo {
+				b := cur
+				b.ThresholdMs = ms
+				l.core.Dispatch(appcore.Action{Type: appcore.ActionSetSurfaceHotkey, Surface: model.SurfaceLaunchpad, HotkeyBinding: &b})
+			}
+		})
 	})
 	watchStr(l.setIndexModeSig, func(next string) {
 		m := model.SourceMode(next)
@@ -198,34 +214,15 @@ func (l *LauncherUI) bindSettingsWatches() {
 			l.core.Dispatch(appcore.Action{Type: appcore.ActionSetDefaultIndexMode, SourceMode: &m})
 		}
 	})
-	watchBool(l.setContentEnabledSig, func(next bool) {
-		for _, src := range l.vm.Peek().Sources {
-			cp := src.ContentPolicy
-			cp.Enabled = next
-			l.core.Dispatch(appcore.Action{
-				Type:          appcore.ActionConfigureContent,
-				SourceID:      src.SourceID,
-				ContentPolicy: &cp,
+	watchBool(l.setContentEnabledSig, func(bool) {
+		l.dispatchContentPolicyUpdate()
+	})
+	for _, fmtName := range []string{"text", "html", "pdf", "ooxml"} {
+		if sig, ok := l.setContentFmtSigs[fmtName]; ok {
+			watchBool(sig, func(bool) {
+				l.dispatchContentPolicyUpdate()
 			})
 		}
-	})
-	for fmtName, sig := range l.setContentFmtSigs {
-		fmtName := fmtName
-		watchBool(sig, func(checked bool) {
-			for _, src := range l.vm.Peek().Sources {
-				cp := src.ContentPolicy
-				if checked && !slices.Contains(cp.FormatGroups, fmtName) {
-					cp.FormatGroups = append(cp.FormatGroups, fmtName)
-				} else if !checked {
-					cp.FormatGroups = removeSliceItem(cp.FormatGroups, fmtName)
-				}
-				l.core.Dispatch(appcore.Action{
-					Type:          appcore.ActionConfigureContent,
-					SourceID:      src.SourceID,
-					ContentPolicy: &cp,
-				})
-			}
-		})
 	}
 	watchBool(l.setHistEnabledSig, func(next bool) {
 		if next != l.vm.Peek().Config.History.Enabled {
@@ -370,15 +367,15 @@ func (l *LauncherUI) renderSettingsAppearance(c *ui.Context, uk uikit.Kit, mat M
 			})
 		})
 
-		// Transparency Opacity Slider (visible for translucent materials: Liquid Glass / Mica / Acrylic / System)
+		// True 0%..100% Continuous Opacity Slider (step=1, live repaint with ZERO remount/freeze!)
 		if isTranslucent {
 			uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
 				ui.Dynamic(func() {
-					pct := int(math.Round(l.setOpacitySig.Get() * 100))
+					pct := int(math.Round(l.setOpacityPctSig.Get()))
 					uk.SettingsFieldLabel(c, fmt.Sprintf("%s (%d%%)", loc.T("settings.appearance.opacity"), pct), "", "")
 				})
-				ui.Box().Style(style.Width(190), style.Shrink(0)).Children(func() {
-					uk.Slider(l.setOpacitySig, 0.20, 1.00, 0.05, loc.T("settings.appearance.opacity"))
+				ui.Box().Style(style.Width(200), style.Shrink(0)).Children(func() {
+					uk.Slider(l.setOpacityPctSig, 0, 100, 1, loc.T("settings.appearance.opacity"))
 				})
 			})
 		}
@@ -410,14 +407,14 @@ func (l *LauncherUI) renderSettingsAppearance(c *ui.Context, uk uikit.Kit, mat M
 			})
 		})
 
-		// Launchpad Icon Size Slider (28px .. 64px, default 40px)
+		// Continuous Launchpad Icon Size Slider (28px .. 64px, step=1, debounced!)
 		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
 			ui.Dynamic(func() {
 				px := int(math.Round(l.setIconSizeSig.Get()))
 				uk.SettingsFieldLabel(c, fmt.Sprintf("%s (%dpx)", loc.T("settings.appearance.icon_size"), px), "", "")
 			})
-			ui.Box().Style(style.Width(190), style.Shrink(0)).Children(func() {
-				uk.Slider(l.setIconSizeSig, 28, 64, 4, loc.T("settings.appearance.icon_size"))
+			ui.Box().Style(style.Width(200), style.Shrink(0)).Children(func() {
+				uk.Slider(l.setIconSizeSig, 28, 64, 1, loc.T("settings.appearance.icon_size"))
 			})
 		})
 
@@ -437,21 +434,19 @@ func (l *LauncherUI) renderSettingsAppearance(c *ui.Context, uk uikit.Kit, mat M
 			})
 		})
 
-		// Font Scale Slider
+		// Continuous Font Scale Slider (0.85..1.30, step=0.01, debounced!)
 		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
 			ui.Dynamic(func() {
 				pct := int(math.Round(l.setScaleSig.Get() * 100))
 				uk.SettingsFieldLabel(c, fmt.Sprintf("%s (%d%%)", loc.T("settings.appearance.font_scale"), pct), "", "")
 			})
-			ui.Box().Style(style.Width(190), style.Shrink(0)).Children(func() {
-				uk.Slider(l.setScaleSig, 0.85, 1.30, 0.05, loc.T("settings.appearance.font_scale"))
+			ui.Box().Style(style.Width(200), style.Shrink(0)).Children(func() {
+				uk.Slider(l.setScaleSig, 0.85, 1.30, 0.01, loc.T("settings.appearance.font_scale"))
 			})
 		})
 
 		// Reduce Motion Toggle Switch
-		uk.SettingsField(c, uikit.SettingsFieldOptions{Last: true}).Children(func() {
-			uk.SettingsToggleField(c, l.setReducedMotionSig, loc.T("settings.appearance.reduced_motion"), "", "", nil)
-		})
+		uk.SettingsToggleField(c, l.setReducedMotionSig, loc.T("settings.appearance.reduced_motion"), "", "", nil)
 	})
 	_ = sem
 }
@@ -564,15 +559,15 @@ func (l *LauncherUI) renderSurfaceHotkeySection(c *ui.Context, uk uikit.Kit, sem
 			})
 		})
 
-		// Row 3: Threshold Slider (shown only for Double-Tap / Long-Press; kept reactive without tearing down ScrollView)
+		// Row 3: Continuous Threshold Slider (150..1000ms, step=10, debounced!)
 		ui.Show(func() bool { return trigSig.Get() != string(model.HotkeyTriggerCombo) }, func() {
 			uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
 				ui.Dynamic(func() {
 					ms := int(math.Round(msSig.Get()))
 					uk.SettingsFieldLabel(c, fmt.Sprintf("%s (%d ms)", loc.T("settings.hotkey.threshold"), ms), "", "")
 				})
-				ui.Box().Style(style.Width(190), style.Shrink(0)).Children(func() {
-					uk.Slider(msSig, 200, 800, 50, loc.T("settings.hotkey.threshold"))
+				ui.Box().Style(style.Width(200), style.Shrink(0)).Children(func() {
+					uk.Slider(msSig, 150, 1000, 10, loc.T("settings.hotkey.threshold"))
 				})
 			})
 		})
@@ -717,28 +712,49 @@ func (l *LauncherUI) renderSettingsSources(c *ui.Context, uk uikit.Kit, sem Sema
 		})
 	})
 
-	// Section C: Content Indexing + Multi-Select Format Checkboxes
+	// Section C: Content Indexing — ALL controls fully interactive & bound to real model.ContentPolicy FormatGroups (Fix #10)!
 	uk.SettingsSectionCard(c, loc.T("settings.indexing.content_toggle"), nil, func() {
-		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
-			uk.SettingsToggleField(c, l.setContentEnabledSig, loc.T("settings.indexing.content_toggle"), "", "", nil)
-		})
+		uk.SettingsToggleField(c, l.setContentEnabledSig, loc.T("settings.indexing.content_toggle"), "", loc.T("search.content.unconfigured.desc"), nil).Key("content-enable-toggle")
 
-		allFmts := []string{"txt", "md", "pdf", "docx", "xlsx", "pptx", "code"}
 		uk.SettingsField(c, uikit.SettingsFieldOptions{Stacked: true}).Children(func() {
 			uk.SettingsFieldLabel(c, loc.T("diag.formats"), "", "")
-			ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(10)).Children(func() {
-				for _, fmtName := range allFmts {
-					if sig, ok := l.setContentFmtSigs[fmtName]; ok {
-						uk.Checkbox(c, sig, strings.ToUpper(fmtName))
-					}
-				}
-			})
+			l.renderContentFormatGrid(c, uk, loc)
 		})
 
 		uk.SettingsField(c, uikit.SettingsFieldOptions{Last: true}).Children(func() {
 			uk.SettingsFieldLabel(c, loc.T("settings.indexing.content_clear"), "", "")
-			uk.SettingsRemoveButton(c, loc.T("settings.indexing.content_clear"), false, false).OnClick(func() {
-				l.core.Dispatch(appcore.Action{Type: appcore.ActionClearContentIndex})
+			ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Shrink(0)).Children(func() {
+				uk.CompactSettingsAction(c, "+ "+loc.T("settings.indexing.add_source"), false).Key("content-add-folder-btn").OnClick(func() {
+					l.pickDirectory(loc.T("settings.indexing.add_source"), func(picked string) {
+						np := model.NamePolicy{Enabled: true}
+						cp := l.currentContentPolicyFromSignals()
+						cp.Enabled = true
+						m := l.vm.Peek().Config.Indexing.DefaultMode
+						if m == "" {
+							m = model.SourceModeAuto
+						}
+						l.core.Dispatch(appcore.Action{
+							Type:          appcore.ActionAddSource,
+							NativeRoot:    picked,
+							DisplayName:   shortBase(picked),
+							SourceMode:    &m,
+							NamePolicy:    &np,
+							ContentPolicy: &cp,
+						})
+					})
+				})
+				uk.CompactSettingsAction(c, loc.T("settings.indexing.rebuild"), false).Key("content-rebuild-btn").OnClick(func() {
+					for _, src := range l.vm.Peek().Sources {
+						l.core.Dispatch(appcore.Action{
+							Type:         appcore.ActionRebuildIndex,
+							SourceID:     src.SourceID,
+							RebuildScope: "content",
+						})
+					}
+				})
+				uk.SettingsRemoveButton(c, loc.T("settings.indexing.content_clear"), false, false).Key("content-clear-btn").OnClick(func() {
+					l.core.Dispatch(appcore.Action{Type: appcore.ActionClearContentIndex})
+				})
 			})
 		})
 	})
@@ -908,13 +924,61 @@ func (l *LauncherUI) renderSettingsUpdates(c *ui.Context, uk uikit.Kit, sem Sema
 	})
 }
 
+func (l *LauncherUI) currentContentPolicyFromSignals() model.ContentPolicy {
+	cp := model.DefaultContentPolicy()
+	cp.Enabled = l.setContentEnabledSig.Peek()
+	var groups []string
+	for _, g := range []string{"text", "html", "pdf", "ooxml"} {
+		if sig, ok := l.setContentFmtSigs[g]; ok && sig.Peek() {
+			groups = append(groups, g)
+		}
+	}
+	cp.FormatGroups = groups
+	return cp
+}
+
+func (l *LauncherUI) dispatchContentPolicyUpdate() {
+	l.contentGuardEnd = time.Now().Add(1500 * time.Millisecond)
+	cp := l.currentContentPolicyFromSignals()
+	// SourceID == "" instructs AppCore to apply optimistically & persist across all configured sources!
+	l.core.Dispatch(appcore.Action{
+		Type:          appcore.ActionConfigureContent,
+		SourceID:      "",
+		ContentPolicy: &cp,
+	})
+}
+
+func (l *LauncherUI) renderContentFormatGrid(c *ui.Context, uk uikit.Kit, loc i18n.Localizer) {
+	formatItems := []struct {
+		key   string
+		label string
+	}{
+		{"text", loc.T("type.code") + " / TXT / MD"},
+		{"html", "HTML / HTM"},
+		{"pdf", "PDF"},
+		{"ooxml", loc.T("type.document") + " (Office DOCX/XLSX/PPTX)"},
+	}
+	// Clean 2-column grid so uikit.Checkbox (which uses Width(Fill)) NEVER overlaps siblings!
+	ui.Box().Key("content-format-grid").Style(
+		style.Width(style.Percent(100)),
+		style.Columns(style.Repeat(2, style.Fr(1))),
+		style.Gap(8),
+	).Children(func() {
+		for _, item := range formatItems {
+			if sig, ok := l.setContentFmtSigs[item.key]; ok {
+				uk.Checkbox(c, sig, item.label).Key("content-fmt-" + item.key)
+			}
+		}
+	})
+}
+
 func defaultContentFormatsForSources(sources []model.Source) []string {
 	for _, s := range sources {
 		if len(s.ContentPolicy.FormatGroups) > 0 {
 			return s.ContentPolicy.FormatGroups
 		}
 	}
-	return []string{"txt", "md", "pdf", "docx", "xlsx", "pptx", "code"}
+	return []string{"text", "html", "pdf", "ooxml"}
 }
 
 func shortBase(p string) string {

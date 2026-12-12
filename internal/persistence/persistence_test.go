@@ -126,10 +126,11 @@ func TestConfigLoadSaveMigrationAndDowngradeProtection(t *testing.T) {
 		t.Fatalf("unexpected default config: %+v err=%v", cfg, err)
 	}
 
-	// Save and reload
+	// Save and reload (including full 0% opacity support in v0.1.3)
 	cfg.Appearance.ColorScheme = model.ColorSchemeDark
 	cfg.Appearance.Material = model.MaterialMica
 	cfg.Appearance.Language = model.LangEo
+	cfg.Appearance.Opacity = 0.0
 	cfg.SetupComplete = true
 	if err := persistence.SaveConfig(cfgPath, cfg); err != nil {
 		t.Fatalf("SaveConfig: %v", err)
@@ -139,8 +140,19 @@ func TestConfigLoadSaveMigrationAndDowngradeProtection(t *testing.T) {
 		reloaded.Appearance.Theme != "dark" ||
 		reloaded.Appearance.Material != model.MaterialMica ||
 		reloaded.Appearance.Language != model.LangEo ||
+		reloaded.Appearance.Opacity != 0.0 ||
 		!reloaded.SetupComplete {
 		t.Fatalf("reloaded config mismatch: %+v err=%v", reloaded, err)
+	}
+	// Negative opacity clamps to 0.00, >1.00 clamps to 1.00
+	clampCfg := persistence.DefaultConfig()
+	clampCfg.Appearance.Opacity = -0.5
+	if err := clampCfg.Validate(); err != nil || clampCfg.Appearance.Opacity != 0.0 {
+		t.Fatalf("expected negative opacity to clamp to 0.0, got %v err=%v", clampCfg.Appearance.Opacity, err)
+	}
+	clampCfg.Appearance.Opacity = 1.75
+	if err := clampCfg.Validate(); err != nil || clampCfg.Appearance.Opacity != 1.0 {
+		t.Fatalf("expected >1 opacity to clamp to 1.0, got %v err=%v", clampCfg.Appearance.Opacity, err)
 	}
 
 	// Legacy v0 migration preserves backup, custom hotkey, and legacy theme -> color_scheme (AC-REL-01)
@@ -171,6 +183,10 @@ func TestAppsStateRoundTrip(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "apps_state.json")
 	st := persistence.NewAppsState()
 	st.Categories = []model.AppCategory{{ID: "dev", Name: "Development", Order: 1}}
+	st.Folders = []model.LaunchpadFolder{
+		{ID: "fld-1", Name: "Dev Tools", AppIDs: []string{"sys.code", "manual-uuid-1"}, Size: model.FolderSize2x2, Order: 2},
+		{ID: "fld-2", Name: "Default Size", AppIDs: []string{"sys.calc", "sys.term"}, Size: "", Order: 3},
+	}
 	st.Overrides["sys.notepad"] = model.AppOverride{AppID: "sys.notepad", Hidden: true, Pinned: false}
 	st.ManualApps = []model.AppEntry{{
 		AppID:       "manual-uuid-1",
@@ -192,6 +208,10 @@ func TestAppsStateRoundTrip(t *testing.T) {
 	}
 	if !loaded.Overrides["sys.notepad"].Hidden || len(loaded.ManualApps) != 1 || loaded.ManualApps[0].DisplayName != "Custom Tool" {
 		t.Fatalf("unexpected loaded AppsState: %+v", loaded)
+	}
+	if len(loaded.Folders) != 2 || loaded.Folders[0].Size != model.FolderSize2x2 || loaded.Folders[0].Name != "Dev Tools" ||
+		len(loaded.Folders[0].AppIDs) != 2 || loaded.Folders[1].Size != model.FolderSize1x1 {
+		t.Fatalf("unexpected loaded Folders in AppsState: %+v", loaded.Folders)
 	}
 }
 

@@ -1,0 +1,1110 @@
+package appcore
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/qiyuanhuakai/deziromenu/internal/desktop"
+	"github.com/qiyuanhuakai/deziromenu/internal/model"
+	"github.com/qiyuanhuakai/deziromenu/internal/persistence"
+	"github.com/qiyuanhuakai/deziromenu/internal/protocol"
+)
+
+// CoreOptions configures AppCore construction and dependency injection.
+type CoreOptions struct {
+	Paths                   persistence.Paths
+	Desktop                 desktop.DesktopPort
+	Engine                  EngineClient
+	OnHidePanel             func()
+	OnHotkeyActivate        func()
+	FileDebounceOverride    *time.Duration
+	ContentDebounceOverride *time.Duration
+	Now                     func() time.Time
+	DisableReconnectLoop    bool
+}
+
+type actionEnvelope struct {
+	action Action
+	done   chan error
+}
+
+type internalEventKind int
+
+const (
+	evAppsDiscovered internalEventKind = iota + 1
+	evSearchBatch
+	evActionCompleted
+	evBackendConnected
+	evBackendDisconnected
+	evBackendSourcesLoaded
+	evBackendEvent
+	evDiagnosticsLoaded
+	evAutostartLoaded
+	evCapabilitiesLoaded
+	evHotkeyUpdated
+	evToast
+)
+
+type internalEvent struct {
+	kind internalEventKind
+
+	// App discovery
+	discoveredApps []model.AppEntry
+
+	// Search batch
+	querySeq   uint64
+	requestID  string
+	instanceID string
+	scope      model.SearchScope
+	isLoadMore bool
+	batch      *model.SearchBatch
+
+	// Action completion
+	itemAction       model.ActionKind
+	actedItem        *model.SearchItem
+	actedRawQuery    string
+	actedScope       model.SearchScope
+	actedFilters     model.QueryFilters
+	actedHistoryEpoch uint64
+	hidePanel        bool
+	toastMsg         string
+	toastSeverity    string
+	appUnavailableID string
+	unavailableMsg   string
+
+	// Backend state
+	hello         *protocol.HelloResult
+	sourcesRes    *protocol.SourcesListResult
+	statusesRes   *protocol.IndexStatusResult
+	protocolFrame *protocol.Frame
+	diagnostics   *model.DiagnosticsSummary
+
+	// Platform state
+	autostart bool
+	desktopCap *model.DesktopCapabilities
+	hotkeySt  *desktop.HotkeyStatus
+
+	err error
+}
+
+type subscriber struct {
+	id     uint64
+	ch     chan ViewModel
+	stopCh chan struct{}
+	doneCh chan struct{}
+}
+
+// Core is the UI-agnostic single-writer business state machine for DeziroMenu (Spec §11.2-11.3).
+// It MUST NOT import MyGo or deziro-ui packages and is 100% headlessly testable.
+type Core struct {
+	opts    CoreOptions
+	desktop desktop.DesktopPort
+	engine  EngineClient
+	catalog *AppCatalog
+	history *persistence.HistoryStore
+	config  persistence.Config
+
+	// Single-writer event loop channels
+	actionCh chan actionEnvelope
+	eventCh  chan internalEvent
+	stopCh   chan struct{}
+	doneCh   chan struct{}
+
+	// Loop-private mutable state (ONLY touched inside run())
+	vm                ViewModel
+	querySeq          uint64
+	requestSeq        uint64
+	toastSeq          uint64
+	userMovedSelect   bool
+	nextCursor        string
+	searchTimer       *time.Timer
+	searchCancel      context.CancelFunc
+	activeRequestID   string
+	backendInstanceID string
+	lastEventSeq      uint64
+	subCancel         context.CancelFunc
+	reconnectAttempt  int
+	reconnectTimer    *time.Timer
+	recentErrors      map[model.ErrorCode]int
+	startedAt         time.Time
+	rawFileResults    []model.SearchItem
+
+	// Lock-free published snapshot & subscriber registry
+	latestSnap atomic.Pointer[ViewModel]
+
+	subMu            sync.RWMutex
+	nextSubID        uint64
+	subscribers      map[uint64]*subscriber
+	onHidePanel      func()
+	onHotkeyActivate func()
+
+	startOnce sync.Once
+	closeOnce sync.Once
+	loopCtx   context.Context
+	loopStop  context.CancelFunc
+}
+
+// New creates and initializes a Core instance, loading persisted config, apps state, and history.
+func New(opts CoreOptions) (*Core, error) {
+	if opts.Desktop == nil {
+		return nil, fmt.Errorf("appcore: DesktopPort is required")
+	}
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+
+	var cfg persistence.Config
+	var err error
+	if opts.Paths.ConfigFile != "" {
+		cfg, err = persistence.LoadConfig(opts.Paths.ConfigFile)
+		if err != nil {
+			return nil, fmt.Errorf("load config: %w", err)
+		}
+	} else {
+		cfg = persistence.DefaultConfig()
+	}
+
+	var appsSt persistence.AppsState
+	if opts.Paths.AppsStateFile != "" {
+		appsSt, err = persistence.LoadAppsState(opts.Paths.AppsStateFile)
+		if err != nil {
+			return nil, fmt.Errorf("load apps state: %w", err)
+		}
+	} else {
+		appsSt = persistence.NewAppsState()
+	}
+
+	histStore, err := persistence.OpenHistoryStore(persistence.HistoryOptions{
+		Path:           opts.Paths.HistoryStateFile,
+		MaxQueries:     cfg.History.MaxQueries,
+		RetentionDays:  cfg.History.RetentionDays,
+		MaxRecentItems: cfg.History.MaxRecentItems,
+		Recording:      cfg.History.Enabled,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("open history store: %w", err)
+	}
+
+	c := &Core{
+		opts:         opts,
+		desktop:      opts.Desktop,
+		engine:       opts.Engine,
+		catalog:      NewAppCatalog(appsSt),
+		history:      histStore,
+		config:       cfg,
+		actionCh:     make(chan actionEnvelope, 128),
+		eventCh:      make(chan internalEvent, 256),
+		stopCh:       make(chan struct{}),
+		doneCh:       make(chan struct{}),
+		recentErrors: make(map[model.ErrorCode]int),
+		startedAt:        opts.Now(),
+		subscribers:      make(map[uint64]*subscriber),
+		onHidePanel:      opts.OnHidePanel,
+		onHotkeyActivate: opts.OnHotkeyActivate,
+	}
+
+	initialView := ViewLauncher
+	if !cfg.SetupComplete {
+		initialView = ViewOnboarding
+	}
+	deskCap := opts.Desktop.Capabilities(context.Background())
+	hkSt := opts.Desktop.HotkeyStatus()
+	if hkSt.CustomCommand == "" {
+		hkSt.CustomCommand = opts.Desktop.CustomShortcutCommand()
+	}
+
+	c.vm = ViewModel{
+		Revision:       1,
+		ActiveView:     initialView,
+		Scope:          model.ScopeAll,
+		ScopeSubtitle:  ScopeSubtitleAll,
+		Sort:           model.SortRelevance,
+		IsEmptyInput:   true,
+		Config:         cfg,
+		HotkeyStatus:   hkSt,
+		SuggestedRoots: opts.Desktop.DefaultSearchRoots(context.Background()),
+		Capabilities: model.Capability{
+			Desktop: &deskCap,
+		},
+	}
+	c.refreshEmptyStateLocked()
+	snap := c.vm.Clone()
+	c.latestSnap.Store(&snap)
+	return c, nil
+}
+
+// Start launches the single-writer event loop and begins async app discovery & backend handshake.
+func (c *Core) Start(ctx context.Context) {
+	c.startOnce.Do(func() {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		c.loopCtx, c.loopStop = context.WithCancel(ctx)
+		go c.run()
+
+		// Kick off non-blocking startup tasks (apps, autostart status, engine handshake).
+		c.spawnAppDiscovery()
+		c.spawnAutostartProbe()
+		if c.engine != nil {
+			c.spawnBackendHandshake()
+		}
+	})
+}
+
+// Close stops the single-writer event loop, cancels in-flight queries/subscriptions, and cleans up subscribers.
+func (c *Core) Close() {
+	c.closeOnce.Do(func() {
+		if c.loopStop != nil {
+			c.loopStop()
+		}
+		close(c.stopCh)
+		// Wait only if Start was actually called.
+		if c.loopCtx != nil {
+			<-c.doneCh
+		}
+		c.subMu.Lock()
+		subs := make([]*subscriber, 0, len(c.subscribers))
+		for _, s := range c.subscribers {
+			subs = append(subs, s)
+		}
+		c.subscribers = make(map[uint64]*subscriber)
+		c.subMu.Unlock()
+		for _, s := range subs {
+			close(s.stopCh)
+			<-s.doneCh
+		}
+	})
+}
+
+// SetOnHidePanel sets the callback invoked when a Launch/Open/Reveal action succeeds and the panel should hide.
+func (c *Core) SetOnHidePanel(fn func()) {
+	c.subMu.Lock()
+	c.onHidePanel = fn
+	c.subMu.Unlock()
+}
+
+// SetOnHotkeyActivate sets the synchronous native activation callback passed to DesktopPort.RegisterHotkey (AC-UX-06).
+func (c *Core) SetOnHotkeyActivate(fn func()) {
+	c.subMu.Lock()
+	c.onHotkeyActivate = fn
+	c.subMu.Unlock()
+}
+
+// Snapshot returns the latest immutable ViewModel snapshot without blocking the event loop.
+func (c *Core) Snapshot() ViewModel {
+	ptr := c.latestSnap.Load()
+	if ptr == nil {
+		return ViewModel{}
+	}
+	return ptr.Clone()
+}
+
+// Subscribe registers a listener that receives immutable ViewModel snapshots in increasing Revision order.
+// Slow subscribers automatically drop stale intermediate revisions so they never stall AppCore (Spec §11.3).
+func (c *Core) Subscribe(fn func(ViewModel)) (unsubscribe func()) {
+	if fn == nil {
+		return func() {}
+	}
+	s := &subscriber{
+		ch:     make(chan ViewModel, 1),
+		stopCh: make(chan struct{}),
+		doneCh: make(chan struct{}),
+	}
+
+	c.subMu.Lock()
+	c.nextSubID++
+	s.id = c.nextSubID
+	c.subscribers[s.id] = s
+	c.subMu.Unlock()
+
+	go func() {
+		defer close(s.doneCh)
+		var lastRev uint64
+		for {
+			select {
+			case <-s.stopCh:
+				return
+			case vm := <-s.ch:
+				if vm.Revision <= lastRev {
+					continue
+				}
+				lastRev = vm.Revision
+				fn(vm)
+			}
+		}
+	}()
+
+	// Deliver current snapshot immediately (non-blocking).
+	s.ch <- c.Snapshot()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			c.subMu.Lock()
+			delete(c.subscribers, s.id)
+			c.subMu.Unlock()
+			close(s.stopCh)
+			<-s.doneCh
+		})
+	}
+}
+
+// Dispatch enqueues an Action asynchronously onto the single-writer reducer without blocking the UI thread (Spec §11.3).
+func (c *Core) Dispatch(a Action) {
+	select {
+	case <-c.stopCh:
+		return
+	case c.actionCh <- actionEnvelope{action: a}:
+	default:
+		// If channel is momentarily saturated, deliver in background to guarantee non-blocking UI call.
+		go func() {
+			select {
+			case <-c.stopCh:
+			case c.actionCh <- actionEnvelope{action: a}:
+			}
+		}()
+	}
+}
+
+// DispatchSync enqueues an Action and waits for the single-writer reducer to apply it.
+// Intended for deterministic headless tests and synchronous CLI flows (never call from UI main thread if blocked).
+func (c *Core) DispatchSync(a Action) error {
+	done := make(chan error, 1)
+	select {
+	case <-c.stopCh:
+		return context.Canceled
+	case c.actionCh <- actionEnvelope{action: a, done: done}:
+	}
+	select {
+	case <-c.stopCh:
+		return context.Canceled
+	case err := <-done:
+		return err
+	}
+}
+
+// Desktop returns the bound DesktopPort for UI icon/hotkey wiring.
+func (c *Core) Desktop() desktop.DesktopPort {
+	return c.desktop
+}
+
+func (c *Core) run() {
+	defer close(c.doneCh)
+	defer c.cleanupTimersLocked()
+
+	for {
+		select {
+		case <-c.stopCh:
+			return
+		case <-c.loopCtx.Done():
+			return
+		case env := <-c.actionCh:
+			err := c.handleActionLocked(env.action)
+			c.publishLocked()
+			if env.done != nil {
+				env.done <- err
+			}
+		case ev := <-c.eventCh:
+			c.handleInternalEventLocked(ev)
+			c.publishLocked()
+		}
+	}
+}
+
+func (c *Core) cleanupTimersLocked() {
+	if c.searchTimer != nil {
+		c.searchTimer.Stop()
+		c.searchTimer = nil
+	}
+	if c.searchCancel != nil {
+		c.searchCancel()
+		c.searchCancel = nil
+	}
+	if c.reconnectTimer != nil {
+		c.reconnectTimer.Stop()
+		c.reconnectTimer = nil
+	}
+	if c.subCancel != nil {
+		c.subCancel()
+		c.subCancel = nil
+	}
+}
+
+func (c *Core) emitInternal(ev internalEvent) {
+	select {
+	case <-c.stopCh:
+	case c.eventCh <- ev:
+	}
+}
+
+func (c *Core) publishLocked() {
+	c.vm.Revision++
+	snap := c.vm.Clone()
+	c.latestSnap.Store(&snap)
+
+	c.subMu.RLock()
+	subs := make([]*subscriber, 0, len(c.subscribers))
+	for _, s := range c.subscribers {
+		subs = append(subs, s)
+	}
+	c.subMu.RUnlock()
+
+	for _, s := range subs {
+		// Coalesce: drop any unread older snapshot so slow UI always gets the newest Revision.
+		select {
+		case <-s.ch:
+		default:
+		}
+		select {
+		case s.ch <- snap.Clone():
+		default:
+		}
+	}
+}
+
+func (c *Core) handleActionLocked(a Action) error {
+	switch a.Type {
+	case ActionPanelShown:
+		c.vm.PanelVisible = true
+		c.spawnCapabilitiesProbe()
+		return nil
+
+	case ActionPanelHidden:
+		c.vm.PanelVisible = false
+		c.cancelInFlightSearchLocked()
+		c.desktop.ReleaseHiddenCaches()
+		return nil
+
+	case ActionSetView:
+		c.vm.ActiveView = a.View
+		if a.View == ViewDiagnostics {
+			c.spawnDiagnosticsRefresh(a.IncludeUnsanitize)
+		}
+		return nil
+
+	case ActionOpenModal:
+		c.vm.Modal = a.Modal
+		c.vm.EditingApp = nil
+		c.vm.EditingAppOverride = nil
+		if a.Modal == ModalEditApp && a.AppID != "" {
+			if ent, ov, ok := c.catalog.Get(a.AppID); ok {
+				cpE := ent
+				cpE.LaunchTarget = ent.LaunchTarget.Clone()
+				cpO := ov
+				c.vm.EditingApp = &cpE
+				c.vm.EditingAppOverride = &cpO
+			}
+		}
+		return nil
+
+	case ActionCloseModal:
+		c.vm.Modal = ModalNone
+		c.vm.EditingApp = nil
+		c.vm.EditingAppOverride = nil
+		return nil
+
+	case ActionDismissToast:
+		c.vm.Toast = nil
+		return nil
+
+	// Query / Scope / Filter / Selection / Paging
+	case ActionSetQuery:
+		c.vm.RawQuery = a.Query
+		c.userMovedSelect = false
+		c.recomputeQueryLocked()
+		return nil
+
+	case ActionSetScope:
+		c.setScopeLocked(a.Scope)
+		return nil
+
+	case ActionCycleScope:
+		c.cycleScopeLocked(a.CycleDelta)
+		return nil
+
+	case ActionSetFilterChips:
+		c.vm.FilterChips = a.FilterChips
+		c.recomputeQueryLocked()
+		return nil
+
+	case ActionClearIncompatibleFilter:
+		c.clearIncompatibleFiltersLocked()
+		return nil
+
+	case ActionSetSort:
+		if a.Sort != "" {
+			c.vm.Sort = a.Sort
+			c.recomputeQueryLocked()
+		}
+		return nil
+
+	case ActionSetSearchOptions:
+		if a.IncludePathMatch != nil {
+			c.vm.IncludePathMatch = *a.IncludePathMatch
+		}
+		if a.EnableFuzzy != nil {
+			c.vm.EnableFuzzy = *a.EnableFuzzy
+		}
+		c.recomputeQueryLocked()
+		return nil
+
+	case ActionSelectResult:
+		c.vm.SelectedResultID = a.ResultID
+		c.userMovedSelect = true
+		return nil
+
+	case ActionMoveSelection:
+		c.moveSelectionLocked(a.MoveDelta)
+		return nil
+
+	case ActionToggleExpandApps:
+		c.vm.AppsExpanded = !c.vm.AppsExpanded
+		c.rebuildFlatResultsLocked()
+		return nil
+
+	case ActionLoadMore:
+		c.triggerLoadMoreLocked()
+		return nil
+
+	case ActionApplyHistoryQuery:
+		return c.applyHistoryQueryLocked(a.HistoryEntryID)
+
+	// Execution & Actions
+	case ActionExecuteSelected:
+		return c.executeSelectedLocked()
+
+	case ActionInvokeItem:
+		return c.invokeItemActionLocked(a.ResultID, a.ItemAction)
+
+	// App Catalog Management
+	case ActionRefreshApps:
+		c.spawnAppDiscovery()
+		return nil
+
+	case ActionSetActiveCategory:
+		c.vm.ActiveCategoryID = a.CategoryID
+		c.refreshEmptyStateLocked()
+		return nil
+
+	case ActionAddManualApp:
+		return c.handleAddManualAppLocked(a.ManualApp)
+
+	case ActionUpdateManualApp:
+		return c.handleUpdateManualAppLocked(a.ManualApp)
+
+	case ActionDeleteManualApp:
+		if err := c.catalog.DeleteManualApp(a.AppID); err != nil {
+			c.setErrorToastLocked(err)
+			return err
+		}
+		c.persistAppsStateLocked()
+		c.refreshCatalogViewsAndQueryLocked()
+		return nil
+
+	case ActionHideApp:
+		if err := c.catalog.HideApp(a.AppID); err != nil {
+			c.setErrorToastLocked(err)
+			return err
+		}
+		c.persistAppsStateLocked()
+		c.refreshCatalogViewsAndQueryLocked()
+		c.setToastLocked("info", "已隐藏此应用，可在设置中随时恢复")
+		return nil
+
+	case ActionRestoreApp:
+		if err := c.catalog.RestoreApp(a.AppID); err != nil {
+			c.setErrorToastLocked(err)
+			return err
+		}
+		c.persistAppsStateLocked()
+		c.refreshCatalogViewsAndQueryLocked()
+		c.setToastLocked("success", "已恢复应用")
+		return nil
+
+	case ActionSetAppPin:
+		if err := c.catalog.SetPinned(a.AppID, a.Pinned); err != nil {
+			c.setErrorToastLocked(err)
+			return err
+		}
+		c.persistAppsStateLocked()
+		c.refreshCatalogViewsAndQueryLocked()
+		return nil
+
+	case ActionReorderApp:
+		if err := c.catalog.SetOrder(a.AppID, a.Order); err != nil {
+			c.setErrorToastLocked(err)
+			return err
+		}
+		c.persistAppsStateLocked()
+		c.refreshCatalogViewsAndQueryLocked()
+		return nil
+
+	case ActionSetAppAlias:
+		if err := c.catalog.SetAlias(a.AppID, a.Alias, a.Aliases); err != nil {
+			c.setErrorToastLocked(err)
+			return err
+		}
+		c.persistAppsStateLocked()
+		c.refreshCatalogViewsAndQueryLocked()
+		return nil
+
+	case ActionSetAppCategory:
+		if err := c.catalog.SetAppCategory(a.AppID, a.CategoryID); err != nil {
+			c.setErrorToastLocked(err)
+			return err
+		}
+		c.persistAppsStateLocked()
+		c.refreshCatalogViewsAndQueryLocked()
+		return nil
+
+	case ActionAddCategory:
+		if _, err := c.catalog.AddCategory(a.Name); err != nil {
+			c.setErrorToastLocked(err)
+			return err
+		}
+		c.persistAppsStateLocked()
+		c.refreshEmptyStateLocked()
+		return nil
+
+	case ActionRenameCategory:
+		if err := c.catalog.RenameCategory(a.CategoryID, a.Name); err != nil {
+			c.setErrorToastLocked(err)
+			return err
+		}
+		c.persistAppsStateLocked()
+		c.refreshEmptyStateLocked()
+		return nil
+
+	case ActionMoveCategory:
+		if err := c.catalog.MoveCategory(a.CategoryID, a.Order); err != nil {
+			c.setErrorToastLocked(err)
+			return err
+		}
+		c.persistAppsStateLocked()
+		c.refreshEmptyStateLocked()
+		return nil
+
+	case ActionDeleteCategory:
+		if err := c.catalog.DeleteCategory(a.CategoryID); err != nil {
+			c.setErrorToastLocked(err)
+			return err
+		}
+		if c.vm.ActiveCategoryID == a.CategoryID {
+			c.vm.ActiveCategoryID = ""
+		}
+		c.persistAppsStateLocked()
+		c.refreshEmptyStateLocked()
+		return nil
+
+	// Onboarding, Sources & Indexing
+	case ActionCompleteOnboarding:
+		return c.handleCompleteOnboardingLocked(a.Onboarding)
+
+	case ActionAddSource:
+		return c.handleAddSourceLocked(a)
+
+	case ActionUpdateSource:
+		return c.handleUpdateSourceLocked(a)
+
+	case ActionRemoveSource:
+		return c.handleRemoveSourceLocked(a.SourceID)
+
+	case ActionPauseIndex:
+		return c.handleIndexControlLocked("pause", a.SourceID, "")
+
+	case ActionResumeIndex:
+		return c.handleIndexControlLocked("resume", a.SourceID, "")
+
+	case ActionRebuildIndex:
+		return c.handleIndexControlLocked("rebuild", a.SourceID, a.RebuildScope)
+
+	case ActionConfigureContent:
+		return c.handleConfigureContentLocked(a)
+
+	case ActionClearContentIndex:
+		return c.handleClearContentLocked(a.SourceID)
+
+	case ActionSetDefaultIndexMode:
+		return c.handleSetDefaultIndexModeLocked(a.SourceMode)
+
+	// Settings, History, Import/Export, Diagnostics
+	case ActionUpdateAppearance:
+		return c.handleUpdateAppearanceLocked(a.Appearance)
+
+	case ActionUpdateHotkey:
+		return c.handleUpdateHotkeyLocked(a.Hotkey)
+
+	case ActionSetAutostart:
+		return c.handleSetAutostartLocked(a.Enabled)
+
+	case ActionSetHistoryEnabled:
+		c.config.History.Enabled = a.Enabled
+		c.vm.Config = c.config
+		c.history.SetRecording(a.Enabled)
+		c.persistConfigLocked()
+		return nil
+
+	case ActionSetIncognito:
+		c.history.SetIncognito(a.Enabled)
+		c.vm.Incognito = a.Enabled
+		if a.Enabled {
+			c.setToastLocked("info", "已开启本次会话无痕模式，退出后不补写记录")
+		} else {
+			c.setToastLocked("info", "已退出无痕模式")
+		}
+		return nil
+
+	case ActionDeleteHistoryQuery:
+		if err := c.history.DeleteQuery(a.HistoryEntryID); err != nil {
+			c.setErrorToastLocked(err)
+			return err
+		}
+		c.refreshEmptyStateLocked()
+		return nil
+
+	case ActionClearHistory:
+		if _, err := c.history.ClearHistory(a.ResetUsageRanking); err != nil {
+			c.setErrorToastLocked(err)
+			return err
+		}
+		c.refreshEmptyStateLocked()
+		c.setToastLocked("success", "已清除搜索历史")
+		return nil
+
+	case ActionResetUsageRanking:
+		if _, err := c.history.ResetUsageRanking(); err != nil {
+			c.setErrorToastLocked(err)
+			return err
+		}
+		if !c.vm.IsEmptyInput {
+			c.recomputeQueryLocked()
+		}
+		c.setToastLocked("success", "已重置使用排序统计")
+		return nil
+
+	case ActionExportConfig:
+		return c.handleExportConfigLocked(a.ExportPath)
+
+	case ActionImportConfig:
+		return c.handleImportConfigLocked(a.ImportPath, a.ImportBytes)
+
+	case ActionRefreshDiagnostics:
+		c.spawnDiagnosticsRefresh(a.IncludeUnsanitize)
+		return nil
+
+	case ActionCopyDiagnostics:
+		return c.handleCopyDiagnosticsLocked()
+
+	case ActionCopyCustomHotkeyCommand:
+		cmd := c.desktop.CustomShortcutCommand()
+		if err := c.desktop.CopyText(c.loopCtx, cmd); err != nil {
+			c.setErrorToastLocked(err)
+			return err
+		}
+		c.setToastLocked("success", "已复制自定义快捷键命令: "+cmd)
+		return nil
+
+	case ActionStopDaemon:
+		return c.handleStopDaemonLocked()
+
+	default:
+		return model.NewError(model.ErrActionUnsupported, fmt.Sprintf("unknown action %q", a.Type))
+	}
+}
+
+func (c *Core) handleInternalEventLocked(ev internalEvent) {
+	switch ev.kind {
+	case evAppsDiscovered:
+		if ev.err != nil {
+			c.recordErrorLocked(model.ErrInternal)
+			c.setToastLocked("warning", "应用扫描部分失败: "+ev.err.Error())
+			return
+		}
+		c.catalog.MergeDiscovered(ev.discoveredApps)
+		c.catalog.RevalidateManualApps(func(ent model.AppEntry) (bool, string) {
+			return c.desktop.ValidateAppTarget(c.loopCtx, ent)
+		})
+		c.refreshCatalogViewsAndQueryLocked()
+
+	case evSearchBatch:
+		c.handleSearchBatchEventLocked(ev)
+
+	case evActionCompleted:
+		c.handleActionCompletedLocked(ev)
+
+	case evBackendConnected:
+		c.handleBackendConnectedLocked(ev)
+
+	case evBackendDisconnected:
+		c.handleBackendDisconnectedLocked(ev.err)
+
+	case evBackendSourcesLoaded:
+		c.handleBackendSourcesLoadedLocked(ev)
+
+	case evBackendEvent:
+		c.handleProtocolEventLocked(ev.protocolFrame)
+
+	case evDiagnosticsLoaded:
+		c.handleDiagnosticsLoadedLocked(ev)
+
+	case evAutostartLoaded:
+		if ev.err == nil {
+			c.vm.AutostartEnabled = ev.autostart
+			c.config.Startup.LaunchOnLogin = ev.autostart
+			c.vm.Config = c.config
+		}
+
+	case evCapabilitiesLoaded:
+		if ev.desktopCap != nil {
+			cp := *ev.desktopCap
+			c.vm.Capabilities.Desktop = &cp
+		}
+
+	case evHotkeyUpdated:
+		if ev.hotkeySt != nil {
+			c.vm.HotkeyStatus = *ev.hotkeySt
+			if c.vm.Capabilities.Desktop != nil {
+				c.vm.Capabilities.Desktop.HotkeyState = ev.hotkeySt.State
+				c.vm.Capabilities.Desktop.HotkeyBinding = ev.hotkeySt.Bound
+				c.vm.Capabilities.Desktop.HotkeyReason = ev.hotkeySt.Reason
+			}
+		}
+
+	case evToast:
+		c.setToastLocked(ev.toastSeverity, ev.toastMsg)
+	}
+}
+
+func (c *Core) handleAddManualAppLocked(in *ManualAppInput) error {
+	if in == nil {
+		return model.NewError(model.ErrInvalidQuery, "missing manual app payload")
+	}
+	appID, reused, err := c.catalog.AddManualApp(*in)
+	if err != nil {
+		c.setErrorToastLocked(err)
+		return err
+	}
+	// Validate target availability immediately without losing the entry.
+	if ent, _, ok := c.catalog.Get(appID); ok && ent.SourceKind == model.AppSourceManual {
+		c.catalog.RevalidateManualApps(func(e model.AppEntry) (bool, string) {
+			if e.AppID != appID {
+				return e.Available, e.UnavailableReason
+			}
+			return c.desktop.ValidateAppTarget(c.loopCtx, e)
+		})
+	}
+	c.persistAppsStateLocked()
+	c.vm.Modal = ModalNone
+	c.refreshCatalogViewsAndQueryLocked()
+	if reused {
+		c.setToastLocked("success", "已固定到启动台（复用系统应用入口）")
+	} else {
+		c.setToastLocked("success", "已添加到启动台")
+	}
+	return nil
+}
+
+func (c *Core) handleUpdateManualAppLocked(in *ManualAppInput) error {
+	if in == nil {
+		return model.NewError(model.ErrInvalidQuery, "missing manual app payload")
+	}
+	if err := c.catalog.UpdateManualApp(*in); err != nil {
+		c.setErrorToastLocked(err)
+		return err
+	}
+	c.catalog.RevalidateManualApps(func(e model.AppEntry) (bool, string) {
+		if e.AppID != in.AppID {
+			return e.Available, e.UnavailableReason
+		}
+		return c.desktop.ValidateAppTarget(c.loopCtx, e)
+	})
+	c.persistAppsStateLocked()
+	c.vm.Modal = ModalNone
+	c.vm.EditingApp = nil
+	c.vm.EditingAppOverride = nil
+	c.refreshCatalogViewsAndQueryLocked()
+	c.setToastLocked("success", "已更新手动应用")
+	return nil
+}
+
+func (c *Core) refreshEmptyStateLocked() {
+	pinned, catalogApps, hidden := c.catalog.Views(c.vm.ActiveCategoryID)
+	c.vm.PinnedApps = pinned
+	c.vm.Categories = c.catalog.Categories()
+	c.vm.CatalogApps = catalogApps
+	c.vm.HiddenApps = hidden
+
+	hiddenIDs := c.catalog.HiddenAppIDs()
+	histSnap := c.history.Snapshot(hiddenIDs)
+	// Scope-relevant history: in Content scope show recent content queries first; otherwise recent queries.
+	if c.vm.Scope == model.ScopeContent {
+		var contentQ []model.QueryHistoryEntry
+		for _, q := range histSnap.Queries {
+			if q.Scope == model.ScopeContent {
+				contentQ = append(contentQ, q)
+			}
+		}
+		c.vm.RecentQueries = contentQ
+	} else {
+		c.vm.RecentQueries = histSnap.Queries
+	}
+	c.vm.RecentItems = histSnap.RecentItems
+	c.refreshContentCoverageSummaryLocked()
+}
+
+func (c *Core) refreshCatalogViewsAndQueryLocked() {
+	c.refreshEmptyStateLocked()
+	if !c.vm.IsEmptyInput && (c.vm.Scope == model.ScopeAll || c.vm.Scope == model.ScopeApps) {
+		c.runLocalAppSearchLocked()
+		c.rebuildFlatResultsLocked()
+	}
+}
+
+func (c *Core) refreshContentCoverageSummaryLocked() {
+	enabledCount := 0
+	var extracted, pending, skipped, failed int64
+	statusByID := make(map[string]model.IndexStatus, len(c.vm.IndexStatuses))
+	for _, st := range c.vm.IndexStatuses {
+		statusByID[st.SourceID] = st
+	}
+	for _, src := range c.vm.Sources {
+		if src.ContentPolicy.Enabled {
+			enabledCount++
+			if st, ok := statusByID[src.SourceID]; ok {
+				extracted += st.Counts.Extracted
+				pending += st.Counts.PendingExtract
+				skipped += st.Counts.Skipped + st.Counts.FormatUnsupported + st.Counts.EncodingUnsupported
+				failed += st.Counts.Failed
+			}
+		}
+	}
+	c.vm.ContentConfigured = enabledCount > 0
+	if enabledCount == 0 {
+		c.vm.ContentCoverageSummary = "尚未配置内容索引目录；点击下方按钮选择要索引正文的文件夹。"
+	} else {
+		c.vm.ContentCoverageSummary = fmt.Sprintf("已启用 %d 个内容索引位置：已提取 %d，待提取 %d，跳过 %d，失败 %d",
+			enabledCount, extracted, pending, skipped, failed)
+	}
+}
+
+func (c *Core) persistAppsStateLocked() {
+	if c.opts.Paths.AppsStateFile == "" {
+		return
+	}
+	st := c.catalog.ExportState()
+	if err := persistence.SaveAppsState(c.opts.Paths.AppsStateFile, st); err != nil {
+		c.recordErrorLocked(model.ErrInternal)
+		c.setToastLocked("error", "保存启动台状态失败: "+err.Error())
+	}
+}
+
+func (c *Core) persistConfigLocked() {
+	if c.opts.Paths.ConfigFile == "" {
+		return
+	}
+	if err := persistence.SaveConfig(c.opts.Paths.ConfigFile, c.config); err != nil {
+		c.recordErrorLocked(model.ErrInternal)
+		c.setToastLocked("error", "保存配置失败: "+err.Error())
+	}
+}
+
+func (c *Core) setToastLocked(severity, msg string) {
+	c.toastSeq++
+	c.vm.Toast = &ToastMessage{
+		ID:       c.toastSeq,
+		Severity: severity,
+		Message:  msg,
+		At:       c.opts.Now(),
+	}
+}
+
+func (c *Core) setErrorToastLocked(err error) {
+	if err == nil {
+		return
+	}
+	if appErr, ok := err.(*model.AppError); ok {
+		c.recordErrorLocked(appErr.Code)
+		c.setToastLocked("error", appErr.Message)
+		return
+	}
+	c.recordErrorLocked(model.ErrInternal)
+	c.setToastLocked("error", err.Error())
+}
+
+func (c *Core) recordErrorLocked(code model.ErrorCode) {
+	if code == "" {
+		return
+	}
+	c.recentErrors[code]++
+}
+
+func (c *Core) spawnAppDiscovery() {
+	ctx := c.loopCtx
+	go func() {
+		apps, err := c.desktop.DiscoverApps(ctx)
+		c.emitInternal(internalEvent{
+			kind:           evAppsDiscovered,
+			discoveredApps: apps,
+			err:            err,
+		})
+	}()
+}
+
+func (c *Core) spawnAutostartProbe() {
+	ctx := c.loopCtx
+	go func() {
+		enabled, err := c.desktop.AutostartEnabled(ctx)
+		c.emitInternal(internalEvent{
+			kind:      evAutostartLoaded,
+			autostart: enabled,
+			err:       err,
+		})
+	}()
+}
+
+func (c *Core) spawnCapabilitiesProbe() {
+	ctx := c.loopCtx
+	go func() {
+		cap := c.desktop.Capabilities(ctx)
+		c.emitInternal(internalEvent{
+			kind:       evCapabilitiesLoaded,
+			desktopCap: &cap,
+		})
+	}()
+}
+
+func (c *Core) applyHistoryQueryLocked(entryID string) error {
+	histSnap := c.history.Snapshot(c.catalog.HiddenAppIDs())
+	for _, q := range histSnap.Queries {
+		if q.ID == entryID {
+			c.vm.Scope = q.Scope
+			c.vm.ScopeSubtitle = scopeSubtitle(q.Scope)
+			c.vm.RawQuery = q.RawQuery
+			c.vm.FilterChips = q.Filters
+			c.userMovedSelect = false
+			c.recomputeQueryLocked()
+			return nil
+		}
+	}
+	return model.NewError(model.ErrNotFound, "history entry not found")
+}
+
+func scopeSubtitle(scope model.SearchScope) string {
+	if scope == model.ScopeAll {
+		return ScopeSubtitleAll
+	}
+	return ""
+}
+
+func fileExistsQuick(p string) bool {
+	if strings.TrimSpace(p) == "" {
+		return false
+	}
+	_, err := os.Stat(p)
+	return err == nil
+}

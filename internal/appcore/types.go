@@ -1,0 +1,382 @@
+package appcore
+
+import (
+	"time"
+
+	"github.com/qiyuanhuakai/deziromenu/internal/desktop"
+	"github.com/qiyuanhuakai/deziromenu/internal/model"
+	"github.com/qiyuanhuakai/deziromenu/internal/persistence"
+)
+
+// ViewKind identifies the active primary screen in the single main window (Spec §3).
+type ViewKind string
+
+const (
+	ViewLauncher    ViewKind = "launcher"
+	ViewOnboarding  ViewKind = "onboarding"
+	ViewSettings    ViewKind = "settings"
+	ViewDiagnostics ViewKind = "diagnostics"
+)
+
+// ModalKind identifies an active modal dialog that must NOT cause click-outside panel dismissal (Spec §2.2).
+type ModalKind string
+
+const (
+	ModalNone             ModalKind = ""
+	ModalAddApp           ModalKind = "add_app"
+	ModalEditApp          ModalKind = "edit_app"
+	ModalHiddenApps       ModalKind = "hidden_apps"
+	ModalManageCategories ModalKind = "manage_categories"
+	ModalAddSource        ModalKind = "add_source"
+	ModalContentSetup     ModalKind = "content_setup"
+)
+
+// ScopeSubtitleAll is the explicit Spec §3.1 subtitle clarifying "All" covers apps + filenames (not full-text content).
+const ScopeSubtitleAll = "应用与文件名"
+
+// AppItemView combines a discovered or manual AppEntry with its merged user AppOverride for UI rendering.
+type AppItemView struct {
+	Entry      model.AppEntry    `json:"entry"`
+	Override   model.AppOverride `json:"override"`
+	SearchItem model.SearchItem  `json:"search_item"`
+}
+
+// BannerMessage represents a persistent, non-focus-stealing status banner (Spec §17.3).
+type BannerMessage struct {
+	Severity    string           `json:"severity"` // "info", "warning", "error"
+	Code        model.ErrorCode  `json:"code,omitempty"`
+	Title       string           `json:"title"`
+	Message     string           `json:"message"`
+	ActionLabel string           `json:"action_label,omitempty"`
+	ActionKind  model.ActionKind `json:"action_kind,omitempty"`
+	SourceID    string           `json:"source_id,omitempty"`
+}
+
+// ToastMessage represents transient feedback (e.g., copy confirmation while keeping panel open, Spec ACT-002).
+type ToastMessage struct {
+	ID       uint64    `json:"id"`
+	Severity string    `json:"severity"` // "info", "success", "warning", "error"
+	Message  string    `json:"message"`
+	At       time.Time `json:"at"`
+}
+
+// SourceModeView presents a source's requested vs actual effective indexing mode and honest
+// first-build performance note for Settings Group 1 & Diagnostics (Spec IDX-005).
+type SourceModeView struct {
+	SourceID           string           `json:"source_id"`
+	RequestedMode      model.SourceMode `json:"requested_mode"`
+	EffectiveMode      model.SourceMode `json:"effective_mode"`
+	EffectiveModeLabel string           `json:"effective_mode_label"`
+	FallbackActive     bool             `json:"fallback_active,omitempty"`
+	FallbackReason     string           `json:"fallback_reason,omitempty"`
+	PerformanceNote    string           `json:"performance_note,omitempty"`
+}
+
+// ViewModel is the immutable state snapshot published by AppCore's single-writer reducer to the UI (Spec §11.3).
+// UI components read ViewModel snapshots and dispatch Actions; they never mutate ViewModel fields.
+type ViewModel struct {
+	Revision uint64 `json:"revision"`
+
+	// Navigation & Modal State
+	ActiveView         ViewKind           `json:"active_view"`
+	Modal              ModalKind          `json:"modal"`
+	EditingApp         *model.AppEntry    `json:"editing_app,omitempty"`
+	EditingAppOverride *model.AppOverride `json:"editing_app_override,omitempty"`
+
+	// Query & Scope State
+	Scope             model.SearchScope  `json:"scope"`
+	ScopeSubtitle     string             `json:"scope_subtitle,omitempty"`
+	RawQuery          string             `json:"raw_query"`
+	QuerySequence     uint64             `json:"query_sequence"`
+	ParsedQuery       model.QueryAST     `json:"parsed_query"`
+	QueryError        *model.AppError    `json:"query_error,omitempty"`
+	FilterChips       model.QueryFilters `json:"filter_chips"`
+	EffectiveFilters  model.QueryFilters `json:"effective_filters"`
+	ScopeIncompatible []string           `json:"scope_incompatible,omitempty"`
+	Sort              model.SortOrder    `json:"sort"`
+	IncludePathMatch  bool               `json:"include_path_match"`
+	EnableFuzzy       bool               `json:"enable_fuzzy"`
+
+	// Empty State & App Catalog
+	IsEmptyInput           bool                      `json:"is_empty_input"`
+	PinnedApps             []AppItemView             `json:"pinned_apps,omitempty"`
+	Categories             []model.AppCategory       `json:"categories,omitempty"`
+	ActiveCategoryID       string                    `json:"active_category_id,omitempty"`
+	CatalogApps            []AppItemView             `json:"catalog_apps,omitempty"`
+	HiddenApps             []AppItemView             `json:"hidden_apps,omitempty"`
+	RecentQueries          []model.QueryHistoryEntry `json:"recent_queries,omitempty"`
+	RecentItems            []model.RecentItem        `json:"recent_items,omitempty"`
+	ContentConfigured      bool                      `json:"content_configured"`
+	ContentCoverageSummary string                    `json:"content_coverage_summary,omitempty"`
+
+	// Search Results (Keyed by stable ResultID; capped at 500 UI items per Spec §3.3, §15.2)
+	AppResults       []model.SearchItem `json:"app_results,omitempty"`
+	AppResultsTotal  int                `json:"app_results_total"`
+	AppsExpanded     bool               `json:"apps_expanded"`
+	FileResults      []model.SearchItem `json:"file_results,omitempty"`
+	ContentResults   []model.SearchItem `json:"content_results,omitempty"`
+	FlatResults      []model.SearchItem `json:"flat_results,omitempty"`
+	SelectedResultID string             `json:"selected_result_id,omitempty"`
+	HasMore          bool               `json:"has_more"`
+	LoadingApps      bool               `json:"loading_apps"`
+	LoadingFiles     bool               `json:"loading_files"`
+	LoadingContent   bool               `json:"loading_content"`
+	Coverage         model.Coverage     `json:"coverage"`
+	ResultCount      model.ResultCount  `json:"result_count"`
+	ResultError      *model.AppError    `json:"result_error,omitempty"`
+
+	// Sources & Backend State
+	BackendConnected bool                    `json:"backend_connected"`
+	BackendOwnerMode model.OwnerMode         `json:"backend_owner_mode,omitempty"`
+	BackendVersion   *model.VersionInfo      `json:"backend_version,omitempty"`
+	Sources          []model.Source          `json:"sources,omitempty"`
+	IndexStatuses    []model.IndexStatus     `json:"index_statuses,omitempty"`
+	SourceModeViews  []SourceModeView        `json:"source_mode_views,omitempty"`
+	NTFSHelper       *model.NTFSHelperInfo   `json:"ntfs_helper,omitempty"`
+	SuggestedRoots   []desktop.SuggestedRoot `json:"suggested_roots,omitempty"`
+
+	// Settings (4 groups) & Platform State
+	Config           persistence.Config   `json:"config"`
+	Incognito        bool                 `json:"incognito"`
+	AutostartEnabled bool                 `json:"autostart_enabled"`
+	HotkeyStatus     desktop.HotkeyStatus `json:"hotkey_status"`
+	Capabilities     model.Capability     `json:"capabilities"`
+
+	// Diagnostics
+	Diagnostics              *model.DiagnosticsSummary `json:"diagnostics,omitempty"`
+	SanitizedDiagnosticsText string                    `json:"sanitized_diagnostics_text,omitempty"`
+
+	// Non-focus-stealing Feedback & Panel Visibility Signal
+	Banner       *BannerMessage `json:"banner,omitempty"`
+	Toast        *ToastMessage  `json:"toast,omitempty"`
+	PanelVisible bool           `json:"panel_visible"`
+	PanelHideSeq uint64         `json:"panel_hide_seq"`
+}
+
+// ActionType enumerates all UI -> AppCore commands (Spec §11.3).
+type ActionType string
+
+const (
+	// Lifecycle & Navigation
+	ActionPanelShown   ActionType = "panel_shown"
+	ActionPanelHidden  ActionType = "panel_hidden"
+	ActionSetView      ActionType = "set_view"
+	ActionOpenModal    ActionType = "open_modal"
+	ActionCloseModal   ActionType = "close_modal"
+	ActionDismissToast ActionType = "dismiss_toast"
+
+	// Query, Scope, Filter, Selection, Pagination
+	ActionSetQuery                ActionType = "set_query"
+	ActionSetScope                ActionType = "set_scope"
+	ActionCycleScope              ActionType = "cycle_scope"
+	ActionSetFilterChips          ActionType = "set_filter_chips"
+	ActionClearIncompatibleFilter ActionType = "clear_incompatible_filters"
+	ActionSetSort                 ActionType = "set_sort"
+	ActionSetSearchOptions        ActionType = "set_search_options"
+	ActionSelectResult            ActionType = "select_result"
+	ActionMoveSelection           ActionType = "move_selection"
+	ActionToggleExpandApps        ActionType = "toggle_expand_apps"
+	ActionLoadMore                ActionType = "load_more"
+	ActionApplyHistoryQuery       ActionType = "apply_history_query"
+
+	// Execution & Item Actions (ACT-001..002)
+	ActionExecuteSelected ActionType = "execute_selected"
+	ActionInvokeItem      ActionType = "invoke_item"
+
+	// App Catalog Management (APP-001..005)
+	ActionRefreshApps       ActionType = "refresh_apps"
+	ActionSetActiveCategory ActionType = "set_active_category"
+	ActionAddManualApp      ActionType = "add_manual_app"
+	ActionUpdateManualApp   ActionType = "update_manual_app"
+	ActionDeleteManualApp   ActionType = "delete_manual_app"
+	ActionHideApp           ActionType = "hide_app"
+	ActionRestoreApp        ActionType = "restore_app"
+	ActionSetAppPin         ActionType = "set_app_pin"
+	ActionReorderApp        ActionType = "reorder_app"
+	ActionSetAppAlias       ActionType = "set_app_alias"
+	ActionSetAppCategory    ActionType = "set_app_category"
+	ActionAddCategory       ActionType = "add_category"
+	ActionRenameCategory    ActionType = "rename_category"
+	ActionMoveCategory      ActionType = "move_category"
+	ActionDeleteCategory    ActionType = "delete_category"
+
+	// Onboarding, Sources & Indexing (IDX-001..004, TXT-001..005)
+	ActionCompleteOnboarding ActionType = "complete_onboarding"
+	ActionAddSource          ActionType = "add_source"
+	ActionUpdateSource       ActionType = "update_source"
+	ActionRemoveSource       ActionType = "remove_source"
+	ActionPauseIndex         ActionType = "pause_index"
+	ActionResumeIndex        ActionType = "resume_index"
+	ActionRebuildIndex       ActionType = "rebuild_index"
+	ActionConfigureContent   ActionType = "configure_content"
+	ActionClearContentIndex  ActionType = "clear_content_index"
+	ActionSetDefaultIndexMode ActionType = "set_default_index_mode"
+
+	// Settings (4 groups), Hotkey, Autostart, History, Import/Export, Diagnostics
+	ActionUpdateAppearance        ActionType = "update_appearance"
+	ActionUpdateHotkey            ActionType = "update_hotkey"
+	ActionSetAutostart            ActionType = "set_autostart"
+	ActionSetHistoryEnabled       ActionType = "set_history_enabled"
+	ActionSetIncognito            ActionType = "set_incognito"
+	ActionDeleteHistoryQuery      ActionType = "delete_history_query"
+	ActionClearHistory            ActionType = "clear_history"
+	ActionResetUsageRanking       ActionType = "reset_usage_ranking"
+	ActionExportConfig            ActionType = "export_config"
+	ActionImportConfig            ActionType = "import_config"
+	ActionRefreshDiagnostics      ActionType = "refresh_diagnostics"
+	ActionCopyDiagnostics         ActionType = "copy_diagnostics"
+	ActionCopyCustomHotkeyCommand ActionType = "copy_custom_hotkey_command"
+	ActionStopDaemon              ActionType = "stop_daemon"
+)
+
+// ManualAppInput carries structured inputs for adding or editing a manual app entry (Spec APP-002).
+type ManualAppInput struct {
+	AppID            string             `json:"app_id,omitempty"` // Set when editing an existing manual entry
+	DisplayName      string             `json:"display_name"`
+	Alias            string             `json:"alias,omitempty"`
+	Aliases          []string           `json:"aliases,omitempty"`
+	LaunchTarget     model.LaunchTarget `json:"launch_target"`
+	Category         string             `json:"category,omitempty"`
+	Pinned           bool               `json:"pinned,omitempty"`
+	CustomIcon       string             `json:"custom_icon,omitempty"`
+	OriginSystemID   string             `json:"origin_system_id,omitempty"`
+	CustomLaunchSpec bool               `json:"custom_launch_spec,omitempty"` // True when user explicitly overrides default system launch
+}
+
+// OnboardingInput carries the user's selections from the first-run setup wizard (Spec §3.2).
+type OnboardingInput struct {
+	NameRoots           []string `json:"name_roots,omitempty"`
+	ContentRoots        []string `json:"content_roots,omitempty"`
+	ContentFormatGroups []string `json:"content_format_groups,omitempty"`
+	Hotkey              string   `json:"hotkey,omitempty"`
+}
+
+// Action is a UI or external command dispatched into AppCore's single-writer event loop.
+type Action struct {
+	Type ActionType
+
+	// Navigation & Modal
+	View  ViewKind
+	Modal ModalKind
+
+	// Query / Scope / Filters / Selection
+	Query            string
+	Scope            model.SearchScope
+	CycleDelta       int
+	FilterChips      model.QueryFilters
+	Sort             model.SortOrder
+	IncludePathMatch *bool
+	EnableFuzzy      *bool
+	ResultID         string
+	MoveDelta        int
+	HistoryEntryID   string
+
+	// Item Execution
+	ItemAction model.ActionKind
+
+	// App Catalog
+	AppID      string
+	ManualApp  *ManualAppInput
+	CategoryID string
+	Name       string
+	Pinned     bool
+	Order      int
+	Alias      string
+	Aliases    []string
+
+	// Onboarding & Sources / Content
+	Onboarding        *OnboardingInput
+	SourceID          string
+	NativeRoot        string
+	DisplayName       string
+	SourceMode        *model.SourceMode
+	NamePolicy        *model.NamePolicy
+	ContentPolicy     *model.ContentPolicy
+	RebuildScope      string // "all", "names", "content"
+	ContentDiskBudget *int64
+	MaxExtractWorkers *int
+
+	// Settings / History / Import-Export
+	Appearance        *persistence.AppearanceConfig
+	Hotkey            string
+	Enabled           bool
+	ResetUsageRanking bool
+	ExportPath        string
+	ImportPath        string
+	ImportBytes       []byte
+	IncludeUnsanitize bool
+}
+
+// Clone produces a deep copy of ViewModel so snapshots are completely immutable across goroutines.
+func (vm *ViewModel) Clone() ViewModel {
+	if vm == nil {
+		return ViewModel{}
+	}
+	out := *vm
+
+	if vm.EditingApp != nil {
+		cp := *vm.EditingApp
+		cp.LaunchTarget = vm.EditingApp.LaunchTarget.Clone()
+		out.EditingApp = &cp
+	}
+	if vm.EditingAppOverride != nil {
+		cp := *vm.EditingAppOverride
+		out.EditingAppOverride = &cp
+	}
+	if vm.QueryError != nil {
+		cp := *vm.QueryError
+		out.QueryError = &cp
+	}
+	if vm.ResultError != nil {
+		cp := *vm.ResultError
+		out.ResultError = &cp
+	}
+	if vm.BackendVersion != nil {
+		cp := *vm.BackendVersion
+		out.BackendVersion = &cp
+	}
+	if vm.NTFSHelper != nil {
+		cp := *vm.NTFSHelper
+		out.NTFSHelper = &cp
+	}
+	if vm.Diagnostics != nil {
+		cp := *vm.Diagnostics
+		out.Diagnostics = &cp
+	}
+	if vm.Banner != nil {
+		cp := *vm.Banner
+		out.Banner = &cp
+	}
+	if vm.Toast != nil {
+		cp := *vm.Toast
+		out.Toast = &cp
+	}
+
+	out.ScopeIncompatible = append([]string(nil), vm.ScopeIncompatible...)
+	out.PinnedApps = append([]AppItemView(nil), vm.PinnedApps...)
+	out.Categories = append([]model.AppCategory(nil), vm.Categories...)
+	out.CatalogApps = append([]AppItemView(nil), vm.CatalogApps...)
+	out.HiddenApps = append([]AppItemView(nil), vm.HiddenApps...)
+	out.RecentQueries = append([]model.QueryHistoryEntry(nil), vm.RecentQueries...)
+	out.RecentItems = append([]model.RecentItem(nil), vm.RecentItems...)
+	out.AppResults = append([]model.SearchItem(nil), vm.AppResults...)
+	out.FileResults = append([]model.SearchItem(nil), vm.FileResults...)
+	out.ContentResults = append([]model.SearchItem(nil), vm.ContentResults...)
+	out.FlatResults = append([]model.SearchItem(nil), vm.FlatResults...)
+	out.Sources = append([]model.Source(nil), vm.Sources...)
+	out.IndexStatuses = append([]model.IndexStatus(nil), vm.IndexStatuses...)
+	out.SourceModeViews = append([]SourceModeView(nil), vm.SourceModeViews...)
+	out.SuggestedRoots = append([]desktop.SuggestedRoot(nil), vm.SuggestedRoots...)
+
+	return out
+}
+
+// SourceModeFor looks up the SourceModeView for sourceID, falling back to a default directory-walk summary.
+func (vm ViewModel) SourceModeFor(sourceID string) SourceModeView {
+	for _, sm := range vm.SourceModeViews {
+		if sm.SourceID == sourceID {
+			return sm
+		}
+	}
+	return BuildSourceModeView(model.Source{SourceID: sourceID, Mode: model.SourceModeDirectoryWalk}, nil)
+}

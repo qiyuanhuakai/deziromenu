@@ -1,0 +1,594 @@
+package appcore
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/qiyuanhuakai/deziromenu/internal/model"
+	"github.com/qiyuanhuakai/deziromenu/internal/protocol"
+	"github.com/qiyuanhuakai/deziromenu/internal/query"
+)
+
+const (
+	defaultAppsTopNInAll = 5
+	defaultPageSize      = 50
+	maxUIResultCap       = 500
+)
+
+var scopeCycleOrder = []model.SearchScope{
+	model.ScopeAll,
+	model.ScopeApps,
+	model.ScopeFiles,
+	model.ScopeContent,
+}
+
+func (c *Core) setScopeLocked(scope model.SearchScope) {
+	switch scope {
+	case model.ScopeAll, model.ScopeApps, model.ScopeFiles, model.ScopeContent:
+	default:
+		return
+	}
+	if c.vm.Scope == scope {
+		return
+	}
+	// Spec §3.1: Preserve RawQuery and compatible filters on scope switch; mark incompatible filters cleanly.
+	c.vm.Scope = scope
+	c.vm.ScopeSubtitle = scopeSubtitle(scope)
+	c.userMovedSelect = false
+	c.refreshEmptyStateLocked()
+	c.recomputeQueryLocked()
+}
+
+func (c *Core) cycleScopeLocked(delta int) {
+	if delta == 0 {
+		delta = 1
+	}
+	idx := 0
+	for i, sc := range scopeCycleOrder {
+		if sc == c.vm.Scope {
+			idx = i
+			break
+		}
+	}
+	n := len(scopeCycleOrder)
+	next := (idx + delta) % n
+	if next < 0 {
+		next += n
+	}
+	c.setScopeLocked(scopeCycleOrder[next])
+}
+
+func (c *Core) clearIncompatibleFiltersLocked() {
+	switch c.vm.Scope {
+	case model.ScopeApps:
+		c.vm.FilterChips = model.QueryFilters{}
+	case model.ScopeContent:
+		var kept []model.EntryKindFilter
+		for _, k := range c.vm.FilterChips.Kinds {
+			if k != model.EntryKindFolder {
+				kept = append(kept, k)
+			}
+		}
+		c.vm.FilterChips.Kinds = kept
+	}
+	c.recomputeQueryLocked()
+}
+
+func (c *Core) cancelInFlightSearchLocked() {
+	if c.searchTimer != nil {
+		c.searchTimer.Stop()
+		c.searchTimer = nil
+	}
+	if c.searchCancel != nil {
+		c.searchCancel()
+		c.searchCancel = nil
+	}
+	if c.activeRequestID != "" && c.engine != nil && c.vm.BackendConnected {
+		reqID := c.activeRequestID
+		qSeq := c.querySeq
+		c.activeRequestID = ""
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+			defer cancel()
+			_ = c.engine.Cancel(ctx, protocol.CancelParams{
+				RequestID:     reqID,
+				QuerySequence: qSeq,
+			})
+		}()
+	}
+	c.vm.LoadingApps = false
+	c.vm.LoadingFiles = false
+	c.vm.LoadingContent = false
+}
+
+// recomputeQueryLocked parses the query, updates query_sequence, cancels previous tasks,
+// executes immediate local app matching (0ms), and schedules debounced file/content RPCs (Spec QRY-001..005).
+func (c *Core) recomputeQueryLocked() {
+	c.cancelInFlightSearchLocked()
+	c.querySeq++
+	c.vm.QuerySequence = c.querySeq
+	c.nextCursor = ""
+	c.vm.HasMore = false
+	c.vm.ResultError = nil
+	c.vm.Coverage = model.Coverage{}
+	c.vm.ResultCount = model.ResultCount{}
+	c.rawFileResults = nil
+	c.vm.FileResults = nil
+	c.vm.ContentResults = nil
+	c.vm.AppResults = nil
+	c.vm.AppResultsTotal = 0
+
+	parsed, parseErr := query.ParseWithOptions(c.vm.RawQuery, query.ParseOptions{
+		Now: c.opts.Now(),
+	})
+	if parseErr != nil {
+		if appErr, ok := parseErr.(*model.AppError); ok {
+			c.vm.QueryError = appErr
+		} else {
+			c.vm.QueryError = model.NewError(model.ErrInvalidQuery, parseErr.Error())
+		}
+		c.vm.ParsedQuery = parsed
+		c.vm.IsEmptyInput = false
+		c.vm.FlatResults = nil
+		c.vm.SelectedResultID = ""
+		return
+	}
+	c.vm.QueryError = nil
+
+	merged := query.MergeFilters(parsed, c.vm.FilterChips)
+	incompatible := query.CheckScopeCompatibility(merged, c.vm.Scope)
+	merged.ScopeIncompatible = incompatible
+	c.vm.ParsedQuery = merged
+	c.vm.EffectiveFilters = merged.Filters
+	c.vm.ScopeIncompatible = incompatible
+
+	// Empty input guard (Spec §3.1): NEVER send empty full-DB enumeration to file/content backend!
+	if strings.TrimSpace(c.vm.RawQuery) == "" && merged.Filters.IsEmpty() {
+		c.vm.IsEmptyInput = true
+		c.vm.FlatResults = nil
+		c.vm.SelectedResultID = ""
+		c.refreshEmptyStateLocked()
+		return
+	}
+	c.vm.IsEmptyInput = false
+
+	// 1. Immediate (0ms) local app catalog search for ScopeAll & ScopeApps (never blocked by slow engine!).
+	if c.vm.Scope == model.ScopeAll || c.vm.Scope == model.ScopeApps {
+		c.runLocalAppSearchLocked()
+		c.rebuildFlatResultsLocked()
+	}
+
+	if c.vm.Scope == model.ScopeApps {
+		c.vm.Coverage = model.Coverage{Complete: true, State: model.CoverageComplete}
+		total := int64(c.vm.AppResultsTotal)
+		c.vm.ResultCount = model.ResultCount{Matched: &total, Shown: len(c.vm.FlatResults), Kind: model.CountExact}
+		return
+	}
+
+	// 2. Content scope unconfigured check (Spec TXT-001): show explicit setup state instead of fake zero-match!
+	if c.vm.Scope == model.ScopeContent && !c.vm.ContentConfigured && len(c.vm.Sources) > 0 {
+		c.vm.Coverage = model.Coverage{
+			Complete: false,
+			State:    model.CoverageUnconfigured,
+			Hint:     "尚未启用内容索引目录，请在设置中选择要索引正文的文件夹",
+		}
+		c.vm.ResultError = model.NewError(model.ErrContentNotConfigured, "尚未配置内容索引目录")
+		c.rebuildFlatResultsLocked()
+		return
+	}
+
+	// 3. Backend availability check: app results in ScopeAll remain usable even if file engine is down (Spec §13.4).
+	if c.engine == nil || !c.vm.BackendConnected {
+		c.vm.ResultError = model.NewError(model.ErrBackendUnavailable, "索引引擎未连接，当前仅应用启动可用")
+		c.vm.Coverage = model.Coverage{
+			Complete: false,
+			State:    model.CoveragePartialSourceError,
+			Hint:     "正在尝试重新连接索引引擎",
+		}
+		c.rebuildFlatResultsLocked()
+		return
+	}
+
+	// 4. Schedule debounced engine search (80ms files, 150ms content per Spec QRY-005).
+	var debounce time.Duration
+	var targetScope model.SearchScope
+	if c.vm.Scope == model.ScopeContent {
+		targetScope = model.ScopeContent
+		debounce = c.contentDebounce()
+		c.vm.LoadingContent = true
+	} else {
+		targetScope = model.ScopeFiles
+		debounce = c.fileDebounce()
+		c.vm.LoadingFiles = true
+	}
+
+	qSeq := c.querySeq
+	astCopy := merged
+	rawQuery := c.vm.RawQuery
+	sortOrder := c.vm.Sort
+	incPath := c.vm.IncludePathMatch
+	enableFuzzy := c.vm.EnableFuzzy
+
+	if debounce <= 0 {
+		c.dispatchEngineSearchLocked(qSeq, targetScope, rawQuery, astCopy, sortOrder, "", incPath, enableFuzzy, false)
+		return
+	}
+
+	c.searchTimer = time.AfterFunc(debounce, func() {
+		// Re-enter single-writer loop via action or directly spawn? Better: dispatch safely through event loop!
+		c.emitInternal(internalEvent{
+			kind:       evSearchBatch,
+			querySeq:   qSeq,
+			requestID:  "__debounce_fire__",
+			scope:      targetScope,
+			isLoadMore: false,
+		})
+	})
+}
+
+func (c *Core) runLocalAppSearchLocked() {
+	histSnap := c.history.Snapshot(c.catalog.HiddenAppIDs())
+	allApps := c.catalog.SearchApps(c.vm.ParsedQuery, histSnap.RankingStats, c.vm.Sort)
+	c.vm.AppResultsTotal = len(allApps)
+	c.vm.AppResults = allApps
+}
+
+func (c *Core) dispatchEngineSearchLocked(
+	qSeq uint64,
+	scope model.SearchScope,
+	rawQuery string,
+	ast model.QueryAST,
+	sortOrder model.SortOrder,
+	cursor string,
+	includePathMatch bool,
+	enableFuzzy bool,
+	isLoadMore bool,
+) {
+	if c.engine == nil || !c.vm.BackendConnected {
+		return
+	}
+	c.requestSeq++
+	reqID := fmt.Sprintf("q-%d-%d", qSeq, c.requestSeq)
+	c.activeRequestID = reqID
+	instanceID := c.backendInstanceID
+
+	deadlineMS := c.config.Advanced.FileDebounceMS
+	_ = deadlineMS
+	limits := model.DefaultResourceLimits()
+	if c.vm.Capabilities.Engine != nil {
+		limits = c.vm.Capabilities.Engine.ResourceLimits
+	}
+	reqDeadline := limits.FileQueryDeadlineMS
+	if scope == model.ScopeContent {
+		reqDeadline = limits.ContentQueryDeadlineMS
+	}
+	if reqDeadline <= 0 {
+		if scope == model.ScopeContent {
+			reqDeadline = 3000
+		} else {
+			reqDeadline = 1500
+		}
+	}
+
+	reqCtx, cancel := context.WithTimeout(c.loopCtx, time.Duration(reqDeadline+500)*time.Millisecond)
+	if c.searchCancel != nil {
+		c.searchCancel()
+	}
+	c.searchCancel = cancel
+
+	params := protocol.SearchParams{
+		QuerySequence:    qSeq,
+		Scope:            scope,
+		RawQuery:         rawQuery,
+		Query:            ast,
+		Sort:             sortOrder,
+		Limit:            defaultPageSize,
+		Cursor:           cursor,
+		DeadlineMS:       reqDeadline,
+		IncludePathMatch: includePathMatch,
+		EnableFuzzy:      enableFuzzy,
+	}
+
+	go func() {
+		defer cancel()
+		batch, err := c.engine.Search(reqCtx, params)
+		c.emitInternal(internalEvent{
+			kind:       evSearchBatch,
+			querySeq:   qSeq,
+			requestID:  reqID,
+			instanceID: instanceID,
+			scope:      scope,
+			isLoadMore: isLoadMore,
+			batch:      batch,
+			err:        err,
+		})
+	}()
+}
+
+func (c *Core) handleSearchBatchEventLocked(ev internalEvent) {
+	// Stale query_sequence isolation (Spec QRY-005, AC-QRY-04): drop any late response immediately!
+	if ev.querySeq != c.querySeq {
+		return
+	}
+
+	// Internal debounce trigger fires inside the single-writer loop so state access is 100% race-free.
+	if ev.requestID == "__debounce_fire__" {
+		c.searchTimer = nil
+		if c.vm.IsEmptyInput || !c.vm.BackendConnected || c.engine == nil {
+			c.vm.LoadingFiles = false
+			c.vm.LoadingContent = false
+			return
+		}
+		c.dispatchEngineSearchLocked(
+			c.querySeq,
+			ev.scope,
+			c.vm.RawQuery,
+			c.vm.ParsedQuery,
+			c.vm.Sort,
+			"",
+			c.vm.IncludePathMatch,
+			c.vm.EnableFuzzy,
+			false,
+		)
+		return
+	}
+
+	// Reject late responses from a previous crashed/restarted engine instance (Spec §13.4).
+	if ev.instanceID != "" && c.backendInstanceID != "" && ev.instanceID != c.backendInstanceID {
+		return
+	}
+
+	c.vm.LoadingFiles = false
+	c.vm.LoadingContent = false
+	if c.activeRequestID == ev.requestID {
+		c.activeRequestID = ""
+	}
+
+	if ev.err != nil {
+		if appErr, ok := ev.err.(*model.AppError); ok {
+			// AC-QRY-05: On CURSOR_EXPIRED during LoadMore, reset cursor and cleanly re-request page 1!
+			if appErr.Code == model.ErrCursorExpired && ev.isLoadMore {
+				c.nextCursor = ""
+				c.vm.HasMore = false
+				c.setToastLocked("info", "索引快照已更新，正在重新加载最新结果")
+				if ev.scope == model.ScopeContent {
+					c.vm.LoadingContent = true
+				} else {
+					c.vm.LoadingFiles = true
+				}
+				c.dispatchEngineSearchLocked(
+					c.querySeq, ev.scope, c.vm.RawQuery, c.vm.ParsedQuery,
+					c.vm.Sort, "", c.vm.IncludePathMatch, c.vm.EnableFuzzy, false,
+				)
+				return
+			}
+			if appErr.Code == model.ErrCancelled {
+				return
+			}
+			c.recordErrorLocked(appErr.Code)
+			c.vm.ResultError = appErr
+		} else if ev.err == context.Canceled {
+			return
+		} else {
+			c.recordErrorLocked(model.ErrBackendUnavailable)
+			c.vm.ResultError = model.NewError(model.ErrBackendUnavailable, ev.err.Error())
+		}
+		c.rebuildFlatResultsLocked()
+		return
+	}
+
+	if ev.batch == nil {
+		return
+	}
+	batch := ev.batch
+
+	// Also handle batch-level CURSOR_EXPIRED error cleanly.
+	if batch.Error != nil && batch.Error.Code == model.ErrCursorExpired && ev.isLoadMore {
+		c.nextCursor = ""
+		c.vm.HasMore = false
+		c.setToastLocked("info", "索引快照已更新，正在重新加载最新结果")
+		if ev.scope == model.ScopeContent {
+			c.vm.LoadingContent = true
+		} else {
+			c.vm.LoadingFiles = true
+		}
+		c.dispatchEngineSearchLocked(
+			c.querySeq, ev.scope, c.vm.RawQuery, c.vm.ParsedQuery,
+			c.vm.Sort, "", c.vm.IncludePathMatch, c.vm.EnableFuzzy, false,
+		)
+		return
+	}
+
+	c.vm.ResultError = batch.Error
+	c.vm.Coverage = batch.Coverage
+	c.vm.ResultCount = batch.Count
+
+	// Spec QRY-005: Partial completion MUST NOT expose ordinary pagination next_cursor.
+	if batch.Completion == model.CompletionPartial {
+		c.nextCursor = ""
+		c.vm.HasMore = false
+	} else {
+		c.nextCursor = batch.NextCursor
+	}
+
+	// Apply bounded UI 500-item cap (Spec §3.3, §15.2) with deduplication by ResultID.
+	if ev.scope == model.ScopeContent {
+		if ev.isLoadMore {
+			c.vm.ContentResults = appendBoundedResults(c.vm.ContentResults, batch.Items, maxUIResultCap)
+		} else {
+			c.vm.ContentResults = appendBoundedResults(nil, batch.Items, maxUIResultCap)
+		}
+		c.vm.HasMore = c.nextCursor != "" && len(c.vm.ContentResults) < maxUIResultCap
+	} else {
+		if ev.isLoadMore {
+			c.rawFileResults = appendBoundedResults(c.rawFileResults, batch.Items, maxUIResultCap)
+		} else {
+			c.rawFileResults = appendBoundedResults(nil, batch.Items, maxUIResultCap)
+		}
+		c.vm.HasMore = c.nextCursor != "" && len(c.rawFileResults) < maxUIResultCap
+	}
+
+	c.rebuildFlatResultsLocked()
+}
+
+func (c *Core) triggerLoadMoreLocked() {
+	if c.vm.IsEmptyInput || c.nextCursor == "" || c.vm.LoadingFiles || c.vm.LoadingContent {
+		return
+	}
+	if c.vm.Scope == model.ScopeApps {
+		return
+	}
+	targetScope := model.ScopeFiles
+	if c.vm.Scope == model.ScopeContent {
+		if len(c.vm.ContentResults) >= maxUIResultCap {
+			c.vm.HasMore = false
+			return
+		}
+		targetScope = model.ScopeContent
+		c.vm.LoadingContent = true
+	} else {
+		if len(c.rawFileResults) >= maxUIResultCap {
+			c.vm.HasMore = false
+			return
+		}
+		c.vm.LoadingFiles = true
+	}
+	c.dispatchEngineSearchLocked(
+		c.querySeq, targetScope, c.vm.RawQuery, c.vm.ParsedQuery,
+		c.vm.Sort, c.nextCursor, c.vm.IncludePathMatch, c.vm.EnableFuzzy, true,
+	)
+}
+
+func (c *Core) rebuildFlatResultsLocked() {
+	var flat []model.SearchItem
+
+	switch c.vm.Scope {
+	case model.ScopeAll:
+		// Fold duplicate app shortcuts/executables ONLY in ScopeAll (Spec QRY-004).
+		foldedApps, foldedFiles := FoldDuplicateAppShortcuts(c.vm.AppResults, c.rawFileResults, c.catalog)
+		c.vm.FileResults = foldedFiles
+
+		visibleApps := foldedApps
+		if !c.vm.AppsExpanded && len(visibleApps) > defaultAppsTopNInAll {
+			visibleApps = visibleApps[:defaultAppsTopNInAll]
+		}
+		flat = make([]model.SearchItem, 0, len(visibleApps)+len(foldedFiles))
+		flat = append(flat, visibleApps...)
+		flat = append(flat, foldedFiles...)
+
+	case model.ScopeApps:
+		flat = append([]model.SearchItem(nil), c.vm.AppResults...)
+
+	case model.ScopeFiles:
+		// Spec QRY-004: ScopeFiles shows original files without folding app shortcuts.
+		c.vm.FileResults = append([]model.SearchItem(nil), c.rawFileResults...)
+		flat = append([]model.SearchItem(nil), c.vm.FileResults...)
+
+	case model.ScopeContent:
+		flat = append([]model.SearchItem(nil), c.vm.ContentResults...)
+	}
+
+	if len(flat) > maxUIResultCap {
+		flat = flat[:maxUIResultCap]
+	}
+	c.vm.FlatResults = flat
+	c.vm.ResultCount.Shown = len(flat)
+
+	// Spec QRY-005: Retain stable SelectedResultID across incremental arrivals / re-ordering!
+	if len(flat) == 0 {
+		if !c.userMovedSelect {
+			c.vm.SelectedResultID = ""
+		}
+		return
+	}
+	if c.vm.SelectedResultID != "" {
+		for _, item := range flat {
+			if item.ResultID == c.vm.SelectedResultID {
+				return // Retained!
+			}
+		}
+		// If user explicitly moved selection and that target vanished, DO NOT silently jump to another item
+		// so Enter never launches an unintended replacement target (AC-QRY-06)!
+		if c.userMovedSelect {
+			return
+		}
+	}
+	c.vm.SelectedResultID = flat[0].ResultID
+}
+
+func (c *Core) moveSelectionLocked(delta int) {
+	if len(c.vm.FlatResults) == 0 || delta == 0 {
+		return
+	}
+	c.userMovedSelect = true
+	idx := -1
+	for i, item := range c.vm.FlatResults {
+		if item.ResultID == c.vm.SelectedResultID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		if delta > 0 {
+			c.vm.SelectedResultID = c.vm.FlatResults[0].ResultID
+		} else {
+			c.vm.SelectedResultID = c.vm.FlatResults[len(c.vm.FlatResults)-1].ResultID
+		}
+		return
+	}
+	next := idx + delta
+	if next < 0 {
+		next = 0
+	}
+	if next >= len(c.vm.FlatResults) {
+		next = len(c.vm.FlatResults) - 1
+	}
+	c.vm.SelectedResultID = c.vm.FlatResults[next].ResultID
+}
+
+func (c *Core) fileDebounce() time.Duration {
+	if c.opts.FileDebounceOverride != nil {
+		return *c.opts.FileDebounceOverride
+	}
+	ms := c.config.Advanced.FileDebounceMS
+	if ms <= 0 {
+		ms = 80
+	}
+	return time.Duration(ms) * time.Millisecond
+}
+
+func (c *Core) contentDebounce() time.Duration {
+	if c.opts.ContentDebounceOverride != nil {
+		return *c.opts.ContentDebounceOverride
+	}
+	ms := c.config.Advanced.ContentDebounceMS
+	if ms <= 0 {
+		ms = 150
+	}
+	return time.Duration(ms) * time.Millisecond
+}
+
+func appendBoundedResults(existing []model.SearchItem, incoming []model.SearchItem, capLimit int) []model.SearchItem {
+	seen := make(map[string]struct{}, len(existing)+len(incoming))
+	out := make([]model.SearchItem, 0, min(len(existing)+len(incoming), capLimit))
+	for _, it := range existing {
+		if len(out) >= capLimit {
+			return out
+		}
+		seen[it.ResultID] = struct{}{}
+		out = append(out, it)
+	}
+	for _, it := range incoming {
+		if len(out) >= capLimit {
+			break
+		}
+		if _, dup := seen[it.ResultID]; dup {
+			continue
+		}
+		seen[it.ResultID] = struct{}{}
+		out = append(out, it)
+	}
+	return out
+}

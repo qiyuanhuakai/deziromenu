@@ -1,0 +1,153 @@
+package desktop
+
+import (
+	"context"
+
+	"github.com/qiyuanhuakai/deziromenu/internal/model"
+)
+
+// DefaultHotkey is the preferred initial global shortcut per Spec §2.3.
+const DefaultHotkey = "Alt+Space"
+
+// DefaultCustomShortcutCommand is the copyable CLI fallback when Wayland GlobalShortcuts
+// portal is unavailable or declined (Spec §2.3).
+const DefaultCustomShortcutCommand = "deziromenu --show"
+
+// PortOptions configures platform DesktopPort implementations.
+type PortOptions struct {
+	IconCacheMaxBytes     int64
+	ExecutablePath        string
+	CustomShortcutCommand string
+	DispatchMain          func(func())
+	// UseMyGoRuntime enables MyGo Shell/Clipboard/GlobalShortcut bindings.
+	// Set to true in cmd/deziromenu after MyGo initialization; leave false in headless tests.
+	UseMyGoRuntime bool
+}
+
+// IconRequest identifies a requested icon variant keyed by target, size, DPI, and theme (Spec §9.3, §15.2).
+type IconRequest struct {
+	Key   string  // Stable cache key (app_id, path, or ext); derived from Path/Ext if empty.
+	Path  string  // Native path or AppsFolder path (shell:AppsFolder\<ID>)
+	Ext   string  // File extension fallback (e.g. ".pdf" or "pdf")
+	Size  int     // Logical pixel size (default 32)
+	DPI   float64 // Display scale factor (default 1.0)
+	Theme string  // "light" or "dark"
+}
+
+// IconData contains encoded icon bytes (typically PNG) returned by the platform adapter.
+type IconData struct {
+	Bytes  []byte
+	Format string // e.g. "png"
+	Width  int
+	Height int
+}
+
+// IconCacheStats reports live icon cache occupancy and eviction metrics for diagnostics (Spec §15.2).
+type IconCacheStats struct {
+	UsedBytes int64
+	MaxBytes  int64
+	Entries   int
+	Hits      uint64
+	Misses    uint64
+	Evictions uint64
+}
+
+// HotkeyStatus reports the live state of the global launcher hotkey (Spec §2.3).
+type HotkeyStatus struct {
+	State          model.HotkeyState `json:"state"`
+	Requested      string            `json:"requested,omitempty"`
+	Bound          string            `json:"bound,omitempty"`
+	Reason         string            `json:"reason,omitempty"`
+	CustomCommand  string            `json:"custom_command"`
+	PortalPrompted bool              `json:"portal_prompted,omitempty"`
+}
+
+// RevealResult describes how a file/entry reveal action completed (Spec ACT-001).
+type RevealResult struct {
+	SelectedInManager bool
+	OpenedParentOnly  bool
+	Note              string
+}
+
+// SuggestedRoot represents a common local directory suggested during onboarding (Spec §3.2).
+type SuggestedRoot struct {
+	Label       string `json:"label"`
+	NativePath  string `json:"native_path"`
+	Recommended bool   `json:"recommended"`
+}
+
+// TerminalLauncher launches manual executables that require an interactive terminal on Linux
+// (and console allocation on Windows) without shell string interpolation (Spec APP-002).
+type TerminalLauncher interface {
+	Available() bool
+	PreferredTerminal() string
+	LaunchInTerminal(ctx context.Context, execRef model.ExecutableRef) error
+}
+
+// DesktopPort defines the OS/desktop platform boundary consumed by AppCore and UI (Spec §11.2-11.3).
+// Implementations live under internal/desktop/windows and internal/desktop/linux and are responsible
+// for any required main-thread marshaling so worker goroutines never directly touch UI-thread APIs.
+type DesktopPort interface {
+	// Capabilities probes live desktop/session capabilities (never assumes startup-only permanence, Spec §17.3).
+	Capabilities(ctx context.Context) model.DesktopCapabilities
+
+	// DiscoverApps enumerates visible OS-registered applications (Windows AppsFolder + Start Menu fallback;
+	// Linux XDG/GIO desktop entries obeying Hidden, NoDisplay, OnlyShowIn, NotShowIn, localized Name).
+	DiscoverApps(ctx context.Context) ([]model.AppEntry, error)
+
+	// ValidateAppTarget re-validates an application target right before execution (Spec ACT-001).
+	ValidateAppTarget(ctx context.Context, entry model.AppEntry) (bool, string)
+
+	// ValidateFilePath re-validates a native file/folder path right before open/reveal/copy (Spec AC-ACT-03).
+	ValidateFilePath(ctx context.Context, nativePath string, nativeBytes []byte) (bool, string)
+
+	// LaunchApp launches a system app, manual executable (structured argv, zero shell), or shortcut (Spec APP-002/005).
+	LaunchApp(ctx context.Context, entry model.AppEntry) error
+
+	// OpenPath opens a file or folder with the user's default OS handler without shell interpolation (Spec ACT-001).
+	OpenPath(ctx context.Context, nativePath string, nativeBytes []byte) error
+
+	// RevealPath reveals a file/folder in the native file manager, falling back to opening parent dir with Note (Spec ACT-001).
+	RevealPath(ctx context.Context, nativePath string, nativeBytes []byte) (RevealResult, error)
+
+	// CopyText writes UTF-8 text to the system clipboard.
+	CopyText(ctx context.Context, text string) error
+
+	// GetIcon retrieves icon bytes via the bounded 16 MiB LRU cache keyed by target+size+DPI+theme.
+	GetIcon(ctx context.Context, req IconRequest) (IconData, error)
+
+	// IconCacheStats returns current icon cache memory usage and hit/eviction counters.
+	IconCacheStats() IconCacheStats
+
+	// ReleaseHiddenCaches frees transient icon resources when the launcher panel hides (Spec §9.3, §15.2).
+	ReleaseHiddenCaches()
+
+	// RegisterHotkey registers the global toggle shortcut.
+	// IMPORTANT (AC-UX-06): onActivate is invoked directly inside the native activation callback scope so
+	// the UI layer can Show/Focus synchronously while the Wayland activation token is valid.
+	RegisterHotkey(ctx context.Context, accelerator string, onActivate func()) (HotkeyStatus, error)
+
+	// UnregisterHotkey unregisters the current global shortcut.
+	UnregisterHotkey(ctx context.Context) error
+
+	// HotkeyStatus returns the latest global shortcut state.
+	HotkeyStatus() HotkeyStatus
+
+	// CustomShortcutCommand returns the copyable CLI command ("deziromenu --show") for desktop settings fallback.
+	CustomShortcutCommand() string
+
+	// AutostartEnabled reports whether single-path user login autostart is enabled (Spec §17.2).
+	AutostartEnabled(ctx context.Context) (bool, error)
+
+	// SetAutostart enables or disables single-path user login autostart without creating duplicate entries.
+	SetAutostart(ctx context.Context, enabled bool) error
+
+	// DefaultSearchRoots returns accessible local folders suggested during first-run setup (Spec §3.2).
+	DefaultSearchRoots(ctx context.Context) []SuggestedRoot
+
+	// SystemTheme returns the current OS theme ("light" or "dark").
+	SystemTheme(ctx context.Context) string
+
+	// DispatchMain schedules fn to execute on the desktop main thread when applicable (non-blocking).
+	DispatchMain(fn func())
+}

@@ -1,0 +1,23 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=DeziroMenu
+Name[zh_CN]=DeziroMenu 启动台
+GenericName=Application Launcher & Local Search
+GenericName[zh_CN]=应用启动台与本地搜索
+Comment=Fast native application launcher and local file/content search
+Comment[zh_CN]=跨平台原生应用启动台与本地文件名/内容搜索
+Exec=deziromenu --show
+Icon=io.deziro.DeziroMenu
+Terminal=false
+Categories=Utility;System;
+Keywords=launcher;search;files;apps;content;
+Keywords[zh_CN]=启动台;搜索;应用;文件;内容;
+StartupNotify=true
+StartupWMClass=io.deziro.DeziroMenu
+Actions=Toggle;
+
+[Desktop Action Toggle]
+Name=Toggle DeziroMenu
+Name[zh_CN]=唤出或收起 DeziroMenu
+Exec=deziromenu --toggle

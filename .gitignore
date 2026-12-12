@@ -1,0 +1,33 @@
+# Binaries
+/bin/
+/dist/
+*.exe
+*.dll
+*.so
+*.dylib
+/deziromenu
+/deziromenud
+/deziromenuctl
+/deziromenu-extractor
+
+# Go test & coverage
+*.test
+*.out
+coverage.html
+
+# OS & editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Local data / scratch / build artifacts
+/tmp/
+/.scratch/
+/packaging/out/
+*.deb
+*.tar.gz
+*.zip
+!testdata/**/*.zip

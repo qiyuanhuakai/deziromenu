@@ -1,0 +1,2500 @@
+package core
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/qiyuanhuakai/deziromenu/internal/engine/ntfshelper"
+	"github.com/qiyuanhuakai/deziromenu/internal/engine/platform"
+	"github.com/qiyuanhuakai/deziromenu/internal/model"
+	"github.com/qiyuanhuakai/deziromenu/internal/protocol"
+	"github.com/qiyuanhuakai/deziromenu/internal/query"
+)
+
+const (
+	defaultDomainID          = "dom_local"
+	maxPendingWatchEvents    = 2048
+	maxEventHistory          = 512
+	defaultDebounceInterval  = 120 * time.Millisecond
+	diskReserveSafetyBytes   = 64 << 20 // Keep 64 MiB headroom for atomic manifest/revocation commits
+)
+
+// Options configures a DeziroMenu Engine instance.
+type Options struct {
+	InstanceID       string
+	OwnerMode        model.OwnerMode
+	StateDir         string
+	IndexDir         string
+	Extractor        ContentExtractor
+	NTFSHelperClient *ntfshelper.HelperClient
+	Limits           model.ResourceLimits
+	DebounceWindow   time.Duration
+	DisableWatchers  bool
+}
+
+// EngineEvent is broadcast to IPC subscribers with a monotonically increasing Seq.
+type EngineEvent struct {
+	Seq     uint64
+	Topic   string
+	Payload any
+}
+
+type persistedEngineState struct {
+	SchemaVersion             int            `json:"schema_version"`
+	PolicyRevision            uint64         `json:"policy_revision"`
+	ContentEpoch              uint64         `json:"content_epoch"`
+	NextIncarnation           uint64         `json:"next_incarnation"`
+	Sources                   []model.Source `json:"sources"`
+	GlobalNameExcludeGlobs    []string       `json:"global_name_exclude_globs,omitempty"`
+	GlobalContentExcludeGlobs []string       `json:"global_content_exclude_globs,omitempty"`
+	ContentDiskBudgetBytes    int64          `json:"content_disk_budget_bytes"`
+	MaxExtractWorkers         int            `json:"max_extract_workers"`
+}
+
+type sourceRuntime struct {
+	source         model.Source
+	status         model.IndexStatus
+	watcher        platform.Watcher
+	watchCancel    context.CancelFunc
+	ntfsCheckpoint *ntfshelper.JournalCheckpoint
+	dirtySubtrees  map[string]struct{}
+	dirtyFull      bool
+	pausedDirty    bool
+	pausedEvents   int
+}
+
+type contentTask struct {
+	entryOpaqueID     string
+	nativePath        string
+	allowedRoot       string
+	sourceID          string
+	sourceIncarnation uint64
+	policyRevision    uint64
+	contentEpoch      uint64
+	profileHash       string
+	policy            model.ContentPolicy
+}
+
+// Engine is the seekfs-derived cross-platform indexing and search core (Spec §6, §7, §11, §15, §16).
+type Engine struct {
+	instanceID     string
+	ownerMode      model.OwnerMode
+	startedAt      time.Time
+	stateDir       string
+	indexDir       string
+	protectedPaths []string
+	limits         model.ResourceLimits
+	debounceWindow time.Duration
+	disableWatch   bool
+
+	extractor  ContentExtractor
+	ntfsClient *ntfshelper.HelperClient
+	indexLock  platform.FileLock
+
+	mu                        sync.RWMutex
+	sources                   map[string]*sourceRuntime
+	globalNameExcludeGlobs    []string
+	globalContentExcludeGlobs []string
+	policyRevision            uint64
+	contentEpoch              uint64
+	nextIncarnation           uint64
+	generation                uint64
+
+	// Physical IndexDomain entries (deduplicated across overlapping sources, Spec IDX-001).
+	entries        map[string]*IndexedEntry // key: OpaqueEntryID
+	entryByPathKey map[string]string        // key: CanonicalComparePath -> OpaqueEntryID
+
+	// Content index records & posting text cache (only tokens/trigrams persisted, never raw fulltext via IPC).
+	contentDocs  map[string]*model.ContentDocument // key: OpaqueEntryID
+	contentTexts map[string]string                 // bounded folded text map cleared on content disable/clear
+	contentBytes int64
+
+	// Immutable ref-counted snapshots: current + at most 1 retired old generation (Spec IDX-003, AC-QRY-08).
+	snapMu      sync.RWMutex
+	currentSnap *Snapshot
+	oldSnap     *Snapshot
+
+	// Bounded LRU caches (32 MiB filename, 32 MiB content/snippet; Spec §15.2).
+	nameQueryCache *BoundedByteCache[[]uint32]
+	snippetCache   *BoundedByteCache[[]model.Snippet]
+
+	// Bounded coalescing content extraction queue (Spec §15.2, AC-MEM-04).
+	taskMu              sync.Mutex
+	taskQueue           map[string]contentTask // coalesced by entryOpaqueID
+	taskOrder           []string
+	taskSignal          chan struct{}
+	taskLogSize         int64
+	contentBusy         bool
+	contentDirtyPublish bool
+
+	// Error counters for diagnostics.
+	errMu       sync.Mutex
+	errorCounts map[model.ErrorCode]int
+
+	// Event bus with monotonic sequence number for subscriber resync (Spec §13.4).
+	evMu          sync.Mutex
+	eventSeq      uint64
+	eventHistory  []EngineEvent
+	subscribers   map[string]chan EngineEvent
+	nextSubID     uint64
+
+	// Service lifecycle.
+	ctx           context.Context
+	cancel        context.CancelFunc
+	wg            sync.WaitGroup
+	inFlightScans atomic.Int32
+	closed        atomic.Bool
+	publishMu     sync.Mutex
+	indexDisk     atomic.Int64
+}
+
+// Open initializes the Engine, acquires its exclusive index lock, cleans up ONLY own uncommitted
+// temporary files, restores persisted state & latest consistent manifest, and starts background workers.
+func Open(opts Options) (*Engine, error) {
+	if opts.StateDir == "" || opts.IndexDir == "" {
+		return nil, fmt.Errorf("core.Open: StateDir and IndexDir are required")
+	}
+	if err := os.MkdirAll(opts.StateDir, 0o700); err != nil {
+		return nil, fmt.Errorf("create state dir: %w", err)
+	}
+	if err := os.MkdirAll(opts.IndexDir, 0o700); err != nil {
+		return nil, fmt.Errorf("create index dir: %w", err)
+	}
+
+	idxLock, err := platform.AcquireFileLock(filepath.Join(opts.IndexDir, "index.lock"), false)
+	if err != nil {
+		return nil, fmt.Errorf("acquire index lock: %w", err)
+	}
+
+	// IDX-003: Clean up ONLY uncommitted temp files with TempFilePrefix; never touch unknown files.
+	_, _ = CleanupOwnTempFiles(opts.IndexDir)
+
+	limits := opts.Limits
+	if limits.FilenameCacheBytes <= 0 {
+		limits = model.DefaultResourceLimits()
+	}
+	if opts.InstanceID == "" {
+		opts.InstanceID = uuid.NewString()
+	}
+	if opts.OwnerMode == "" {
+		opts.OwnerMode = model.OwnerModeDaemon
+	}
+	if opts.Extractor == nil {
+		opts.Extractor = NewBuiltinFallbackExtractor()
+	}
+	debounce := opts.DebounceWindow
+	if debounce <= 0 {
+		debounce = defaultDebounceInterval
+	}
+
+	ntfsCli := opts.NTFSHelperClient
+	if ntfsCli == nil && runtime.GOOS == "windows" {
+		ntfsCli = ntfshelper.NewHelperClient(ntfshelper.DefaultPipeName)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	e := &Engine{
+		instanceID:                opts.InstanceID,
+		ownerMode:                 opts.OwnerMode,
+		startedAt:                 time.Now().UTC(),
+		stateDir:                  opts.StateDir,
+		indexDir:                  opts.IndexDir,
+		protectedPaths:            []string{platform.NormalizeRootPath(opts.StateDir), platform.NormalizeRootPath(opts.IndexDir)},
+		limits:                    limits,
+		debounceWindow:            debounce,
+		disableWatch:              opts.DisableWatchers,
+		extractor:                 opts.Extractor,
+		ntfsClient:                ntfsCli,
+		indexLock:                 idxLock,
+		sources:                   make(map[string]*sourceRuntime),
+		globalContentExcludeGlobs: append([]string(nil), model.DefaultContentExcludeGlobs...),
+		entries:                   make(map[string]*IndexedEntry),
+		entryByPathKey:            make(map[string]string),
+		contentDocs:               make(map[string]*model.ContentDocument),
+		contentTexts:              make(map[string]string),
+		nameQueryCache:            NewBoundedByteCache[[]uint32](limits.FilenameCacheBytes),
+		snippetCache:              NewBoundedByteCache[[]model.Snippet](limits.ContentCacheBytes),
+		taskQueue:                 make(map[string]contentTask),
+		taskSignal:                make(chan struct{}, 1),
+		errorCounts:               make(map[model.ErrorCode]int),
+		subscribers:               make(map[string]chan EngineEvent),
+		ctx:                       ctx,
+		cancel:                    cancel,
+	}
+
+	// Load persisted engine state if present.
+	if err := e.loadState(); err != nil && !os.IsNotExist(err) {
+		_ = idxLock.Release()
+		cancel()
+		return nil, fmt.Errorf("load engine state: %w", err)
+	}
+
+	// Load last committed index generation if present; mark sources Corrupt if shard verification fails (AC-IDX-02).
+	if err := e.loadCommittedGeneration(); err != nil {
+		e.recordError(model.ErrIndexCorrupt)
+		e.mu.Lock()
+		for _, sr := range e.sources {
+			sr.status.State = model.SourceStateCorrupt
+			sr.status.ErrorCode = model.ErrIndexCorrupt
+			sr.status.Reason = err.Error()
+		}
+		e.mu.Unlock()
+		e.snapMu.Lock()
+		e.currentSnap = NewEmptySnapshot(0, e.policyRevision, e.contentEpoch)
+		e.snapMu.Unlock()
+	}
+
+	// Start bounded content extraction worker goroutine.
+	e.wg.Add(1)
+	go e.contentWorkerLoop()
+
+	// Start watchers and startup bounded metadata reconciliation for existing sources (Spec IDX-004, AC-IDX-04).
+	e.startExistingSources()
+
+	return e, nil
+}
+
+// Close gracefully commits checkpoints, stops watchers/workers, closes extractor, unmaps snapshots, and releases lock.
+func (e *Engine) Close() error {
+	if e == nil || !e.closed.CompareAndSwap(false, true) {
+		return nil
+	}
+	e.cancel()
+
+	// Stop all watchers.
+	e.mu.Lock()
+	for _, sr := range e.sources {
+		if sr.watchCancel != nil {
+			sr.watchCancel()
+		}
+		if sr.watcher != nil {
+			_ = sr.watcher.Close()
+			sr.watcher = nil
+		}
+	}
+	_ = e.saveStateLocked()
+	e.mu.Unlock()
+
+	e.wg.Wait()
+
+	// Cancel any lingering readers and release mappings.
+	e.snapMu.Lock()
+	if e.oldSnap != nil {
+		e.oldSnap.CancelActiveReaders()
+		e.oldSnap.Retire()
+		e.oldSnap = nil
+	}
+	if e.currentSnap != nil {
+		e.currentSnap.CancelActiveReaders()
+		e.currentSnap.Retire()
+		e.currentSnap = nil
+	}
+	e.snapMu.Unlock()
+
+	e.nameQueryCache.Clear()
+	e.snippetCache.Clear()
+
+	if e.extractor != nil {
+		_ = e.extractor.Close()
+	}
+	var err error
+	if e.indexLock != nil {
+		err = e.indexLock.Release()
+		e.indexLock = nil
+	}
+	return err
+}
+
+// InstanceID returns the unique running instance ID.
+func (e *Engine) InstanceID() string { return e.instanceID }
+
+// OwnerMode returns whether this engine is owned by GUI or standalone daemon.
+func (e *Engine) OwnerMode() model.OwnerMode { return e.ownerMode }
+
+// StartedAt returns the UTC start timestamp.
+func (e *Engine) StartedAt() time.Time { return e.startedAt }
+
+// EventSeq returns the latest broadcast event sequence number.
+func (e *Engine) EventSeq() uint64 {
+	e.evMu.Lock()
+	defer e.evMu.Unlock()
+	return e.eventSeq
+}
+
+// Subscribe registers a bounded subscriber channel and reports whether events since lastSeq were dropped.
+func (e *Engine) Subscribe(lastSeq uint64) (subID string, ch <-chan EngineEvent, curSeq uint64, resyncRequired bool) {
+	e.evMu.Lock()
+	defer e.evMu.Unlock()
+	e.nextSubID++
+	subID = fmt.Sprintf("sub_%d", e.nextSubID)
+	c := make(chan EngineEvent, 64)
+	e.subscribers[subID] = c
+	curSeq = e.eventSeq
+	if lastSeq > 0 && lastSeq < curSeq {
+		if len(e.eventHistory) == 0 || lastSeq < e.eventHistory[0].Seq-1 {
+			resyncRequired = true
+		} else {
+			for _, ev := range e.eventHistory {
+				if ev.Seq > lastSeq {
+					select {
+					case c <- ev:
+					default:
+						resyncRequired = true
+					}
+				}
+			}
+		}
+	}
+	return subID, c, curSeq, resyncRequired
+}
+
+// Unsubscribe removes a subscriber channel.
+func (e *Engine) Unsubscribe(subID string) bool {
+	e.evMu.Lock()
+	defer e.evMu.Unlock()
+	if ch, ok := e.subscribers[subID]; ok {
+		delete(e.subscribers, subID)
+		close(ch)
+		return true
+	}
+	return false
+}
+
+func (e *Engine) publishEvent(topic string, payload any) {
+	e.evMu.Lock()
+	e.eventSeq++
+	ev := EngineEvent{Seq: e.eventSeq, Topic: topic, Payload: payload}
+	e.eventHistory = append(e.eventHistory, ev)
+	if len(e.eventHistory) > maxEventHistory {
+		e.eventHistory = e.eventHistory[len(e.eventHistory)-maxEventHistory:]
+	}
+	for _, ch := range e.subscribers {
+		select {
+		case ch <- ev:
+		default:
+			// Slow subscriber: drop so engine never blocks; client detects seq gap and resyncs (Spec §13.1, §13.4).
+		}
+	}
+	e.evMu.Unlock()
+}
+
+func (e *Engine) recordError(code model.ErrorCode) {
+	if code == "" {
+		return
+	}
+	e.errMu.Lock()
+	e.errorCounts[code]++
+	e.errMu.Unlock()
+}
+
+// Capabilities builds the live EngineCapabilities advertised during IPC hello and diagnostics (Spec §12.1, TXT-002).
+func (e *Engine) Capabilities() model.EngineCapabilities {
+	e.mu.RLock()
+	contentEnabled := false
+	for _, sr := range e.sources {
+		if sr.source.ContentPolicy.Enabled {
+			contentEnabled = true
+			break
+		}
+	}
+	limits := e.limits
+	e.mu.RUnlock()
+
+	var formats []model.FormatCapability
+	var encodings []string
+	if e.extractor != nil {
+		formats = e.extractor.SupportedFormats()
+		encodings = e.extractor.SupportedEncodings()
+	}
+
+	ntfsInfo := e.probeNTFSHelperInfo()
+	return model.EngineCapabilities{
+		OwnerMode:                 e.ownerMode,
+		Platform:                  runtime.GOOS,
+		Arch:                      runtime.GOARCH,
+		SupportedScopes:           []model.SearchScope{model.ScopeAll, model.ScopeFiles, model.ScopeContent},
+		SupportedFilters:          []string{"type", "ext", "kind", "in", "size", "modified"},
+		SupportedSorts:            []model.SortOrder{model.SortRelevance, model.SortNameAsc, model.SortNameDesc, model.SortModifiedDesc, model.SortModifiedAsc, model.SortSizeDesc, model.SortSizeAsc},
+		SupportedFormats:          formats,
+		SupportedEncodings:        encodings,
+		NTFSAccelerationAvailable: ntfsInfo.Available,
+		NTFSHelper:                ntfsInfo,
+		WatcherBackend:            platform.WatcherBackendName(),
+		ContentSearchEnabled:      contentEnabled,
+		ResourceLimits:            limits,
+	}
+}
+
+// DiagnosticsSummary returns sanitized process, cache, source, and error diagnostics (Spec §17.3).
+func (e *Engine) DiagnosticsSummary(includeUnsanitized bool) model.DiagnosticsSummary {
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	pstats := platform.ProcessMemoryStats()
+
+	e.mu.RLock()
+	statuses := e.statusesLocked("")
+	totalWatches := 0
+	for _, sr := range e.sources {
+		if sr.watcher != nil {
+			totalWatches += sr.watcher.WatchCount()
+		}
+	}
+	e.mu.RUnlock()
+
+	e.errMu.Lock()
+	errCopy := make(map[model.ErrorCode]int, len(e.errorCounts))
+	for k, v := range e.errorCounts {
+		errCopy[k] = v
+	}
+	e.errMu.Unlock()
+
+	activeWorkers := 0
+	if e.extractor != nil {
+		activeWorkers = e.extractor.ActiveWorkers()
+	}
+
+	caps := e.Capabilities()
+	return model.DiagnosticsSummary{
+		Version:    model.CurrentVersionInfo(),
+		InstanceID: e.instanceID,
+		OwnerMode:  e.ownerMode,
+		UptimeSec:  int64(time.Since(e.startedAt).Seconds()),
+		Capabilities: model.Capability{
+			Engine: &caps,
+		},
+		Sources: statuses,
+		Memory: model.ResourceUsage{
+			GoHeapBytes:        ms.HeapAlloc,
+			GoSysBytes:         ms.Sys,
+			PrivateBytes:       pstats.PrivateBytes,
+			WorkingSetBytes:    pstats.WorkingSetBytes,
+			PSSBytes:           pstats.PSSBytes,
+			FilenameCacheBytes: e.nameQueryCache.BytesUsed(),
+			ContentCacheBytes:  e.snippetCache.BytesUsed(),
+			IndexDiskBytes:     e.indexDisk.Load(),
+			ActiveWorkers:      activeWorkers,
+			OpenHandles:        pstats.OpenHandles,
+			WatchCount:         totalWatches,
+		},
+		RecentErrorCounts: errCopy,
+		Sanitized:         !includeUnsanitized,
+	}
+}
+
+// ListSources returns all configured sources, statuses, and global exclusion policies.
+func (e *Engine) ListSources() protocol.SourcesListResult {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	sources := make([]model.Source, 0, len(e.sources))
+	for _, sr := range e.sources {
+		sources = append(sources, sr.source)
+	}
+	sort.Slice(sources, func(i, j int) bool { return sources[i].SourceID < sources[j].SourceID })
+	return protocol.SourcesListResult{
+		Sources:                   sources,
+		Statuses:                  e.statusesLocked(""),
+		GlobalNameExcludeGlobs:    append([]string(nil), e.globalNameExcludeGlobs...),
+		GlobalContentExcludeGlobs: append([]string(nil), e.globalContentExcludeGlobs...),
+	}
+}
+
+// IndexStatus returns statuses for one source or all sources (when sourceID == "").
+func (e *Engine) IndexStatus(sourceID string) protocol.IndexStatusResult {
+	e.mu.RLock()
+	statuses := e.statusesLocked(sourceID)
+	e.mu.RUnlock()
+	return protocol.IndexStatusResult{
+		Statuses: statuses,
+		EventSeq: e.EventSeq(),
+	}
+}
+
+func (e *Engine) statusesLocked(sourceID string) []model.IndexStatus {
+	out := make([]model.IndexStatus, 0, len(e.sources))
+	for id, sr := range e.sources {
+		if sourceID != "" && id != sourceID {
+			continue
+		}
+		st := sr.status
+		if sr.watcher != nil {
+			st.WatchCount = sr.watcher.WatchCount()
+			st.WatchLimit = sr.watcher.WatchLimit()
+		}
+		out = append(out, st)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].SourceID < out[j].SourceID })
+	return out
+}
+
+// AddSource registers a new logical search root with a fresh incarnation and kicks off watch-before-scan indexing.
+func (e *Engine) AddSource(params protocol.SourcesAddParams) (protocol.SourcesAddResult, error) {
+	if strings.TrimSpace(params.NativeRoot) == "" {
+		return protocol.SourcesAddResult{}, model.NewError(model.ErrInvalidQuery, "native_root is required")
+	}
+	normRoot := platform.NormalizeRootPath(params.NativeRoot)
+	if platform.IsVirtualOrExcludedMount(normRoot) {
+		return protocol.SourcesAddResult{}, model.NewError(model.ErrPermissionDenied, fmt.Sprintf("virtual filesystem %q cannot be indexed", normRoot))
+	}
+
+	fsID, probeErr := platform.ProbeFilesystem(normRoot)
+	initialState := model.SourceStateScanning
+	var errCode model.ErrorCode
+	var reason string
+	if probeErr != nil {
+		if os.IsNotExist(probeErr) {
+			initialState = model.SourceStateOffline
+			errCode = model.ErrSourceOffline
+			reason = "source directory is currently unavailable"
+		} else if os.IsPermission(probeErr) {
+			initialState = model.SourceStatePermissionDenied
+			errCode = model.ErrPermissionDenied
+			reason = probeErr.Error()
+		} else {
+			initialState = model.SourceStateError
+			errCode = model.ErrInternal
+			reason = probeErr.Error()
+		}
+		fsID.CaseSensitive = platform.DefaultCaseSensitive()
+	}
+
+	mode := params.Mode
+	if mode == "" {
+		mode = model.SourceModeDirectoryWalk
+	}
+	// Apply safe default content policy bounds while strictly keeping IncludeGitWorktrees=false (TXT-001).
+	cp := sanitizeContentPolicy(params.ContentPolicy, e.limits)
+	np := params.NamePolicy
+
+	e.mu.Lock()
+	existingList := e.sourceSliceLocked()
+	e.nextIncarnation++
+	inc := e.nextIncarnation
+	e.policyRevision++
+	polRev := e.policyRevision
+
+	src := model.Source{
+		SourceID:           "src_" + uuid.NewString()[:8],
+		Incarnation:        inc,
+		DisplayName:        params.DisplayName,
+		NativeRoot:         normRoot,
+		NativeRootBytes:    params.NativeRootBytes,
+		FilesystemIdentity: fsID,
+		Mode:               mode,
+		PolicyRevision:     polRev,
+		ContentEpoch:       e.contentEpoch,
+		NamePolicy:         np,
+		ContentPolicy:      cp,
+		CreatedAt:          time.Now().UTC(),
+		UpdatedAt:          time.Now().UTC(),
+	}
+	if src.DisplayName == "" {
+		src.DisplayName = filepath.Base(normRoot)
+	}
+	if err := DetectContentProfileConflict(src, existingList); err != nil {
+		e.mu.Unlock()
+		return protocol.SourcesAddResult{}, err
+	}
+
+	effectiveMode, fallbackReason := e.resolveEffectiveSourceMode(src)
+	st := model.IndexStatus{
+		SourceID:       src.SourceID,
+		Incarnation:    src.Incarnation,
+		State:          initialState,
+		Mode:           effectiveMode,
+		RequestedMode:  src.Mode,
+		FallbackReason: fallbackReason,
+		Generation:     e.generation,
+		PolicyRevision: polRev,
+		ContentEpoch:   e.contentEpoch,
+		Coverage: model.Coverage{
+			Complete: false,
+			State:    model.CoverageBuilding,
+			Building: initialState == model.SourceStateScanning,
+		},
+		Reason:    reason,
+		ErrorCode: errCode,
+	}
+	sr := &sourceRuntime{
+		source:        src,
+		status:        st,
+		dirtySubtrees: make(map[string]struct{}),
+	}
+	e.sources[src.SourceID] = sr
+	if err := e.saveStateLocked(); err != nil {
+		delete(e.sources, src.SourceID)
+		e.mu.Unlock()
+		return protocol.SourcesAddResult{}, model.NewError(model.ErrInternal, fmt.Sprintf("failed to persist source state: %v", err))
+	}
+	e.mu.Unlock()
+
+	e.nameQueryCache.Clear()
+	e.publishEvent(protocol.EventSourceChanged, src)
+	e.publishEvent(protocol.EventIndexStatus, st)
+
+	jobID := ""
+	if initialState == model.SourceStateScanning {
+		jobID = "job_" + uuid.NewString()[:8]
+		e.startWatcherForSource(src.SourceID)
+		e.inFlightScans.Add(1)
+		e.wg.Add(1)
+		go func() {
+			defer e.wg.Done()
+			defer e.inFlightScans.Add(-1)
+			e.scanAndReconcileSource(src.SourceID, src.Incarnation, jobID, false)
+		}()
+	}
+
+	return protocol.SourcesAddResult{
+		Source: src,
+		Status: st,
+		JobID:  jobID,
+	}, nil
+}
+
+// UpdateSource modifies an existing source's policies, bumps policy_revision, and immediately enforces revocations (TXT-005).
+func (e *Engine) UpdateSource(params protocol.SourcesUpdateParams) (protocol.SourcesUpdateResult, error) {
+	e.mu.Lock()
+	sr, ok := e.sources[params.SourceID]
+	if !ok {
+		e.mu.Unlock()
+		return protocol.SourcesUpdateResult{}, model.NewError(model.ErrNotFound, fmt.Sprintf("source %q not found", params.SourceID))
+	}
+
+	updated := sr.source
+	if params.DisplayName != nil {
+		updated.DisplayName = *params.DisplayName
+	}
+	if params.Mode != nil {
+		updated.Mode = *params.Mode
+	}
+	if params.NamePolicy != nil {
+		updated.NamePolicy = *params.NamePolicy
+	}
+	contentToggledOff := false
+	if params.ContentPolicy != nil {
+		prevEnabled := updated.ContentPolicy.Enabled
+		updated.ContentPolicy = sanitizeContentPolicy(*params.ContentPolicy, e.limits)
+		if prevEnabled && !updated.ContentPolicy.Enabled {
+			contentToggledOff = true
+		}
+	}
+
+	if err := DetectContentProfileConflict(updated, e.sourceSliceLocked()); err != nil {
+		e.mu.Unlock()
+		return protocol.SourcesUpdateResult{}, err
+	}
+
+	e.policyRevision++
+	updated.PolicyRevision = e.policyRevision
+	updated.UpdatedAt = time.Now().UTC()
+	sr.source = updated
+	sr.status.PolicyRevision = e.policyRevision
+	effMode, fbReason := e.resolveEffectiveSourceMode(updated)
+	sr.status.Mode = effMode
+	sr.status.RequestedMode = updated.Mode
+	sr.status.FallbackReason = fbReason
+
+	if err := e.saveStateLocked(); err != nil {
+		e.mu.Unlock()
+		return protocol.SourcesUpdateResult{}, model.NewError(model.ErrInternal, fmt.Sprintf("persist source update: %v", err))
+	}
+
+	anyContentEnabled := false
+	for _, s := range e.sources {
+		if s.source.ContentPolicy.Enabled {
+			anyContentEnabled = true
+			break
+		}
+	}
+	st := sr.status
+	e.mu.Unlock()
+
+	// Immediately prune excluded entries/content and invalidate caches (Spec TXT-005, AC-IDX-06, AC-TXT-10).
+	e.recomputeMembershipsAndPrune()
+	e.nameQueryCache.Clear()
+	e.snippetCache.Clear()
+
+	// If all content indexing is now disabled, stop workers and release content caches (Spec §15.2, AC-MEM-03).
+	if contentToggledOff && !anyContentEnabled {
+		e.clearContentQueue()
+		e.snippetCache.Clear()
+		if e.extractor != nil {
+			_ = e.extractor.Close()
+		}
+	}
+
+	jobID := "job_" + uuid.NewString()[:8]
+	e.inFlightScans.Add(1)
+	e.wg.Add(1)
+	go func() {
+		defer e.wg.Done()
+		defer e.inFlightScans.Add(-1)
+		e.scanAndReconcileSource(updated.SourceID, updated.Incarnation, jobID, false)
+	}()
+
+	e.publishEvent(protocol.EventSourceChanged, updated)
+	return protocol.SourcesUpdateResult{
+		Source: updated,
+		Status: st,
+		JobID:  jobID,
+	}, nil
+}
+
+// RemoveSource removes a logical source WITHOUT deleting any user files, keeping physical entries still
+// covered by any other overlapping source (Spec IDX-001, §14.3, AC-IDX-06, AC-SEC-04).
+func (e *Engine) RemoveSource(sourceID string) (protocol.SourcesRemoveResult, error) {
+	e.mu.Lock()
+	sr, ok := e.sources[sourceID]
+	if !ok {
+		e.mu.Unlock()
+		return protocol.SourcesRemoveResult{}, model.NewError(model.ErrNotFound, fmt.Sprintf("source %q not found", sourceID))
+	}
+	if sr.watchCancel != nil {
+		sr.watchCancel()
+	}
+	if sr.watcher != nil {
+		_ = sr.watcher.Close()
+		sr.watcher = nil
+	}
+	delete(e.sources, sourceID)
+	e.policyRevision++
+	polRev := e.policyRevision
+	// Persist revocation BEFORE cleanup so crash/re-add cannot resurrect data (Spec TXT-005, AC-TXT-10).
+	if err := e.saveStateLocked(); err != nil {
+		e.mu.Unlock()
+		return protocol.SourcesRemoveResult{}, model.NewError(model.ErrInternal, fmt.Sprintf("persist source removal: %v", err))
+	}
+	e.mu.Unlock()
+
+	e.dropQueuedTasksForSource(sourceID)
+	e.recomputeMembershipsAndPrune()
+	e.nameQueryCache.Clear()
+	e.snippetCache.Clear()
+	_ = e.publishSnapshot()
+
+	e.publishEvent(protocol.EventSourceChanged, map[string]any{"source_id": sourceID, "removed": true, "policy_revision": polRev})
+	return protocol.SourcesRemoveResult{
+		Removed:        true,
+		PolicyRevision: polRev,
+	}, nil
+}
+
+// PauseIndex pauses indexing/watcher updates for one or all sources without accumulating unbounded events (Spec IDX-002).
+func (e *Engine) PauseIndex(sourceID string) protocol.IndexControlResult {
+	e.mu.Lock()
+	for id, sr := range e.sources {
+		if sourceID != "" && id != sourceID {
+			continue
+		}
+		if sr.status.State != model.SourceStateOffline && sr.status.State != model.SourceStatePermissionDenied {
+			sr.status.State = model.SourceStatePaused
+			sr.status.Reason = "indexing paused by user"
+		}
+	}
+	statuses := e.statusesLocked(sourceID)
+	e.mu.Unlock()
+	for _, st := range statuses {
+		e.publishEvent(protocol.EventIndexStatus, st)
+	}
+	return protocol.IndexControlResult{Statuses: statuses}
+}
+
+// ResumeIndex resumes paused sources and reconciles any dirty changes accumulated while paused (Spec IDX-002, AC-IDX-05).
+func (e *Engine) ResumeIndex(sourceID string) protocol.IndexControlResult {
+	type resumeTarget struct {
+		id  string
+		inc uint64
+	}
+	var targets []resumeTarget
+	e.mu.Lock()
+	for id, sr := range e.sources {
+		if sourceID != "" && id != sourceID {
+			continue
+		}
+		if sr.status.State == model.SourceStatePaused {
+			if sr.pausedDirty || sr.dirtyFull || len(sr.dirtySubtrees) > 0 {
+				sr.status.State = model.SourceStateCatchingUp
+				sr.status.Reason = "reconciling changes accumulated while paused"
+				targets = append(targets, resumeTarget{id: id, inc: sr.source.Incarnation})
+			} else {
+				sr.status.State = model.SourceStateReady
+				sr.status.Reason = ""
+			}
+			sr.pausedDirty = false
+			sr.pausedEvents = 0
+		}
+	}
+	statuses := e.statusesLocked(sourceID)
+	e.mu.Unlock()
+
+	jobID := ""
+	if len(targets) > 0 {
+		jobID = "job_" + uuid.NewString()[:8]
+		for _, t := range targets {
+			t := t
+			e.inFlightScans.Add(1)
+			e.wg.Add(1)
+			go func() {
+				defer e.wg.Done()
+				defer e.inFlightScans.Add(-1)
+				e.scanAndReconcileSource(t.id, t.inc, jobID, false)
+			}()
+		}
+	}
+	for _, st := range statuses {
+		e.publishEvent(protocol.EventIndexStatus, st)
+	}
+	return protocol.IndexControlResult{JobID: jobID, Statuses: statuses}
+}
+
+// RebuildIndex triggers a background rebuild of filename, content, or all index data while old generation keeps serving (Spec IDX-003).
+func (e *Engine) RebuildIndex(sourceID, scope string) protocol.IndexControlResult {
+	if scope == "" {
+		scope = "all"
+	}
+	type target struct {
+		id  string
+		inc uint64
+	}
+	var targets []target
+	e.mu.Lock()
+	for id, sr := range e.sources {
+		if sourceID != "" && id != sourceID {
+			continue
+		}
+		sr.status.State = model.SourceStateRebuilding
+		sr.status.Reason = "rebuilding " + scope + " index"
+		sr.status.ErrorCode = ""
+		targets = append(targets, target{id: id, inc: sr.source.Incarnation})
+	}
+	if scope == "content" || scope == "all" {
+		e.contentEpoch++
+		for _, sr := range e.sources {
+			if sourceID == "" || sr.source.SourceID == sourceID {
+				sr.source.ContentEpoch = e.contentEpoch
+				sr.status.ContentEpoch = e.contentEpoch
+			}
+		}
+		_ = e.saveStateLocked()
+	}
+	statuses := e.statusesLocked(sourceID)
+	e.mu.Unlock()
+
+	jobID := "job_" + uuid.NewString()[:8]
+	for _, t := range targets {
+		t := t
+		e.inFlightScans.Add(1)
+		e.wg.Add(1)
+		go func() {
+			defer e.wg.Done()
+			defer e.inFlightScans.Add(-1)
+			e.scanAndReconcileSource(t.id, t.inc, jobID, scope == "content")
+		}()
+	}
+	return protocol.IndexControlResult{JobID: jobID, Statuses: statuses}
+}
+
+// ConfigureContent updates per-source or global content settings and enforces revision/epoch fencing (Spec TXT-001..005).
+func (e *Engine) ConfigureContent(params protocol.ContentConfigureParams) (protocol.ContentConfigureResult, error) {
+	e.mu.Lock()
+	e.policyRevision++
+	if params.GlobalContentExcludeGlobs != nil {
+		e.globalContentExcludeGlobs = append([]string(nil), params.GlobalContentExcludeGlobs...)
+	}
+	if params.ContentDiskBudgetBytes != nil && *params.ContentDiskBudgetBytes > 0 {
+		e.limits.ContentDiskBudgetBytes = *params.ContentDiskBudgetBytes
+	}
+	if params.MaxExtractWorkers != nil && *params.MaxExtractWorkers >= 1 && *params.MaxExtractWorkers <= 2 {
+		e.limits.MaxExtractWorkers = *params.MaxExtractWorkers
+	}
+
+	var updatedSrc *model.Source
+	if params.SourceID != "" {
+		sr, ok := e.sources[params.SourceID]
+		if !ok {
+			e.mu.Unlock()
+			return protocol.ContentConfigureResult{}, model.NewError(model.ErrNotFound, fmt.Sprintf("source %q not found", params.SourceID))
+		}
+		if params.ContentPolicy != nil {
+			cand := sr.source
+			cand.ContentPolicy = sanitizeContentPolicy(*params.ContentPolicy, e.limits)
+			if err := DetectContentProfileConflict(cand, e.sourceSliceLocked()); err != nil {
+				e.mu.Unlock()
+				return protocol.ContentConfigureResult{}, err
+			}
+			cand.PolicyRevision = e.policyRevision
+			cand.UpdatedAt = time.Now().UTC()
+			sr.source = cand
+			sr.status.PolicyRevision = e.policyRevision
+			cp := cand
+			updatedSrc = &cp
+		}
+	}
+
+	if err := e.saveStateLocked(); err != nil {
+		e.mu.Unlock()
+		return protocol.ContentConfigureResult{}, model.NewError(model.ErrInternal, fmt.Sprintf("persist content config: %v", err))
+	}
+	polRev := e.policyRevision
+	ce := e.contentEpoch
+	anyContent := false
+	for _, sr := range e.sources {
+		if sr.source.ContentPolicy.Enabled {
+			anyContent = true
+			break
+		}
+	}
+	e.mu.Unlock()
+
+	e.recomputeMembershipsAndPrune()
+	e.snippetCache.Clear()
+	if !anyContent {
+		e.clearContentQueue()
+		if e.extractor != nil {
+			_ = e.extractor.Close()
+		}
+	}
+
+	jobID := ""
+	if updatedSrc != nil && updatedSrc.ContentPolicy.Enabled {
+		jobID = "job_" + uuid.NewString()[:8]
+		e.inFlightScans.Add(1)
+		e.wg.Add(1)
+		go func() {
+			defer e.wg.Done()
+			defer e.inFlightScans.Add(-1)
+			e.scanAndReconcileSource(updatedSrc.SourceID, updatedSrc.Incarnation, jobID, true)
+		}()
+	}
+
+	return protocol.ContentConfigureResult{
+		Source:         updatedSrc,
+		PolicyRevision: polRev,
+		ContentEpoch:   ce,
+		JobID:          jobID,
+	}, nil
+}
+
+// ClearContent increments content_epoch and deletes indexed content records without touching user files or filename index (Spec TXT-005, §14.3, AC-TXT-10).
+func (e *Engine) ClearContent(sourceID string) (protocol.ContentClearResult, error) {
+	e.mu.Lock()
+	e.contentEpoch++
+	ce := e.contentEpoch
+	e.policyRevision++
+	for id, sr := range e.sources {
+		if sourceID != "" && id != sourceID {
+			continue
+		}
+		sr.source.ContentEpoch = ce
+		sr.status.ContentEpoch = ce
+		sr.status.Counts.Extracted = 0
+		sr.status.Counts.PendingExtract = 0
+		sr.status.Counts.Truncated = 0
+		sr.status.Counts.StaleContent = 0
+	}
+	// Persist new content_epoch FIRST so in-flight workers cannot commit old documents (TXT-005).
+	if err := e.saveStateLocked(); err != nil {
+		e.mu.Unlock()
+		return protocol.ContentClearResult{}, model.NewError(model.ErrInternal, fmt.Sprintf("persist content clear: %v", err))
+	}
+	if sourceID == "" {
+		e.contentDocs = make(map[string]*model.ContentDocument)
+		e.contentTexts = make(map[string]string)
+		e.contentBytes = 0
+	} else {
+		for entryID, doc := range e.contentDocs {
+			belongsOnly := true
+			for _, m := range doc.FileRef.SourceMemberships {
+				if m != sourceID {
+					belongsOnly = false
+					break
+				}
+			}
+			if belongsOnly || len(doc.FileRef.SourceMemberships) == 0 {
+				delete(e.contentDocs, entryID)
+				if txt, ok := e.contentTexts[entryID]; ok {
+					e.contentBytes -= int64(len(txt))
+					delete(e.contentTexts, entryID)
+				}
+			}
+		}
+	}
+	e.mu.Unlock()
+
+	if sourceID == "" {
+		e.clearContentQueue()
+	} else {
+		e.dropQueuedTasksForSource(sourceID)
+	}
+	e.snippetCache.Clear()
+	_ = e.publishSnapshot()
+
+	return protocol.ContentClearResult{
+		ContentEpoch: ce,
+	}, nil
+}
+
+// WaitIdle waits until all in-flight scans, snapshot publishes, and queued content extractions complete.
+func (e *Engine) WaitIdle(ctx context.Context) error {
+	ticker := time.NewTicker(15 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		e.taskMu.Lock()
+		pending := len(e.taskOrder)
+		busy := e.contentBusy || e.contentDirtyPublish
+		e.taskMu.Unlock()
+
+		if pending == 0 && !busy && e.inFlightScans.Load() == 0 {
+			e.mu.RLock()
+			scanning := false
+			for _, sr := range e.sources {
+				if sr.status.State == model.SourceStateScanning || sr.status.State == model.SourceStateRebuilding || sr.status.State == model.SourceStateCatchingUp {
+					scanning = true
+					break
+				}
+			}
+			e.mu.RUnlock()
+			if !scanning {
+				return nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
+func sanitizeContentPolicy(cp model.ContentPolicy, limits model.ResourceLimits) model.ContentPolicy {
+	// Never inherit upstream auto Git worktree expansion unless explicitly enabled (Spec TXT-001, AC-TXT-04).
+	if cp.MaxPlainRawBytes <= 0 {
+		cp.MaxPlainRawBytes = limits.MaxPlainRawBytes
+	}
+	if cp.MaxPlainTextBytes <= 0 {
+		cp.MaxPlainTextBytes = limits.MaxPlainTextBytes
+	}
+	if cp.MaxContainerRawBytes <= 0 {
+		cp.MaxContainerRawBytes = limits.MaxContainerRawBytes
+	}
+	if cp.MaxContainerTextBytes <= 0 {
+		cp.MaxContainerTextBytes = limits.MaxContainerTextBytes
+	}
+	if len(cp.FormatGroups) == 0 {
+		cp.FormatGroups = []string{"text", "html", "pdf", "ooxml"}
+	}
+	// Clean explicit include paths without mutating case.
+	if len(cp.IncludePaths) > 0 {
+		cleaned := make([]string, 0, len(cp.IncludePaths))
+		for _, p := range cp.IncludePaths {
+			if strings.TrimSpace(p) != "" {
+				cleaned = append(cleaned, platform.NormalizeRootPath(p))
+			}
+		}
+		cp.IncludePaths = cleaned
+	}
+	return cp
+}
+
+func (e *Engine) sourceSliceLocked() []model.Source {
+	out := make([]model.Source, 0, len(e.sources))
+	for _, sr := range e.sources {
+		out = append(out, sr.source)
+	}
+	return out
+}
+
+func (e *Engine) startExistingSources() {
+	e.mu.RLock()
+	type item struct {
+		id  string
+		inc uint64
+	}
+	var list []item
+	for id, sr := range e.sources {
+		if sr.status.State != model.SourceStatePaused && sr.status.State != model.SourceStateCorrupt {
+			list = append(list, item{id: id, inc: sr.source.Incarnation})
+		}
+	}
+	e.mu.RUnlock()
+
+	for _, it := range list {
+		e.startWatcherForSource(it.id)
+		it := it
+		e.inFlightScans.Add(1)
+		e.wg.Add(1)
+		go func() {
+			defer e.wg.Done()
+			defer e.inFlightScans.Add(-1)
+			// Startup bounded metadata reconciliation (Spec IDX-004, AC-IDX-04):
+			// walks tree and compares per-file metadata/versions rather than trusting root mtime alone.
+			e.scanAndReconcileSource(it.id, it.inc, "startup_"+it.id, false)
+		}()
+	}
+}
+
+func (e *Engine) startWatcherForSource(sourceID string) {
+	if e.disableWatch {
+		return
+	}
+	e.mu.Lock()
+	sr, ok := e.sources[sourceID]
+	if !ok {
+		e.mu.Unlock()
+		return
+	}
+	if sr.watcher != nil {
+		e.mu.Unlock()
+		return
+	}
+	root := sr.source.NativeRoot
+	crossMount := sr.source.NamePolicy.CrossMountPoints
+	excludes := append([]string(nil), e.protectedPaths...)
+	excludes = append(excludes, sr.source.NamePolicy.ExcludePaths...)
+	inc := sr.source.Incarnation
+	e.mu.Unlock()
+
+	w, err := platform.NewWatcher(platform.WatcherOptions{
+		Root:             root,
+		ExcludePaths:     excludes,
+		CrossMountPoints: crossMount,
+	})
+	if err != nil {
+		e.mu.Lock()
+		if cur, ok := e.sources[sourceID]; ok && cur.source.Incarnation == inc {
+			if errors.Is(err, platform.ErrWatchLimit) {
+				cur.status.State = model.SourceStateDegraded
+				cur.status.Reason = "filesystem watcher limit reached; operating in degraded mode"
+			} else if os.IsPermission(err) {
+				cur.status.State = model.SourceStatePermissionDenied
+				cur.status.ErrorCode = model.ErrPermissionDenied
+				cur.status.Reason = err.Error()
+			}
+		}
+		e.mu.Unlock()
+		return
+	}
+
+	wctx, wcancel := context.WithCancel(e.ctx)
+	e.mu.Lock()
+	sr, ok = e.sources[sourceID]
+	if !ok || sr.source.Incarnation != inc {
+		e.mu.Unlock()
+		wcancel()
+		_ = w.Close()
+		return
+	}
+	sr.watcher = w
+	sr.watchCancel = wcancel
+	e.mu.Unlock()
+
+	e.wg.Add(1)
+	go func() {
+		defer e.wg.Done()
+		e.watchLoop(wctx, sourceID, inc, w)
+	}()
+}
+
+func (e *Engine) watchLoop(ctx context.Context, sourceID string, inc uint64, w platform.Watcher) {
+	timer := time.NewTimer(e.debounceWindow)
+	if !timer.Stop() {
+		select {
+		case <-timer.C:
+		default:
+		}
+	}
+	defer timer.Stop()
+	timerArmed := false
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case ev, ok := <-w.Events():
+			if !ok {
+				return
+			}
+			e.handleWatchEvent(sourceID, inc, ev)
+			if !timerArmed {
+				timer.Reset(e.debounceWindow)
+				timerArmed = true
+			}
+		case <-timer.C:
+			timerArmed = false
+			e.flushDirtySubtrees(sourceID, inc)
+		}
+	}
+}
+
+func (e *Engine) handleWatchEvent(sourceID string, inc uint64, ev platform.WatchEvent) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	sr, ok := e.sources[sourceID]
+	if !ok || sr.source.Incarnation != inc {
+		return
+	}
+
+	// If paused, bound event accumulation and fold into pausedDirty flag (Spec IDX-002, AC-IDX-05).
+	if sr.status.State == model.SourceStatePaused {
+		sr.pausedEvents++
+		sr.pausedDirty = true
+		if sr.pausedEvents >= maxPendingWatchEvents {
+			sr.dirtyFull = true
+			sr.dirtySubtrees = make(map[string]struct{})
+		}
+		return
+	}
+
+	switch ev.Kind {
+	case platform.WatchEventOverflow:
+		sr.status.State = model.SourceStateCatchingUp
+		sr.status.Reason = "watcher event overflow; reconciling root"
+		sr.dirtyFull = true
+		sr.dirtySubtrees = make(map[string]struct{})
+		e.publishEvent(protocol.EventIndexStatus, sr.status)
+		return
+	case platform.WatchEventLimitReached:
+		sr.status.State = model.SourceStateDegraded
+		sr.status.Reason = "inotify watch limit reached; partial real-time coverage"
+		sr.dirtyFull = true
+		e.publishEvent(protocol.EventIndexStatus, sr.status)
+		return
+	case platform.WatchEventRootRemoved:
+		sr.status.State = model.SourceStateOffline
+		sr.status.ErrorCode = model.ErrSourceOffline
+		sr.status.Reason = "source root removed or unmounted"
+		e.publishEvent(protocol.EventIndexStatus, sr.status)
+		return
+	case platform.WatchEventError:
+		sr.status.State = model.SourceStateDegraded
+		if ev.Err != nil {
+			sr.status.Reason = ev.Err.Error()
+		}
+		sr.dirtyFull = true
+		e.publishEvent(protocol.EventIndexStatus, sr.status)
+		return
+	}
+
+	// Coalesce into dirty parent subtrees (Spec IDX-004: avoid full-root rebuild on single file edits).
+	if !sr.dirtyFull {
+		dir := filepath.Dir(ev.Path)
+		if ev.OldPath != "" {
+			oldDir := filepath.Dir(ev.OldPath)
+			sr.dirtySubtrees[oldDir] = struct{}{}
+		}
+		sr.dirtySubtrees[dir] = struct{}{}
+		if len(sr.dirtySubtrees) > 256 {
+			sr.dirtyFull = true
+			sr.dirtySubtrees = make(map[string]struct{})
+		}
+	}
+}
+
+func (e *Engine) flushDirtySubtrees(sourceID string, inc uint64) {
+	e.mu.Lock()
+	sr, ok := e.sources[sourceID]
+	if !ok || sr.source.Incarnation != inc || sr.status.State == model.SourceStatePaused {
+		e.mu.Unlock()
+		return
+	}
+	full := sr.dirtyFull
+	subtrees := make([]string, 0, len(sr.dirtySubtrees))
+	for d := range sr.dirtySubtrees {
+		subtrees = append(subtrees, d)
+	}
+	sr.dirtyFull = false
+	sr.dirtySubtrees = make(map[string]struct{})
+	e.mu.Unlock()
+
+	if full {
+		e.scanAndReconcileSource(sourceID, inc, "reconcile_"+sourceID, false)
+		return
+	}
+	if len(subtrees) == 0 {
+		return
+	}
+	e.reconcileSubtrees(sourceID, inc, subtrees)
+}
+
+func (e *Engine) reconcileSubtrees(sourceID string, inc uint64, subtrees []string) {
+	e.mu.RLock()
+	sr, ok := e.sources[sourceID]
+	if !ok || sr.source.Incarnation != inc {
+		e.mu.RUnlock()
+		return
+	}
+	src := sr.source
+	allSources := e.sourceSliceLocked()
+	globalNameEx := append([]string(nil), e.globalNameExcludeGlobs...)
+	globalContentEx := append([]string(nil), e.globalContentExcludeGlobs...)
+	polRev := e.policyRevision
+	ce := e.contentEpoch
+	e.mu.RUnlock()
+
+	cs := src.FilesystemIdentity.CaseSensitive
+	rootStat, rerr := platform.StatFile(src.NativeRoot)
+	if rerr != nil {
+		e.markSourceUnavailable(sourceID, inc, rerr)
+		return
+	}
+
+	discovered := make(map[string]*IndexedEntry)
+	for _, sub := range subtrees {
+		if !platform.PathUnderRoot(sub, src.NativeRoot, cs) {
+			sub = src.NativeRoot
+		}
+		_ = e.walkDirInto(sub, src, rootStat.DeviceID, allSources, globalNameEx, discovered, nil)
+	}
+
+	// Merge subtree changes under lock while respecting incarnation & policy_revision fencing.
+	var toExtract []contentTask
+	e.mu.Lock()
+	curSR, ok := e.sources[sourceID]
+	if !ok || curSR.source.Incarnation != inc || e.policyRevision != polRev {
+		e.mu.Unlock()
+		return
+	}
+
+	// Remove entries under reconciled subtrees that no longer exist on disk.
+	for entryID, existing := range e.entries {
+		underSub := false
+		for _, sub := range subtrees {
+			if platform.PathUnderRoot(existing.FileRef.CurrentNativePath, sub, existing.CaseSensitive) {
+				underSub = true
+				break
+			}
+		}
+		if !underSub {
+			continue
+		}
+		if _, stillThere := discovered[entryID]; !stillThere {
+			e.removeEntryLocked(entryID)
+		}
+	}
+
+	// Upsert discovered entries and queue changed content docs.
+	for entryID, ent := range discovered {
+		prev := e.entries[entryID]
+		e.entries[entryID] = ent
+		e.entryByPathKey[platform.CanonicalComparePath(ent.FileRef.CurrentNativePath, ent.CaseSensitive)] = entryID
+
+		if !ent.FileRef.IsDir && !ent.FileRef.IsSymlink {
+			cm := EffectiveContentScope(ent.FileRef.CurrentNativePath, allSources, globalContentEx, e.protectedPaths)
+			if cm.Eligible {
+				needExtract := false
+				if prevDoc, ok := e.contentDocs[entryID]; !ok {
+					needExtract = true
+				} else if prev == nil ||
+					prevDoc.SourceVersion.SizeBytes != ent.FileRef.FileVersion.SizeBytes ||
+					prevDoc.SourceVersion.ModTimeUnixNano != ent.FileRef.FileVersion.ModTimeUnixNano ||
+					prevDoc.SourceVersion.ChangeTimeUnixNano != ent.FileRef.FileVersion.ChangeTimeUnixNano ||
+					prevDoc.ProfileHash != cm.ProfileHash ||
+					prevDoc.ContentEpoch != ce {
+					// Mark old doc stale immediately so old content never serves while pending re-extraction (TXT-005).
+					prevDoc.Status = model.ContentStatusStale
+					needExtract = true
+				}
+				if needExtract {
+					toExtract = append(toExtract, contentTask{
+						entryOpaqueID:     entryID,
+						nativePath:        ent.FileRef.CurrentNativePath,
+						allowedRoot:       cm.AllowedRoot,
+						sourceID:          cm.Source.SourceID,
+						sourceIncarnation: cm.Source.Incarnation,
+						policyRevision:    polRev,
+						contentEpoch:      ce,
+						profileHash:       cm.ProfileHash,
+						policy:            cm.Source.ContentPolicy,
+					})
+				}
+			}
+		}
+	}
+
+	now := time.Now().UTC()
+	curSR.status.LastSyncTime = &now
+	curSR.status.CheckpointTime = &now
+	curSR.status.Counts.Indexed = e.countEntriesForSourceLocked(sourceID)
+	if curSR.status.State == model.SourceStateCatchingUp {
+		curSR.status.State = model.SourceStateReady
+		curSR.status.Reason = ""
+	}
+	e.mu.Unlock()
+
+	for _, t := range toExtract {
+		e.enqueueContentTask(t)
+	}
+	e.nameQueryCache.Clear()
+	e.snippetCache.Clear()
+	_ = e.publishSnapshot()
+}
+
+func (e *Engine) scanAndReconcileSource(sourceID string, inc uint64, jobID string, contentOnly bool) {
+	e.mu.RLock()
+	sr, ok := e.sources[sourceID]
+	if !ok || sr.source.Incarnation != inc {
+		e.mu.RUnlock()
+		return
+	}
+	src := sr.source
+	allSources := e.sourceSliceLocked()
+	globalNameEx := append([]string(nil), e.globalNameExcludeGlobs...)
+	e.mu.RUnlock()
+
+	rootStat, err := platform.StatFile(src.NativeRoot)
+	if err != nil {
+		e.markSourceUnavailable(sourceID, inc, err)
+		return
+	}
+
+	var counts model.IndexCounts
+	discovered := make(map[string]*IndexedEntry)
+	effectiveMode, fallbackReason := e.resolveEffectiveSourceMode(src)
+	var ntfsCP *ntfshelper.JournalCheckpoint
+	if !contentOnly {
+		usedNTFS := false
+		if effectiveMode == model.SourceModeNTFSAccelerated {
+			cp, nerr := e.enumRootViaNTFSHelper(e.ctx, src, allSources, globalNameEx, discovered, &counts)
+			if nerr == nil {
+				usedNTFS = true
+				ntfsCP = cp
+			} else {
+				// Graceful fallback to ordinary directory walk mode (Spec IDX-005).
+				discovered = make(map[string]*IndexedEntry)
+				counts = model.IndexCounts{}
+				effectiveMode = model.SourceModeDirectoryWalk
+				fallbackReason = fmt.Sprintf("NTFS helper fallback (%v); using ordinary directory walk", nerr)
+			}
+		}
+		if !usedNTFS {
+			if werr := e.walkDirInto(src.NativeRoot, src, rootStat.DeviceID, allSources, globalNameEx, discovered, &counts); werr != nil {
+				if errors.Is(werr, context.Canceled) {
+					return
+				}
+			}
+		}
+	}
+
+	var toExtract []contentTask
+	e.mu.Lock()
+	curSR, ok := e.sources[sourceID]
+	if !ok || curSR.source.Incarnation != inc || curSR.source.PolicyRevision != src.PolicyRevision {
+		// Fenced out by newer source removal/update/re-add (Spec TXT-005, AC-TXT-10).
+		e.mu.Unlock()
+		return
+	}
+	if curSR.status.State == model.SourceStatePaused {
+		e.mu.Unlock()
+		return
+	}
+	// Refresh latest sources/global excludes for membership calculation in case another overlapping source was added concurrently.
+	latestSources := e.sourceSliceLocked()
+	latestNameEx := append([]string(nil), e.globalNameExcludeGlobs...)
+	latestContentEx := append([]string(nil), e.globalContentExcludeGlobs...)
+	latestPolRev := e.policyRevision
+	latestCE := e.contentEpoch
+
+	if !contentOnly {
+		// Remove stale memberships for this source from entries that disappeared on disk.
+		for entryID, ent := range e.entries {
+			if !containsString(ent.FileRef.SourceMemberships, sourceID) {
+				continue
+			}
+			if _, stillPresent := discovered[entryID]; !stillPresent {
+				ent.FileRef.SourceMemberships = removeString(ent.FileRef.SourceMemberships, sourceID)
+				if len(ent.FileRef.SourceMemberships) == 0 {
+					e.removeEntryLocked(entryID)
+				}
+			}
+		}
+		// Upsert all discovered entries (recomputing multi-source memberships against latestSources).
+		for entryID, ent := range discovered {
+			m := EffectiveNameMembership(ent.FileRef.CurrentNativePath, latestSources, latestNameEx, e.protectedPaths)
+			if len(m) == 0 {
+				continue
+			}
+			ent.FileRef.SourceMemberships = m
+			e.entries[entryID] = ent
+			e.entryByPathKey[platform.CanonicalComparePath(ent.FileRef.CurrentNativePath, ent.CaseSensitive)] = entryID
+		}
+	}
+
+	// Queue content extraction for eligible files whose version, profile, or epoch changed.
+	for entryID, ent := range e.entries {
+		if ent.FileRef.IsDir || ent.FileRef.IsSymlink {
+			continue
+		}
+		if !containsString(ent.FileRef.SourceMemberships, sourceID) {
+			continue
+		}
+		cm := EffectiveContentScope(ent.FileRef.CurrentNativePath, latestSources, latestContentEx, e.protectedPaths)
+		if !cm.Eligible {
+			continue
+		}
+		if ent.FileRef.IsOffline {
+			counts.NotLocal++
+			continue
+		}
+		needExtract := false
+		if doc, ok := e.contentDocs[entryID]; !ok {
+			needExtract = true
+		} else if doc.SourceVersion.SizeBytes != ent.FileRef.FileVersion.SizeBytes ||
+			doc.SourceVersion.ModTimeUnixNano != ent.FileRef.FileVersion.ModTimeUnixNano ||
+			doc.SourceVersion.ChangeTimeUnixNano != ent.FileRef.FileVersion.ChangeTimeUnixNano ||
+			doc.ProfileHash != cm.ProfileHash ||
+			doc.ContentEpoch != latestCE ||
+			doc.Status == model.ContentStatusStale {
+			doc.Status = model.ContentStatusStale
+			needExtract = true
+		}
+		if needExtract {
+			counts.PendingExtract++
+			toExtract = append(toExtract, contentTask{
+				entryOpaqueID:     entryID,
+				nativePath:        ent.FileRef.CurrentNativePath,
+				allowedRoot:       cm.AllowedRoot,
+				sourceID:          cm.Source.SourceID,
+				sourceIncarnation: cm.Source.Incarnation,
+				policyRevision:    latestPolRev,
+				contentEpoch:      latestCE,
+				profileHash:       cm.ProfileHash,
+				policy:            cm.Source.ContentPolicy,
+			})
+		}
+	}
+
+	now := time.Now().UTC()
+	counts.Indexed = e.countEntriesForSourceLocked(sourceID)
+	curSR.status.Counts = counts
+	curSR.status.Mode = effectiveMode
+	curSR.status.RequestedMode = curSR.source.Mode
+	curSR.status.FallbackReason = fallbackReason
+	curSR.ntfsCheckpoint = ntfsCP
+	curSR.status.LastSyncTime = &now
+	curSR.status.CheckpointTime = &now
+	if curSR.status.State != model.SourceStateDegraded {
+		curSR.status.State = model.SourceStateReady
+		curSR.status.Reason = ""
+		curSR.status.ErrorCode = ""
+	}
+	curSR.status.Coverage = model.Coverage{
+		Complete: counts.Inaccessible == 0 && curSR.status.State == model.SourceStateReady,
+		State:    model.CoverageComplete,
+	}
+	if counts.Inaccessible > 0 || curSR.status.State == model.SourceStateDegraded {
+		curSR.status.Coverage.State = model.CoveragePartialSourceError
+	}
+	st := curSR.status
+	e.mu.Unlock()
+
+	for _, t := range toExtract {
+		e.enqueueContentTask(t)
+	}
+	e.nameQueryCache.Clear()
+	_ = e.publishSnapshot()
+
+	e.publishEvent(protocol.EventIndexStatus, st)
+	e.publishEvent(protocol.EventJobProgress, protocol.JobProgressEvent{
+		JobID:    jobID,
+		SourceID: sourceID,
+		Kind:     "scan",
+		Done:     true,
+		Counts:   counts,
+	})
+}
+
+func (e *Engine) walkDirInto(
+	startDir string,
+	src model.Source,
+	rootDev uint64,
+	allSources []model.Source,
+	globalNameEx []string,
+	out map[string]*IndexedEntry,
+	counts *model.IndexCounts,
+) error {
+	cs := src.FilesystemIdentity.CaseSensitive
+	return filepath.WalkDir(startDir, func(p string, d fs.DirEntry, err error) error {
+		if e.ctx.Err() != nil {
+			return e.ctx.Err()
+		}
+		if err != nil {
+			if counts != nil {
+				counts.Inaccessible++
+			}
+			return nil
+		}
+		if counts != nil {
+			counts.Scanned++
+		}
+		// Never index virtual mounts or own index/state dirs (IDX-001).
+		if platform.IsVirtualOrExcludedMount(p) {
+			if counts != nil {
+				counts.Excluded++
+			}
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		for _, prot := range e.protectedPaths {
+			if prot != "" && platform.PathUnderRoot(p, prot, platform.DefaultCaseSensitive()) {
+				if counts != nil {
+					counts.Excluded++
+				}
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+		}
+
+		// Lstat without following symlinks/junctions (Spec IDX-001, AC-QRY-03).
+		fid, serr := platform.StatFile(p)
+		if serr != nil {
+			if counts != nil {
+				counts.Inaccessible++
+			}
+			return nil
+		}
+
+		// Do not cross mount boundaries unless explicitly allowed (Spec IDX-001).
+		if p != src.NativeRoot && !src.NamePolicy.CrossMountPoints && !platform.SameFilesystem(rootDev, fid.DeviceID) {
+			if counts != nil {
+				counts.Excluded++
+			}
+			if fid.IsDir {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+
+		memberships := EffectiveNameMembership(p, allSources, globalNameEx, e.protectedPaths)
+		if len(memberships) == 0 {
+			if counts != nil {
+				counts.Excluded++
+			}
+			// Only SkipDir if no enabled child source lives underneath this excluded directory!
+			if fid.IsDir && !hasEnabledChildSourceUnder(p, allSources) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+
+		rawBytes := []byte(p)
+		opaqueEntryID := platform.ComputeOpaqueEntryID(defaultDomainID, rawBytes, cs)
+		opaqueObjID := platform.ComputeOpaqueObjectID(defaultDomainID, fid, rawBytes, cs)
+		name := filepath.Base(p)
+		parent := filepath.Dir(p)
+		cls := query.ClassifyFile(name, fid.IsDir && !fid.IsSymlink)
+
+		ent := &IndexedEntry{
+			FileRef: model.FileRef{
+				IndexDomainID:          defaultDomainID,
+				OpaqueObjectID:         opaqueObjID,
+				OpaqueEntryID:          opaqueEntryID,
+				IdentityStable:         fid.IdentityStable,
+				SourceMemberships:      memberships,
+				CurrentNativePath:      p,
+				CurrentNativePathBytes: rawBytes,
+				FileVersion: model.FileVersion{
+					SizeBytes:          fid.SizeBytes,
+					SizeKnown:          fid.SizeKnown,
+					ModTimeUnixNano:    fid.ModTimeUnixNano,
+					ChangeTimeUnixNano: fid.ChangeTimeUnixNano,
+				},
+				IsDir:     fid.IsDir && !fid.IsSymlink,
+				IsSymlink: fid.IsSymlink,
+				IsOffline: fid.IsOffline,
+			},
+			Name:          name,
+			NameFold:      FoldMatchKey(name),
+			ParentPath:    parent,
+			PathFold:      FoldMatchKey(p),
+			TypeGroup:     cls.TypeGroup,
+			Extension:     cls.CompoundExt,
+			CaseSensitive: cs,
+		}
+		out[opaqueEntryID] = ent
+
+		// Record symlinks/junctions themselves, NEVER recurse into them (Spec IDX-001, AC-QRY-03).
+		if fid.IsSymlink && d.IsDir() {
+			return filepath.SkipDir
+		}
+		return nil
+	})
+}
+
+func hasEnabledChildSourceUnder(dir string, sources []model.Source) bool {
+	for _, s := range sources {
+		if !s.NamePolicy.Enabled {
+			continue
+		}
+		if platform.PathUnderRoot(s.NativeRoot, dir, s.FilesystemIdentity.CaseSensitive) &&
+			platform.CanonicalComparePath(s.NativeRoot, s.FilesystemIdentity.CaseSensitive) != platform.CanonicalComparePath(dir, s.FilesystemIdentity.CaseSensitive) {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *Engine) markSourceUnavailable(sourceID string, inc uint64, err error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	sr, ok := e.sources[sourceID]
+	if !ok || sr.source.Incarnation != inc {
+		return
+	}
+	if os.IsNotExist(err) {
+		sr.status.State = model.SourceStateOffline
+		sr.status.ErrorCode = model.ErrSourceOffline
+		sr.status.Reason = "source path unavailable or offline"
+		e.recordError(model.ErrSourceOffline)
+	} else if os.IsPermission(err) {
+		sr.status.State = model.SourceStatePermissionDenied
+		sr.status.ErrorCode = model.ErrPermissionDenied
+		sr.status.Reason = err.Error()
+		e.recordError(model.ErrPermissionDenied)
+	} else {
+		sr.status.State = model.SourceStateError
+		sr.status.ErrorCode = model.ErrInternal
+		sr.status.Reason = err.Error()
+		e.recordError(model.ErrInternal)
+	}
+	e.publishEvent(protocol.EventIndexStatus, sr.status)
+}
+
+func (e *Engine) recomputeMembershipsAndPrune() {
+	e.mu.Lock()
+	allSources := e.sourceSliceLocked()
+	globalNameEx := append([]string(nil), e.globalNameExcludeGlobs...)
+	globalContentEx := append([]string(nil), e.globalContentExcludeGlobs...)
+
+	for entryID, ent := range e.entries {
+		m := EffectiveNameMembership(ent.FileRef.CurrentNativePath, allSources, globalNameEx, e.protectedPaths)
+		if len(m) == 0 {
+			e.removeEntryLocked(entryID)
+			continue
+		}
+		ent.FileRef.SourceMemberships = m
+		// Prune content document if no longer in effective content scope (Spec TXT-005).
+		if _, hasDoc := e.contentDocs[entryID]; hasDoc {
+			cm := EffectiveContentScope(ent.FileRef.CurrentNativePath, allSources, globalContentEx, e.protectedPaths)
+			if !cm.Eligible {
+				delete(e.contentDocs, entryID)
+				if txt, ok := e.contentTexts[entryID]; ok {
+					e.contentBytes -= int64(len(txt))
+					delete(e.contentTexts, entryID)
+				}
+			}
+		}
+	}
+	for id, sr := range e.sources {
+		sr.status.Counts.Indexed = e.countEntriesForSourceLocked(id)
+	}
+	e.mu.Unlock()
+}
+
+func (e *Engine) removeEntryLocked(entryID string) {
+	if ent, ok := e.entries[entryID]; ok {
+		delete(e.entryByPathKey, platform.CanonicalComparePath(ent.FileRef.CurrentNativePath, ent.CaseSensitive))
+		delete(e.entries, entryID)
+	}
+	delete(e.contentDocs, entryID)
+	if txt, ok := e.contentTexts[entryID]; ok {
+		e.contentBytes -= int64(len(txt))
+		delete(e.contentTexts, entryID)
+	}
+}
+
+func (e *Engine) countEntriesForSourceLocked(sourceID string) int64 {
+	var n int64
+	for _, ent := range e.entries {
+		if containsString(ent.FileRef.SourceMemberships, sourceID) {
+			n++
+		}
+	}
+	return n
+}
+
+func (e *Engine) enqueueContentTask(t contentTask) {
+	e.taskMu.Lock()
+	defer e.taskMu.Unlock()
+	// Coalesce by entryOpaqueID; bound task queue size to TaskLogBudgetBytes (Spec §15.2, AC-MEM-04).
+	if _, exists := e.taskQueue[t.entryOpaqueID]; !exists {
+		if e.taskLogSize >= e.limits.TaskLogBudgetBytes {
+			// Fold overflow into dirty source marker instead of unbounded memory growth.
+			return
+		}
+		e.taskOrder = append(e.taskOrder, t.entryOpaqueID)
+		e.taskLogSize += int64(len(t.nativePath) + 256)
+	}
+	e.taskQueue[t.entryOpaqueID] = t
+	select {
+	case e.taskSignal <- struct{}{}:
+	default:
+	}
+}
+
+func (e *Engine) clearContentQueue() {
+	e.taskMu.Lock()
+	e.taskQueue = make(map[string]contentTask)
+	e.taskOrder = nil
+	e.taskLogSize = 0
+	e.taskMu.Unlock()
+}
+
+func (e *Engine) dropQueuedTasksForSource(sourceID string) {
+	e.taskMu.Lock()
+	defer e.taskMu.Unlock()
+	kept := make([]string, 0, len(e.taskOrder))
+	for _, id := range e.taskOrder {
+		if t, ok := e.taskQueue[id]; ok {
+			if t.sourceID == sourceID {
+				delete(e.taskQueue, id)
+				e.taskLogSize -= int64(len(t.nativePath) + 256)
+				continue
+			}
+			kept = append(kept, id)
+		}
+	}
+	if e.taskLogSize < 0 {
+		e.taskLogSize = 0
+	}
+	e.taskOrder = kept
+}
+
+func (e *Engine) popContentTask() (contentTask, bool) {
+	e.taskMu.Lock()
+	defer e.taskMu.Unlock()
+	for len(e.taskOrder) > 0 {
+		id := e.taskOrder[0]
+		e.taskOrder = e.taskOrder[1:]
+		if t, ok := e.taskQueue[id]; ok {
+			delete(e.taskQueue, id)
+			e.taskLogSize -= int64(len(t.nativePath) + 256)
+			if e.taskLogSize < 0 {
+				e.taskLogSize = 0
+			}
+			e.contentBusy = true
+			return t, true
+		}
+	}
+	return contentTask{}, false
+}
+
+func (e *Engine) contentWorkerLoop() {
+	defer e.wg.Done()
+	defer func() {
+		e.taskMu.Lock()
+		e.contentBusy = false
+		e.contentDirtyPublish = false
+		e.taskMu.Unlock()
+	}()
+	publishTicker := time.NewTicker(200 * time.Millisecond)
+	defer publishTicker.Stop()
+
+	flushPublish := func() {
+		e.taskMu.Lock()
+		needPub := e.contentDirtyPublish
+		if !needPub {
+			if len(e.taskOrder) == 0 {
+				e.contentBusy = false
+			}
+			e.taskMu.Unlock()
+			return
+		}
+		e.contentDirtyPublish = false
+		e.contentBusy = true
+		e.taskMu.Unlock()
+
+		_ = e.publishSnapshot()
+
+		e.taskMu.Lock()
+		if len(e.taskOrder) == 0 && !e.contentDirtyPublish {
+			e.contentBusy = false
+		}
+		e.taskMu.Unlock()
+	}
+
+	for {
+		t, ok := e.popContentTask()
+		if ok {
+			processed := e.processContentTask(t)
+			e.taskMu.Lock()
+			if processed {
+				e.contentDirtyPublish = true
+			}
+			if len(e.taskOrder) == 0 && !e.contentDirtyPublish {
+				e.contentBusy = false
+			}
+			e.taskMu.Unlock()
+			continue
+		}
+		flushPublish()
+		select {
+		case <-e.ctx.Done():
+			return
+		case <-e.taskSignal:
+		case <-publishTicker.C:
+			flushPublish()
+		}
+	}
+}
+
+func (e *Engine) processContentTask(t contentTask) bool {
+	// Pre-extract fencing check.
+	if !e.taskStillValid(t) {
+		return false
+	}
+
+	// Disk budget check (Spec §15.2, AC-MEM-04): stop new extractions if budget reached, never fabricate complete.
+	if e.indexDisk.Load() >= e.limits.ContentDiskBudgetBytes {
+		e.recordError(model.ErrBudgetExceeded)
+		e.mu.Lock()
+		if sr, ok := e.sources[t.sourceID]; ok {
+			sr.status.Coverage.BudgetExhausted = true
+			sr.status.Coverage.Complete = false
+			sr.status.Coverage.State = model.CoverageBudgetExhausted
+			sr.status.Reason = "content index disk budget reached; new extractions paused"
+		}
+		e.mu.Unlock()
+		return false
+	}
+
+	if free, _, err := platform.CheckDiskSpace(e.indexDir); err == nil && free < diskReserveSafetyBytes {
+		e.recordError(model.ErrBudgetExceeded)
+		return false
+	}
+
+	out, err := e.extractor.Extract(e.ctx, ExtractInput{
+		NativePath:            t.nativePath,
+		AllowedRoot:           t.allowedRoot,
+		Encoding:              t.policy.ExplicitEncoding,
+		FormatGroups:          t.policy.FormatGroups,
+		MaxPlainRawBytes:      t.policy.MaxPlainRawBytes,
+		MaxPlainTextBytes:     t.policy.MaxPlainTextBytes,
+		MaxContainerRawBytes:  t.policy.MaxContainerRawBytes,
+		MaxContainerTextBytes: t.policy.MaxContainerTextBytes,
+		Priority:              PriorityBackground,
+	})
+	if err != nil || out == nil {
+		return false
+	}
+
+	// Publish-boundary fencing re-check (Spec TXT-005, AC-TXT-10): drop result if source was removed,
+	// re-added (new incarnation), policy changed, or content_epoch bumped while extracting!
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	sr, ok := e.sources[t.sourceID]
+	if !ok ||
+		sr.source.Incarnation != t.sourceIncarnation ||
+		e.policyRevision != t.policyRevision ||
+		e.contentEpoch != t.contentEpoch ||
+		!sr.source.ContentPolicy.Enabled {
+		return false
+	}
+	ent, ok := e.entries[t.entryOpaqueID]
+	if !ok {
+		return false
+	}
+
+	totalRaw := out.TotalRawBytes
+	doc := &model.ContentDocument{
+		FileRef:          ent.FileRef,
+		ExtractorID:      out.ExtractorID,
+		ExtractorVersion: out.ExtractorVersion,
+		SourceVersion:    out.Version,
+		Coverage: model.ContentCoverage{
+			IndexedBytes: out.IndexedBytes,
+			TotalBytes:   &totalRaw,
+			Truncated:    out.Truncated,
+			Reason:       out.Reason,
+		},
+		Generation:        e.generation + 1,
+		PolicyRevision:    t.policyRevision,
+		ContentEpoch:      t.contentEpoch,
+		SourceIncarnation: t.sourceIncarnation,
+		ProfileHash:       t.profileHash,
+		Status:            out.Status,
+		ErrorCode:         out.ErrorCode,
+		ErrorReason:       out.Reason,
+		IndexedAt:         time.Now().UTC(),
+	}
+	e.contentDocs[t.entryOpaqueID] = doc
+
+	if prev, ok := e.contentTexts[t.entryOpaqueID]; ok {
+		e.contentBytes -= int64(len(prev))
+		delete(e.contentTexts, t.entryOpaqueID)
+	}
+	if out.Text != "" && (out.Status == model.ContentStatusIndexed || out.Status == model.ContentStatusTruncated) {
+		folded := FoldMatchKey(out.Text)
+		e.contentTexts[t.entryOpaqueID] = folded
+		e.contentBytes += int64(len(folded))
+	}
+
+	if sr.status.Counts.PendingExtract > 0 {
+		sr.status.Counts.PendingExtract--
+	}
+	switch out.Status {
+	case model.ContentStatusIndexed:
+		sr.status.Counts.Extracted++
+	case model.ContentStatusTruncated:
+		sr.status.Counts.Extracted++
+		sr.status.Counts.Truncated++
+	case model.ContentStatusEncodingUnsupported:
+		sr.status.Counts.EncodingUnsupported++
+		sr.status.Counts.Skipped++
+	case model.ContentStatusFormatUnsupported:
+		sr.status.Counts.FormatUnsupported++
+		sr.status.Counts.Skipped++
+	case model.ContentStatusNotLocal:
+		sr.status.Counts.NotLocal++
+		sr.status.Counts.Skipped++
+	case model.ContentStatusTooLarge, model.ContentStatusSkipped, model.ContentStatusEncrypted, model.ContentStatusScannedNoText:
+		sr.status.Counts.Skipped++
+	default:
+		sr.status.Counts.Failed++
+	}
+	return true
+}
+
+func (e *Engine) taskStillValid(t contentTask) bool {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	sr, ok := e.sources[t.sourceID]
+	if !ok {
+		return false
+	}
+	return sr.source.Incarnation == t.sourceIncarnation &&
+		e.policyRevision == t.policyRevision &&
+		e.contentEpoch == t.contentEpoch &&
+		sr.source.ContentPolicy.Enabled
+}
+
+// publishSnapshot writes immutable mmap-backed filename + content shards atomically and swaps generation.
+// Enforces max 1 old generation retained for active readers (Spec IDX-003, AC-QRY-08).
+func (e *Engine) publishSnapshot() error {
+	e.publishMu.Lock()
+	defer e.publishMu.Unlock()
+
+	e.mu.Lock()
+	e.generation++
+	gen := e.generation
+	polRev := e.policyRevision
+	ce := e.contentEpoch
+
+	// Copy sorted entries for deterministic DocID assignment.
+	entries := make([]IndexedEntry, 0, len(e.entries))
+	for _, ent := range e.entries {
+		entries = append(entries, *ent)
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		return entries[i].FileRef.OpaqueEntryID < entries[j].FileRef.OpaqueEntryID
+	})
+
+	nameBuilder := NewTrigramBuilder()
+	entryByOpaque := make(map[string]uint32, len(entries))
+	entryByPath := make(map[string]uint32, len(entries))
+	for i := range entries {
+		docID := uint32(i)
+		entries[i].DocID = docID
+		entryByOpaque[entries[i].FileRef.OpaqueEntryID] = docID
+		entryByPath[platform.CanonicalComparePath(entries[i].FileRef.CurrentNativePath, entries[i].CaseSensitive)] = docID
+		nameBuilder.Add(docID, entries[i].NameFold)
+	}
+	nameTG := nameBuilder.Build()
+
+	contentRecs := make([]ContentRecord, 0, len(e.contentDocs))
+	for _, doc := range e.contentDocs {
+		contentRecs = append(contentRecs, ContentRecord{Document: *doc})
+	}
+	sort.Slice(contentRecs, func(i, j int) bool {
+		return contentRecs[i].Document.FileRef.OpaqueEntryID < contentRecs[j].Document.FileRef.OpaqueEntryID
+	})
+	contentBuilder := NewTrigramBuilder()
+	contentByEntry := make(map[string]uint32, len(contentRecs))
+	for i := range contentRecs {
+		docID := uint32(i)
+		contentRecs[i].DocID = docID
+		eid := contentRecs[i].Document.FileRef.OpaqueEntryID
+		contentByEntry[eid] = docID
+		if txt, ok := e.contentTexts[eid]; ok && txt != "" {
+			contentBuilder.Add(docID, txt)
+		}
+	}
+	contentTG := contentBuilder.Build()
+
+	for _, sr := range e.sources {
+		sr.status.Generation = gen
+	}
+	e.mu.Unlock()
+
+	nameFile := fmt.Sprintf("gen_%d_names.dzn", gen)
+	nameSHA, nameBytes, err := writeShardFile(e.indexDir, nameFile, entries, nameTG)
+	if err != nil {
+		return err
+	}
+	contentFile := fmt.Sprintf("gen_%d_content.dzc", gen)
+	contentSHA, contentBytes, err := writeShardFile(e.indexDir, contentFile, contentRecs, contentTG)
+	if err != nil {
+		_ = os.Remove(filepath.Join(e.indexDir, nameFile))
+		return err
+	}
+
+	manifest := GenerationManifest{
+		IndexFormatVersion: model.IndexFormatVersion,
+		SeekfsBaseline:     model.SeekfsBaseline,
+		ForkVersion:        model.ForkVersion,
+		Generation:         gen,
+		PolicyRevision:     polRev,
+		ContentEpoch:       ce,
+		NameShardFile:      nameFile,
+		NameShardSHA256:    nameSHA,
+		NameEntryCount:     len(entries),
+		ContentShardFile:   contentFile,
+		ContentShardSHA256: contentSHA,
+		ContentDocCount:    len(contentRecs),
+		PublishedAt:        time.Now().UTC(),
+	}
+	if err := WriteManifestAtomically(e.indexDir, manifest); err != nil {
+		return err
+	}
+
+	// Memory-map the freshly published shards via OS mmap (Windows MapViewOfFile / Linux mmap).
+	var decodedEntries []IndexedEntry
+	nameMap, nameView, err := openShardMapped(filepath.Join(e.indexDir, nameFile), nameSHA, &decodedEntries)
+	if err != nil {
+		return err
+	}
+	var decodedContent []ContentRecord
+	contentMap, contentView, err := openShardMapped(filepath.Join(e.indexDir, contentFile), contentSHA, &decodedContent)
+	if err != nil {
+		_ = nameMap.Close()
+		return err
+	}
+
+	newSnap := &Snapshot{
+		Generation:      gen,
+		PolicyRevision:  polRev,
+		ContentEpoch:    ce,
+		Entries:         decodedEntries,
+		EntryByOpaqueID: entryByOpaque,
+		EntryByPathKey:  entryByPath,
+		ContentDocs:     decodedContent,
+		ContentByEntry:  contentByEntry,
+		NameTrigrams:    nameView,
+		ContentTrigrams: contentView,
+		nameMap:         nameMap,
+		contentMap:      contentMap,
+		diskBytes:       nameBytes + contentBytes,
+		activeCancel:    make(map[uint64]func()),
+	}
+	newSnap.refs.Store(1)
+
+	// Swap snapshots enforcing MAX 1 old generation retained for active readers (Spec IDX-003, AC-QRY-08).
+	e.snapMu.Lock()
+	if e.oldSnap != nil {
+		e.oldSnap.CancelActiveReaders()
+		e.oldSnap.Retire()
+		e.oldSnap = nil
+	}
+	prev := e.currentSnap
+	e.currentSnap = newSnap
+	if prev != nil {
+		if prev.ActiveReaders() > 0 {
+			e.oldSnap = prev
+			prev.Retire()
+		} else {
+			prev.Retire()
+		}
+	}
+	e.snapMu.Unlock()
+
+	totalDisk := nameBytes + contentBytes
+	if e.oldSnap != nil {
+		totalDisk += e.oldSnap.DiskBytes()
+	}
+	e.indexDisk.Store(totalDisk)
+
+	// Prune obsolete shard files from generations older than (gen - 1) if unmapped.
+	e.pruneOldShardFiles(gen)
+	return nil
+}
+
+func (e *Engine) pruneOldShardFiles(currentGen uint64) {
+	entries, err := os.ReadDir(e.indexDir)
+	if err != nil {
+		return
+	}
+	keepCur := fmt.Sprintf("gen_%d_", currentGen)
+	keepPrev := ""
+	if currentGen > 1 {
+		keepPrev = fmt.Sprintf("gen_%d_", currentGen-1)
+	}
+	for _, de := range entries {
+		name := de.Name()
+		if !strings.HasPrefix(name, "gen_") {
+			continue
+		}
+		if strings.HasPrefix(name, keepCur) || (keepPrev != "" && strings.HasPrefix(name, keepPrev)) {
+			continue
+		}
+		_ = os.Remove(filepath.Join(e.indexDir, name))
+	}
+}
+
+func (e *Engine) loadCommittedGeneration() error {
+	manifest, err := ReadManifest(e.indexDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			e.snapMu.Lock()
+			e.currentSnap = NewEmptySnapshot(0, e.policyRevision, e.contentEpoch)
+			e.snapMu.Unlock()
+			return nil
+		}
+		return err
+	}
+
+	var entries []IndexedEntry
+	var nameMap platform.MappedFile
+	var nameView *MappedTrigramView
+	if manifest.NameShardFile != "" {
+		nameMap, nameView, err = openShardMapped(filepath.Join(e.indexDir, manifest.NameShardFile), manifest.NameShardSHA256, &entries)
+		if err != nil {
+			return err
+		}
+	}
+
+	var contentRecs []ContentRecord
+	var contentMap platform.MappedFile
+	var contentView *MappedTrigramView
+	if manifest.ContentShardFile != "" {
+		contentMap, contentView, err = openShardMapped(filepath.Join(e.indexDir, manifest.ContentShardFile), manifest.ContentShardSHA256, &contentRecs)
+		if err != nil {
+			if nameMap != nil {
+				_ = nameMap.Close()
+			}
+			return err
+		}
+	}
+
+	entryByOpaque := make(map[string]uint32, len(entries))
+	entryByPath := make(map[string]uint32, len(entries))
+	contentByEntry := make(map[string]uint32, len(contentRecs))
+
+	e.mu.Lock()
+	e.generation = manifest.Generation
+	for i := range entries {
+		ent := entries[i]
+		e.entries[ent.FileRef.OpaqueEntryID] = &ent
+		e.entryByPathKey[platform.CanonicalComparePath(ent.FileRef.CurrentNativePath, ent.CaseSensitive)] = ent.FileRef.OpaqueEntryID
+		entryByOpaque[ent.FileRef.OpaqueEntryID] = ent.DocID
+		entryByPath[platform.CanonicalComparePath(ent.FileRef.CurrentNativePath, ent.CaseSensitive)] = ent.DocID
+	}
+	for i := range contentRecs {
+		rec := contentRecs[i]
+		if rec.Document.ContentEpoch == e.contentEpoch {
+			docCopy := rec.Document
+			e.contentDocs[docCopy.FileRef.OpaqueEntryID] = &docCopy
+			contentByEntry[docCopy.FileRef.OpaqueEntryID] = rec.DocID
+		}
+	}
+	e.mu.Unlock()
+
+	var diskBytes int64
+	if nameMap != nil {
+		diskBytes += nameMap.Size()
+	}
+	if contentMap != nil {
+		diskBytes += contentMap.Size()
+	}
+	e.indexDisk.Store(diskBytes)
+
+	snap := &Snapshot{
+		Generation:      manifest.Generation,
+		PolicyRevision:  e.policyRevision,
+		ContentEpoch:    e.contentEpoch,
+		Entries:         entries,
+		EntryByOpaqueID: entryByOpaque,
+		EntryByPathKey:  entryByPath,
+		ContentDocs:     contentRecs,
+		ContentByEntry:  contentByEntry,
+		NameTrigrams:    nameView,
+		ContentTrigrams: contentView,
+		nameMap:         nameMap,
+		contentMap:      contentMap,
+		diskBytes:       diskBytes,
+		activeCancel:    make(map[uint64]func()),
+	}
+	snap.refs.Store(1)
+	e.snapMu.Lock()
+	e.currentSnap = snap
+	e.snapMu.Unlock()
+	return nil
+}
+
+func (e *Engine) stateFilePath() string {
+	return filepath.Join(e.stateDir, "engine_state.json")
+}
+
+func (e *Engine) loadState() error {
+	b, err := os.ReadFile(e.stateFilePath())
+	if err != nil {
+		return err
+	}
+	var ps persistedEngineState
+	if err := json.Unmarshal(b, &ps); err != nil {
+		return err
+	}
+	if ps.SchemaVersion > model.ConfigSchemaVersion {
+		return fmt.Errorf("engine state schema version %d is newer than supported %d", ps.SchemaVersion, model.ConfigSchemaVersion)
+	}
+	e.policyRevision = ps.PolicyRevision
+	e.contentEpoch = ps.ContentEpoch
+	e.nextIncarnation = ps.NextIncarnation
+	if ps.GlobalNameExcludeGlobs != nil {
+		e.globalNameExcludeGlobs = ps.GlobalNameExcludeGlobs
+	}
+	if ps.GlobalContentExcludeGlobs != nil {
+		e.globalContentExcludeGlobs = ps.GlobalContentExcludeGlobs
+	}
+	if ps.ContentDiskBudgetBytes > 0 {
+		e.limits.ContentDiskBudgetBytes = ps.ContentDiskBudgetBytes
+	}
+	if ps.MaxExtractWorkers >= 1 && ps.MaxExtractWorkers <= 2 {
+		e.limits.MaxExtractWorkers = ps.MaxExtractWorkers
+	}
+	for _, src := range ps.Sources {
+		e.sources[src.SourceID] = &sourceRuntime{
+			source: src,
+			status: model.IndexStatus{
+				SourceID:       src.SourceID,
+				Incarnation:    src.Incarnation,
+				State:          model.SourceStateCatchingUp,
+				Mode:           src.Mode,
+				PolicyRevision: src.PolicyRevision,
+				ContentEpoch:   src.ContentEpoch,
+			},
+			dirtySubtrees: make(map[string]struct{}),
+		}
+	}
+	return nil
+}
+
+func (e *Engine) saveStateLocked() error {
+	ps := persistedEngineState{
+		SchemaVersion:             model.ConfigSchemaVersion,
+		PolicyRevision:            e.policyRevision,
+		ContentEpoch:              e.contentEpoch,
+		NextIncarnation:           e.nextIncarnation,
+		Sources:                   e.sourceSliceLocked(),
+		GlobalNameExcludeGlobs:    e.globalNameExcludeGlobs,
+		GlobalContentExcludeGlobs: e.globalContentExcludeGlobs,
+		ContentDiskBudgetBytes:    e.limits.ContentDiskBudgetBytes,
+		MaxExtractWorkers:         e.limits.MaxExtractWorkers,
+	}
+	b, err := json.MarshalIndent(ps, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(e.stateDir, TempFilePrefix+"state-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = tmp.Close()
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.Write(b); err != nil {
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	finalPath := e.stateFilePath()
+	if err := os.Rename(tmpPath, finalPath); err != nil {
+		_ = os.Remove(finalPath)
+		if err2 := os.Rename(tmpPath, finalPath); err2 != nil {
+			return err2
+		}
+	}
+	cleanup = false
+	return nil
+}
+
+func (e *Engine) acquireCurrentSnapshot(cancelFn func()) (*Snapshot, uint64) {
+	e.snapMu.RLock()
+	snap := e.currentSnap
+	if snap == nil {
+		e.snapMu.RUnlock()
+		return nil, 0
+	}
+	rid, ok := snap.Acquire(cancelFn)
+	e.snapMu.RUnlock()
+	if !ok {
+		return nil, 0
+	}
+	return snap, rid
+}
+
+// ActiveSnapshotReaders returns active query reader counts for current and old snapshots (for AC-QRY-08 tests).
+func (e *Engine) ActiveSnapshotReaders() (currentReaders, oldReaders int) {
+	e.snapMu.RLock()
+	defer e.snapMu.RUnlock()
+	if e.currentSnap != nil {
+		currentReaders = e.currentSnap.ActiveReaders()
+	}
+	if e.oldSnap != nil {
+		oldReaders = e.oldSnap.ActiveReaders()
+	}
+	return currentReaders, oldReaders
+}
+
+func containsString(s []string, v string) bool {
+	for _, x := range s {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+func removeString(s []string, v string) []string {
+	out := make([]string, 0, len(s))
+	for _, x := range s {
+		if x != v {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+func unionStrings(a, b []string) []string {
+	out := append([]string(nil), a...)
+	for _, x := range b {
+		if !containsString(out, x) {
+			out = append(out, x)
+		}
+	}
+	return out
+}

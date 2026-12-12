@@ -1,0 +1,2 @@
+﻿UTF8 BOM Header
+中文内容检索测试

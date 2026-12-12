@@ -1,0 +1,738 @@
+package appcore
+
+import (
+	"context"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/qiyuanhuakai/deziromenu/internal/desktop"
+	"github.com/qiyuanhuakai/deziromenu/internal/model"
+	"github.com/qiyuanhuakai/deziromenu/internal/persistence"
+	"github.com/qiyuanhuakai/deziromenu/internal/protocol"
+)
+
+// mockDesktop implements desktop.DesktopPort for 100% headless AppCore tests.
+type mockDesktop struct {
+	mu               sync.Mutex
+	apps             []model.AppEntry
+	validFiles       map[string]bool
+	launchedApps     []string
+	openedPaths      []string
+	revealedPaths    []string
+	copiedTexts      []string
+	autostart        bool
+	hotkeys          *desktop.HotkeyManager
+	launchGate       chan struct{} // optional block to test async race / epoch fencing
+	validateOverride func(model.AppEntry) (bool, string)
+}
+
+func newMockDesktop() *mockDesktop {
+	return &mockDesktop{
+		validFiles: make(map[string]bool),
+		hotkeys:    desktop.NewHotkeyManager(desktop.DefaultCustomShortcutCommand),
+	}
+}
+
+func (m *mockDesktop) Capabilities(context.Context) model.DesktopCapabilities {
+	return model.DesktopCapabilities{
+		SessionType:         model.SessionWindows,
+		WindowMode:          model.WindowModePanel,
+		TrayAvailable:       true,
+		FileRevealSupported: true,
+		HotkeyState:         m.hotkeys.Status().State,
+		HotkeyBinding:       m.hotkeys.Status().Bound,
+	}
+}
+
+func (m *mockDesktop) DiscoverApps(context.Context) ([]model.AppEntry, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]model.AppEntry(nil), m.apps...), nil
+}
+
+func (m *mockDesktop) ValidateAppTarget(_ context.Context, entry model.AppEntry) (bool, string) {
+	m.mu.Lock()
+	ov := m.validateOverride
+	m.mu.Unlock()
+	if ov != nil {
+		return ov(entry)
+	}
+	if !entry.Available {
+		return false, "app unavailable"
+	}
+	return true, ""
+}
+
+func (m *mockDesktop) ValidateFilePath(_ context.Context, nativePath string, nativeBytes []byte) (bool, string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p := nativePath
+	if len(nativeBytes) > 0 {
+		p = string(nativeBytes)
+	}
+	if m.validFiles[p] {
+		return true, ""
+	}
+	return false, "file not found"
+}
+
+func (m *mockDesktop) LaunchApp(_ context.Context, entry model.AppEntry) error {
+	m.mu.Lock()
+	gate := m.launchGate
+	m.mu.Unlock()
+	if gate != nil {
+		<-gate
+	}
+	m.mu.Lock()
+	m.launchedApps = append(m.launchedApps, entry.AppID)
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *mockDesktop) OpenPath(_ context.Context, nativePath string, _ []byte) error {
+	m.mu.Lock()
+	m.openedPaths = append(m.openedPaths, nativePath)
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *mockDesktop) RevealPath(_ context.Context, nativePath string, _ []byte) (desktop.RevealResult, error) {
+	m.mu.Lock()
+	m.revealedPaths = append(m.revealedPaths, nativePath)
+	m.mu.Unlock()
+	return desktop.RevealResult{SelectedInManager: true}, nil
+}
+
+func (m *mockDesktop) CopyText(_ context.Context, text string) error {
+	m.mu.Lock()
+	m.copiedTexts = append(m.copiedTexts, text)
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *mockDesktop) GetIcon(context.Context, desktop.IconRequest) (desktop.IconData, error) {
+	return desktop.IconData{Bytes: []byte{1, 2, 3}, Format: "png", Width: 32, Height: 32}, nil
+}
+
+func (m *mockDesktop) IconCacheStats() desktop.IconCacheStats {
+	return desktop.IconCacheStats{MaxBytes: desktop.DefaultIconCacheMaxBytes}
+}
+
+func (m *mockDesktop) ReleaseHiddenCaches() {}
+
+func (m *mockDesktop) RegisterHotkey(_ context.Context, acc string, _ func()) (desktop.HotkeyStatus, error) {
+	return m.hotkeys.SetActive(acc), nil
+}
+
+func (m *mockDesktop) UnregisterHotkey(context.Context) error {
+	m.hotkeys.SetUnbound("unregistered")
+	return nil
+}
+
+func (m *mockDesktop) HotkeyStatus() desktop.HotkeyStatus { return m.hotkeys.Status() }
+func (m *mockDesktop) CustomShortcutCommand() string      { return desktop.DefaultCustomShortcutCommand }
+func (m *mockDesktop) AutostartEnabled(context.Context) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.autostart, nil
+}
+func (m *mockDesktop) SetAutostart(_ context.Context, enabled bool) error {
+	m.mu.Lock()
+	m.autostart = enabled
+	m.mu.Unlock()
+	return nil
+}
+func (m *mockDesktop) DefaultSearchRoots(context.Context) []desktop.SuggestedRoot { return nil }
+func (m *mockDesktop) SystemTheme(context.Context) string                         { return "dark" }
+func (m *mockDesktop) DispatchMain(fn func())                                     { fn() }
+
+// mockEngine implements EngineClient for headless AppCore tests.
+type mockEngine struct {
+	mu           sync.Mutex
+	instanceID   string
+	sources      []model.Source
+	statuses     []model.IndexStatus
+	ntfsHelper   *model.NTFSHelperInfo
+	updateFn     func(ctx context.Context, params protocol.SourcesUpdateParams) (*protocol.SourcesUpdateResult, error)
+	searchFn     func(ctx context.Context, params protocol.SearchParams) (*model.SearchBatch, error)
+	searchCalls  atomic.Int32
+	cancelCalls  atomic.Int32
+	onEventFn    func(protocol.Frame)
+}
+
+func newMockEngine() *mockEngine {
+	return &mockEngine{
+		instanceID: "eng-inst-1",
+		sources: []model.Source{
+			{
+				SourceID:      "src-1",
+				NativeRoot:    `C:\Work`,
+				NamePolicy:    model.NamePolicy{Enabled: true},
+				ContentPolicy: model.DefaultContentPolicy(),
+			},
+		},
+		statuses: []model.IndexStatus{
+			{SourceID: "src-1", State: model.SourceStateReady},
+		},
+	}
+}
+
+func (e *mockEngine) Hello(context.Context) (*protocol.HelloResult, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	accelAvail := e.ntfsHelper != nil && e.ntfsHelper.Available
+	return &protocol.HelloResult{
+		ProtocolVersion: protocol.Version,
+		Version:         model.CurrentVersionInfo(),
+		InstanceID:      e.instanceID,
+		OwnerMode:       model.OwnerModeGUI,
+		Capabilities: model.EngineCapabilities{
+			OwnerMode:                 model.OwnerModeGUI,
+			Platform:                  "windows",
+			NTFSAccelerationAvailable: accelAvail,
+			NTFSHelper:                e.ntfsHelper,
+			ResourceLimits:            model.DefaultResourceLimits(),
+		},
+		Sources:  append([]model.IndexStatus(nil), e.statuses...),
+		EventSeq: 1,
+	}, nil
+}
+
+func (e *mockEngine) Search(ctx context.Context, params protocol.SearchParams) (*model.SearchBatch, error) {
+	e.searchCalls.Add(1)
+	e.mu.Lock()
+	fn := e.searchFn
+	e.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, params)
+	}
+	return &model.SearchBatch{
+		QuerySequence: params.QuerySequence,
+		Provider:      string(params.Scope),
+		Completion:    model.CompletionComplete,
+		Coverage:      model.Coverage{Complete: true, State: model.CoverageComplete},
+	}, nil
+}
+
+func (e *mockEngine) Cancel(context.Context, protocol.CancelParams) error {
+	e.cancelCalls.Add(1)
+	return nil
+}
+
+func (e *mockEngine) SourcesList(context.Context) (*protocol.SourcesListResult, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return &protocol.SourcesListResult{
+		Sources:  append([]model.Source(nil), e.sources...),
+		Statuses: append([]model.IndexStatus(nil), e.statuses...),
+	}, nil
+}
+
+func (e *mockEngine) SourcesAdd(_ context.Context, p protocol.SourcesAddParams) (*protocol.SourcesAddResult, error) {
+	s := model.Source{SourceID: "src-new", NativeRoot: p.NativeRoot, NamePolicy: p.NamePolicy, ContentPolicy: p.ContentPolicy}
+	e.mu.Lock()
+	e.sources = append(e.sources, s)
+	e.mu.Unlock()
+	return &protocol.SourcesAddResult{Source: s}, nil
+}
+
+func (e *mockEngine) SourcesUpdate(ctx context.Context, p protocol.SourcesUpdateParams) (*protocol.SourcesUpdateResult, error) {
+	e.mu.Lock()
+	fn := e.updateFn
+	e.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, p)
+	}
+	return &protocol.SourcesUpdateResult{}, nil
+}
+func (e *mockEngine) SourcesRemove(context.Context, protocol.SourcesRemoveParams) (*protocol.SourcesRemoveResult, error) {
+	return &protocol.SourcesRemoveResult{Removed: true}, nil
+}
+func (e *mockEngine) IndexStatus(context.Context, string) (*protocol.IndexStatusResult, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return &protocol.IndexStatusResult{Statuses: append([]model.IndexStatus(nil), e.statuses...)}, nil
+}
+func (e *mockEngine) IndexPause(context.Context, string) (*protocol.IndexControlResult, error) {
+	return &protocol.IndexControlResult{}, nil
+}
+func (e *mockEngine) IndexResume(context.Context, string) (*protocol.IndexControlResult, error) {
+	return &protocol.IndexControlResult{}, nil
+}
+func (e *mockEngine) IndexRebuild(context.Context, string, string) (*protocol.IndexControlResult, error) {
+	return &protocol.IndexControlResult{}, nil
+}
+func (e *mockEngine) ContentConfigure(context.Context, protocol.ContentConfigureParams) (*protocol.ContentConfigureResult, error) {
+	return &protocol.ContentConfigureResult{}, nil
+}
+func (e *mockEngine) ContentClear(context.Context, string) (*protocol.ContentClearResult, error) {
+	return &protocol.ContentClearResult{ContentEpoch: 2}, nil
+}
+func (e *mockEngine) DiagnosticsSummary(context.Context, bool) (*model.DiagnosticsSummary, error) {
+	return &model.DiagnosticsSummary{Version: model.CurrentVersionInfo(), Sanitized: true}, nil
+}
+func (e *mockEngine) DaemonStop(context.Context, string) (*protocol.DaemonStopResult, error) {
+	return &protocol.DaemonStopResult{Accepted: true, CheckpointCommitted: true}, nil
+}
+func (e *mockEngine) Subscribe(ctx context.Context, _ uint64, onEvent func(protocol.Frame)) (*protocol.SubscribeResult, error) {
+	e.mu.Lock()
+	e.onEventFn = onEvent
+	e.mu.Unlock()
+	<-ctx.Done()
+	return &protocol.SubscribeResult{}, nil
+}
+
+func waitUntil(t *testing.T, timeout time.Duration, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("condition not met within %v", timeout)
+}
+
+func newTestCore(t *testing.T, desk *mockDesktop, eng *mockEngine) *Core {
+	t.Helper()
+	tmp := t.TempDir()
+	zero := time.Duration(0)
+	paths := persistence.Paths{
+		ConfigFile:       filepath.Join(tmp, "config.toml"),
+		AppsStateFile:    filepath.Join(tmp, "apps_state.json"),
+		HistoryStateFile: filepath.Join(tmp, "history_state.json"),
+	}
+	core, err := New(CoreOptions{
+		Paths:                   paths,
+		Desktop:                 desk,
+		Engine:                  eng,
+		FileDebounceOverride:    &zero,
+		ContentDebounceOverride: &zero,
+		DisableReconnectLoop:    true,
+	})
+	if err != nil {
+		t.Fatalf("New core failed: %v", err)
+	}
+	core.Start(context.Background())
+	t.Cleanup(core.Close)
+	waitUntil(t, 2*time.Second, func() bool {
+		vm := core.Snapshot()
+		return len(vm.CatalogApps) == len(desk.apps) && (eng == nil || vm.BackendConnected)
+	})
+	return core
+}
+
+func TestCoreEmptyInputScopeSwitchAndStaleQueryIsolation(t *testing.T) {
+	desk := newMockDesktop()
+	desk.apps = []model.AppEntry{
+		{
+			AppID:       "app:notepad",
+			SourceKind:  model.AppSourceSystem,
+			DisplayName: "Notepad",
+			LaunchTarget: model.LaunchTarget{
+				Kind:      model.LaunchTargetSystemApp,
+				SystemApp: &model.SystemAppRef{PlatformID: "notepad"},
+			},
+			Available: true,
+		},
+	}
+
+	eng := newMockEngine()
+	slowRelease := make(chan struct{})
+	eng.searchFn = func(ctx context.Context, params protocol.SearchParams) (*model.SearchBatch, error) {
+		if params.RawQuery == "slowquery" {
+			select {
+			case <-slowRelease:
+				return &model.SearchBatch{
+					QuerySequence: params.QuerySequence,
+					Provider:      "files",
+					Items:         []model.SearchItem{{ResultID: "file:stale", DisplayName: "stale.txt", Kind: model.ItemKindFile}},
+					Completion:    model.CompletionComplete,
+				}, nil
+			case <-ctx.Done():
+				return nil, model.NewError(model.ErrCancelled, "cancelled")
+			}
+		}
+		return &model.SearchBatch{
+			QuerySequence: params.QuerySequence,
+			Provider:      "files",
+			Items:         []model.SearchItem{{ResultID: "file:fresh", DisplayName: "notepad_notes.txt", Kind: model.ItemKindFile}},
+			Completion:    model.CompletionComplete,
+		}, nil
+	}
+
+	core := newTestCore(t, desk, eng)
+
+	// Empty input MUST NOT send empty query to file backend (Spec §3.1).
+	if eng.searchCalls.Load() != 0 {
+		t.Fatalf("expected 0 backend search calls on empty input, got %d", eng.searchCalls.Load())
+	}
+
+	// Scope switch preserves raw query and flags incompatible filters (Spec §3.1).
+	_ = core.DispatchSync(Action{Type: ActionSetQuery, Query: "notepad ext:pdf"})
+	_ = core.DispatchSync(Action{Type: ActionSetScope, Scope: model.ScopeApps})
+	vm := core.Snapshot()
+	if vm.RawQuery != "notepad ext:pdf" {
+		t.Fatalf("expected RawQuery preserved on scope switch, got %q", vm.RawQuery)
+	}
+	if len(vm.ScopeIncompatible) == 0 || vm.ScopeIncompatible[0] != "ext" {
+		t.Fatalf("expected 'ext' flagged incompatible in ScopeApps, got %v", vm.ScopeIncompatible)
+	}
+
+	// Switch back to ScopeAll, fire slow query then immediately supersede with fast query (AC-QRY-04).
+	_ = core.DispatchSync(Action{Type: ActionSetScope, Scope: model.ScopeAll})
+	_ = core.DispatchSync(Action{Type: ActionSetQuery, Query: "slowquery"})
+	_ = core.DispatchSync(Action{Type: ActionSetQuery, Query: "notepad"})
+	close(slowRelease)
+
+	waitUntil(t, 2*time.Second, func() bool {
+		v := core.Snapshot()
+		return !v.LoadingFiles && len(v.FileResults) == 1 && v.FileResults[0].ResultID == "file:fresh"
+	})
+	vm = core.Snapshot()
+	if len(vm.AppResults) != 1 || vm.AppResults[0].AppID != "app:notepad" {
+		t.Fatalf("expected app result alongside fresh file result: %+v", vm.AppResults)
+	}
+	for _, it := range vm.FlatResults {
+		if it.ResultID == "file:stale" {
+			t.Fatalf("stale response leaked into FlatResults!")
+		}
+	}
+}
+
+func TestCoreStableSelectionEnterAndActionsHistoryFencing(t *testing.T) {
+	desk := newMockDesktop()
+	desk.apps = []model.AppEntry{
+		{
+			AppID:       "app:calc",
+			SourceKind:  model.AppSourceSystem,
+			PlatformID:  "Microsoft.Calculator",
+			DisplayName: "Calculator",
+			LaunchTarget: model.LaunchTarget{
+				Kind:      model.LaunchTargetSystemApp,
+				SystemApp: &model.SystemAppRef{PlatformID: "Microsoft.Calculator"},
+			},
+			EntryPath: `shell:AppsFolder\Microsoft.Calculator`,
+			Available: true,
+		},
+	}
+	desk.validFiles[`C:\Work\report.pdf`] = true
+
+	eng := newMockEngine()
+	eng.searchFn = func(_ context.Context, params protocol.SearchParams) (*model.SearchBatch, error) {
+		return &model.SearchBatch{
+			QuerySequence: params.QuerySequence,
+			Provider:      "files",
+			Items: []model.SearchItem{
+				{
+					ResultID:    "file:report",
+					Provider:    "files",
+					Kind:        model.ItemKindFile,
+					DisplayName: "report.pdf",
+					NativePath:  `C:\Work\report.pdf`,
+					TargetRef: model.TargetRef{
+						Kind:    model.ItemKindFile,
+						FileRef: &model.FileRef{CurrentNativePath: `C:\Work\report.pdf`},
+					},
+				},
+			},
+			Completion: model.CompletionComplete,
+		}, nil
+	}
+
+	core := newTestCore(t, desk, eng)
+	var hideCount atomic.Int32
+	core.SetOnHidePanel(func() { hideCount.Add(1) })
+
+	// 1. Typing and hiding without executing MUST NOT record history (AC-HIS-01).
+	_ = core.DispatchSync(Action{Type: ActionSetQuery, Query: "report"})
+	waitUntil(t, 2*time.Second, func() bool { return len(core.Snapshot().FileResults) == 1 })
+	_ = core.DispatchSync(Action{Type: ActionPanelHidden})
+	if len(core.Snapshot().RecentQueries) != 0 {
+		t.Fatalf("expected zero history from typing + cancel, got %+v", core.Snapshot().RecentQueries)
+	}
+
+	// 2. Copy Path keeps panel open, copies raw path without quotes, records history (ACT-002, HIS-001).
+	_ = core.DispatchSync(Action{Type: ActionInvokeItem, ResultID: "file:report", ItemAction: model.ActionCopyPath})
+	waitUntil(t, 2*time.Second, func() bool {
+		desk.mu.Lock()
+		defer desk.mu.Unlock()
+		return len(desk.copiedTexts) == 1
+	})
+	if desk.copiedTexts[0] != `C:\Work\report.pdf` {
+		t.Fatalf("expected raw unquoted path copied, got %q", desk.copiedTexts[0])
+	}
+	if hideCount.Load() != 0 || core.Snapshot().PanelHideSeq != 0 {
+		t.Fatalf("Copy MUST keep panel open!")
+	}
+	waitUntil(t, 2*time.Second, func() bool { return len(core.Snapshot().RecentQueries) == 1 })
+
+	// 3. Re-validation before Open catches post-query deleted file (AC-ACT-03).
+	desk.mu.Lock()
+	delete(desk.validFiles, `C:\Work\report.pdf`)
+	desk.mu.Unlock()
+	_ = core.DispatchSync(Action{Type: ActionInvokeItem, ResultID: "file:report", ItemAction: model.ActionOpen})
+	waitUntil(t, 2*time.Second, func() bool {
+		vm := core.Snapshot()
+		return vm.Toast != nil && vm.Toast.Severity == "error"
+	})
+	if hideCount.Load() != 0 {
+		t.Fatalf("failed Open must keep panel open")
+	}
+
+	// 4. Launch app succeeds, hides panel, and respects history_epoch fencing when ClearHistory races (AC-HIS-02)!
+	desk.mu.Lock()
+	desk.launchGate = make(chan struct{})
+	desk.mu.Unlock()
+
+	_ = core.DispatchSync(Action{Type: ActionSetQuery, Query: "calc"})
+	_ = core.DispatchSync(Action{Type: ActionExecuteSelected})
+
+	// Clear history while launch is still in-flight!
+	_ = core.DispatchSync(Action{Type: ActionClearHistory, ResetUsageRanking: false})
+
+	// Now unblock launch -> its captured epoch is stale so history MUST stay empty (AC-HIS-02)!
+	close(desk.launchGate)
+	waitUntil(t, 2*time.Second, func() bool { return core.Snapshot().PanelHideSeq == 1 })
+	if len(core.Snapshot().RecentQueries) != 0 || len(core.Snapshot().RecentItems) != 0 {
+		t.Fatalf("stale async action resurrected cleared history: queries=%+v recent=%+v",
+			core.Snapshot().RecentQueries, core.Snapshot().RecentItems)
+	}
+
+	// 5. Incognito mode records nothing and does zero backfill after turning off (AC-HIS-03).
+	desk.mu.Lock()
+	desk.launchGate = nil
+	desk.mu.Unlock()
+	_ = core.DispatchSync(Action{Type: ActionSetIncognito, Enabled: true})
+	_ = core.DispatchSync(Action{Type: ActionSetQuery, Query: "calc"})
+	_ = core.DispatchSync(Action{Type: ActionExecuteSelected})
+	waitUntil(t, 2*time.Second, func() bool { return core.Snapshot().PanelHideSeq == 2 })
+	_ = core.DispatchSync(Action{Type: ActionSetIncognito, Enabled: false})
+	if len(core.Snapshot().RecentQueries) != 0 || len(core.Snapshot().RecentItems) != 0 {
+		t.Fatalf("incognito session leaked or backfilled history!")
+	}
+
+	// 6. Vanished selected item does NOT execute a replacement neighbor on Enter (AC-QRY-06).
+	_ = core.DispatchSync(Action{Type: ActionSelectResult, ResultID: "non-existent-id"})
+	if err := core.DispatchSync(Action{Type: ActionExecuteSelected}); err == nil {
+		t.Fatalf("expected error executing vanished SelectedResultID")
+	}
+}
+
+func TestCoreCursorExpiredResetsAndPartialStripsNextCursor(t *testing.T) {
+	desk := newMockDesktop()
+	eng := newMockEngine()
+
+	var pageCalls atomic.Int32
+	eng.searchFn = func(_ context.Context, params protocol.SearchParams) (*model.SearchBatch, error) {
+		pageCalls.Add(1)
+		if params.Cursor == "cur-1" {
+			// Simulate snapshot generation switch -> CURSOR_EXPIRED (AC-QRY-05).
+			return nil, model.NewError(model.ErrCursorExpired, "snapshot generation changed")
+		}
+		if params.RawQuery == "shortcjk" {
+			// Spec QRY-005: partial must NOT expose next_cursor.
+			return &model.SearchBatch{
+				QuerySequence: params.QuerySequence,
+				Provider:      "files",
+				Items:         []model.SearchItem{{ResultID: "f:1", DisplayName: "一.txt", Kind: model.ItemKindFile}},
+				NextCursor:    "should-be-stripped",
+				Completion:    model.CompletionPartial,
+				Coverage:      model.Coverage{Partial: true, BudgetExhausted: true, State: model.CoverageBudgetExhausted},
+			}, nil
+		}
+		return &model.SearchBatch{
+			QuerySequence: params.QuerySequence,
+			Provider:      "files",
+			Items:         []model.SearchItem{{ResultID: "f:p1", DisplayName: "doc.pdf", Kind: model.ItemKindFile}},
+			NextCursor:    "cur-1",
+			Completion:    model.CompletionComplete,
+			Coverage:      model.Coverage{Complete: true, State: model.CoverageComplete},
+		}, nil
+	}
+
+	core := newTestCore(t, desk, eng)
+	_ = core.DispatchSync(Action{Type: ActionSetScope, Scope: model.ScopeFiles})
+	_ = core.DispatchSync(Action{Type: ActionSetQuery, Query: "doc"})
+	waitUntil(t, 2*time.Second, func() bool { return core.Snapshot().HasMore })
+
+	// LoadMore hits CURSOR_EXPIRED -> AppCore resets cursor and re-requests page 1 cleanly!
+	_ = core.DispatchSync(Action{Type: ActionLoadMore})
+	waitUntil(t, 2*time.Second, func() bool { return pageCalls.Load() >= 3 && !core.Snapshot().LoadingFiles })
+	if len(core.Snapshot().FileResults) != 1 || core.Snapshot().FileResults[0].ResultID != "f:p1" {
+		t.Fatalf("expected clean page-1 reload after CURSOR_EXPIRED, got %+v", core.Snapshot().FileResults)
+	}
+
+	// Partial result must strip NextCursor -> HasMore == false.
+	_ = core.DispatchSync(Action{Type: ActionSetQuery, Query: "shortcjk"})
+	waitUntil(t, 2*time.Second, func() bool { return len(core.Snapshot().FileResults) == 1 && core.Snapshot().FileResults[0].ResultID == "f:1" })
+	if core.Snapshot().HasMore {
+		t.Fatalf("expected HasMore=false on partial result")
+	}
+}
+
+func TestCoreAppsTop5ExpandHiddenHistoryExclusionAndDiagnostics(t *testing.T) {
+	desk := newMockDesktop()
+	for i := 0; i < 8; i++ {
+		desk.apps = append(desk.apps, model.AppEntry{
+			AppID:       "app:tool" + string(rune('a'+i)),
+			SourceKind:  model.AppSourceSystem,
+			DisplayName: "Tool " + string(rune('A'+i)),
+			LaunchTarget: model.LaunchTarget{
+				Kind:      model.LaunchTargetSystemApp,
+				SystemApp: &model.SystemAppRef{PlatformID: "tool" + string(rune('a'+i))},
+			},
+			Available: true,
+		})
+	}
+	eng := newMockEngine()
+	core := newTestCore(t, desk, eng)
+
+	// Verify subscriber receives monotonically increasing revisions under concurrent dispatches.
+	var lastRev atomic.Uint64
+	unsub := core.Subscribe(func(vm ViewModel) {
+		prev := lastRev.Swap(vm.Revision)
+		if vm.Revision < prev {
+			t.Errorf("subscriber received out-of-order revision: %d < %d", vm.Revision, prev)
+		}
+	})
+	defer unsub()
+
+	// ScopeAll caps apps at top-5 by default and expands on ActionToggleExpandApps (Spec §3.3).
+	_ = core.DispatchSync(Action{Type: ActionSetQuery, Query: "tool"})
+	vm := core.Snapshot()
+	if vm.AppResultsTotal != 8 || len(vm.FlatResults) != 5 {
+		t.Fatalf("expected 8 total apps with 5 shown before expand, got total=%d flat=%d", vm.AppResultsTotal, len(vm.FlatResults))
+	}
+	_ = core.DispatchSync(Action{Type: ActionToggleExpandApps})
+	vm = core.Snapshot()
+	if !vm.AppsExpanded || len(vm.FlatResults) != 8 {
+		t.Fatalf("expected all 8 apps shown after expand, got expanded=%v flat=%d", vm.AppsExpanded, len(vm.FlatResults))
+	}
+
+	// Launch Tool A -> appears in RecentItems; then Hide Tool A -> MUST disappear from history recommendations (AC-HIS-03)!
+	_ = core.DispatchSync(Action{Type: ActionInvokeItem, ResultID: "app:app:toola", ItemAction: model.ActionLaunch})
+	waitUntil(t, 2*time.Second, func() bool { return len(core.Snapshot().RecentItems) == 1 })
+	_ = core.DispatchSync(Action{Type: ActionHideApp, AppID: "app:toola"})
+	if len(core.Snapshot().RecentItems) != 0 {
+		t.Fatalf("hidden app leaked into RecentItems history recommendations: %+v", core.Snapshot().RecentItems)
+	}
+
+	// Copy sanitized diagnostics works headlessly.
+	if err := core.DispatchSync(Action{Type: ActionCopyDiagnostics}); err != nil {
+		t.Fatalf("ActionCopyDiagnostics failed: %v", err)
+	}
+	desk.mu.Lock()
+	copied := append([]string(nil), desk.copiedTexts...)
+	desk.mu.Unlock()
+	if len(copied) == 0 {
+		t.Fatalf("expected diagnostics copied to clipboard")
+	}
+}
+
+func TestCoreNTFSHelperStatusAndSourceModeToggle(t *testing.T) {
+	desk := newMockDesktop()
+	eng := newMockEngine()
+	eng.ntfsHelper = &model.NTFSHelperInfo{
+		Installed:      true,
+		Running:        false,
+		Available:      false,
+		ActiveMode:     model.SourceModeDirectoryWalk,
+		FallbackReason: "helper not running (standard user fallback)",
+		ModeSummary:    "普通目录扫描模式",
+	}
+	eng.sources = []model.Source{
+		{
+			SourceID:   "src-ntfs",
+			NativeRoot: `C:\Work`,
+			Mode:       model.SourceModeDirectoryWalk,
+			NamePolicy: model.NamePolicy{Enabled: true},
+		},
+	}
+	eng.statuses = []model.IndexStatus{
+		{
+			SourceID:      "src-ntfs",
+			State:         model.SourceStateReady,
+			Mode:          model.SourceModeDirectoryWalk,
+			RequestedMode: model.SourceModeDirectoryWalk,
+		},
+	}
+
+	var modeUpdateCalled atomic.Int32
+	eng.updateFn = func(_ context.Context, p protocol.SourcesUpdateParams) (*protocol.SourcesUpdateResult, error) {
+		modeUpdateCalled.Add(1)
+		eng.mu.Lock()
+		defer eng.mu.Unlock()
+		if p.Mode != nil && *p.Mode == model.SourceModeNTFSAccelerated {
+			// Simulate graceful fallback when helper is unavailable (Spec IDX-005).
+			eng.sources[0].Mode = model.SourceModeNTFSAccelerated
+			eng.statuses[0].RequestedMode = model.SourceModeNTFSAccelerated
+			eng.statuses[0].Mode = model.SourceModeDirectoryWalk
+			eng.statuses[0].FallbackReason = "helper not running"
+		} else if p.Mode != nil {
+			eng.sources[0].Mode = *p.Mode
+			eng.statuses[0].RequestedMode = *p.Mode
+			eng.statuses[0].Mode = *p.Mode
+			eng.statuses[0].FallbackReason = ""
+		}
+		return &protocol.SourcesUpdateResult{
+			Source: eng.sources[0],
+			Status: eng.statuses[0],
+		}, nil
+	}
+
+	core := newTestCore(t, desk, eng)
+	waitUntil(t, 2*time.Second, func() bool {
+		vm := core.Snapshot()
+		return vm.NTFSHelper != nil && len(vm.SourceModeViews) == 1
+	})
+
+	vm := core.Snapshot()
+	if vm.NTFSHelper.Available || !vm.NTFSHelper.Installed || vm.NTFSHelper.FallbackReason == "" {
+		t.Fatalf("unexpected initial NTFSHelperInfo: %+v", vm.NTFSHelper)
+	}
+	smv := vm.SourceModeFor("src-ntfs")
+	if smv.EffectiveMode != model.SourceModeDirectoryWalk || smv.FallbackActive {
+		t.Fatalf("unexpected initial SourceModeView: %+v", smv)
+	}
+
+	// Request NTFS acceleration -> engine falls back cleanly to directory_walk with explicit FallbackReason & warning toast!
+	wantAccel := model.SourceModeNTFSAccelerated
+	if err := core.DispatchSync(Action{
+		Type:       ActionUpdateSource,
+		SourceID:   "src-ntfs",
+		SourceMode: &wantAccel,
+	}); err != nil {
+		t.Fatalf("ActionUpdateSource failed: %v", err)
+	}
+	waitUntil(t, 2*time.Second, func() bool {
+		v := core.Snapshot()
+		s := v.SourceModeFor("src-ntfs")
+		return modeUpdateCalled.Load() == 1 && s.FallbackActive && s.FallbackReason == "helper not running"
+	})
+	vm = core.Snapshot()
+	smv = vm.SourceModeFor("src-ntfs")
+	if smv.RequestedMode != model.SourceModeNTFSAccelerated || smv.EffectiveMode != model.SourceModeDirectoryWalk {
+		t.Fatalf("expected requested=ntfs_accelerated effective=directory_walk, got %+v", smv)
+	}
+	if vm.Toast == nil || vm.Toast.Severity != "warning" {
+		t.Fatalf("expected warning toast on NTFS fallback, got %+v", vm.Toast)
+	}
+
+	// Toggle default indexing mode and verify invalid mode rejected.
+	badMode := model.SourceMode("invalid_mode")
+	if err := core.DispatchSync(Action{Type: ActionSetDefaultIndexMode, SourceMode: &badMode}); err == nil {
+		t.Fatalf("expected invalid SourceMode rejected")
+	}
+	autoMode := model.SourceModeAuto
+	if err := core.DispatchSync(Action{Type: ActionSetDefaultIndexMode, SourceMode: &autoMode}); err != nil {
+		t.Fatalf("expected SourceModeAuto accepted, got %v", err)
+	}
+	if core.Snapshot().Config.Indexing.DefaultMode != model.SourceModeAuto {
+		t.Fatalf("expected persisted DefaultMode=auto, got %q", core.Snapshot().Config.Indexing.DefaultMode)
+	}
+}

@@ -1,0 +1,849 @@
+package appcore
+
+import (
+	"fmt"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/google/uuid"
+	"github.com/mozillazg/go-pinyin"
+	"github.com/qiyuanhuakai/deziromenu/internal/model"
+	"github.com/qiyuanhuakai/deziromenu/internal/persistence"
+)
+
+// pinyinIndex holds precomputed Pinyin keys for a single app entry ONLY (Spec APP-004).
+// Never built for file entries.
+type pinyinIndex struct {
+	full     string // concatenated syllables, e.g. "weixin"
+	initials string // syllable initials, e.g. "wx"
+}
+
+type indexedApp struct {
+	entry        model.AppEntry
+	override     model.AppOverride
+	nameLower    string
+	namePinyin   pinyinIndex
+	aliasesLower []string
+	aliasPinyins []pinyinIndex
+	keywordsLow  []string
+}
+
+// AppCatalog owns discovered system apps, manual apps, user overrides, flat categories,
+// and precomputed Pinyin indices (Spec APP-001..004).
+// All mutations are performed exclusively on AppCore's single-writer loop.
+type AppCatalog struct {
+	systemApps   map[string]model.AppEntry   // keyed by AppID
+	manualApps   map[string]model.AppEntry   // keyed by manual UUID AppID
+	overrides    map[string]model.AppOverride // keyed by AppID (stored separately from system catalog)
+	categories   []model.AppCategory
+	indexedCache map[string]indexedApp
+	dirtyIndex   bool
+}
+
+// NewAppCatalog initializes an AppCatalog from persisted AppsState.
+func NewAppCatalog(st persistence.AppsState) *AppCatalog {
+	cat := &AppCatalog{
+		systemApps:   make(map[string]model.AppEntry),
+		manualApps:   make(map[string]model.AppEntry),
+		overrides:    make(map[string]model.AppOverride),
+		indexedCache: make(map[string]indexedApp),
+		dirtyIndex:   true,
+	}
+	for k, v := range st.Overrides {
+		if v.AppID == "" {
+			v.AppID = k
+		}
+		cat.overrides[k] = v
+	}
+	for _, m := range st.ManualApps {
+		cp := m
+		cp.LaunchTarget = m.LaunchTarget.Clone()
+		cp.SourceKind = model.AppSourceManual
+		if cp.AppID == "" {
+			cp.AppID = "manual:" + uuid.NewString()
+		}
+		cat.manualApps[cp.AppID] = cp
+	}
+	cat.categories = append([]model.AppCategory(nil), st.Categories...)
+	sortCategories(cat.categories)
+	return cat
+}
+
+// ExportState produces a persistence.AppsState snapshot (overrides, manual apps, categories).
+// System-discovered catalog entries are intentionally stored separately (Spec APP-004).
+func (c *AppCatalog) ExportState() persistence.AppsState {
+	st := persistence.NewAppsState()
+	for k, v := range c.overrides {
+		st.Overrides[k] = v
+	}
+	manual := make([]model.AppEntry, 0, len(c.manualApps))
+	for _, m := range c.manualApps {
+		cp := m
+		cp.LaunchTarget = m.LaunchTarget.Clone()
+		manual = append(manual, cp)
+	}
+	sort.Slice(manual, func(i, j int) bool {
+		return manual[i].AppID < manual[j].AppID
+	})
+	st.ManualApps = manual
+	st.Categories = append([]model.AppCategory(nil), c.categories...)
+	return st
+}
+
+// MergeDiscovered updates the system application catalog without ever losing user overrides,
+// pins, hidden flags, categories, or manual entries (Spec APP-003, APP-004, AC-APP-03, AC-APP-05).
+func (c *AppCatalog) MergeDiscovered(discovered []model.AppEntry) {
+	newSystem := make(map[string]model.AppEntry, len(discovered))
+	byPlatformID := make(map[string]string, len(discovered))
+	byEntryPath := make(map[string]string, len(discovered))
+
+	for _, raw := range discovered {
+		ent := raw
+		ent.SourceKind = model.AppSourceSystem
+		ent.LaunchTarget = raw.LaunchTarget.Clone()
+		if ent.AppID == "" {
+			ent.AppID = "sys:" + ent.PlatformID
+		}
+		if _, dup := newSystem[ent.AppID]; dup {
+			continue
+		}
+		newSystem[ent.AppID] = ent
+		if ent.PlatformID != "" {
+			byPlatformID[strings.ToLower(ent.PlatformID)] = ent.AppID
+		}
+		if ent.EntryPath != "" {
+			byEntryPath[normalizePathKey(ent.EntryPath)] = ent.AppID
+		}
+	}
+
+	// Inherit overrides across upgrades if platform_id or entry_path moved to a new AppID (Spec APP-004).
+	for oldID, prev := range c.systemApps {
+		if _, stillPresent := newSystem[oldID]; stillPresent {
+			continue
+		}
+		// Try matching by platform ID or entry path first.
+		var matchedNewID string
+		if prev.PlatformID != "" {
+			if id, ok := byPlatformID[strings.ToLower(prev.PlatformID)]; ok {
+				matchedNewID = id
+			}
+		}
+		if matchedNewID == "" && prev.EntryPath != "" {
+			if id, ok := byEntryPath[normalizePathKey(prev.EntryPath)]; ok {
+				matchedNewID = id
+			}
+		}
+		if matchedNewID != "" && matchedNewID != oldID {
+			if ov, hasOv := c.overrides[oldID]; hasOv {
+				if _, exists := c.overrides[matchedNewID]; !exists {
+					ov.AppID = matchedNewID
+					c.overrides[matchedNewID] = ov
+				}
+				delete(c.overrides, oldID)
+			}
+			continue
+		}
+		// If a previously overridden system app disappeared, keep it marked Unavailable so overrides survive (AC-APP-05)!
+		if _, hasOv := c.overrides[oldID]; hasOv {
+			unavailable := prev
+			unavailable.Available = false
+			if unavailable.UnavailableReason == "" {
+				unavailable.UnavailableReason = "application is no longer discovered on this system"
+			}
+			newSystem[oldID] = unavailable
+		}
+	}
+
+	// Also ensure any persisted override pointing to an absent system app is preserved safely.
+	c.systemApps = newSystem
+	c.dirtyIndex = true
+}
+
+// RevalidateManualApps checks each manual app via validateFn, marking missing targets unavailable
+// without deleting user entries or overrides (Spec APP-003, AC-APP-05).
+func (c *AppCatalog) RevalidateManualApps(validateFn func(model.AppEntry) (bool, string)) {
+	if validateFn == nil {
+		return
+	}
+	for id, ent := range c.manualApps {
+		ok, reason := validateFn(ent)
+		ent.Available = ok
+		if !ok {
+			ent.UnavailableReason = reason
+		} else {
+			ent.UnavailableReason = ""
+			ent.PendingRepair = false
+		}
+		c.manualApps[id] = ent
+	}
+	c.dirtyIndex = true
+}
+
+// AddManualApp adds a manual app entry OR reuses an existing discovered system app_id when the user
+// adds an already-discovered app with default launch configuration (Spec APP-002).
+// Returns (appID, reusedSystemApp, error).
+func (c *AppCatalog) AddManualApp(in ManualAppInput) (string, bool, error) {
+	if err := in.LaunchTarget.Validate(); err != nil {
+		return "", false, model.NewError(model.ErrInvalidQuery, err.Error())
+	}
+
+	// Check if this refers to an already-discovered system app with default configuration (APP-002).
+	if !in.CustomLaunchSpec && !hasCustomLaunchConfig(in.LaunchTarget) {
+		if sysID, ok := c.findMatchingSystemApp(in); ok {
+			ov := c.overrides[sysID]
+			ov.AppID = sysID
+			ov.Hidden = false
+			ov.Pinned = true
+			if in.Category != "" {
+				ov.Category = in.Category
+			}
+			if in.Alias != "" {
+				ov.Alias = in.Alias
+			}
+			if len(in.Aliases) > 0 {
+				ov.Aliases = append([]string(nil), in.Aliases...)
+			}
+			if in.CustomIcon != "" {
+				ov.CustomIcon = in.CustomIcon
+			}
+			ov.UpdatedAt = time.Now().UTC()
+			c.overrides[sysID] = ov
+			c.dirtyIndex = true
+			return sysID, true, nil
+		}
+	}
+
+	displayName := strings.TrimSpace(in.DisplayName)
+	if displayName == "" {
+		displayName = deriveDisplayName(in.LaunchTarget)
+	}
+	if displayName == "" {
+		return "", false, model.NewError(model.ErrInvalidQuery, "display name is required")
+	}
+
+	newID := "manual:" + uuid.NewString()
+	ent := model.AppEntry{
+		AppID:             newID,
+		SourceKind:        model.AppSourceManual,
+		DisplayName:       displayName,
+		LaunchTarget:      in.LaunchTarget.Clone(),
+		OriginSystemAppID: in.OriginSystemID,
+		Available:         true,
+	}
+	syncDerivedEntryFields(&ent)
+	c.manualApps[newID] = ent
+
+	ov := model.AppOverride{
+		AppID:      newID,
+		Pinned:     in.Pinned,
+		Alias:      strings.TrimSpace(in.Alias),
+		Aliases:    append([]string(nil), in.Aliases...),
+		Category:   in.Category,
+		CustomIcon: in.CustomIcon,
+		UpdatedAt:  time.Now().UTC(),
+	}
+	if ov.Pinned || ov.Alias != "" || len(ov.Aliases) > 0 || ov.Category != "" || ov.CustomIcon != "" {
+		c.overrides[newID] = ov
+	}
+	c.dirtyIndex = true
+	return newID, false, nil
+}
+
+// UpdateManualApp updates an existing manual application entry (Spec APP-002).
+func (c *AppCatalog) UpdateManualApp(in ManualAppInput) error {
+	if in.AppID == "" {
+		return model.NewError(model.ErrInvalidQuery, "app_id is required to update a manual app")
+	}
+	ent, ok := c.manualApps[in.AppID]
+	if !ok {
+		return model.NewError(model.ErrNotFound, fmt.Sprintf("manual app %q not found", in.AppID))
+	}
+	if err := in.LaunchTarget.Validate(); err != nil {
+		return model.NewError(model.ErrInvalidQuery, err.Error())
+	}
+	if name := strings.TrimSpace(in.DisplayName); name != "" {
+		ent.DisplayName = name
+	}
+	ent.LaunchTarget = in.LaunchTarget.Clone()
+	ent.PendingRepair = false
+	ent.Available = true
+	ent.UnavailableReason = ""
+	syncDerivedEntryFields(&ent)
+	c.manualApps[in.AppID] = ent
+
+	ov := c.overrides[in.AppID]
+	ov.AppID = in.AppID
+	ov.Pinned = in.Pinned
+	ov.Alias = strings.TrimSpace(in.Alias)
+	ov.Aliases = append([]string(nil), in.Aliases...)
+	ov.Category = in.Category
+	ov.CustomIcon = in.CustomIcon
+	ov.UpdatedAt = time.Now().UTC()
+	c.overrides[in.AppID] = ov
+
+	c.dirtyIndex = true
+	return nil
+}
+
+// DeleteManualApp permanently deletes a manual app entry and its dedicated override (Spec APP-003).
+// Refuses to delete system apps (system apps must be hidden via HideApp, never uninstalled).
+func (c *AppCatalog) DeleteManualApp(appID string) error {
+	if _, ok := c.manualApps[appID]; !ok {
+		if _, isSys := c.systemApps[appID]; isSys {
+			return model.NewError(model.ErrActionUnsupported, "system applications cannot be deleted; use Hide instead")
+		}
+		return model.NewError(model.ErrNotFound, fmt.Sprintf("manual app %q not found", appID))
+	}
+	delete(c.manualApps, appID)
+	delete(c.overrides, appID)
+	c.dirtyIndex = true
+	return nil
+}
+
+// HideApp marks a system (or manual) app as hidden via separate AppOverride (Spec APP-003).
+func (c *AppCatalog) HideApp(appID string) error {
+	if !c.exists(appID) {
+		return model.NewError(model.ErrNotFound, fmt.Sprintf("app %q not found", appID))
+	}
+	ov := c.overrides[appID]
+	ov.AppID = appID
+	ov.Hidden = true
+	ov.UpdatedAt = time.Now().UTC()
+	c.overrides[appID] = ov
+	c.dirtyIndex = true
+	return nil
+}
+
+// RestoreApp clears the hidden flag on an app override (Spec APP-003).
+func (c *AppCatalog) RestoreApp(appID string) error {
+	ov, ok := c.overrides[appID]
+	if !ok {
+		return nil
+	}
+	ov.Hidden = false
+	ov.UpdatedAt = time.Now().UTC()
+	c.overrides[appID] = ov
+	c.dirtyIndex = true
+	return nil
+}
+
+// SetPinned pins or unpins an app entry (Spec APP-002/004).
+func (c *AppCatalog) SetPinned(appID string, pinned bool) error {
+	if !c.exists(appID) {
+		return model.NewError(model.ErrNotFound, fmt.Sprintf("app %q not found", appID))
+	}
+	ov := c.overrides[appID]
+	ov.AppID = appID
+	ov.Pinned = pinned
+	ov.UpdatedAt = time.Now().UTC()
+	c.overrides[appID] = ov
+	c.dirtyIndex = true
+	return nil
+}
+
+// SetOrder updates the user custom sort order of an app entry.
+func (c *AppCatalog) SetOrder(appID string, order int) error {
+	if !c.exists(appID) {
+		return model.NewError(model.ErrNotFound, fmt.Sprintf("app %q not found", appID))
+	}
+	ov := c.overrides[appID]
+	ov.AppID = appID
+	ov.Order = order
+	ov.UpdatedAt = time.Now().UTC()
+	c.overrides[appID] = ov
+	c.dirtyIndex = true
+	return nil
+}
+
+// SetAlias updates the user alias(es) for an app entry.
+func (c *AppCatalog) SetAlias(appID string, alias string, aliases []string) error {
+	if !c.exists(appID) {
+		return model.NewError(model.ErrNotFound, fmt.Sprintf("app %q not found", appID))
+	}
+	ov := c.overrides[appID]
+	ov.AppID = appID
+	ov.Alias = strings.TrimSpace(alias)
+	ov.Aliases = append([]string(nil), aliases...)
+	ov.UpdatedAt = time.Now().UTC()
+	c.overrides[appID] = ov
+	c.dirtyIndex = true
+	return nil
+}
+
+// SetAppCategory assigns an app to a flat user category (or "" to uncategorize).
+func (c *AppCatalog) SetAppCategory(appID, categoryID string) error {
+	if !c.exists(appID) {
+		return model.NewError(model.ErrNotFound, fmt.Sprintf("app %q not found", appID))
+	}
+	if categoryID != "" && !c.hasCategory(categoryID) {
+		return model.NewError(model.ErrNotFound, fmt.Sprintf("category %q not found", categoryID))
+	}
+	ov := c.overrides[appID]
+	ov.AppID = appID
+	ov.Category = categoryID
+	ov.UpdatedAt = time.Now().UTC()
+	c.overrides[appID] = ov
+	c.dirtyIndex = true
+	return nil
+}
+
+// AddCategory creates a new flat user category (Spec APP-004).
+func (c *AppCatalog) AddCategory(name string) (model.AppCategory, error) {
+	clean := strings.TrimSpace(name)
+	if clean == "" {
+		return model.AppCategory{}, model.NewError(model.ErrInvalidQuery, "category name cannot be empty")
+	}
+	for _, existing := range c.categories {
+		if strings.EqualFold(existing.Name, clean) {
+			return model.AppCategory{}, model.NewError(model.ErrConflict, fmt.Sprintf("category %q already exists", clean))
+		}
+	}
+	cat := model.AppCategory{
+		ID:    "cat:" + uuid.NewString(),
+		Name:  clean,
+		Order: len(c.categories),
+	}
+	c.categories = append(c.categories, cat)
+	return cat, nil
+}
+
+// RenameCategory renames an existing flat category.
+func (c *AppCatalog) RenameCategory(id, newName string) error {
+	clean := strings.TrimSpace(newName)
+	if clean == "" {
+		return model.NewError(model.ErrInvalidQuery, "category name cannot be empty")
+	}
+	for i := range c.categories {
+		if c.categories[i].ID == id {
+			c.categories[i].Name = clean
+			return nil
+		}
+	}
+	return model.NewError(model.ErrNotFound, fmt.Sprintf("category %q not found", id))
+}
+
+// MoveCategory updates the position of a flat category.
+func (c *AppCatalog) MoveCategory(id string, newOrder int) error {
+	idx := -1
+	for i := range c.categories {
+		if c.categories[i].ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return model.NewError(model.ErrNotFound, fmt.Sprintf("category %q not found", id))
+	}
+	if newOrder < 0 {
+		newOrder = 0
+	}
+	if newOrder >= len(c.categories) {
+		newOrder = len(c.categories) - 1
+	}
+	item := c.categories[idx]
+	c.categories = append(c.categories[:idx], c.categories[idx+1:]...)
+	c.categories = append(c.categories[:newOrder], append([]model.AppCategory{item}, c.categories[newOrder:]...)...)
+	for i := range c.categories {
+		c.categories[i].Order = i
+	}
+	return nil
+}
+
+// DeleteCategory removes a category and returns all member apps to uncategorized (Spec APP-003).
+func (c *AppCatalog) DeleteCategory(id string) error {
+	found := false
+	kept := c.categories[:0]
+	for _, cat := range c.categories {
+		if cat.ID == id {
+			found = true
+			continue
+		}
+		kept = append(kept, cat)
+	}
+	if !found {
+		return model.NewError(model.ErrNotFound, fmt.Sprintf("category %q not found", id))
+	}
+	for i := range kept {
+		kept[i].Order = i
+	}
+	c.categories = kept
+	for appID, ov := range c.overrides {
+		if ov.Category == id {
+			ov.Category = ""
+			ov.UpdatedAt = time.Now().UTC()
+			c.overrides[appID] = ov
+		}
+	}
+	c.dirtyIndex = true
+	return nil
+}
+
+// Categories returns a copy of all flat user categories sorted by Order.
+func (c *AppCatalog) Categories() []model.AppCategory {
+	return append([]model.AppCategory(nil), c.categories...)
+}
+
+// Get returns an app entry and its merged override by AppID.
+func (c *AppCatalog) Get(appID string) (model.AppEntry, model.AppOverride, bool) {
+	if ent, ok := c.manualApps[appID]; ok {
+		return ent, c.overrides[appID], true
+	}
+	if ent, ok := c.systemApps[appID]; ok {
+		return ent, c.overrides[appID], true
+	}
+	return model.AppEntry{}, model.AppOverride{}, false
+}
+
+// HiddenAppIDs returns the set of hidden AppIDs (used to filter history recommendations, Spec APP-003, HIS-002).
+func (c *AppCatalog) HiddenAppIDs() map[string]bool {
+	out := make(map[string]bool)
+	for id, ov := range c.overrides {
+		if ov.Hidden {
+			out[id] = true
+		}
+	}
+	return out
+}
+
+// Views returns (pinned, catalog, hidden) AppItemView slices for empty-state & settings views.
+func (c *AppCatalog) Views(activeCategoryID string) (pinned, catalog, hidden []AppItemView) {
+	c.ensureIndex()
+	for _, ia := range c.indexedCache {
+		view := AppItemView{
+			Entry:      ia.entry,
+			Override:   ia.override,
+			SearchItem: appEntryToSearchItem(ia.entry, ia.override, model.MatchInfo{}),
+		}
+		if ia.override.Hidden {
+			hidden = append(hidden, view)
+			continue
+		}
+		if ia.override.Pinned {
+			pinned = append(pinned, view)
+		}
+		if activeCategoryID == "" || ia.override.Category == activeCategoryID {
+			catalog = append(catalog, view)
+		}
+	}
+
+	sortViews := func(s []AppItemView) {
+		sort.SliceStable(s, func(i, j int) bool {
+			if s[i].Override.Order != s[j].Override.Order {
+				return s[i].Override.Order < s[j].Override.Order
+			}
+			li := strings.ToLower(s[i].Entry.DisplayName)
+			lj := strings.ToLower(s[j].Entry.DisplayName)
+			if li != lj {
+				return li < lj
+			}
+			return s[i].Entry.AppID < s[j].Entry.AppID
+		})
+	}
+	sortViews(pinned)
+	sortViews(catalog)
+	sortViews(hidden)
+	return pinned, catalog, hidden
+}
+
+func (c *AppCatalog) ensureIndex() {
+	if !c.dirtyIndex {
+		return
+	}
+	idx := make(map[string]indexedApp, len(c.systemApps)+len(c.manualApps))
+	addEntry := func(ent model.AppEntry) {
+		ov := c.overrides[ent.AppID]
+		aliases := ov.AllAliases()
+		aliasesLower := make([]string, len(aliases))
+		aliasPinyins := make([]pinyinIndex, len(aliases))
+		for i, a := range aliases {
+			aliasesLower[i] = strings.ToLower(a)
+			aliasPinyins[i] = computePinyin(a)
+		}
+		kwLow := make([]string, len(ent.Keywords))
+		for i, k := range ent.Keywords {
+			kwLow[i] = strings.ToLower(k)
+		}
+		idx[ent.AppID] = indexedApp{
+			entry:        ent,
+			override:     ov,
+			nameLower:    strings.ToLower(ent.DisplayName),
+			namePinyin:   computePinyin(ent.DisplayName),
+			aliasesLower: aliasesLower,
+			aliasPinyins: aliasPinyins,
+			keywordsLow:  kwLow,
+		}
+	}
+	for _, ent := range c.systemApps {
+		addEntry(ent)
+	}
+	for _, ent := range c.manualApps {
+		addEntry(ent)
+	}
+	c.indexedCache = idx
+	c.dirtyIndex = false
+}
+
+func (c *AppCatalog) exists(appID string) bool {
+	if _, ok := c.manualApps[appID]; ok {
+		return true
+	}
+	_, ok := c.systemApps[appID]
+	return ok
+}
+
+func (c *AppCatalog) hasCategory(id string) bool {
+	for _, cat := range c.categories {
+		if cat.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *AppCatalog) findMatchingSystemApp(in ManualAppInput) (string, bool) {
+	if in.OriginSystemID != "" {
+		if _, ok := c.systemApps[in.OriginSystemID]; ok {
+			return in.OriginSystemID, true
+		}
+	}
+	switch in.LaunchTarget.Kind {
+	case model.LaunchTargetSystemApp:
+		pid := strings.ToLower(strings.TrimSpace(in.LaunchTarget.SystemApp.PlatformID))
+		for id, ent := range c.systemApps {
+			if strings.ToLower(ent.PlatformID) == pid {
+				return id, true
+			}
+		}
+	case model.LaunchTargetExecutable:
+		targetKey := normalizePathKey(in.LaunchTarget.Executable.Path)
+		for id, ent := range c.systemApps {
+			if ent.ExecutablePath != "" && normalizePathKey(ent.ExecutablePath) == targetKey {
+				return id, true
+			}
+			if ent.EntryPath != "" && normalizePathKey(ent.EntryPath) == targetKey {
+				return id, true
+			}
+		}
+	case model.LaunchTargetShortcut:
+		targetKey := normalizePathKey(in.LaunchTarget.Shortcut.Path)
+		for id, ent := range c.systemApps {
+			if ent.EntryPath != "" && normalizePathKey(ent.EntryPath) == targetKey {
+				return id, true
+			}
+		}
+	}
+	return "", false
+}
+
+func hasCustomLaunchConfig(lt model.LaunchTarget) bool {
+	switch lt.Kind {
+	case model.LaunchTargetExecutable:
+		return lt.Executable != nil && (len(lt.Executable.Args) > 0 || strings.TrimSpace(lt.Executable.CWD) != "" || lt.Executable.RequiresTerminal)
+	case model.LaunchTargetShortcut:
+		return lt.Shortcut != nil && (len(lt.Shortcut.Args) > 0 || strings.TrimSpace(lt.Shortcut.CWD) != "")
+	default:
+		return false
+	}
+}
+
+func syncDerivedEntryFields(ent *model.AppEntry) {
+	switch ent.LaunchTarget.Kind {
+	case model.LaunchTargetExecutable:
+		if ent.LaunchTarget.Executable != nil {
+			ent.ExecutablePath = ent.LaunchTarget.Executable.Path
+			ent.EntryPath = ent.LaunchTarget.Executable.Path
+			ent.Args = append([]string(nil), ent.LaunchTarget.Executable.Args...)
+			ent.CWD = ent.LaunchTarget.Executable.CWD
+			ent.RequiresTerminal = ent.LaunchTarget.Executable.RequiresTerminal
+			if ent.IconRef == "" {
+				ent.IconRef = ent.LaunchTarget.Executable.Path
+			}
+		}
+	case model.LaunchTargetShortcut:
+		if ent.LaunchTarget.Shortcut != nil {
+			ent.EntryPath = ent.LaunchTarget.Shortcut.Path
+			ent.ExecutablePath = ent.LaunchTarget.Shortcut.TargetPath
+			ent.Args = append([]string(nil), ent.LaunchTarget.Shortcut.Args...)
+			ent.CWD = ent.LaunchTarget.Shortcut.CWD
+			if ent.IconRef == "" {
+				ent.IconRef = ent.LaunchTarget.Shortcut.Path
+			}
+		}
+	case model.LaunchTargetSystemApp:
+		if ent.LaunchTarget.SystemApp != nil {
+			ent.PlatformID = ent.LaunchTarget.SystemApp.PlatformID
+			ent.EntryPath = ent.LaunchTarget.SystemApp.DesktopFile
+		}
+	}
+}
+
+func deriveDisplayName(lt model.LaunchTarget) string {
+	switch lt.Kind {
+	case model.LaunchTargetExecutable:
+		if lt.Executable != nil {
+			base := filepath.Base(lt.Executable.Path)
+			return strings.TrimSuffix(base, filepath.Ext(base))
+		}
+	case model.LaunchTargetShortcut:
+		if lt.Shortcut != nil && lt.Shortcut.Path != "" {
+			base := filepath.Base(lt.Shortcut.Path)
+			return strings.TrimSuffix(base, filepath.Ext(base))
+		}
+	case model.LaunchTargetSystemApp:
+		if lt.SystemApp != nil {
+			return lt.SystemApp.PlatformID
+		}
+	}
+	return ""
+}
+
+func sortCategories(cats []model.AppCategory) {
+	sort.SliceStable(cats, func(i, j int) bool {
+		if cats[i].Order != cats[j].Order {
+			return cats[i].Order < cats[j].Order
+		}
+		return cats[i].Name < cats[j].Name
+	})
+}
+
+func normalizePathKey(p string) string {
+	clean := filepath.Clean(strings.TrimSpace(p))
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(clean)
+	}
+	return clean
+}
+
+var pinyinArgs = func() pinyin.Args {
+	a := pinyin.NewArgs()
+	a.Style = pinyin.Normal
+	return a
+}()
+
+// computePinyin precomputes full pinyin and initials ONLY for app catalog strings containing Han runes (Spec APP-004).
+func computePinyin(s string) pinyinIndex {
+	hasHan := false
+	for _, r := range s {
+		if unicode.Is(unicode.Han, r) {
+			hasHan = true
+			break
+		}
+	}
+	if !hasHan {
+		return pinyinIndex{}
+	}
+
+	var fullBuf, initBuf strings.Builder
+	for _, r := range s {
+		if unicode.Is(unicode.Han, r) {
+			syls := pinyin.SinglePinyin(r, pinyinArgs)
+			if len(syls) > 0 && syls[0] != "" {
+				fullBuf.WriteString(syls[0])
+				initBuf.WriteByte(syls[0][0])
+			}
+		} else if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			lr := unicode.ToLower(r)
+			fullBuf.WriteRune(lr)
+			initBuf.WriteRune(lr)
+		}
+	}
+	return pinyinIndex{
+		full:     fullBuf.String(),
+		initials: initBuf.String(),
+	}
+}
+
+// appEntryToSearchItem converts an AppEntry + AppOverride into a UI-ready model.SearchItem (Spec ACT-001, §12.1).
+func appEntryToSearchItem(ent model.AppEntry, ov model.AppOverride, match model.MatchInfo) model.SearchItem {
+	actions := availableAppActions(ent, ov)
+	displayPath := ent.EntryPath
+	nativePath := ""
+	switch ent.LaunchTarget.Kind {
+	case model.LaunchTargetExecutable:
+		if ent.LaunchTarget.Executable != nil {
+			nativePath = ent.LaunchTarget.Executable.Path
+			displayPath = ent.LaunchTarget.Executable.Path
+		}
+	case model.LaunchTargetShortcut:
+		if ent.LaunchTarget.Shortcut != nil {
+			nativePath = ent.LaunchTarget.Shortcut.Path
+			displayPath = ent.LaunchTarget.Shortcut.Path
+		}
+	case model.LaunchTargetSystemApp:
+		if ent.EntryPath != "" && !strings.HasPrefix(strings.ToLower(ent.EntryPath), "shell:") {
+			nativePath = ent.EntryPath
+		}
+		if displayPath == "" && ent.PlatformID != "" {
+			displayPath = ent.PlatformID
+		}
+	}
+
+	iconRef := ov.CustomIcon
+	if iconRef == "" {
+		iconRef = ent.IconRef
+	}
+
+	return model.SearchItem{
+		ResultID: "app:" + ent.AppID,
+		Provider: "apps",
+		Kind:     model.ItemKindApp,
+		TargetRef: model.TargetRef{
+			Kind:  model.ItemKindApp,
+			AppID: ent.AppID,
+		},
+		DisplayName:       ent.DisplayName,
+		DisplayPath:       displayPath,
+		NativePath:        nativePath,
+		AppID:             ent.AppID,
+		Type:              model.TypeGroupApp,
+		Unavailable:       !ent.Available,
+		UnavailableReason: ent.UnavailableReason,
+		Pinned:            ov.Pinned,
+		Category:          ov.Category,
+		IconRef:           iconRef,
+		AvailableActions:  actions,
+		MatchInfo:         match,
+	}
+}
+
+func availableAppActions(ent model.AppEntry, ov model.AppOverride) []model.ActionKind {
+	var actions []model.ActionKind
+	actions = append(actions, model.ActionLaunch)
+	if ov.Pinned {
+		actions = append(actions, model.ActionUnpin)
+	} else {
+		actions = append(actions, model.ActionPin)
+	}
+
+	hasRealDiskPath := false
+	switch ent.LaunchTarget.Kind {
+	case model.LaunchTargetExecutable:
+		hasRealDiskPath = ent.LaunchTarget.Executable != nil && ent.LaunchTarget.Executable.Path != ""
+	case model.LaunchTargetShortcut:
+		hasRealDiskPath = ent.LaunchTarget.Shortcut != nil && ent.LaunchTarget.Shortcut.Path != ""
+	case model.LaunchTargetSystemApp:
+		hasRealDiskPath = ent.EntryPath != "" && !strings.HasPrefix(strings.ToLower(ent.EntryPath), "shell:")
+	}
+
+	if hasRealDiskPath {
+		actions = append(actions, model.ActionReveal, model.ActionCopyPath, model.ActionCopyQuotedPath, model.ActionCopyURI)
+	}
+	if ent.PlatformID != "" || ent.LaunchTarget.Kind == model.LaunchTargetSystemApp {
+		actions = append(actions, model.ActionCopyAppID)
+	}
+
+	if ent.SourceKind == model.AppSourceManual {
+		actions = append(actions, model.ActionEdit, model.ActionDeleteManual)
+	} else {
+		if ov.Hidden {
+			actions = append(actions, model.ActionRestore)
+		} else {
+			actions = append(actions, model.ActionHide)
+		}
+	}
+	return actions
+}

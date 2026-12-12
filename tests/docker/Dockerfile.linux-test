@@ -1,0 +1,48 @@
+# Real Linux x64 Test Environment for DeziroMenu (Spec §2.1, §16 PORT-001..006, AC-SEC-01)
+# Base: Ubuntu 24.04 LTS (ships GTK 4.14+ natively)
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+    git \
+    gcc \
+    g++ \
+    libc6-dev \
+    pkg-config \
+    libgtk-4-dev \
+    libgtk-4-1 \
+    libadwaita-1-0 \
+    xvfb \
+    xauth \
+    dbus-x11 \
+    libgl1-mesa-dri \
+    libegl1 \
+    libgles2 \
+    sudo \
+    procps \
+    fonts-noto-cjk \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install Go 1.27.5 matching host toolchain
+ARG GO_VERSION=1.27.5
+RUN curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz" -o /tmp/go.tgz \
+    && tar -C /usr/local -xzf /tmp/go.tgz \
+    && rm -f /tmp/go.tgz
+
+ENV PATH="/usr/local/go/bin:/home/deziro/go/bin:${PATH}"
+ENV GOPATH="/home/deziro/go"
+
+# Create two distinct non-root Linux users for real AC-SEC-01 2nd-user SO_PEERCRED / 0700 / 0600 isolation tests
+RUN useradd -m -u 1050 -s /bin/bash deziro \
+    && useradd -m -u 1051 -s /bin/bash otheruser \
+    && echo "deziro ALL=(otheruser) NOPASSWD: ALL" > /etc/sudoers.d/deziro-test \
+    && chmod 0440 /etc/sudoers.d/deziro-test \
+    && mkdir -p /home/deziro/go /workspace \
+    && chown -R deziro:deziro /home/deziro
+
+WORKDIR /workspace
+USER deziro
+CMD ["/bin/bash", "/workspace/tests/docker/run-linux-tests.sh"]

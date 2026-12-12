@@ -1,0 +1,714 @@
+//go:build windows
+
+package windows
+
+import (
+	"context"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"unsafe"
+
+	"github.com/egoist/mygo"
+	"github.com/qiyuanhuakai/deziromenu/internal/desktop"
+	"github.com/qiyuanhuakai/deziromenu/internal/model"
+	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
+)
+
+const (
+	runKeyPath        = `Software\Microsoft\Windows\CurrentVersion\Run`
+	runValueName      = model.AppName
+	personalizeKey    = `Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`
+	dwmKey            = `Software\Microsoft\Windows\DWM`
+	createNewConsole  = 0x00000010
+	hotkeyShortcutID  = "toggle-launcher"
+	hotkeyDescription = "Toggle DeziroMenu launcher"
+)
+
+var (
+	user32               = windows.NewLazySystemDLL("user32.dll")
+	kernel32             = windows.NewLazySystemDLL("kernel32.dll")
+	procOpenClipboard    = user32.NewProc("OpenClipboard")
+	procCloseClipboard   = user32.NewProc("CloseClipboard")
+	procEmptyClipboard   = user32.NewProc("EmptyClipboard")
+	procSetClipboardData = user32.NewProc("SetClipboardData")
+	procGlobalAlloc      = kernel32.NewProc("GlobalAlloc")
+	procGlobalLock       = kernel32.NewProc("GlobalLock")
+	procGlobalUnlock     = kernel32.NewProc("GlobalUnlock")
+	procRtlMoveMemory    = kernel32.NewProc("RtlMoveMemory")
+)
+
+// Port implements desktop.DesktopPort on Windows 11 x64 (Spec §2, §4, §8, §9, §17.2).
+type Port struct {
+	opts      desktop.PortOptions
+	iconCache *desktop.IconCache
+	hotkeys   *desktop.HotkeyManager
+
+	mu               sync.Mutex
+	activeHotkeyAcc  string
+	registeredWithMG bool
+}
+
+// NewPort creates a Windows DesktopPort implementation.
+func NewPort(opts desktop.PortOptions) *Port {
+	if opts.CustomShortcutCommand == "" {
+		opts.CustomShortcutCommand = desktop.DefaultCustomShortcutCommand
+	}
+	return &Port{
+		opts:      opts,
+		iconCache: desktop.NewIconCache(opts.IconCacheMaxBytes),
+		hotkeys:   desktop.NewHotkeyManager(opts.CustomShortcutCommand),
+	}
+}
+
+// Capabilities probes live Windows desktop capabilities (never relies on permanent startup cache, Spec §17.3).
+func (p *Port) Capabilities(_ context.Context) model.DesktopCapabilities {
+	hk := p.hotkeys.Status()
+	return model.DesktopCapabilities{
+		SessionType:                    model.SessionWindows,
+		DesktopEnv:                     "Windows",
+		WindowMode:                     model.WindowModePanel,
+		LayerShellAvailable:            false,
+		GlobalShortcutsPortalAvailable: false,
+		TrayAvailable:                  true,
+		BlurAvailable:                  detectTransparencyEnabled(),
+		ClickOutsideHideSupported:      true,
+		FileRevealSupported:            true,
+		TerminalLauncherAvailable:      true,
+		HotkeyState:                    hk.State,
+		HotkeyBinding:                  hk.Bound,
+		HotkeyReason:                   hk.Reason,
+	}
+}
+
+// DiscoverApps enumerates installed Windows applications via MyGo Shell.InstalledApps (AppsFolder)
+// with a Start Menu .lnk fallback scan (Spec APP-001).
+func (p *Port) DiscoverApps(ctx context.Context) ([]model.AppEntry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	var entries []model.AppEntry
+	seenID := make(map[string]struct{})
+	seenName := make(map[string]struct{})
+
+	if p.opts.UseMyGoRuntime {
+		if apps, err := mygo.Shell.InstalledApps(); err == nil {
+			for _, app := range apps {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+				id := strings.TrimSpace(app.ID)
+				name := strings.TrimSpace(app.Name)
+				if id == "" || name == "" {
+					continue
+				}
+				normID := strings.ToLower(id)
+				if _, dup := seenID[normID]; dup {
+					continue
+				}
+				seenID[normID] = struct{}{}
+				seenName[strings.ToLower(name)] = struct{}{}
+
+				entryPath := strings.TrimSpace(app.Path)
+				if entryPath == "" {
+					entryPath = `shell:AppsFolder\` + id
+				}
+				entries = append(entries, model.AppEntry{
+					AppID:       "win:" + id,
+					SourceKind:  model.AppSourceSystem,
+					PlatformID:  id,
+					DisplayName: name,
+					LaunchTarget: model.LaunchTarget{
+						Kind: model.LaunchTargetSystemApp,
+						SystemApp: &model.SystemAppRef{
+							PlatformID:   id,
+							SupportsArgs: false,
+							SupportsCWD:  false,
+						},
+					},
+					IconRef:   entryPath,
+					EntryPath: entryPath,
+					Available: true,
+				})
+			}
+		}
+	}
+
+	// Start Menu .lnk fallback for desktop entries not exposed by AppsFolder or when running headlessly.
+	for _, root := range startMenuDirs() {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil || d == nil {
+				return nil
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if d.IsDir() {
+				return nil
+			}
+			if !strings.EqualFold(filepath.Ext(d.Name()), ".lnk") {
+				return nil
+			}
+			base := strings.TrimSuffix(d.Name(), filepath.Ext(d.Name()))
+			base = strings.TrimSpace(base)
+			if base == "" {
+				return nil
+			}
+			lowerName := strings.ToLower(base)
+			if strings.Contains(lowerName, "uninstall") || strings.Contains(lowerName, "卸载") {
+				return nil
+			}
+			if _, exists := seenName[lowerName]; exists {
+				return nil
+			}
+			seenName[lowerName] = struct{}{}
+
+			rel, _ := filepath.Rel(root, path)
+			appID := "winlnk:" + strings.ToLower(filepath.ToSlash(rel))
+			if _, dup := seenID[appID]; dup {
+				return nil
+			}
+			seenID[appID] = struct{}{}
+
+			entries = append(entries, model.AppEntry{
+				AppID:       appID,
+				SourceKind:  model.AppSourceSystem,
+				PlatformID:  path,
+				DisplayName: base,
+				LaunchTarget: model.LaunchTarget{
+					Kind: model.LaunchTargetShortcut,
+					Shortcut: &model.ShortcutRef{
+						Path:     path,
+						NativeID: appID,
+					},
+				},
+				IconRef:   path,
+				EntryPath: path,
+				Available: true,
+			})
+			return nil
+		})
+	}
+
+	return entries, nil
+}
+
+// ValidateAppTarget re-verifies that an application target is still present before launch (Spec ACT-001).
+func (p *Port) ValidateAppTarget(_ context.Context, entry model.AppEntry) (bool, string) {
+	if err := entry.LaunchTarget.Validate(); err != nil {
+		return false, err.Error()
+	}
+	switch entry.LaunchTarget.Kind {
+	case model.LaunchTargetSystemApp:
+		// AppsFolder entries are resolved by AUMID via Shell; non-empty platform_id is required.
+		if strings.TrimSpace(entry.LaunchTarget.SystemApp.PlatformID) == "" {
+			return false, "missing Windows AppUserModelID"
+		}
+		if entry.EntryPath != "" && !strings.HasPrefix(strings.ToLower(entry.EntryPath), "shell:") {
+			if _, err := os.Stat(entry.EntryPath); err != nil {
+				return false, fmt.Sprintf("application entry not found: %v", err)
+			}
+		}
+		return true, ""
+	case model.LaunchTargetExecutable:
+		ref := entry.LaunchTarget.Executable
+		info, err := os.Stat(ref.Path)
+		if err != nil {
+			return false, fmt.Sprintf("executable not found: %v", err)
+		}
+		if info.IsDir() {
+			return false, "target path is a directory, not an executable"
+		}
+		if ref.CWD != "" {
+			if cwdInfo, err := os.Stat(ref.CWD); err != nil || !cwdInfo.IsDir() {
+				return false, fmt.Sprintf("working directory is unavailable: %s", ref.CWD)
+			}
+		}
+		return true, ""
+	case model.LaunchTargetShortcut:
+		ref := entry.LaunchTarget.Shortcut
+		if ref.Path != "" {
+			if _, err := os.Stat(ref.Path); err != nil {
+				return false, fmt.Sprintf("shortcut not found: %v", err)
+			}
+		}
+		return true, ""
+	default:
+		return false, fmt.Sprintf("unsupported launch target kind %q", entry.LaunchTarget.Kind)
+	}
+}
+
+// ValidateFilePath re-verifies a native file or folder exists and is accessible (Spec AC-ACT-03).
+func (p *Port) ValidateFilePath(_ context.Context, nativePath string, _ []byte) (bool, string) {
+	if strings.TrimSpace(nativePath) == "" {
+		return false, "empty file path"
+	}
+	if _, err := os.Stat(nativePath); err != nil {
+		if os.IsPermission(err) {
+			return false, "permission denied accessing target path"
+		}
+		return false, fmt.Sprintf("target no longer exists: %v", err)
+	}
+	return true, ""
+}
+
+// LaunchApp launches a system app, structured-argv executable (ZERO shell interpolation), or shortcut (Spec APP-002/005).
+func (p *Port) LaunchApp(ctx context.Context, entry model.AppEntry) error {
+	if ok, reason := p.ValidateAppTarget(ctx, entry); !ok {
+		return model.NewError(model.ErrTargetMissing, reason)
+	}
+
+	switch entry.LaunchTarget.Kind {
+	case model.LaunchTargetSystemApp:
+		ref := entry.LaunchTarget.SystemApp
+		appPath := entry.EntryPath
+		if appPath == "" {
+			appPath = `shell:AppsFolder\` + ref.PlatformID
+		}
+		if p.opts.UseMyGoRuntime {
+			err := mygo.Shell.LaunchApp(mygo.InstalledApp{
+				Name: entry.DisplayName,
+				ID:   ref.PlatformID,
+				Path: appPath,
+			})
+			if err != nil {
+				return model.NewError(model.ErrLaunchFailed, fmt.Sprintf("launch system app %q: %v", entry.DisplayName, err))
+			}
+			return nil
+		}
+		// Headless fallback: explorer.exe shell:AppsFolder\<AUMID> without shell command parsing.
+		cmd := exec.Command("explorer.exe", `shell:AppsFolder\`+ref.PlatformID)
+		if err := cmd.Start(); err != nil {
+			return model.NewError(model.ErrLaunchFailed, fmt.Sprintf("launch system app %q: %v", entry.DisplayName, err))
+		}
+		return nil
+
+	case model.LaunchTargetExecutable:
+		ref := entry.LaunchTarget.Executable
+		// Structured argv only — NEVER pass user args through cmd.exe /c or PowerShell!
+		cmd := exec.Command(ref.Path, ref.Args...)
+		if ref.CWD != "" {
+			cmd.Dir = ref.CWD
+		}
+		if ref.RequiresTerminal {
+			cmd.SysProcAttr = &syscall.SysProcAttr{
+				CreationFlags: createNewConsole,
+			}
+		}
+		if err := cmd.Start(); err != nil {
+			return model.NewError(model.ErrLaunchFailed, fmt.Sprintf("launch executable %q: %v", ref.Path, err))
+		}
+		return nil
+
+	case model.LaunchTargetShortcut:
+		ref := entry.LaunchTarget.Shortcut
+		if p.opts.UseMyGoRuntime {
+			if err := mygo.Shell.OpenPath(ref.Path); err != nil {
+				return model.NewError(model.ErrLaunchFailed, fmt.Sprintf("open shortcut %q: %v", ref.Path, err))
+			}
+			return nil
+		}
+		if err := shellExecuteOpen(ref.Path); err != nil {
+			return model.NewError(model.ErrLaunchFailed, fmt.Sprintf("open shortcut %q: %v", ref.Path, err))
+		}
+		return nil
+
+	default:
+		return model.NewError(model.ErrActionUnsupported, fmt.Sprintf("unsupported target kind %q", entry.LaunchTarget.Kind))
+	}
+}
+
+// OpenPath opens a file or folder with the default Windows handler (no shell interpolation, Spec ACT-001).
+func (p *Port) OpenPath(ctx context.Context, nativePath string, nativeBytes []byte) error {
+	if ok, reason := p.ValidateFilePath(ctx, nativePath, nativeBytes); !ok {
+		return model.NewError(model.ErrTargetMissing, reason)
+	}
+	if p.opts.UseMyGoRuntime {
+		if err := mygo.Shell.OpenPath(nativePath); err != nil {
+			return model.NewError(model.ErrLaunchFailed, fmt.Sprintf("open path: %v", err))
+		}
+		return nil
+	}
+	if err := shellExecuteOpen(nativePath); err != nil {
+		return model.NewError(model.ErrLaunchFailed, fmt.Sprintf("open path: %v", err))
+	}
+	return nil
+}
+
+// RevealPath selects the file/folder in Windows Explorer (Spec ACT-001).
+func (p *Port) RevealPath(ctx context.Context, nativePath string, nativeBytes []byte) (desktop.RevealResult, error) {
+	if ok, reason := p.ValidateFilePath(ctx, nativePath, nativeBytes); !ok {
+		return desktop.RevealResult{}, model.NewError(model.ErrTargetMissing, reason)
+	}
+	if p.opts.UseMyGoRuntime {
+		mygo.Shell.ShowItemInFolder(nativePath)
+		return desktop.RevealResult{SelectedInManager: true}, nil
+	}
+	// Pass /select,<path> directly to explorer.exe via CreateProcess without shell parsing.
+	cmd := exec.Command("explorer.exe")
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		CmdLine: fmt.Sprintf(`explorer.exe /select,"%s"`, strings.ReplaceAll(nativePath, `"`, "")),
+	}
+	if err := cmd.Start(); err != nil {
+		// Fallback to opening parent directory.
+		parent := filepath.Dir(nativePath)
+		if openErr := shellExecuteOpen(parent); openErr != nil {
+			return desktop.RevealResult{}, model.NewError(model.ErrLaunchFailed, fmt.Sprintf("reveal path: %v", err))
+		}
+		return desktop.RevealResult{
+			OpenedParentOnly: true,
+			Note:             "opened parent folder because item selection failed",
+		}, nil
+	}
+	return desktop.RevealResult{SelectedInManager: true}, nil
+}
+
+// CopyText writes UTF-8 text to the Windows clipboard (Spec ACT-002).
+func (p *Port) CopyText(_ context.Context, text string) error {
+	if p.opts.UseMyGoRuntime {
+		mygo.Clipboard.WriteText(text)
+		return nil
+	}
+	return writeWindowsClipboardUTF16(text)
+}
+
+// GetIcon returns cached or freshly fetched icon PNG bytes bounded by the 16 MiB LRU cache (Spec §9.3, §15.2).
+func (p *Port) GetIcon(ctx context.Context, req desktop.IconRequest) (desktop.IconData, error) {
+	if err := ctx.Err(); err != nil {
+		return desktop.IconData{}, err
+	}
+	key := desktop.CacheKey(req)
+	if cached, ok := p.iconCache.Get(key); ok {
+		return cached, nil
+	}
+	if !p.opts.UseMyGoRuntime {
+		return desktop.IconData{}, model.NewError(model.ErrActionUnsupported, "icon lookup requires desktop shell runtime")
+	}
+
+	size := req.Size
+	if size <= 0 {
+		size = 32
+	}
+	if req.DPI > 1.0 {
+		size = int(float64(size)*req.DPI + 0.5)
+	}
+
+	var raw []byte
+	var err error
+	if req.Path != "" {
+		raw, err = mygo.Shell.FileIcon(req.Path, size)
+	}
+	if (err != nil || len(raw) == 0) && req.Ext != "" {
+		ext := req.Ext
+		if !strings.HasPrefix(ext, ".") {
+			ext = "." + ext
+		}
+		raw, err = mygo.Shell.TypeIcon(ext, size)
+	}
+	if err != nil || len(raw) == 0 {
+		if err == nil {
+			err = fmt.Errorf("empty icon returned")
+		}
+		return desktop.IconData{}, err
+	}
+
+	data := desktop.IconData{
+		Bytes:  raw,
+		Format: "png",
+		Width:  size,
+		Height: size,
+	}
+	p.iconCache.Put(key, data)
+	return data, nil
+}
+
+// IconCacheStats returns live icon cache statistics.
+func (p *Port) IconCacheStats() desktop.IconCacheStats {
+	return p.iconCache.Stats()
+}
+
+// ReleaseHiddenCaches trims half the icon cache when the launcher hides (Spec §9.3, §15.2).
+func (p *Port) ReleaseHiddenCaches() {
+	stats := p.iconCache.Stats()
+	p.iconCache.ShrinkTo(stats.MaxBytes / 2)
+}
+
+// RegisterHotkey registers a global hotkey on Windows and updates the 6-state HotkeyManager (Spec §2.3, AC-UX-06).
+func (p *Port) RegisterHotkey(_ context.Context, accelerator string, onActivate func()) (desktop.HotkeyStatus, error) {
+	acc := strings.TrimSpace(accelerator)
+	if acc == "" {
+		_ = p.UnregisterHotkey(context.Background())
+		return p.hotkeys.SetUnbound("global shortcut disabled by user"), nil
+	}
+
+	p.mu.Lock()
+	prevAcc := p.activeHotkeyAcc
+	wasRegistered := p.registeredWithMG
+	p.mu.Unlock()
+
+	if wasRegistered && prevAcc != "" && p.opts.UseMyGoRuntime {
+		mygo.GlobalShortcut.Unregister(prevAcc)
+	}
+
+	p.hotkeys.BeginRegistering(acc, false)
+
+	if !p.opts.UseMyGoRuntime {
+		st := p.hotkeys.SetUnavailable("global hotkey requires active MyGo desktop runtime")
+		return st, nil
+	}
+
+	err := mygo.GlobalShortcut.RegisterWith(acc, mygo.GlobalShortcutOptions{
+		ID:          hotkeyShortcutID,
+		Description: hotkeyDescription,
+	}, func() {
+		// AC-UX-06: invoke caller synchronously inside native activation callback!
+		if onActivate != nil {
+			onActivate()
+		}
+	})
+	if err != nil {
+		state := desktop.ClassifyRegistrationError(err)
+		var st desktop.HotkeyStatus
+		switch state {
+		case model.HotkeyConflict:
+			st = p.hotkeys.SetConflict(acc, err.Error())
+		case model.HotkeyUnavailable:
+			st = p.hotkeys.SetUnavailable(err.Error())
+		default:
+			st = p.hotkeys.SetError(err.Error())
+		}
+		return st, err
+	}
+
+	p.mu.Lock()
+	p.activeHotkeyAcc = acc
+	p.registeredWithMG = true
+	p.mu.Unlock()
+
+	return p.hotkeys.SetActive(acc), nil
+}
+
+// UnregisterHotkey releases the active Windows global shortcut.
+func (p *Port) UnregisterHotkey(_ context.Context) error {
+	p.mu.Lock()
+	acc := p.activeHotkeyAcc
+	wasReg := p.registeredWithMG
+	p.activeHotkeyAcc = ""
+	p.registeredWithMG = false
+	p.mu.Unlock()
+
+	if wasReg && acc != "" && p.opts.UseMyGoRuntime {
+		mygo.GlobalShortcut.Unregister(acc)
+	}
+	p.hotkeys.SetUnbound("global shortcut unregistered")
+	return nil
+}
+
+// HotkeyStatus returns the current hotkey state.
+func (p *Port) HotkeyStatus() desktop.HotkeyStatus {
+	return p.hotkeys.Status()
+}
+
+// CustomShortcutCommand returns the copyable CLI command for external shortcut configuration.
+func (p *Port) CustomShortcutCommand() string {
+	return p.opts.CustomShortcutCommand
+}
+
+// AutostartEnabled checks the single HKCU Run registry path for DeziroMenu (Spec §17.2).
+func (p *Port) AutostartEnabled(_ context.Context) (bool, error) {
+	k, err := registry.OpenKey(registry.CURRENT_USER, runKeyPath, registry.QUERY_VALUE)
+	if err != nil {
+		if err == registry.ErrNotExist {
+			return false, nil
+		}
+		return false, err
+	}
+	defer k.Close()
+
+	val, _, err := k.GetStringValue(runValueName)
+	if err != nil {
+		if err == registry.ErrNotExist {
+			return false, nil
+		}
+		return false, err
+	}
+	return strings.TrimSpace(val) != "", nil
+}
+
+// SetAutostart configures single-path user login startup in HKCU\...\Run (never duplicates in Startup folder, Spec §17.2).
+func (p *Port) SetAutostart(_ context.Context, enabled bool) error {
+	k, _, err := registry.CreateKey(registry.CURRENT_USER, runKeyPath, registry.SET_VALUE|registry.QUERY_VALUE)
+	if err != nil {
+		return fmt.Errorf("open HKCU Run key: %w", err)
+	}
+	defer k.Close()
+
+	if !enabled {
+		if err := k.DeleteValue(runValueName); err != nil && err != registry.ErrNotExist {
+			return fmt.Errorf("remove autostart registry value: %w", err)
+		}
+		return nil
+	}
+
+	exe := p.opts.ExecutablePath
+	if exe == "" {
+		exe, err = os.Executable()
+		if err != nil {
+			return fmt.Errorf("resolve executable path for autostart: %w", err)
+		}
+	}
+	cmdLine := fmt.Sprintf(`"%s" --background`, exe)
+	if err := k.SetStringValue(runValueName, cmdLine); err != nil {
+		return fmt.Errorf("write autostart registry value: %w", err)
+	}
+	return nil
+}
+
+// DefaultSearchRoots returns accessible standard user folders for onboarding (Spec §3.2).
+func (p *Port) DefaultSearchRoots(_ context.Context) []desktop.SuggestedRoot {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return nil
+	}
+	candidates := []struct {
+		label       string
+		sub         string
+		recommended bool
+	}{
+		{"Documents", "Documents", true},
+		{"Desktop", "Desktop", true},
+		{"Downloads", "Downloads", true},
+		{"Pictures", "Pictures", false},
+	}
+	var out []desktop.SuggestedRoot
+	for _, c := range candidates {
+		full := filepath.Join(home, c.sub)
+		if info, statErr := os.Stat(full); statErr == nil && info.IsDir() {
+			out = append(out, desktop.SuggestedRoot{
+				Label:       c.label,
+				NativePath:  full,
+				Recommended: c.recommended,
+			})
+		}
+	}
+	return out
+}
+
+// SystemTheme reads Windows AppsUseLightTheme from registry.
+func (p *Port) SystemTheme(_ context.Context) string {
+	k, err := registry.OpenKey(registry.CURRENT_USER, personalizeKey, registry.QUERY_VALUE)
+	if err != nil {
+		return "light"
+	}
+	defer k.Close()
+	val, _, err := k.GetIntegerValue("AppsUseLightTheme")
+	if err != nil {
+		return "light"
+	}
+	if val == 0 {
+		return "dark"
+	}
+	return "light"
+}
+
+// DispatchMain schedules fn on the UI main thread if a dispatcher was configured.
+func (p *Port) DispatchMain(fn func()) {
+	if fn == nil {
+		return
+	}
+	if p.opts.DispatchMain != nil {
+		p.opts.DispatchMain(fn)
+		return
+	}
+	fn()
+}
+
+func startMenuDirs() []string {
+	var dirs []string
+	if appData := os.Getenv("APPDATA"); appData != "" {
+		d := filepath.Join(appData, "Microsoft", "Windows", "Start Menu", "Programs")
+		if info, err := os.Stat(d); err == nil && info.IsDir() {
+			dirs = append(dirs, d)
+		}
+	}
+	if progData := os.Getenv("ProgramData"); progData != "" {
+		d := filepath.Join(progData, "Microsoft", "Windows", "Start Menu", "Programs")
+		if info, err := os.Stat(d); err == nil && info.IsDir() {
+			dirs = append(dirs, d)
+		}
+	}
+	return dirs
+}
+
+func detectTransparencyEnabled() bool {
+	k, err := registry.OpenKey(registry.CURRENT_USER, personalizeKey, registry.QUERY_VALUE)
+	if err != nil {
+		return false
+	}
+	defer k.Close()
+	val, _, err := k.GetIntegerValue("EnableTransparency")
+	if err != nil {
+		return false
+	}
+	return val != 0
+}
+
+func shellExecuteOpen(target string) error {
+	verb, err := windows.UTF16PtrFromString("open")
+	if err != nil {
+		return err
+	}
+	file, err := windows.UTF16PtrFromString(target)
+	if err != nil {
+		return err
+	}
+	return windows.ShellExecute(0, verb, file, nil, nil, windows.SW_SHOWNORMAL)
+}
+
+func writeWindowsClipboardUTF16(text string) error {
+	utf16Data, err := windows.UTF16FromString(text)
+	if err != nil {
+		return err
+	}
+	sizeBytes := uintptr(len(utf16Data) * 2)
+
+	r, _, callErr := procOpenClipboard.Call(0)
+	if r == 0 {
+		return fmt.Errorf("OpenClipboard failed: %w", callErr)
+	}
+	defer procCloseClipboard.Call()
+
+	procEmptyClipboard.Call()
+
+	const gmemMoveable = 0x0002
+	const cfUnicodeText = 13
+
+	hMem, _, allocErr := procGlobalAlloc.Call(gmemMoveable, sizeBytes)
+	if hMem == 0 {
+		return fmt.Errorf("GlobalAlloc failed: %w", allocErr)
+	}
+	ptr, _, lockErr := procGlobalLock.Call(hMem)
+	if ptr == 0 {
+		return fmt.Errorf("GlobalLock failed: %w", lockErr)
+	}
+	if len(utf16Data) > 0 {
+		procRtlMoveMemory.Call(ptr, uintptr(unsafe.Pointer(&utf16Data[0])), sizeBytes)
+	}
+	procGlobalUnlock.Call(hMem)
+
+	res, _, setErr := procSetClipboardData.Call(cfUnicodeText, hMem)
+	if res == 0 {
+		return fmt.Errorf("SetClipboardData failed: %w", setErr)
+	}
+	return nil
+}

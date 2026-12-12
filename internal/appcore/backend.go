@@ -1,0 +1,892 @@
+package appcore
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"runtime"
+	"time"
+
+	"github.com/qiyuanhuakai/deziromenu/internal/desktop"
+	"github.com/qiyuanhuakai/deziromenu/internal/model"
+	"github.com/qiyuanhuakai/deziromenu/internal/persistence"
+	"github.com/qiyuanhuakai/deziromenu/internal/protocol"
+)
+
+func (c *Core) spawnBackendHandshake() {
+	if c.engine == nil {
+		return
+	}
+	ctx := c.loopCtx
+	go func() {
+		hCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		hello, err := c.engine.Hello(hCtx)
+		if err != nil {
+			c.emitInternal(internalEvent{kind: evBackendDisconnected, err: err})
+			return
+		}
+		c.emitInternal(internalEvent{kind: evBackendConnected, hello: hello})
+	}()
+}
+
+func (c *Core) handleBackendConnectedLocked(ev internalEvent) {
+	if ev.hello == nil {
+		return
+	}
+	reconnected := c.backendInstanceID != "" && c.backendInstanceID != ev.hello.InstanceID
+	c.backendInstanceID = ev.hello.InstanceID
+	c.lastEventSeq = ev.hello.EventSeq
+	c.reconnectAttempt = 0
+	if c.reconnectTimer != nil {
+		c.reconnectTimer.Stop()
+		c.reconnectTimer = nil
+	}
+
+	c.vm.BackendConnected = true
+	c.vm.BackendOwnerMode = ev.hello.OwnerMode
+	ver := ev.hello.Version
+	c.vm.BackendVersion = &ver
+	engCap := ev.hello.Capabilities
+	c.vm.Capabilities.Engine = &engCap
+	c.vm.NTFSHelper = cloneNTFSHelperInfo(engCap.NTFSHelper, engCap.NTFSAccelerationAvailable, engCap.Platform)
+	c.vm.IndexStatuses = append([]model.IndexStatus(nil), ev.hello.Sources...)
+	c.refreshSourceModeViewsLocked()
+	c.refreshContentCoverageSummaryLocked()
+	c.refreshStatusBannerLocked()
+
+	// Fetch full sources list & start event stream subscription.
+	c.spawnSourcesRefresh()
+	c.startEventSubscriptionLocked()
+
+	// Spec §13.4: On backend restart/reconnect, resubmit the active query cleanly!
+	if reconnected || (!c.vm.IsEmptyInput && c.vm.Scope != model.ScopeApps) {
+		c.recomputeQueryLocked()
+	}
+}
+
+func (c *Core) handleBackendDisconnectedLocked(err error) {
+	c.vm.BackendConnected = false
+	c.recordErrorLocked(model.ErrBackendUnavailable)
+	if c.subCancel != nil {
+		c.subCancel()
+		c.subCancel = nil
+	}
+	reason := "索引引擎连接已断开，应用启动台仍可正常使用"
+	if err != nil {
+		reason = fmt.Sprintf("索引引擎不可用 (%s)，应用启动台仍可正常使用", err.Error())
+	}
+	c.vm.Banner = &BannerMessage{
+		Severity: "warning",
+		Code:     model.ErrBackendUnavailable,
+		Title:    "索引引擎未连接",
+		Message:  reason,
+	}
+
+	// Bounded exponential backoff reconnect (1s -> 2s -> 4s -> 8s -> max 30s, Spec §13.4).
+	if c.opts.DisableReconnectLoop || c.engine == nil {
+		return
+	}
+	delay := time.Second << min(c.reconnectAttempt, 5)
+	if delay > 30*time.Second {
+		delay = 30 * time.Second
+	}
+	c.reconnectAttempt++
+	if c.reconnectTimer != nil {
+		c.reconnectTimer.Stop()
+	}
+	c.reconnectTimer = time.AfterFunc(delay, func() {
+		select {
+		case <-c.stopCh:
+		default:
+			c.spawnBackendHandshake()
+		}
+	})
+}
+
+func (c *Core) startEventSubscriptionLocked() {
+	if c.engine == nil {
+		return
+	}
+	if c.subCancel != nil {
+		c.subCancel()
+	}
+	subCtx, cancel := context.WithCancel(c.loopCtx)
+	c.subCancel = cancel
+	lastSeq := c.lastEventSeq
+
+	go func() {
+		res, err := c.engine.Subscribe(subCtx, lastSeq, func(f protocol.Frame) {
+			cp := f
+			c.emitInternal(internalEvent{
+				kind:          evBackendEvent,
+				protocolFrame: &cp,
+			})
+		})
+		if err != nil && subCtx.Err() == nil {
+			c.emitInternal(internalEvent{kind: evBackendDisconnected, err: err})
+			return
+		}
+		if res != nil && res.ResyncRequired {
+			c.spawnSourcesRefresh()
+		}
+	}()
+}
+
+func (c *Core) spawnSourcesRefresh() {
+	if c.engine == nil {
+		return
+	}
+	ctx := c.loopCtx
+	go func() {
+		rCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		res, err := c.engine.SourcesList(rCtx)
+		c.emitInternal(internalEvent{
+			kind:       evBackendSourcesLoaded,
+			sourcesRes: res,
+			err:        err,
+		})
+	}()
+}
+
+func (c *Core) handleBackendSourcesLoadedLocked(ev internalEvent) {
+	if ev.err != nil {
+		c.recordErrorLocked(model.ErrBackendUnavailable)
+		return
+	}
+	if ev.sourcesRes != nil {
+		c.vm.Sources = append([]model.Source(nil), ev.sourcesRes.Sources...)
+		c.vm.IndexStatuses = append([]model.IndexStatus(nil), ev.sourcesRes.Statuses...)
+	}
+	if ev.statusesRes != nil {
+		c.vm.IndexStatuses = append([]model.IndexStatus(nil), ev.statusesRes.Statuses...)
+		if ev.statusesRes.EventSeq > c.lastEventSeq {
+			c.lastEventSeq = ev.statusesRes.EventSeq
+		}
+	}
+	c.refreshSourceModeViewsLocked()
+	c.refreshContentCoverageSummaryLocked()
+	c.refreshStatusBannerLocked()
+}
+
+func (c *Core) handleProtocolEventLocked(f *protocol.Frame) {
+	if f == nil {
+		return
+	}
+	// Spec §13.4: Detect event sequence gaps and fetch a full state snapshot on missed events!
+	if f.Seq > 0 {
+		if c.lastEventSeq > 0 && f.Seq > c.lastEventSeq+1 {
+			c.lastEventSeq = f.Seq
+			c.spawnSourcesRefresh()
+		} else if f.Seq > c.lastEventSeq {
+			c.lastEventSeq = f.Seq
+		}
+	}
+
+	switch f.Event {
+	case protocol.EventIndexStatus:
+		var st model.IndexStatus
+		if err := f.UnmarshalPayload(&st); err == nil && st.SourceID != "" {
+			c.upsertIndexStatusLocked(st)
+			c.refreshSourceModeViewsLocked()
+			c.refreshContentCoverageSummaryLocked()
+			c.refreshStatusBannerLocked()
+		}
+	case protocol.EventSourceChanged:
+		c.spawnSourcesRefresh()
+	case protocol.EventJobProgress:
+		var prog protocol.JobProgressEvent
+		if err := f.UnmarshalPayload(&prog); err == nil && prog.SourceID != "" {
+			for i := range c.vm.IndexStatuses {
+				if c.vm.IndexStatuses[i].SourceID == prog.SourceID {
+					c.vm.IndexStatuses[i].Counts = prog.Counts
+					break
+				}
+			}
+			c.refreshContentCoverageSummaryLocked()
+		}
+	case protocol.EventDaemonStopping:
+		var stopEv protocol.DaemonStoppingEvent
+		_ = f.UnmarshalPayload(&stopEv)
+		c.handleBackendDisconnectedLocked(model.NewError(model.ErrOwnerExit, "engine daemon stopping"))
+	}
+}
+
+func (c *Core) upsertIndexStatusLocked(st model.IndexStatus) {
+	for i := range c.vm.IndexStatuses {
+		if c.vm.IndexStatuses[i].SourceID == st.SourceID {
+			c.vm.IndexStatuses[i] = st
+			return
+		}
+	}
+	c.vm.IndexStatuses = append(c.vm.IndexStatuses, st)
+}
+
+func (c *Core) refreshStatusBannerLocked() {
+	if !c.vm.BackendConnected && c.engine != nil {
+		return
+	}
+	// Priority: Corrupt > PermissionDenied > Error > Degraded > Offline > Scanning/Rebuilding > External Daemon notice.
+	for _, st := range c.vm.IndexStatuses {
+		switch st.State {
+		case model.SourceStateCorrupt:
+			c.vm.Banner = &BannerMessage{
+				Severity:    "error",
+				Code:        model.ErrIndexCorrupt,
+				Title:       "索引校验失败",
+				Message:     st.Reason,
+				ActionLabel: "重建索引",
+				SourceID:    st.SourceID,
+			}
+			return
+		case model.SourceStatePermissionDenied:
+			c.vm.Banner = &BannerMessage{
+				Severity:    "error",
+				Code:        model.ErrPermissionDenied,
+				Title:       "无权访问索引位置",
+				Message:     st.Reason,
+				ActionLabel: "重试",
+				ActionKind:  model.ActionRetrySource,
+				SourceID:    st.SourceID,
+			}
+			return
+		case model.SourceStateError:
+			c.vm.Banner = &BannerMessage{
+				Severity: "error",
+				Code:     st.ErrorCode,
+				Title:    "索引异常",
+				Message:  st.Reason,
+				SourceID: st.SourceID,
+			}
+			return
+		case model.SourceStateDegraded:
+			c.vm.Banner = &BannerMessage{
+				Severity: "warning",
+				Title:    "文件监听已降级",
+				Message:  st.Reason,
+				SourceID: st.SourceID,
+			}
+			return
+		case model.SourceStateOffline:
+			c.vm.Banner = &BannerMessage{
+				Severity:    "warning",
+				Code:        model.ErrSourceOffline,
+				Title:       "部分搜索位置离线",
+				Message:     "离线位置仍保留旧索引结果，连接后自动恢复同步",
+				ActionLabel: "重试连接",
+				ActionKind:  model.ActionRetrySource,
+				SourceID:    st.SourceID,
+			}
+			return
+		case model.SourceStateScanning, model.SourceStateRebuilding, model.SourceStateCatchingUp:
+			c.vm.Banner = &BannerMessage{
+				Severity: "info",
+				Code:     model.ErrIndexBuilding,
+				Title:    "正在构建/更新索引",
+				Message:  fmt.Sprintf("已扫描 %d，已索引 %d，待提取正文 %d（已发布分片可立即搜索）", st.Counts.Scanned, st.Counts.Indexed, st.Counts.PendingExtract),
+				SourceID: st.SourceID,
+			}
+			return
+		}
+	}
+	if c.vm.BackendConnected && c.vm.BackendOwnerMode == model.OwnerModeDaemon {
+		c.vm.Banner = &BannerMessage{
+			Severity: "info",
+			Title:    "已连接到独立后台索引服务",
+			Message:  "关闭主窗口或退出 GUI 时，独立 daemon 将继续运行；可在设置或诊断页显式停止",
+		}
+		return
+	}
+	c.vm.Banner = nil
+}
+
+// Onboarding, Sources, Indexing, Content, Settings, Export/Import, Diagnostics handlers
+
+func (c *Core) handleCompleteOnboardingLocked(in *OnboardingInput) error {
+	c.config.SetupComplete = true
+	if in != nil && in.Hotkey != "" {
+		c.config.Startup.Hotkey = in.Hotkey
+	}
+	c.vm.Config = c.config
+	c.vm.ActiveView = ViewLauncher
+	c.persistConfigLocked()
+
+	if in != nil && c.engine != nil && c.vm.BackendConnected {
+		contentSet := make(map[string]bool, len(in.ContentRoots))
+		for _, cr := range in.ContentRoots {
+			contentSet[cr] = true
+		}
+		// Add selected filename roots (with content enabled if also chosen).
+		added := make(map[string]bool)
+		for _, nr := range in.NameRoots {
+			if nr == "" || added[nr] {
+				continue
+			}
+			added[nr] = true
+			cp := model.DefaultContentPolicy()
+			if contentSet[nr] {
+				cp.Enabled = true
+				if len(in.ContentFormatGroups) > 0 {
+					cp.FormatGroups = append([]string(nil), in.ContentFormatGroups...)
+				}
+			}
+			_ = c.handleAddSourceLocked(Action{
+				NativeRoot:    nr,
+				NamePolicy:    &model.NamePolicy{Enabled: true},
+				ContentPolicy: &cp,
+			})
+		}
+		// Any content-only root also creates its backing filename source (Spec TXT-001).
+		for _, cr := range in.ContentRoots {
+			if cr == "" || added[cr] {
+				continue
+			}
+			added[cr] = true
+			cp := model.DefaultContentPolicy()
+			cp.Enabled = true
+			if len(in.ContentFormatGroups) > 0 {
+				cp.FormatGroups = append([]string(nil), in.ContentFormatGroups...)
+			}
+			_ = c.handleAddSourceLocked(Action{
+				NativeRoot:    cr,
+				NamePolicy:    &model.NamePolicy{Enabled: true},
+				ContentPolicy: &cp,
+			})
+		}
+	}
+	return nil
+}
+
+func (c *Core) handleAddSourceLocked(a Action) error {
+	if c.engine == nil || !c.vm.BackendConnected {
+		err := model.NewError(model.ErrBackendUnavailable, "索引引擎未连接，无法添加搜索位置")
+		c.setErrorToastLocked(err)
+		return err
+	}
+	np := model.NamePolicy{Enabled: true}
+	if a.NamePolicy != nil {
+		np = *a.NamePolicy
+	}
+	cp := model.DefaultContentPolicy()
+	if a.ContentPolicy != nil {
+		cp = *a.ContentPolicy
+	}
+	mode := c.config.Indexing.DefaultMode
+	if a.SourceMode != nil {
+		if err := validateSourceMode(*a.SourceMode); err != nil {
+			c.setErrorToastLocked(err)
+			return err
+		}
+		mode = *a.SourceMode
+	}
+	params := protocol.SourcesAddParams{
+		NativeRoot:    a.NativeRoot,
+		DisplayName:   a.DisplayName,
+		Mode:          mode,
+		NamePolicy:    np,
+		ContentPolicy: cp,
+	}
+	ctx := c.loopCtx
+	go func() {
+		rCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		res, err := c.engine.SourcesAdd(rCtx, params)
+		if err != nil {
+			c.emitInternal(internalEvent{kind: evToast, toastSeverity: "error", toastMsg: "添加搜索位置失败: " + err.Error()})
+			return
+		}
+		c.spawnSourcesRefresh()
+		msg := "已添加搜索位置并开始后台索引"
+		sev := "success"
+		if res != nil && res.Status.FallbackReason != "" {
+			msg = fmt.Sprintf("已添加搜索位置（已回退为普通目录扫描模式：%s）", res.Status.FallbackReason)
+			sev = "warning"
+		}
+		c.emitInternal(internalEvent{kind: evToast, toastSeverity: sev, toastMsg: msg})
+	}()
+	return nil
+}
+
+func (c *Core) handleUpdateSourceLocked(a Action) error {
+	if c.engine == nil || !c.vm.BackendConnected {
+		return model.NewError(model.ErrBackendUnavailable, "索引引擎未连接")
+	}
+	if a.SourceMode != nil {
+		if err := validateSourceMode(*a.SourceMode); err != nil {
+			c.setErrorToastLocked(err)
+			return err
+		}
+	}
+	params := protocol.SourcesUpdateParams{
+		SourceID:      a.SourceID,
+		Mode:          a.SourceMode,
+		NamePolicy:    a.NamePolicy,
+		ContentPolicy: a.ContentPolicy,
+	}
+	if a.DisplayName != "" {
+		dn := a.DisplayName
+		params.DisplayName = &dn
+	}
+	ctx := c.loopCtx
+	go func() {
+		rCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		res, err := c.engine.SourcesUpdate(rCtx, params)
+		if err != nil {
+			c.emitInternal(internalEvent{kind: evToast, toastSeverity: "error", toastMsg: "更新搜索位置失败: " + err.Error()})
+			return
+		}
+		c.spawnSourcesRefresh()
+		if a.SourceMode != nil && res != nil {
+			if res.Status.FallbackReason != "" {
+				c.emitInternal(internalEvent{
+					kind:          evToast,
+					toastSeverity: "warning",
+					toastMsg:      fmt.Sprintf("NTFS 加速不可用，保持普通目录扫描模式：%s", res.Status.FallbackReason),
+				})
+			} else if res.Status.Mode == model.SourceModeNTFSAccelerated {
+				c.emitInternal(internalEvent{
+					kind:          evToast,
+					toastSeverity: "success",
+					toastMsg:      "已切换为 NTFS 特权加速模式",
+				})
+			} else {
+				c.emitInternal(internalEvent{
+					kind:          evToast,
+					toastSeverity: "success",
+					toastMsg:      "已切换为普通目录扫描模式",
+				})
+			}
+		}
+	}()
+	return nil
+}
+
+func (c *Core) handleSetDefaultIndexModeLocked(mode *model.SourceMode) error {
+	if mode == nil {
+		return nil
+	}
+	if err := validateSourceMode(*mode); err != nil {
+		c.setErrorToastLocked(err)
+		return err
+	}
+	c.config.Indexing.DefaultMode = *mode
+	c.vm.Config = c.config
+	c.persistConfigLocked()
+	return nil
+}
+
+func validateSourceMode(m model.SourceMode) error {
+	switch m {
+	case model.SourceModeAuto, model.SourceModeDirectoryWalk, model.SourceModeNTFSAccelerated:
+		return nil
+	default:
+		return model.NewError(model.ErrInvalidQuery, fmt.Sprintf("invalid source mode %q", m))
+	}
+}
+
+func (c *Core) refreshSourceModeViewsLocked() {
+	statusByID := make(map[string]model.IndexStatus, len(c.vm.IndexStatuses))
+	for _, st := range c.vm.IndexStatuses {
+		statusByID[st.SourceID] = st
+	}
+	views := make([]SourceModeView, 0, len(c.vm.Sources))
+	for _, src := range c.vm.Sources {
+		var stPtr *model.IndexStatus
+		if st, ok := statusByID[src.SourceID]; ok {
+			cp := st
+			stPtr = &cp
+		}
+		views = append(views, BuildSourceModeView(src, stPtr))
+	}
+	c.vm.SourceModeViews = views
+}
+
+// BuildSourceModeView builds a human-readable IDX-005 mode summary for Settings Group 1 & Diagnostics,
+// explicitly distinguishing ordinary directory walk from NTFS privileged MFT/USN acceleration.
+func BuildSourceModeView(src model.Source, st *model.IndexStatus) SourceModeView {
+	requested := src.Mode
+	if st != nil && st.RequestedMode != "" {
+		requested = st.RequestedMode
+	}
+	if requested == "" {
+		requested = model.SourceModeDirectoryWalk
+	}
+
+	effective := src.Mode
+	if st != nil && st.Mode != "" {
+		effective = st.Mode
+	}
+	if effective == "" || effective == model.SourceModeAuto {
+		effective = model.SourceModeDirectoryWalk
+	}
+
+	fallbackReason := ""
+	if st != nil {
+		fallbackReason = st.FallbackReason
+	}
+	fallbackActive := fallbackReason != "" || (requested == model.SourceModeNTFSAccelerated && effective != model.SourceModeNTFSAccelerated)
+
+	label := "普通目录扫描模式"
+	perfNote := "使用当前用户权限逐级扫描目录；首次构建耗时随文件数增加，与 NTFS 特权 MFT 加速存在明显差异。"
+	if effective == model.SourceModeNTFSAccelerated {
+		label = "NTFS 特权加速模式"
+		perfNote = "通过独立 NTFS 元数据 helper 读取 MFT/USN 日志加速枚举与增量同步；正文提取仍在普通用户引擎内完成。"
+	}
+
+	return SourceModeView{
+		SourceID:           src.SourceID,
+		RequestedMode:      requested,
+		EffectiveMode:      effective,
+		EffectiveModeLabel: label,
+		FallbackActive:     fallbackActive,
+		FallbackReason:     fallbackReason,
+		PerformanceNote:    perfNote,
+	}
+}
+
+func cloneNTFSHelperInfo(in *model.NTFSHelperInfo, accelAvail bool, platform string) *model.NTFSHelperInfo {
+	if in != nil {
+		cp := *in
+		if cp.ActiveMode == "" {
+			if cp.Available {
+				cp.ActiveMode = model.SourceModeNTFSAccelerated
+			} else {
+				cp.ActiveMode = model.SourceModeDirectoryWalk
+			}
+		}
+		return &cp
+	}
+	info := &model.NTFSHelperInfo{
+		Available:  accelAvail,
+		ActiveMode: model.SourceModeDirectoryWalk,
+	}
+	if accelAvail {
+		info.ActiveMode = model.SourceModeNTFSAccelerated
+		info.ModeSummary = "NTFS 特权元数据 helper 可用"
+	} else if platform != "" && platform != "windows" {
+		info.FallbackReason = "NTFS 特权加速仅适用于 Windows NTFS 卷；当前平台使用普通目录扫描模式"
+		info.ModeSummary = "普通目录扫描模式（非 Windows 平台）"
+	} else {
+		info.FallbackReason = "未检测到运行中的 NTFS 特权 helper，当前使用普通目录扫描模式"
+		info.ModeSummary = "普通目录扫描模式（未启用 NTFS helper）"
+	}
+	return info
+}
+
+func (c *Core) handleRemoveSourceLocked(sourceID string) error {
+	if c.engine == nil || !c.vm.BackendConnected {
+		return model.NewError(model.ErrBackendUnavailable, "索引引擎未连接")
+	}
+	ctx := c.loopCtx
+	go func() {
+		rCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if _, err := c.engine.SourcesRemove(rCtx, protocol.SourcesRemoveParams{SourceID: sourceID}); err != nil {
+			c.emitInternal(internalEvent{kind: evToast, toastSeverity: "error", toastMsg: "移除搜索位置失败: " + err.Error()})
+			return
+		}
+		c.spawnSourcesRefresh()
+		c.emitInternal(internalEvent{kind: evToast, toastSeverity: "success", toastMsg: "已移除搜索位置（不会删除原始文件）"})
+	}()
+	return nil
+}
+
+func (c *Core) handleIndexControlLocked(op, sourceID, scope string) error {
+	if c.engine == nil || !c.vm.BackendConnected {
+		return model.NewError(model.ErrBackendUnavailable, "索引引擎未连接")
+	}
+	ctx := c.loopCtx
+	go func() {
+		rCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		var err error
+		switch op {
+		case "pause":
+			_, err = c.engine.IndexPause(rCtx, sourceID)
+		case "resume":
+			_, err = c.engine.IndexResume(rCtx, sourceID)
+		case "rebuild":
+			_, err = c.engine.IndexRebuild(rCtx, sourceID, scope)
+		}
+		if err != nil {
+			c.emitInternal(internalEvent{kind: evToast, toastSeverity: "error", toastMsg: "索引操作失败: " + err.Error()})
+			return
+		}
+		c.spawnSourcesRefresh()
+	}()
+	return nil
+}
+
+func (c *Core) handleConfigureContentLocked(a Action) error {
+	if c.engine == nil || !c.vm.BackendConnected {
+		return model.NewError(model.ErrBackendUnavailable, "索引引擎未连接")
+	}
+	params := protocol.ContentConfigureParams{
+		SourceID:               a.SourceID,
+		ContentPolicy:          a.ContentPolicy,
+		ContentDiskBudgetBytes: a.ContentDiskBudget,
+		MaxExtractWorkers:      a.MaxExtractWorkers,
+	}
+	ctx := c.loopCtx
+	go func() {
+		rCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if _, err := c.engine.ContentConfigure(rCtx, params); err != nil {
+			c.emitInternal(internalEvent{kind: evToast, toastSeverity: "error", toastMsg: "更新内容索引配置失败: " + err.Error()})
+			return
+		}
+		c.spawnSourcesRefresh()
+		c.emitInternal(internalEvent{kind: evToast, toastSeverity: "success", toastMsg: "内容索引策略已更新"})
+	}()
+	return nil
+}
+
+func (c *Core) handleClearContentLocked(sourceID string) error {
+	if c.engine == nil || !c.vm.BackendConnected {
+		return model.NewError(model.ErrBackendUnavailable, "索引引擎未连接")
+	}
+	ctx := c.loopCtx
+	go func() {
+		rCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if _, err := c.engine.ContentClear(rCtx, sourceID); err != nil {
+			c.emitInternal(internalEvent{kind: evToast, toastSeverity: "error", toastMsg: "清除内容索引失败: " + err.Error()})
+			return
+		}
+		c.spawnSourcesRefresh()
+		c.emitInternal(internalEvent{kind: evToast, toastSeverity: "success", toastMsg: "已清除内容索引数据（文件名索引与源文件不受影响）"})
+	}()
+	return nil
+}
+
+func (c *Core) handleUpdateAppearanceLocked(ap *persistence.AppearanceConfig) error {
+	if ap == nil {
+		return nil
+	}
+	nextCfg := c.config
+	nextCfg.Appearance = *ap
+	if err := nextCfg.Validate(); err != nil {
+		c.setErrorToastLocked(err)
+		return err
+	}
+	c.config = nextCfg
+	c.vm.Config = c.config
+	c.persistConfigLocked()
+	return nil
+}
+
+func (c *Core) handleUpdateHotkeyLocked(accelerator string) error {
+	c.config.Startup.Hotkey = accelerator
+	c.vm.Config = c.config
+	c.persistConfigLocked()
+
+	// Preserve the UI's synchronous native activation callback (AC-UX-06) when re-registering from settings.
+	c.subMu.RLock()
+	onActivate := c.onHotkeyActivate
+	c.subMu.RUnlock()
+	st, err := c.desktop.RegisterHotkey(c.loopCtx, accelerator, onActivate)
+	c.vm.HotkeyStatus = st
+	if c.vm.Capabilities.Desktop != nil {
+		c.vm.Capabilities.Desktop.HotkeyState = st.State
+		c.vm.Capabilities.Desktop.HotkeyBinding = st.Bound
+		c.vm.Capabilities.Desktop.HotkeyReason = st.Reason
+	}
+	if err != nil {
+		c.setToastLocked("warning", "快捷键注册未成功: "+st.Reason)
+		return err
+	}
+	return nil
+}
+
+func (c *Core) handleSetAutostartLocked(enabled bool) error {
+	if err := c.desktop.SetAutostart(c.loopCtx, enabled); err != nil {
+		c.setErrorToastLocked(err)
+		return err
+	}
+	c.vm.AutostartEnabled = enabled
+	c.config.Startup.LaunchOnLogin = enabled
+	c.vm.Config = c.config
+	c.persistConfigLocked()
+	return nil
+}
+
+func (c *Core) handleExportConfigLocked(exportPath string) error {
+	data, err := persistence.BuildExportBundle(runtime.GOOS, c.config, c.catalog.ExportState(), c.vm.Sources)
+	if err != nil {
+		c.setErrorToastLocked(err)
+		return err
+	}
+	if exportPath != "" {
+		if err := persistence.WriteFileAtomic(exportPath, data, 0o600); err != nil {
+			c.setErrorToastLocked(err)
+			return err
+		}
+	}
+	c.setToastLocked("success", "配置已导出（不含历史与正文内容）")
+	return nil
+}
+
+func (c *Core) handleImportConfigLocked(importPath string, raw []byte) error {
+	var err error
+	if len(raw) == 0 && importPath != "" {
+		raw, err = os.ReadFile(importPath)
+		if err != nil {
+			c.setErrorToastLocked(err)
+			return err
+		}
+	}
+	res, err := persistence.ImportExportBundle(raw, runtime.GOOS)
+	if err != nil {
+		c.setErrorToastLocked(err)
+		return err
+	}
+	c.config = res.Config
+	c.vm.Config = c.config
+	c.persistConfigLocked()
+
+	// Merge imported overrides, categories, and manual apps (cross-OS foreign entries marked PendingRepair).
+	existingSys := c.catalog.systemApps
+	c.catalog = NewAppCatalog(res.AppsState)
+	c.catalog.systemApps = existingSys
+	c.catalog.dirtyIndex = true
+	c.persistAppsStateLocked()
+	c.refreshCatalogViewsAndQueryLocked()
+
+	msg := "配置导入完成"
+	if res.PendingRepairApps > 0 || res.PendingRepairSource > 0 {
+		msg = fmt.Sprintf("配置已导入（%d 个应用、%d 个源标记为待修复）", res.PendingRepairApps, res.PendingRepairSource)
+	}
+	c.setToastLocked("success", msg)
+	return nil
+}
+
+func (c *Core) spawnDiagnosticsRefresh(includeUnsanitized bool) {
+	ctx := c.loopCtx
+	iconStats := c.desktop.IconCacheStats()
+	deskCap := c.desktop.Capabilities(ctx)
+	localErrors := make(map[model.ErrorCode]int, len(c.recentErrors))
+	for k, v := range c.recentErrors {
+		localErrors[k] = v
+	}
+	uptime := int64(c.opts.Now().Sub(c.startedAt).Seconds())
+
+	go func() {
+		var summary model.DiagnosticsSummary
+		if c.engine != nil {
+			dCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			if engDiag, err := c.engine.DiagnosticsSummary(dCtx, includeUnsanitized); err == nil && engDiag != nil {
+				summary = *engDiag
+			}
+		}
+		if summary.Version.AppName == "" {
+			summary.Version = model.CurrentVersionInfo()
+			summary.UptimeSec = uptime
+		}
+		summary.Capabilities.Desktop = &deskCap
+		summary.Memory.IconCacheBytes = iconStats.UsedBytes
+		var mem runtime.MemStats
+		runtime.ReadMemStats(&mem)
+		if summary.Memory.GoHeapBytes == 0 {
+			summary.Memory.GoHeapBytes = mem.HeapAlloc
+			summary.Memory.GoSysBytes = mem.Sys
+		}
+		if summary.RecentErrorCounts == nil {
+			summary.RecentErrorCounts = make(map[model.ErrorCode]int)
+		}
+		for k, v := range localErrors {
+			summary.RecentErrorCounts[k] += v
+		}
+		if !includeUnsanitized {
+			home, _ := os.UserHomeDir()
+			user := os.Getenv("USERNAME")
+			if user == "" {
+				user = os.Getenv("USER")
+			}
+			summary = persistence.SanitizeDiagnostics(summary, home, user)
+		}
+		c.emitInternal(internalEvent{
+			kind:        evDiagnosticsLoaded,
+			diagnostics: &summary,
+		})
+	}()
+}
+
+func (c *Core) handleDiagnosticsLoadedLocked(ev internalEvent) {
+	if ev.diagnostics == nil {
+		return
+	}
+	cp := *ev.diagnostics
+	c.vm.Diagnostics = &cp
+	if cp.Capabilities.Engine != nil && cp.Capabilities.Engine.NTFSHelper != nil {
+		c.vm.NTFSHelper = cloneNTFSHelperInfo(cp.Capabilities.Engine.NTFSHelper, cp.Capabilities.Engine.NTFSAccelerationAvailable, cp.Capabilities.Engine.Platform)
+	}
+	if raw, err := json.MarshalIndent(cp, "", "  "); err == nil {
+		c.vm.SanitizedDiagnosticsText = string(raw)
+	}
+}
+
+func (c *Core) handleCopyDiagnosticsLocked() error {
+	text := c.vm.SanitizedDiagnosticsText
+	if text == "" {
+		// Build an immediate sanitized diagnostics summary on demand.
+		deskCap := c.desktop.Capabilities(c.loopCtx)
+		summary := model.DiagnosticsSummary{
+			Version:   model.CurrentVersionInfo(),
+			OwnerMode: c.vm.BackendOwnerMode,
+			UptimeSec: int64(c.opts.Now().Sub(c.startedAt).Seconds()),
+			Capabilities: model.Capability{
+				Desktop: &deskCap,
+				Engine:  c.vm.Capabilities.Engine,
+			},
+			Sources:           append([]model.IndexStatus(nil), c.vm.IndexStatuses...),
+			RecentErrorCounts: c.recentErrors,
+			Sanitized:         true,
+		}
+		summary.Memory.IconCacheBytes = c.desktop.IconCacheStats().UsedBytes
+		home, _ := os.UserHomeDir()
+		user := os.Getenv("USERNAME")
+		if user == "" {
+			user = os.Getenv("USER")
+		}
+		summary = persistence.SanitizeDiagnostics(summary, home, user)
+		raw, err := json.MarshalIndent(summary, "", "  ")
+		if err != nil {
+			return err
+		}
+		text = string(raw)
+		c.vm.SanitizedDiagnosticsText = text
+	}
+	if err := c.desktop.CopyText(c.loopCtx, text); err != nil {
+		c.setErrorToastLocked(err)
+		return err
+	}
+	c.setToastLocked("success", "已复制脱敏诊断摘要")
+	return nil
+}
+
+func (c *Core) handleStopDaemonLocked() error {
+	if c.engine == nil || !c.vm.BackendConnected {
+		return model.NewError(model.ErrBackendUnavailable, "索引引擎未连接")
+	}
+	ctx := c.loopCtx
+	go func() {
+		sCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		if _, err := c.engine.DaemonStop(sCtx, "user requested stop from UI"); err != nil {
+			c.emitInternal(internalEvent{kind: evToast, toastSeverity: "error", toastMsg: "停止后台服务失败: " + err.Error()})
+			return
+		}
+		c.emitInternal(internalEvent{kind: evToast, toastSeverity: "info", toastMsg: "已发送停止后台索引服务请求"})
+	}()
+	return nil
+}
+
+// Helper for UI wiring: expose DesktopPort HotkeyStatus refresh after external native registration.
+func (c *Core) NotifyHotkeyStatus(st desktop.HotkeyStatus) {
+	cp := st
+	c.emitInternal(internalEvent{kind: evHotkeyUpdated, hotkeySt: &cp})
+}

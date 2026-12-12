@@ -1,0 +1,63 @@
+//go:build windows
+
+package windows
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/qiyuanhuakai/deziromenu/internal/desktop"
+	"github.com/qiyuanhuakai/deziromenu/internal/model"
+)
+
+func TestWindowsPortCapabilitiesAndValidation(t *testing.T) {
+	p := NewPort(desktop.PortOptions{UseMyGoRuntime: false})
+
+	caps := p.Capabilities(context.Background())
+	if caps.SessionType != model.SessionWindows {
+		t.Fatalf("expected SessionWindows, got %q", caps.SessionType)
+	}
+	if caps.WindowMode != model.WindowModePanel {
+		t.Fatalf("expected WindowModePanel, got %q", caps.WindowMode)
+	}
+	if !caps.FileRevealSupported || !caps.TrayAvailable {
+		t.Fatalf("expected tray and reveal supported on Windows: %+v", caps)
+	}
+	if p.CustomShortcutCommand() != desktop.DefaultCustomShortcutCommand {
+		t.Fatalf("unexpected custom shortcut cmd: %q", p.CustomShortcutCommand())
+	}
+
+	tmp := t.TempDir()
+	fakeExe := filepath.Join(tmp, "tool.exe")
+	if err := os.WriteFile(fakeExe, []byte("MZ"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	validEntry := model.AppEntry{
+		AppID:       "manual:1",
+		DisplayName: "Tool",
+		LaunchTarget: model.LaunchTarget{
+			Kind:       model.LaunchTargetExecutable,
+			Executable: &model.ExecutableRef{Path: fakeExe, CWD: tmp},
+		},
+	}
+	if ok, reason := p.ValidateAppTarget(context.Background(), validEntry); !ok {
+		t.Fatalf("expected valid target, got reason=%q", reason)
+	}
+
+	// Remove exe and verify re-validation catches missing target (AC-ACT-03).
+	_ = os.Remove(fakeExe)
+	if ok, _ := p.ValidateAppTarget(context.Background(), validEntry); ok {
+		t.Fatalf("expected missing target to fail validation")
+	}
+	if ok, _ := p.ValidateFilePath(context.Background(), fakeExe, nil); ok {
+		t.Fatalf("expected missing file path to fail validation")
+	}
+
+	// Headless Start Menu discovery runs cleanly without panic.
+	if _, err := p.DiscoverApps(context.Background()); err != nil {
+		t.Fatalf("DiscoverApps failed: %v", err)
+	}
+}

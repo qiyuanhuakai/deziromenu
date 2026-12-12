@@ -129,7 +129,19 @@ func (s *stubDesktop) RegisterHotkey(_ context.Context, acc string, _ func()) (d
 }
 func (s *stubDesktop) UnregisterHotkey(context.Context) error  { return nil }
 func (s *stubDesktop) HotkeyStatus() desktop.HotkeyStatus      { return s.hotkeyStatus }
+func (s *stubDesktop) RegisterSurfaceHotkey(_ context.Context, _ model.SurfaceMode, b model.HotkeyBinding, _ func()) (desktop.HotkeyStatus, error) {
+	return desktop.HotkeyStatus{State: model.HotkeyActive, Requested: b.DisplayString(), Bound: b.DisplayString()}, nil
+}
+func (s *stubDesktop) UnregisterSurfaceHotkey(context.Context, model.SurfaceMode) error { return nil }
+func (s *stubDesktop) SurfaceHotkeyStatus(model.SurfaceMode) desktop.HotkeyStatus       { return s.hotkeyStatus }
 func (s *stubDesktop) CustomShortcutCommand() string           { return desktop.DefaultCustomShortcutCommand }
+func (s *stubDesktop) CustomShortcutCommandFor(surf model.SurfaceMode) string {
+	if surf == model.SurfaceLaunchpad {
+		return "deziromenu --launchpad"
+	}
+	return "deziromenu --search"
+}
+func (s *stubDesktop) Close() error                            { return nil }
 func (s *stubDesktop) AutostartEnabled(context.Context) (bool, error) { return s.autostart, nil }
 func (s *stubDesktop) SetAutostart(_ context.Context, en bool) error  { s.autostart = en; return nil }
 func (s *stubDesktop) DefaultSearchRoots(context.Context) []desktop.SuggestedRoot { return nil }

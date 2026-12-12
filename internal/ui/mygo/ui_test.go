@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/qiyuanhuakai/deziromenu/internal/appcore"
 	"github.com/qiyuanhuakai/deziromenu/internal/desktop"
+	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 	"github.com/qiyuanhuakai/deziromenu/internal/persistence"
 )
@@ -22,11 +23,11 @@ func (s *stubDesktop) Capabilities(context.Context) model.DesktopCapabilities {
 		SessionType:               model.SessionWindows,
 		WindowMode:                model.WindowModePanel,
 		TrayAvailable:             true,
-		BlurAvailable:             false,
+		BlurAvailable:             true,
 		ClickOutsideHideSupported: true,
 		FileRevealSupported:       true,
 		HotkeyState:               model.HotkeyActive,
-		HotkeyBinding:             "Alt+Space",
+		HotkeyBinding:             "Double Ctrl",
 	}
 }
 func (s *stubDesktop) DiscoverApps(context.Context) ([]model.AppEntry, error) { return s.apps, nil }
@@ -36,8 +37,8 @@ func (s *stubDesktop) ValidateAppTarget(context.Context, model.AppEntry) (bool, 
 func (s *stubDesktop) ValidateFilePath(context.Context, string, []byte) (bool, string) {
 	return true, ""
 }
-func (s *stubDesktop) LaunchApp(context.Context, model.AppEntry) error             { return nil }
-func (s *stubDesktop) OpenPath(context.Context, string, []byte) error              { return nil }
+func (s *stubDesktop) LaunchApp(context.Context, model.AppEntry) error { return nil }
+func (s *stubDesktop) OpenPath(context.Context, string, []byte) error  { return nil }
 func (s *stubDesktop) RevealPath(context.Context, string, []byte) (desktop.RevealResult, error) {
 	return desktop.RevealResult{SelectedInManager: true}, nil
 }
@@ -48,15 +49,54 @@ func (s *stubDesktop) GetIcon(context.Context, desktop.IconRequest) (desktop.Ico
 func (s *stubDesktop) IconCacheStats() desktop.IconCacheStats { return desktop.IconCacheStats{} }
 func (s *stubDesktop) ReleaseHiddenCaches()                   {}
 func (s *stubDesktop) RegisterHotkey(_ context.Context, acc string, _ func()) (desktop.HotkeyStatus, error) {
-	return desktop.HotkeyStatus{State: model.HotkeyActive, Requested: acc, Bound: acc, CustomCommand: "deziromenu --show"}, nil
+	return desktop.HotkeyStatus{State: model.HotkeyActive, Requested: acc, Bound: acc, CustomCommand: "deziromenu --search", GestureSupported: true}, nil
 }
 func (s *stubDesktop) UnregisterHotkey(context.Context) error { return nil }
 func (s *stubDesktop) HotkeyStatus() desktop.HotkeyStatus {
-	return desktop.HotkeyStatus{State: model.HotkeyActive, Requested: "Alt+Space", Bound: "Alt+Space", CustomCommand: "deziromenu --show"}
+	return desktop.HotkeyStatus{State: model.HotkeyActive, Requested: "Double Ctrl", Bound: "Double Ctrl", CustomCommand: "deziromenu --search", GestureSupported: true}
 }
-func (s *stubDesktop) CustomShortcutCommand() string             { return "deziromenu --show" }
+func (s *stubDesktop) RegisterSurfaceHotkey(_ context.Context, surface model.SurfaceMode, binding model.HotkeyBinding, _ func()) (desktop.HotkeyStatus, error) {
+	lbl := FormatHotkeyBindingLoc(i18n.New(model.LangEn, ""), binding)
+	return desktop.HotkeyStatus{
+		State:            model.HotkeyActive,
+		Trigger:          binding.Trigger,
+		Requested:        lbl,
+		Bound:            lbl,
+		CustomCommand:    s.CustomShortcutCommandFor(surface),
+		GestureSupported: true,
+	}, nil
+}
+func (s *stubDesktop) UnregisterSurfaceHotkey(context.Context, model.SurfaceMode) error { return nil }
+func (s *stubDesktop) SurfaceHotkeyStatus(surface model.SurfaceMode) desktop.HotkeyStatus {
+	if surface == model.SurfaceLaunchpad {
+		return desktop.HotkeyStatus{
+			State:            model.HotkeyActive,
+			Trigger:          model.HotkeyTriggerDoubleTap,
+			Requested:        "Double Alt",
+			Bound:            "Double Alt",
+			CustomCommand:    "deziromenu --launchpad",
+			GestureSupported: true,
+		}
+	}
+	return desktop.HotkeyStatus{
+		State:            model.HotkeyActive,
+		Trigger:          model.HotkeyTriggerDoubleTap,
+		Requested:        "Double Ctrl",
+		Bound:            "Double Ctrl",
+		CustomCommand:    "deziromenu --search",
+		GestureSupported: true,
+	}
+}
+func (s *stubDesktop) CustomShortcutCommand() string { return "deziromenu --search" }
+func (s *stubDesktop) CustomShortcutCommandFor(surface model.SurfaceMode) string {
+	if surface == model.SurfaceLaunchpad {
+		return "deziromenu --launchpad"
+	}
+	return "deziromenu --search"
+}
+func (s *stubDesktop) Close() error                                { return nil }
 func (s *stubDesktop) AutostartEnabled(context.Context) (bool, error) { return false, nil }
-func (s *stubDesktop) SetAutostart(context.Context, bool) error  { return nil }
+func (s *stubDesktop) SetAutostart(context.Context, bool) error    { return nil }
 func (s *stubDesktop) DefaultSearchRoots(context.Context) []desktop.SuggestedRoot {
 	return []desktop.SuggestedRoot{{Label: "Documents", NativePath: `C:\Users\demo\Documents`, Recommended: true}}
 }
@@ -114,6 +154,19 @@ func newTestCore(t *testing.T) *appcore.Core {
 	return core
 }
 
+func waitForCond(t *testing.T, tt *ui.Tester, desc string, pred func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if pred() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for condition: %s", desc)
+}
+
 func waitForText(t *testing.T, tt *ui.Tester, want string) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
@@ -127,21 +180,30 @@ func waitForText(t *testing.T, tt *ui.Tester, want string) {
 	t.Fatalf("timed out waiting for text %q, got texts: %v", want, tt.Texts())
 }
 
-func TestLauncherUIViewsAndIMEGuard(t *testing.T) {
+func TestLauncherUIViewsSeparatedSurfacesI18nAndIMEGuard(t *testing.T) {
 	core := newTestCore(t)
 	hiddenCount := 0
+	var lastMaterial model.ThemeMaterial
+	var lastSurface model.SurfaceMode
 	lui := NewLauncherUI(core, HostHooks{
-		OnHidePanel: func() { hiddenCount++ },
+		OnHidePanel:       func() { hiddenCount++ },
+		OnMaterialChanged: func(m model.ThemeMaterial) { lastMaterial = m },
+		OnSurfaceChanged:  func(s model.SurfaceMode) { lastSurface = s },
 	})
 	t.Cleanup(lui.Close)
 
-	tt := ui.NewTester(lui.Render, 780, 580)
+	tt := ui.NewTester(lui.Render, 1000, 660)
 	t.Cleanup(tt.Close)
 
-	// 1. Initial onboarding view shows immediate app catalog & setup steps
+	// Ensure deterministic zh-CN locale first
+	if err := core.DispatchSync(appcore.Action{Type: appcore.ActionSetLanguage, Language: model.LangZhCN}); err != nil {
+		t.Fatalf("SetLanguage zh-CN: %v", err)
+	}
+
+	// 1. Initial onboarding view shows localized setup steps
 	waitForText(t, tt, "欢迎使用 DeziroMenu")
 
-	// Complete onboarding -> transitions to Main Launcher
+	// Complete onboarding -> transitions to Search Surface
 	if err := core.DispatchSync(appcore.Action{
 		Type:       appcore.ActionCompleteOnboarding,
 		Onboarding: &appcore.OnboardingInput{},
@@ -149,7 +211,7 @@ func TestLauncherUIViewsAndIMEGuard(t *testing.T) {
 		t.Fatalf("CompleteOnboarding: %v", err)
 	}
 
-	// Verify ScopeAll explicitly displays "应用与文件名" (Spec §3.1)
+	// Verify Card-List Search ScopeAll explicitly displays "应用与文件名" (Spec §3.1)
 	waitForText(t, tt, "应用与文件名")
 	// Verify accessibility tree is populated
 	if acc := tt.Access(); acc == nil || len(acc.Nodes) == 0 {
@@ -176,32 +238,76 @@ func TestLauncherUIViewsAndIMEGuard(t *testing.T) {
 	}
 	lui.composing.Store(false)
 
-	// 3. Search apps & render VirtualList
+	// 3. Card-List Search renders matched app in VirtualList
 	if err := core.DispatchSync(appcore.Action{Type: appcore.ActionSetQuery, Query: "Code"}); err != nil {
 		t.Fatalf("SetQuery: %v", err)
 	}
 	waitForText(t, tt, "Visual Studio Code")
 
-	// 4. Switch to Settings View and verify exact 4 groups (Spec §3.4) + IDX-005 NTFS mode card
+	// 4. Switch to separated Launchpad surface -> verify macOS-style paged grid + callback
+	if err := core.DispatchSync(appcore.Action{Type: appcore.ActionOpenLaunchpad}); err != nil {
+		t.Fatalf("OpenLaunchpad: %v", err)
+	}
+	waitForText(t, tt, "启动台")
+	waitForText(t, tt, "Visual Studio Code")
+	waitForCond(t, tt, "OnSurfaceChanged(SurfaceLaunchpad)", func() bool {
+		return lastSurface == model.SurfaceLaunchpad
+	})
+
+	// 5. Switch materials & verify OnMaterialChanged fires across all 4 materials
+	for _, mat := range []model.ThemeMaterial{model.MaterialFlat, model.MaterialMica, model.MaterialAcrylic, model.MaterialLiquidGlass} {
+		if err := core.DispatchSync(appcore.Action{Type: appcore.ActionSetMaterial, Material: mat}); err != nil {
+			t.Fatalf("SetMaterial %s: %v", mat, err)
+		}
+		target := mat
+		waitForCond(t, tt, "OnMaterialChanged("+string(target)+")", func() bool {
+			return lastMaterial == target
+		})
+	}
+
+	// 6. Settings View: verify Appearance/Materials, Startup/Dual Hotkeys, Indexing/NTFS, Updates, AND live i18n (zh-CN -> en -> eo)
 	if err := core.DispatchSync(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewSettings}); err != nil {
 		t.Fatalf("SetView Settings: %v", err)
 	}
-	for _, grp := range []string{"1. 搜索位置与索引", "2. 启动与快捷键", "3. 外观与交互", "4. 历史与数据", "索引扫描模式与 NTFS 加速状态"} {
-		waitForText(t, tt, grp)
-	}
+	lui.SetSettingsTab("appearance")
+	waitForText(t, tt, "材质主题")
+	waitForText(t, tt, "液态玻璃")
 
-	// 5. Switch to Diagnostics View and verify IDX-005 helper status section
+	lui.SetSettingsTab("startup")
+	waitForText(t, tt, "搜索窗口快捷键")
+	waitForText(t, tt, "启动台快捷键")
+
+	lui.SetSettingsTab("sources")
+	waitForText(t, tt, "Windows NTFS 元数据加速助手")
+
+	// Live i18n switch to English
+	if err := core.DispatchSync(appcore.Action{Type: appcore.ActionSetLanguage, Language: model.LangEn}); err != nil {
+		t.Fatalf("SetLanguage en: %v", err)
+	}
+	lui.SetSettingsTab("appearance")
+	waitForText(t, tt, "Surface Material")
+
+	// Live i18n switch to Esperanto (eo)
+	if err := core.DispatchSync(appcore.Action{Type: appcore.ActionSetLanguage, Language: model.LangEo}); err != nil {
+		t.Fatalf("SetLanguage eo: %v", err)
+	}
+	lui.SetSettingsTab("updates")
+	waitForText(t, tt, "Kontroli Ĝisdatigojn")
+
+	// 7. Diagnostics View
+	if err := core.DispatchSync(appcore.Action{Type: appcore.ActionSetLanguage, Language: model.LangZhCN}); err != nil {
+		t.Fatalf("SetLanguage zh-CN: %v", err)
+	}
 	if err := core.DispatchSync(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewDiagnostics}); err != nil {
 		t.Fatalf("SetView Diagnostics: %v", err)
 	}
-	waitForText(t, tt, "一键复制脱敏诊断")
-	waitForText(t, tt, "NTFS 特权加速助手状态")
+	waitForText(t, tt, "复制脱敏诊断摘要")
 
-	// 6. Open Manual App Modal and confirm HasActiveOverlay prevents blur dismissal
+	// 8. Manual App Modal prevents blur dismissal
 	if err := core.DispatchSync(appcore.Action{Type: appcore.ActionOpenModal, Modal: appcore.ModalAddApp}); err != nil {
 		t.Fatalf("OpenModal AddApp: %v", err)
 	}
-	waitForText(t, tt, "手动添加应用")
+	waitForText(t, tt, "添加手动应用")
 	if !lui.HasActiveOverlay() {
 		t.Fatalf("HasActiveOverlay must be true while modal is open")
 	}

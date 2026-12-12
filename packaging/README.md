@@ -1,93 +1,48 @@
-# DeziroMenu User Guide & Packaging Reference
+# DeziroMenu v0.1.0 User Guide & Multi-Arch Installers
 
-DeziroMenu is a cross-platform native application launcher and local file/content search tool built with **MyGo Native UI** (`-tags mygo_nowebview`, zero WebView2/WebKitGTK), **deziro-ui Native**, and a user-owned **seekfs-derived** indexing engine.
+DeziroMenu is a cross-platform native **macOS-style Application Launchpad** and **Card-List Local Search** tool built with **MyGo Native UI** (`-tags mygo_nowebview`, zero WebView2/WebKitGTK), **deziro-ui Native** compiled material themes (FlatWhite 平白, Liquid Glass 液态玻璃, Mica 云母, Acrylic 亚克力), and a compact binary zero-copy **seekfs-derived** engine.
 
-## Binaries (Always Keep Versions Matched)
+## Installation (Installers Only — No Portable Release)
 
-| Binary | Role |
-| --- | --- |
-| `deziromenu` | Native GUI launcher (`--show`, `--toggle`, `--query <text>`, `--portable`) |
-| `deziromenud` | User-level background/foreground indexing engine (`serve --foreground`) |
-| `deziromenuctl` | Headless CLI for file/content search, source/index management, and diagnostics |
-| `deziromenu-extractor` | Isolated, killable worker process for PDF/OOXML content extraction |
-| `deziromenu-ntfs-helper` | Optional Windows NTFS metadata/USN journal helper (metadata-only, caller-token authorized) |
+### Windows 11 (`amd64` & `arm64`)
+- Run the per-user installer:
+  - `DeziroMenu-0.1.0-windows-amd64-setup.exe`
+  - `DeziroMenu-0.1.0-windows-arm64-setup.exe`
+- Installs per-user under `%LOCALAPPDATA%\Programs\DeziroMenu` (no administrator UAC required) with Start Menu shortcuts for **DeziroMenu (Search)** and **DeziroMenu Launchpad**, plus matching `deziromenu.exe`, `deziromenud.exe`, `deziromenuctl.exe`, `deziromenu-extractor.exe`, and optional `deziromenu-ntfs-helper.exe`.
+- Uninstalling removes binaries, shortcuts, and autostart entries ONLY; `%LOCALAPPDATA%\DeziroMenu` user data is preserved and indexed user files are never touched.
 
-## Installation
+### Linux (`amd64` / `x86_64` & `arm64` / `aarch64`)
+- **Runtime requirement**: GTK 4.14+ (`libgtk-4-1` / `gtk4`). Zero WebKitGTK required. Optional Wayland panel support via `libgtk4-layer-shell.so.0`.
+- **Debian / Ubuntu / Linux Mint (`.deb`)**:
+  ```bash
+  sudo apt install ./deziromenu_0.1.0_amd64.deb   # or _arm64.deb
+  ```
+- **Fedora / RHEL / openSUSE (`.rpm`)**:
+  ```bash
+  sudo dnf install ./deziromenu-0.1.0-1.x86_64.rpm   # or .aarch64.rpm
+  ```
+- **Arch Linux (AUR)**:
+  Build from `packaging/linux/aur/PKGBUILD` (`makepkg -si`), supporting both `x86_64` and `aarch64`.
 
-### Windows 11 (x64)
-- **User Installer**: Run `packaging/windows/build-installer.ps1` to produce a per-user installer (no administrator elevation required). Installs under `%LOCALAPPDATA%\Programs\DeziroMenu`. User data is stored in `%LOCALAPPDATA%\DeziroMenu` and preserved by default on uninstall.
-- **Portable ZIP**: Run `packaging/windows/build-portable.ps1` to build a portable archive. Launch with `deziromenu.exe --portable --show` so all writable data stays under `.\data\`. Avoid placing portable index storage on UNC/SMB network shares.
+## Separated Surfaces & Default Gesture Hotkeys
 
-### Linux (x64: Cinnamon/X11, GNOME/Wayland, KDE/Wayland)
-- **Runtime requirement**: GTK 4.14+ (`libgtk-4-1 >= 4.14`). No WebKitGTK is required.
-- **Optional Wayland panel support**: `libgtk4-layer-shell.so.0` (automatically degrades to a standard activatable window when unavailable, such as on GNOME).
-- **Debian/Ubuntu/Mint `.deb`**: Run `packaging/linux/build-deb.sh`. Installs binaries into `/usr/bin/` and `io.deziro.DeziroMenu.desktop` into `/usr/share/applications/`.
-- **Tarball `.tar.gz`**: Run `packaging/linux/build-tarball.sh`, extract, and run `./install-user.sh` to install into `~/.local/`.
-- **Data directories**:
-  - Config: `$XDG_CONFIG_HOME/deziro-menu` (`~/.config/deziro-menu`)
-  - State/History/Overrides: `$XDG_STATE_HOME/deziro-menu` (`~/.local/state/deziro-menu`)
-  - Rebuildable Index & Icon Cache: `$XDG_CACHE_HOME/deziro-menu` (`~/.cache/deziro-menu`)
-  - IPC Socket: `$XDG_RUNTIME_DIR/deziro-menu` (0700 dir, 0600 socket)
+| Surface | Default Hotkey | CLI Flag | Experience |
+| --- | --- | --- | --- |
+| **Card-List Search (搜索)** | **Double-Tap `Ctrl`** (350 ms) | `deziromenu --search` | Floating Spotlight/Deziro card-list search across All (Apps + Filenames), Apps, Files, and Content |
+| **Launchpad (启动台)** | **Double-Tap `Alt`** (350 ms) | `deziromenu --launchpad` | macOS / tablet-desktop style paged app grid with large icons, category filter, and page dots |
 
-Uninstalling removes only DeziroMenu binaries and desktop/autostart entries; user configuration/state is preserved unless explicitly purged, and **indexed user files are never deleted**.
+Both hotkeys are fully customizable in Settings to **Double-Tap (双击)**, **Long-Press (长按)**, or standard **Combo (组合键)** with configurable threshold (ms). Normal shortcuts like `Ctrl+C` / `Ctrl+V` / `Ctrl+Tab` never falsely trigger Double-Tap or Long-Press.
 
-## Keyboard Shortcuts
+## Themes, Materials, Languages & Auto-Update
 
-| Shortcut | Action |
-| --- | --- |
-| `Alt+Space` (configurable) | Summon / hide DeziroMenu |
-| `Ctrl+L` | Focus search bar and select query |
-| `Ctrl+1` / `Ctrl+2` / `Ctrl+3` / `Ctrl+4` | Switch scope: 综合 (应用与文件名) / 应用 / 文件 / 内容 |
-| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous search scope |
-| `Up` / `Down` | Move result selection (never hijacks active IME composition) |
-| `Enter` | Execute default action on the currently selected stable result |
-| `Ctrl+Enter` | Reveal selected file or app entry in file manager |
-| `Ctrl+Shift+C` | Copy raw native file path (or explicit App ID for packaged apps) |
-| `Tab` / `Shift+Tab` | Standard focus traversal |
-| `Esc` | Cancel IME / close modal or popup first; otherwise hide main panel |
+- **4 `deziro-ui` Materials**: **FlatWhite (平白)**, **Liquid Glass (液态玻璃)**, **Mica (云母)**, **Acrylic (亚克力)**.
+- **Color Schemes**: Follow System / Light / Dark across all 4 materials.
+- **Languages (i18n)**: Simplified Chinese (`zh-CN`), English (`en`), Esperanto (`eo`).
+- **Auto-Update**: Checks GitHub Releases (`qiyuanhuakai/deziromenu`), verifies `SHA256SUMS.txt` before launching the platform installer, and checkpoints/stops the GUI-owned engine cleanly before upgrading.
 
-## Search Scopes & Query Syntax
+## Known Limitations (v0.1.0)
 
-- **综合 (应用与文件名)**: Searches installed/manual apps and indexed filenames grouped by source. Content search runs in its own dedicated scope.
-- **应用**: Searches visible app entries with exact, prefix, alias, substring, Pinyin (full + initials), and bounded fuzzy matching.
-- **文件**: Searches indexed filenames/paths with filters:
-  - `type:document`, `type:image`, `type:audio`, `type:video`, `type:code`, `type:archive`, `type:app`, `type:folder`, `type:other`
-  - `ext:pdf,docx`
-  - `kind:file`, `kind:folder`
-  - `in:"C:/Work"` or `in:"/home/user/notes"`
-  - `size:>10MiB`, `size:1MiB..20MiB`
-  - `modified:today`, `modified:7d`, `modified:30d`
-  - `"exact phrase"`
-- **内容**: Searches extracted text inside explicitly configured content directories (no automatic out-of-scope Git worktree expansion).
-
-## Supported Content Formats (P0)
-
-- **Plain text & code** (UTF-8, BOM UTF-8, BOM UTF-16, or explicit per-directory encoding): TXT, MD, JSON, YAML, CSV, logs, common source files. Verified 1-based line numbers. Default 8 MiB raw/extracted cap (oversized files record `truncated` prefix).
-- **HTML / HTM**: Readable text only; zero script execution or network requests.
-- **PDF**: Text layer only (no OCR). Encrypted, scanned/image-only, and corrupted PDFs are explicitly labeled. Shows verified page numbers when available.
-- **OOXML**: DOCX, XLSX, PPTX, DOCM, XLSM, PPTM (macro-safe XML text extraction only; verified via format registry + ZIP magic bytes). 32 MiB raw container cap.
-
-## Headless CLI Usage
-
-`deziromenuctl` and `deziromenud` work without a desktop session or GUI runtime libraries:
-
-```bash
-deziromenud serve --foreground
-deziromenuctl search --scope files --query "report ext:pdf" --json
-deziromenuctl search --scope content --query "architecture" --json
-deziromenuctl index status --json
-deziromenuctl index pause --source <SOURCE_ID>
-deziromenuctl index resume --source <SOURCE_ID>
-deziromenuctl index rebuild --source <SOURCE_ID>
-deziromenuctl daemon start
-deziromenuctl daemon stop
-```
-
-## Known Limitations (v0.0.1)
-
-1. **Ordinary Directory Scan vs Optional Windows NTFS Helper (IDX-005)**: By default, both Windows and Linux run with ordinary user privileges using directory scanning + native watchers (`ReadDirectoryChangesW` / recursive `inotify`). On Windows NTFS volumes, users can optionally enable `deziromenu-ntfs-helper.exe` for faster MFT/USN metadata enumeration; first-build speed differs substantially between ordinary directory scan and NTFS accelerated mode, and DeziroMenu automatically falls back to ordinary directory scan if the helper is not running, elevation is declined, or the volume is non-NTFS.
-2. **Wayland Desktop Capabilities**: On Wayland desktops without `libgtk4-layer-shell.so.0` (e.g., GNOME), DeziroMenu runs as a standard activatable window whose placement is controlled by the compositor. If `GlobalShortcuts` portal is unavailable or denied, bind a custom desktop shortcut to `deziromenu --show`.
-3. **Network File Systems**: UNC/SMB/NFS network shares are out of P0 scope and do not claim real-time incremental watch support.
-4. **Content Format Scope**: Legacy binary Office (`.doc`/`.xls`/`.ppt`), ODF/EPUB/EML, and image OCR are not included in P0 content search (filenames remain searchable).
-5. **ARM64**: Build targets are reserved as experimental until verified on physical ARM64 hardware.
-6. **Screen Reader Coverage**: Windows UIA and Linux GTK4/AT-SPI semantic metadata are implemented, subject to upstream MyGo/GTK accessibility bridge capabilities.
+1. **Ordinary Directory Scan vs Optional Windows NTFS Helper (IDX-005)**: Ordinary directory scan runs with current user privileges; optional Windows `deziromenu-ntfs-helper.exe` provides metadata-only MFT/USN acceleration on NTFS volumes and automatically falls back when unavailable or unprivileged.
+2. **Wayland Global Gesture Hooks**: On Wayland desktops where raw global modifier tap/hold hooks are blocked by compositor security, DeziroMenu reports capability status cleanly and provides copyable desktop shortcut commands (`deziromenu --search`, `deziromenu --launchpad`).
+3. **ARM64 Hardware Verification**: `windows/arm64` and `linux/arm64` installers are cross-compiled and verified for build/package integrity; physical ARM64 desktop runtime remains marked experimental until hardware-tested.
+4. **Content Formats**: P0 supports plain text/code, HTML, PDF (text layer only, no OCR), and OOXML (`docx`/`xlsx`/`pptx`/`docm`/`xlsm`/`pptm`).

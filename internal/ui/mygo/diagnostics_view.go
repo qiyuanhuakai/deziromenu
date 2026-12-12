@@ -7,13 +7,13 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/controls"
-	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/theme"
 	"github.com/qiyuanhuakai/deziromenu/internal/appcore"
+	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 )
 
-// renderDiagnosticsView implements Spec §3.4 & §17.3 Diagnostics View.
-func (l *LauncherUI) renderDiagnosticsView(c *ui.Context, kit controls.Kit, tokens theme.Tokens, sem SemanticColors, vm appcore.ViewModel) {
+// renderDiagnosticsView renders Spec §3.4 & §17.3 Diagnostics using deziro-ui themed cards & i18n.
+func (l *LauncherUI) renderDiagnosticsView(c *ui.Context, kit controls.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
 	palette := kit.Theme(c)
 	ver := model.CurrentVersionInfo()
 	if vm.Diagnostics != nil {
@@ -25,92 +25,61 @@ func (l *LauncherUI) renderDiagnosticsView(c *ui.Context, kit controls.Kit, toke
 			style.Width(style.Percent(100)),
 			style.Height(style.Percent(100)),
 			style.MinHeight(0),
-			style.Padding(14),
-			style.Gap(10),
+			style.Padding(16),
+			style.Gap(12),
 		).Children(func() {
-		// Top action bar
-		ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(8)).Children(func() {
-			kit.Button(c, controls.ButtonOptions{Label: "← 返回启动台"}).OnClick(func() {
+		header := ui.Row().Style(style.Width(style.Percent(100)), style.Padding(8, 12), style.Align(style.Center), style.Gap(10))
+		mat.ApplyCardSurface(header, false, palette.Accent, sem.AccentSoft, false)
+		header.Children(func() {
+			kit.Button(c, controls.ButtonOptions{Label: "← " + loc.T("nav.back")}).OnClick(func() {
 				l.core.Dispatch(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewLauncher})
 			})
-			ui.Text("诊断与资源预算").Style(
+			ui.Text(loc.T("diag.title")).Style(
 				style.TextColor(palette.Text),
-				style.FontSize(float32(tokens.FontSize+3)),
+				style.FontSize(float32(mat.Tokens.FontSize+3)),
 				style.FontWeight(style.Weight(700)),
 				style.Grow(1),
 			)
-			kit.Button(c, controls.ButtonOptions{Label: "刷新"}).OnClick(func() {
+			kit.Button(c, controls.ButtonOptions{Label: loc.T("launchpad.refresh")}).OnClick(func() {
 				l.core.Dispatch(appcore.Action{Type: appcore.ActionRefreshDiagnostics})
 			})
-			kit.Button(c, controls.ButtonOptions{Label: "一键复制脱敏诊断", Primary: true}).
-				Tooltip("复制不包含个人正文或完整查询的脱敏诊断摘要").
-				OnClick(func() {
-					l.core.Dispatch(appcore.Action{Type: appcore.ActionCopyDiagnostics})
-				})
+			kit.Button(c, controls.ButtonOptions{Label: loc.T("diag.copy_sanitized"), Primary: true}).OnClick(func() {
+				l.core.Dispatch(appcore.Action{Type: appcore.ActionCopyDiagnostics})
+			})
 		})
 
-		ui.ScrollView().Style(
-			style.Grow(1),
-			style.Width(style.Percent(100)),
-			style.MinHeight(0),
-		).Children(func() {
+		ui.ScrollView().Style(style.Grow(1), style.Width(style.Percent(100)), style.MinHeight(0)).Children(func() {
 			ui.Column().Style(style.Width(style.Percent(100)), style.Gap(10)).Children(func() {
-				// 1. Versions & seekfs baseline
-				l.renderSetupCard(c, palette, sem, tokens, "版本与构建基线", "", func() {
+				// 1. Versions & Build
+				l.renderSetupCard(c, palette, sem, mat, loc.T("diag.versions"), "", func() {
 					lines := []string{
-						fmt.Sprintf("应用：%s %s (%s) · 平台：%s/%s · Go：%s", ver.AppName, ver.AppVersion, ver.AppID, ver.Platform, ver.Arch, ver.GoVersion),
-						fmt.Sprintf("独立版本号：协议 v%d · 配置 schema v%d · 索引格式 v%d", ver.ProtocolVersion, ver.ConfigSchemaVersion, ver.IndexFormatVersion),
-						fmt.Sprintf("检索核心基线：seekfs %s · 本地分支：%s", ver.SeekfsBaseline, ver.ForkVersion),
-						"渲染栈：MyGo Native UI + deziro-ui Native (-tags mygo_nowebview，零 WebView)",
+						fmt.Sprintf("%s v%s (%s) · %s/%s · %s", ver.AppName, ver.AppVersion, ver.AppID, ver.Platform, ver.Arch, ver.GoVersion),
+						fmt.Sprintf("protocol=v%d · config=v%d · index=v%d · seekfs=%s", ver.ProtocolVersion, ver.ConfigSchemaVersion, ver.IndexFormatVersion, ver.SeekfsBaseline),
+						fmt.Sprintf("UI: MyGo Native + deziro-ui (%s / %s / %s) · -tags mygo_nowebview (zero WebView)", vm.Material, vm.ResolvedTheme, vm.ActiveLocale),
 					}
 					for _, ln := range lines {
 						ui.Text(ln).Style(style.TextColor(palette.Text), style.FontSize(12), style.Wrap(true))
 					}
 				})
 
-				// 2. Desktop Capabilities
-				l.renderSetupCard(c, palette, sem, tokens, "桌面与窗口能力检测", "", func() {
-					dc := vm.Capabilities.Desktop
-					if dc == nil {
-						ui.Text("桌面能力信息不可用").Style(style.TextColor(palette.TextMuted))
-						return
+				// 2. Capabilities & NTFS Helper
+				l.renderSetupCard(c, palette, sem, mat, loc.T("diag.capabilities"), "", func() {
+					if dc := vm.Capabilities.Desktop; dc != nil {
+						ui.Text(fmt.Sprintf("session=%s · env=%s · window=%s · layer_shell=%v · portal=%v · tray=%v · blur=%v",
+							dc.SessionType, dc.DesktopEnv, dc.WindowMode, dc.LayerShellAvailable,
+							dc.GlobalShortcutsPortalAvailable, dc.TrayAvailable, dc.BlurAvailable)).
+							Style(style.TextColor(palette.Text), style.FontSize(12), style.Wrap(true))
 					}
-					lines := []string{
-						fmt.Sprintf("会话类型：%s · 桌面环境：%s · 窗口模式：%s", dc.SessionType, dc.DesktopEnv, dc.WindowMode),
-						fmt.Sprintf("layer-shell：%v · GlobalShortcuts Portal：%v · 托盘：%v · 模糊：%v",
-							dc.LayerShellAvailable, dc.GlobalShortcutsPortalAvailable, dc.TrayAvailable, dc.BlurAvailable),
-						fmt.Sprintf("点击外部隐藏：%v · 文件定位：%v · 终端启动器：%v",
-							dc.ClickOutsideHideSupported, dc.FileRevealSupported, dc.TerminalLauncherAvailable),
-						fmt.Sprintf("快捷键：%s (%s) %s", dc.HotkeyBinding, HotkeyStateLabel(dc.HotkeyState), dc.HotkeyReason),
-					}
-					for _, ln := range lines {
-						ui.Text(ln).Style(style.TextColor(palette.Text), style.FontSize(12), style.Wrap(true))
-					}
-				})
-
-				// 2b. Windows NTFS Privileged Helper Status (IDX-005)
-				l.renderSetupCard(c, palette, sem, tokens, "NTFS 特权加速助手状态（IDX-005）", "", func() {
 					h := vm.NTFSHelper
 					if h == nil && vm.Capabilities.Engine != nil {
 						h = vm.Capabilities.Engine.NTFSHelper
 					}
-					ui.Text("状态摘要：" + NTFSHelperStatusText(h)).
+					ui.Text(loc.T("settings.indexing.ntfs_helper")+": "+NTFSHelperStatusTextLoc(loc, h)).
 						Style(style.TextColor(palette.Text), style.FontSize(12), style.Wrap(true))
-					if h != nil {
-						ui.Text(fmt.Sprintf("已安装=%v · 运行中=%v · 可用=%v · 已提权=%v · 当前模式=%s · 助手版本=%s",
-							h.Installed, h.Running, h.Available, h.Elevated, SourceModeLabel(h.ActiveMode), h.HelperVersion)).
-							Style(style.TextColor(palette.TextMuted), style.FontSize(12), style.Wrap(true))
-						if h.ModeSummary != "" {
-							ui.Text(h.ModeSummary).Style(style.TextColor(palette.TextMuted), style.FontSize(12), style.Wrap(true))
-						}
-						if h.FallbackReason != "" {
-							ui.Text("回退原因：" + h.FallbackReason).Style(style.TextColor(sem.WarnText), style.FontSize(12), style.Wrap(true))
-						}
-					}
 				})
 
-				// 3. Memory, Cache & GPU Budgets (§15.2)
-				l.renderSetupCard(c, palette, sem, tokens, "内存、缓存与 GPU 纹理预算", "", func() {
+				// 3. Memory & Budgets
+				l.renderSetupCard(c, palette, sem, mat, loc.T("diag.memory"), "", func() {
 					lim := model.DefaultResourceLimits()
 					if vm.Capabilities.Engine != nil {
 						lim = vm.Capabilities.Engine.ResourceLimits
@@ -119,79 +88,47 @@ func (l *LauncherUI) renderDiagnosticsView(c *ui.Context, kit controls.Kit, toke
 					if vm.Diagnostics != nil {
 						mem = vm.Diagnostics.Memory
 					}
-					gpuUsed := l.textures.Bytes()
-					iconBudget := lim.IconCacheBytes
-					if iconBudget <= 0 {
-						iconBudget = 16 << 20
-					}
-					gpuBudget := lim.GPUTextureBudgetBytes
-					if gpuBudget <= 0 {
-						gpuBudget = 32 << 20
-					}
 					lines := []string{
-						fmt.Sprintf("Go Heap：%s · Go Sys：%s · Private/RSS：%s / %s · PSS：%s",
-							FormatBytesValue(int64(mem.GoHeapBytes)),
-							FormatBytesValue(int64(mem.GoSysBytes)),
-							FormatBytesValue(int64(mem.PrivateBytes)),
-							FormatBytesValue(int64(mem.WorkingSetBytes)),
-							FormatBytesValue(int64(mem.PSSBytes))),
-						fmt.Sprintf("图标解码缓存：%s / %s · GPU 图标纹理：%s / %s",
-							FormatBytesValue(mem.IconCacheBytes), FormatBytesValue(iconBudget),
-							FormatBytesValue(gpuUsed), FormatBytesValue(gpuBudget)),
-						fmt.Sprintf("文件名缓存预算：%s · 正文缓存预算：%s · 内容磁盘预算：%s（已用 %s）",
-							FormatBytesValue(lim.FilenameCacheBytes), FormatBytesValue(lim.ContentCacheBytes),
-							FormatBytesValue(lim.ContentDiskBudgetBytes), FormatBytesValue(mem.IndexDiskBytes)),
-						fmt.Sprintf("活跃提取 Worker：%d / 最多 %d · 文件监听数：%d",
-							mem.ActiveWorkers, lim.MaxExtractWorkers, mem.WatchCount),
+						fmt.Sprintf("GoHeap=%s · Private=%s · WS=%s · PSS=%s",
+							FormatBytesValue(int64(mem.GoHeapBytes)), FormatBytesValue(int64(mem.PrivateBytes)),
+							FormatBytesValue(int64(mem.WorkingSetBytes)), FormatBytesValue(int64(mem.PSSBytes))),
+						fmt.Sprintf("IconCache=%s/%s · GPUTextures=%s/%s · IndexDisk=%s",
+							FormatBytesValue(mem.IconCacheBytes), FormatBytesValue(lim.IconCacheBytes),
+							FormatBytesValue(l.textures.Bytes()), FormatBytesValue(lim.GPUTextureBudgetBytes),
+							FormatBytesValue(mem.IndexDiskBytes)),
 					}
 					for _, ln := range lines {
 						ui.Text(ln).Style(style.TextColor(palette.Text), style.FontSize(12), style.Wrap(true))
 					}
 				})
 
-				// 4. Supported Content Formats (directly from backend capability, Spec TXT-002)
-				l.renderSetupCard(c, palette, sem, tokens, "正文格式支持清单（由后端 Capability 声明）", "", func() {
+				// 4. Supported Content Formats
+				l.renderSetupCard(c, palette, sem, mat, loc.T("diag.formats"), "", func() {
 					if vm.Capabilities.Engine == nil || len(vm.Capabilities.Engine.SupportedFormats) == 0 {
-						ui.Text("等待引擎连接以报告实时提取器支持列表。P0 基线支持：纯文本/代码、HTML、文字层 PDF、OOXML (DOCX/XLSX/PPTX/DOCM/XLSM/PPTM)。").
+						ui.Text("P0: text/code, HTML, PDF (text layer), OOXML (DOCX/XLSX/PPTX/DOCM/XLSM/PPTM)").
 							Style(style.TextColor(palette.TextMuted), style.FontSize(12), style.Wrap(true))
 						return
 					}
 					for _, f := range vm.Capabilities.Engine.SupportedFormats {
-						state := "支持"
-						if !f.Supported {
-							state = "不支持"
-						}
-						line := fmt.Sprintf("[%s] %s (%s) · %s %s %s",
-							state, f.FormatID, strings.Join(f.Extensions, ", "), f.ExtractorID, f.ExtractorVersion, f.Notes)
-						ui.Text(line).Style(style.TextColor(palette.Text), style.FontSize(12), style.Wrap(true))
+						ui.Text(fmt.Sprintf("%s (%s) · %s %s", f.FormatID, strings.Join(f.Extensions, ", "), f.ExtractorID, f.ExtractorVersion)).
+							Style(style.TextColor(palette.Text), style.FontSize(12), style.Wrap(true))
 					}
 				})
 
-				// 5. Sources & Recent Error Counts
-				l.renderSetupCard(c, palette, sem, tokens, fmt.Sprintf("索引源状态 (%d)", len(vm.IndexStatuses)), "", func() {
-					if len(vm.IndexStatuses) == 0 {
-						ui.Text("暂无已配置索引源。").Style(style.TextColor(palette.TextMuted), style.FontSize(12))
-					}
+				// 5. Sources
+				l.renderSetupCard(c, palette, sem, mat, fmt.Sprintf("%s (%d)", loc.T("diag.sources"), len(vm.IndexStatuses)), "", func() {
 					for _, st := range vm.IndexStatuses {
 						modeView := vm.SourceModeFor(st.SourceID)
-						effLabel := modeView.EffectiveModeLabel
-						if effLabel == "" {
-							effLabel = SourceModeLabel(st.Mode)
-						}
-						line := fmt.Sprintf("[%s] 状态=%s · 模式=%s · gen=%d · 已索引=%d · 待提取=%d · 跳过=%d · 失败=%d",
-							st.SourceID, SourceStateLabel(st.State), effLabel, st.Generation,
-							st.Counts.Indexed, st.Counts.PendingExtract, st.Counts.Skipped, st.Counts.Failed)
+						line := fmt.Sprintf("[%s] %s · %s · gen=%d · indexed=%d · failed=%d",
+							st.SourceID, SourceStateLabel(st.State), SourceModeLabelLoc(loc, modeView.EffectiveMode),
+							st.Generation, st.Counts.Indexed, st.Counts.Failed)
 						if st.FallbackReason != "" {
-							line += " · 回退=" + st.FallbackReason
+							line += " · " + st.FallbackReason
 						}
 						ui.Text(line).Style(style.TextColor(palette.Text), style.FontSize(12), style.Wrap(true))
 					}
 				})
 			})
 		})
-
-		if vm.Toast != nil && vm.Toast.Message != "" {
-			ui.Text(vm.Toast.Message).Role(ui.RoleStatus).Style(style.TextColor(sem.OkText))
-		}
 	})
 }

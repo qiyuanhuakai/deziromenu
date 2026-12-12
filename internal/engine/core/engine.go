@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
@@ -78,6 +79,7 @@ type sourceRuntime struct {
 
 type contentTask struct {
 	entryOpaqueID     string
+	fileRef           model.FileRef
 	nativePath        string
 	allowedRoot       string
 	sourceID          string
@@ -113,9 +115,14 @@ type Engine struct {
 	nextIncarnation           uint64
 	generation                uint64
 
-	// Physical IndexDomain entries (deduplicated across overlapping sources, Spec IDX-001).
-	entries        map[string]*IndexedEntry // key: OpaqueEntryID
-	entryByPathKey map[string]string        // key: CanonicalComparePath -> OpaqueEntryID
+	// Transient working entry map hydrated ONLY during mutations and dropped ONLY AFTER
+	// publishSnapshot() swaps e.currentSnap and verifies entriesDirtySeq is unchanged (v0.1.0).
+	entries            map[string]*IndexedEntry // nil at rest!
+	entriesDirtySeq    uint64
+	currentNameShard   string
+	currentNameSHA256  string
+	currentNameCount   int
+	contentDirty       bool
 
 	// Content index records & posting text cache (only tokens/trigrams persisted, never raw fulltext via IPC).
 	contentDocs  map[string]*model.ContentDocument // key: OpaqueEntryID
@@ -221,8 +228,6 @@ func Open(opts Options) (*Engine, error) {
 		indexLock:                 idxLock,
 		sources:                   make(map[string]*sourceRuntime),
 		globalContentExcludeGlobs: append([]string(nil), model.DefaultContentExcludeGlobs...),
-		entries:                   make(map[string]*IndexedEntry),
-		entryByPathKey:            make(map[string]string),
 		contentDocs:               make(map[string]*model.ContentDocument),
 		contentTexts:              make(map[string]string),
 		nameQueryCache:            NewBoundedByteCache[[]uint32](limits.FilenameCacheBytes),
@@ -242,16 +247,29 @@ func Open(opts Options) (*Engine, error) {
 		return nil, fmt.Errorf("load engine state: %w", err)
 	}
 
-	// Load last committed index generation if present; mark sources Corrupt if shard verification fails (AC-IDX-02).
+	// Load last committed index generation if present.
+	// If legacy v1 shard is detected (Spec §17.1 AC-REL-01), clean old shards and auto-rebuild cleanly in v2 format.
+	// If corrupt or incompatible future version, mark sources Corrupt without overwriting user data (AC-IDX-02).
 	if err := e.loadCommittedGeneration(); err != nil {
-		e.recordError(model.ErrIndexCorrupt)
-		e.mu.Lock()
-		for _, sr := range e.sources {
-			sr.status.State = model.SourceStateCorrupt
-			sr.status.ErrorCode = model.ErrIndexCorrupt
-			sr.status.Reason = err.Error()
+		if errors.Is(err, ErrLegacyIndexFormat) {
+			e.cleanLegacyShards()
+			e.mu.Lock()
+			for _, sr := range e.sources {
+				sr.status.State = model.SourceStateCatchingUp
+				sr.status.ErrorCode = ""
+				sr.status.Reason = "upgrading index format from v1 to compact binary v2"
+			}
+			e.mu.Unlock()
+		} else {
+			e.recordError(model.ErrIndexCorrupt)
+			e.mu.Lock()
+			for _, sr := range e.sources {
+				sr.status.State = model.SourceStateCorrupt
+				sr.status.ErrorCode = model.ErrIndexCorrupt
+				sr.status.Reason = err.Error()
+			}
+			e.mu.Unlock()
 		}
-		e.mu.Unlock()
 		e.snapMu.Lock()
 		e.currentSnap = NewEmptySnapshot(0, e.policyRevision, e.contentEpoch)
 		e.snapMu.Unlock()
@@ -1014,6 +1032,7 @@ func (e *Engine) ClearContent(sourceID string) (protocol.ContentClearResult, err
 		e.contentDocs = make(map[string]*model.ContentDocument)
 		e.contentTexts = make(map[string]string)
 		e.contentBytes = 0
+		e.contentDirty = true
 	} else {
 		for entryID, doc := range e.contentDocs {
 			belongsOnly := true
@@ -1029,6 +1048,7 @@ func (e *Engine) ClearContent(sourceID string) (protocol.ContentClearResult, err
 					e.contentBytes -= int64(len(txt))
 					delete(e.contentTexts, entryID)
 				}
+				e.contentDirty = true
 			}
 		}
 	}
@@ -1367,6 +1387,8 @@ func (e *Engine) reconcileSubtrees(sourceID string, inc uint64, subtrees []strin
 		e.mu.Unlock()
 		return
 	}
+	e.ensureWorkingEntriesLocked()
+	e.entriesDirtySeq++
 
 	// Remove entries under reconciled subtrees that no longer exist on disk.
 	for entryID, existing := range e.entries {
@@ -1389,7 +1411,6 @@ func (e *Engine) reconcileSubtrees(sourceID string, inc uint64, subtrees []strin
 	for entryID, ent := range discovered {
 		prev := e.entries[entryID]
 		e.entries[entryID] = ent
-		e.entryByPathKey[platform.CanonicalComparePath(ent.FileRef.CurrentNativePath, ent.CaseSensitive)] = entryID
 
 		if !ent.FileRef.IsDir && !ent.FileRef.IsSymlink {
 			cm := EffectiveContentScope(ent.FileRef.CurrentNativePath, allSources, globalContentEx, e.protectedPaths)
@@ -1410,6 +1431,7 @@ func (e *Engine) reconcileSubtrees(sourceID string, inc uint64, subtrees []strin
 				if needExtract {
 					toExtract = append(toExtract, contentTask{
 						entryOpaqueID:     entryID,
+						fileRef:           ent.FileRef,
 						nativePath:        ent.FileRef.CurrentNativePath,
 						allowedRoot:       cm.AllowedRoot,
 						sourceID:          cm.Source.SourceID,
@@ -1508,6 +1530,8 @@ func (e *Engine) scanAndReconcileSource(sourceID string, inc uint64, jobID strin
 	latestCE := e.contentEpoch
 
 	if !contentOnly {
+		e.ensureWorkingEntriesLocked()
+		e.entriesDirtySeq++
 		// Remove stale memberships for this source from entries that disappeared on disk.
 		for entryID, ent := range e.entries {
 			if !containsString(ent.FileRef.SourceMemberships, sourceID) {
@@ -1528,11 +1552,13 @@ func (e *Engine) scanAndReconcileSource(sourceID string, inc uint64, jobID strin
 			}
 			ent.FileRef.SourceMemberships = m
 			e.entries[entryID] = ent
-			e.entryByPathKey[platform.CanonicalComparePath(ent.FileRef.CurrentNativePath, ent.CaseSensitive)] = entryID
 		}
 	}
 
 	// Queue content extraction for eligible files whose version, profile, or epoch changed.
+	if curSR.source.ContentPolicy.Enabled {
+		e.ensureWorkingEntriesLocked()
+	}
 	for entryID, ent := range e.entries {
 		if ent.FileRef.IsDir || ent.FileRef.IsSymlink {
 			continue
@@ -1564,6 +1590,7 @@ func (e *Engine) scanAndReconcileSource(sourceID string, inc uint64, jobID strin
 			counts.PendingExtract++
 			toExtract = append(toExtract, contentTask{
 				entryOpaqueID:     entryID,
+				fileRef:           ent.FileRef,
 				nativePath:        ent.FileRef.CurrentNativePath,
 				allowedRoot:       cm.AllowedRoot,
 				sourceID:          cm.Source.SourceID,
@@ -1576,37 +1603,54 @@ func (e *Engine) scanAndReconcileSource(sourceID string, inc uint64, jobID strin
 		}
 	}
 
-	now := time.Now().UTC()
 	counts.Indexed = e.countEntriesForSourceLocked(sourceID)
 	curSR.status.Counts = counts
 	curSR.status.Mode = effectiveMode
 	curSR.status.RequestedMode = curSR.source.Mode
 	curSR.status.FallbackReason = fallbackReason
 	curSR.ntfsCheckpoint = ntfsCP
-	curSR.status.LastSyncTime = &now
-	curSR.status.CheckpointTime = &now
-	if curSR.status.State != model.SourceStateDegraded {
-		curSR.status.State = model.SourceStateReady
-		curSR.status.Reason = ""
-		curSR.status.ErrorCode = ""
-	}
-	curSR.status.Coverage = model.Coverage{
-		Complete: counts.Inaccessible == 0 && curSR.status.State == model.SourceStateReady,
-		State:    model.CoverageComplete,
-	}
-	if counts.Inaccessible > 0 || curSR.status.State == model.SourceStateDegraded {
-		curSR.status.Coverage.State = model.CoveragePartialSourceError
-	}
-	st := curSR.status
 	e.mu.Unlock()
 
 	for _, t := range toExtract {
 		e.enqueueContentTask(t)
 	}
 	e.nameQueryCache.Clear()
-	_ = e.publishSnapshot()
+	pubErr := e.publishSnapshot()
 
-	e.publishEvent(protocol.EventIndexStatus, st)
+	// Transition source to Ready ONLY AFTER publishSnapshot() atomically commits the new generation
+	// and releases build heap, so clients polling IndexStatus == Ready always observe the published shard.
+	var st model.IndexStatus
+	publishStatus := false
+	e.mu.Lock()
+	if curSR, ok := e.sources[sourceID]; ok && curSR.source.Incarnation == inc {
+		now := time.Now().UTC()
+		curSR.status.Generation = e.generation
+		curSR.status.LastSyncTime = &now
+		curSR.status.CheckpointTime = &now
+		if pubErr != nil {
+			curSR.status.State = model.SourceStateError
+			curSR.status.ErrorCode = model.ErrInternal
+			curSR.status.Reason = pubErr.Error()
+		} else if curSR.status.State != model.SourceStateDegraded && curSR.status.State != model.SourceStatePaused {
+			curSR.status.State = model.SourceStateReady
+			curSR.status.Reason = ""
+			curSR.status.ErrorCode = ""
+		}
+		curSR.status.Coverage = model.Coverage{
+			Complete: counts.Inaccessible == 0 && curSR.status.State == model.SourceStateReady,
+			State:    model.CoverageComplete,
+		}
+		if counts.Inaccessible > 0 || curSR.status.State == model.SourceStateDegraded {
+			curSR.status.Coverage.State = model.CoveragePartialSourceError
+		}
+		st = curSR.status
+		publishStatus = true
+	}
+	e.mu.Unlock()
+
+	if publishStatus {
+		e.publishEvent(protocol.EventIndexStatus, st)
+	}
 	e.publishEvent(protocol.EventJobProgress, protocol.JobProgressEvent{
 		JobID:    jobID,
 		SourceID: sourceID,
@@ -1701,6 +1745,7 @@ func (e *Engine) walkDirInto(
 		cls := query.ClassifyFile(name, fid.IsDir && !fid.IsSymlink)
 
 		ent := &IndexedEntry{
+			ObjectID: fid.ObjectID,
 			FileRef: model.FileRef{
 				IndexDomainID:          defaultDomainID,
 				OpaqueObjectID:         opaqueObjID,
@@ -1776,8 +1821,39 @@ func (e *Engine) markSourceUnavailable(sourceID string, inc uint64, err error) {
 	e.publishEvent(protocol.EventIndexStatus, sr.status)
 }
 
+func (e *Engine) ensureWorkingEntriesLocked() {
+	if e.entries != nil {
+		return
+	}
+	e.snapMu.RLock()
+	snap := e.currentSnap
+	if snap == nil || snap.NameIndex == nil || snap.NameIndex.Count() == 0 {
+		e.snapMu.RUnlock()
+		e.entries = make(map[string]*IndexedEntry)
+		return
+	}
+	rid, ok := snap.Acquire(nil)
+	e.snapMu.RUnlock()
+	if !ok {
+		e.entries = make(map[string]*IndexedEntry)
+		return
+	}
+	defer snap.Release(rid)
+
+	ni := snap.NameIndex
+	n := ni.Count()
+	e.entries = make(map[string]*IndexedEntry, n)
+	scratch := make([]byte, 0, 512)
+	for i := 0; i < n; i++ {
+		ent := ni.MaterializeEntry(uint32(i), scratch)
+		e.entries[ent.FileRef.OpaqueEntryID] = &ent
+	}
+}
+
 func (e *Engine) recomputeMembershipsAndPrune() {
 	e.mu.Lock()
+	e.ensureWorkingEntriesLocked()
+	e.entriesDirtySeq++
 	allSources := e.sourceSliceLocked()
 	globalNameEx := append([]string(nil), e.globalNameExcludeGlobs...)
 	globalContentEx := append([]string(nil), e.globalContentExcludeGlobs...)
@@ -1798,6 +1874,7 @@ func (e *Engine) recomputeMembershipsAndPrune() {
 					e.contentBytes -= int64(len(txt))
 					delete(e.contentTexts, entryID)
 				}
+				e.contentDirty = true
 			}
 		}
 	}
@@ -1808,21 +1885,55 @@ func (e *Engine) recomputeMembershipsAndPrune() {
 }
 
 func (e *Engine) removeEntryLocked(entryID string) {
-	if ent, ok := e.entries[entryID]; ok {
-		delete(e.entryByPathKey, platform.CanonicalComparePath(ent.FileRef.CurrentNativePath, ent.CaseSensitive))
-		delete(e.entries, entryID)
+	delete(e.entries, entryID)
+	if _, hadDoc := e.contentDocs[entryID]; hadDoc {
+		delete(e.contentDocs, entryID)
+		e.contentDirty = true
 	}
-	delete(e.contentDocs, entryID)
 	if txt, ok := e.contentTexts[entryID]; ok {
 		e.contentBytes -= int64(len(txt))
 		delete(e.contentTexts, entryID)
+		e.contentDirty = true
 	}
 }
 
 func (e *Engine) countEntriesForSourceLocked(sourceID string) int64 {
+	if e.entries != nil {
+		var n int64
+		for _, ent := range e.entries {
+			if containsString(ent.FileRef.SourceMemberships, sourceID) {
+				n++
+			}
+		}
+		return n
+	}
+	e.snapMu.RLock()
+	snap := e.currentSnap
+	if snap == nil || snap.NameIndex == nil {
+		e.snapMu.RUnlock()
+		return 0
+	}
+	rid, ok := snap.Acquire(nil)
+	e.snapMu.RUnlock()
+	if !ok {
+		return 0
+	}
+	defer snap.Release(rid)
+	ni := snap.NameIndex
+	bitIdx := -1
+	for i, s := range ni.Sources() {
+		if s == sourceID {
+			bitIdx = i
+			break
+		}
+	}
+	if bitIdx < 0 || bitIdx >= 32 {
+		return 0
+	}
+	mask := uint32(1) << uint(bitIdx)
 	var n int64
-	for _, ent := range e.entries {
-		if containsString(ent.FileRef.SourceMemberships, sourceID) {
+	for i := 0; i < ni.Count(); i++ {
+		if ni.SourceMask(uint32(i))&mask != 0 {
 			n++
 		}
 	}
@@ -2006,14 +2117,18 @@ func (e *Engine) processContentTask(t contentTask) bool {
 		!sr.source.ContentPolicy.Enabled {
 		return false
 	}
-	ent, ok := e.entries[t.entryOpaqueID]
-	if !ok {
-		return false
+	fileRef := t.fileRef
+	if fileRef.OpaqueEntryID == "" {
+		if ent, ok := e.entries[t.entryOpaqueID]; ok {
+			fileRef = ent.FileRef
+		} else {
+			return false
+		}
 	}
 
 	totalRaw := out.TotalRawBytes
 	doc := &model.ContentDocument{
-		FileRef:          ent.FileRef,
+		FileRef:          fileRef,
 		ExtractorID:      out.ExtractorID,
 		ExtractorVersion: out.ExtractorVersion,
 		SourceVersion:    out.Version,
@@ -2044,6 +2159,7 @@ func (e *Engine) processContentTask(t contentTask) bool {
 		e.contentTexts[t.entryOpaqueID] = folded
 		e.contentBytes += int64(len(folded))
 	}
+	e.contentDirty = true
 
 	if sr.status.Counts.PendingExtract > 0 {
 		sr.status.Counts.PendingExtract--
@@ -2084,8 +2200,9 @@ func (e *Engine) taskStillValid(t contentTask) bool {
 		sr.source.ContentPolicy.Enabled
 }
 
-// publishSnapshot writes immutable mmap-backed filename + content shards atomically and swaps generation.
-// Enforces max 1 old generation retained for active readers (Spec IDX-003, AC-QRY-08).
+// publishSnapshot writes immutable compact binary DZN2 filename + DZC content shards atomically,
+// immediately drops transient working Go maps, and calls runtime.GC + debug.FreeOSMemory to return
+// build heap arenas to the OS (v0.1.0 memory discipline; enforces max 1 old generation for active readers).
 func (e *Engine) publishSnapshot() error {
 	e.publishMu.Lock()
 	defer e.publishMu.Unlock()
@@ -2096,66 +2213,153 @@ func (e *Engine) publishSnapshot() error {
 	polRev := e.policyRevision
 	ce := e.contentEpoch
 
-	// Copy sorted entries for deterministic DocID assignment.
-	entries := make([]IndexedEntry, 0, len(e.entries))
-	for _, ent := range e.entries {
-		entries = append(entries, *ent)
+	// Build sorted source table for compact 32-bit membership masks.
+	sourceList := make([]string, 0, len(e.sources))
+	for id := range e.sources {
+		sourceList = append(sourceList, id)
 	}
-	sort.Slice(entries, func(i, j int) bool {
-		return entries[i].FileRef.OpaqueEntryID < entries[j].FileRef.OpaqueEntryID
-	})
-
-	nameBuilder := NewTrigramBuilder()
-	entryByOpaque := make(map[string]uint32, len(entries))
-	entryByPath := make(map[string]uint32, len(entries))
-	for i := range entries {
-		docID := uint32(i)
-		entries[i].DocID = docID
-		entryByOpaque[entries[i].FileRef.OpaqueEntryID] = docID
-		entryByPath[platform.CanonicalComparePath(entries[i].FileRef.CurrentNativePath, entries[i].CaseSensitive)] = docID
-		nameBuilder.Add(docID, entries[i].NameFold)
-	}
-	nameTG := nameBuilder.Build()
-
-	contentRecs := make([]ContentRecord, 0, len(e.contentDocs))
-	for _, doc := range e.contentDocs {
-		contentRecs = append(contentRecs, ContentRecord{Document: *doc})
-	}
-	sort.Slice(contentRecs, func(i, j int) bool {
-		return contentRecs[i].Document.FileRef.OpaqueEntryID < contentRecs[j].Document.FileRef.OpaqueEntryID
-	})
-	contentBuilder := NewTrigramBuilder()
-	contentByEntry := make(map[string]uint32, len(contentRecs))
-	for i := range contentRecs {
-		docID := uint32(i)
-		contentRecs[i].DocID = docID
-		eid := contentRecs[i].Document.FileRef.OpaqueEntryID
-		contentByEntry[eid] = docID
-		if txt, ok := e.contentTexts[eid]; ok && txt != "" {
-			contentBuilder.Add(docID, txt)
+	sort.Strings(sourceList)
+	sourceBit := make(map[string]uint32, len(sourceList))
+	for i, id := range sourceList {
+		if i < 32 {
+			sourceBit[id] = uint32(1) << uint(i)
 		}
 	}
-	contentTG := contentBuilder.Build()
+
+	// Extract transient filename working map (if mutated).
+	// IMPORTANT: Do NOT clear e.entries until AFTER e.currentSnap is swapped so concurrent
+	// mutations cannot hydrate from a stale snapshot and drop entries!
+	var compactInputs []CompactEntryInput
+	namesMutated := e.entries != nil
+	capturedDirtySeq := e.entriesDirtySeq
+	if namesMutated {
+		compactInputs = make([]CompactEntryInput, 0, len(e.entries))
+		for _, ent := range e.entries {
+			var mask uint32
+			for _, sid := range ent.FileRef.SourceMemberships {
+				mask |= sourceBit[sid]
+			}
+			compactInputs = append(compactInputs, CompactEntryInput{
+				NativePath:      ent.FileRef.CurrentNativePath,
+				ParentPath:      ent.ParentPath,
+				Name:            ent.Name,
+				ObjectID:        ent.ObjectID,
+				SizeBytes:       ent.FileRef.FileVersion.SizeBytes,
+				ModTimeUnixNano: ent.FileRef.FileVersion.ModTimeUnixNano,
+				TypeGroup:       ent.TypeGroup,
+				Extension:       ent.Extension,
+				SourceMask:      mask,
+				IsDir:           ent.FileRef.IsDir,
+				IsSymlink:       ent.FileRef.IsSymlink,
+				IsOffline:       ent.FileRef.IsOffline,
+				SizeKnown:       ent.FileRef.FileVersion.SizeKnown,
+				IdentityStable:  ent.FileRef.IdentityStable,
+				CaseSensitive:   ent.CaseSensitive,
+			})
+		}
+	}
+
+	prevNameFile := e.currentNameShard
+	prevNameSHA := e.currentNameSHA256
+	prevNameCount := e.currentNameCount
+
+	contentMutated := e.contentDirty || len(e.contentDocs) > 0
+	var contentRecs []ContentRecord
+	var contentTG *TrigramIndex
+	if contentMutated && len(e.contentDocs) > 0 {
+		contentRecs = make([]ContentRecord, 0, len(e.contentDocs))
+		for _, doc := range e.contentDocs {
+			contentRecs = append(contentRecs, ContentRecord{Document: *doc})
+		}
+		sort.Slice(contentRecs, func(i, j int) bool {
+			return contentRecs[i].Document.FileRef.OpaqueEntryID < contentRecs[j].Document.FileRef.OpaqueEntryID
+		})
+		contentBuilder := NewTrigramBuilder()
+		for i := range contentRecs {
+			docID := uint32(i)
+			contentRecs[i].DocID = docID
+			eid := contentRecs[i].Document.FileRef.OpaqueEntryID
+			if txt, ok := e.contentTexts[eid]; ok && txt != "" {
+				contentBuilder.Add(docID, txt)
+			}
+		}
+		contentTG = contentBuilder.Build()
+	}
+	e.contentDirty = false
 
 	for _, sr := range e.sources {
 		sr.status.Generation = gen
 	}
 	e.mu.Unlock()
 
-	nameFile := fmt.Sprintf("gen_%d_names.dzn", gen)
-	nameSHA, nameBytes, err := writeShardFile(e.indexDir, nameFile, entries, nameTG)
-	if err != nil {
-		return err
+	var (
+		nameFile  string
+		nameSHA   string
+		nameBytes int64
+		nameCount int
+		nameIndex *MappedNameIndex
+		err       error
+	)
+
+	if namesMutated {
+		nameFile = fmt.Sprintf("gen_%d_names.dzn", gen)
+		nameCount = len(compactInputs)
+		nameSHA, nameBytes, err = WriteDZN2Shard(e.indexDir, nameFile, sourceList, compactInputs)
+		compactInputs = nil // Release transient build slice right after writing!
+		if err != nil {
+			return err
+		}
+		nameIndex, err = OpenDZN2Mapped(filepath.Join(e.indexDir, nameFile), nameSHA)
+		if err != nil {
+			return err
+		}
+		e.mu.Lock()
+		e.currentNameShard = nameFile
+		e.currentNameSHA256 = nameSHA
+		e.currentNameCount = nameCount
+		e.mu.Unlock()
+	} else if prevNameFile != "" {
+		// Content-only publish: reuse existing DZN2 binary shard without rewriting!
+		nameFile = prevNameFile
+		nameSHA = prevNameSHA
+		nameCount = prevNameCount
+		nameIndex, err = OpenDZN2Mapped(filepath.Join(e.indexDir, nameFile), nameSHA)
+		if err != nil {
+			return err
+		}
+		nameBytes = nameIndex.SizeBytesOnDisk()
 	}
-	contentFile := fmt.Sprintf("gen_%d_content.dzc", gen)
-	contentSHA, contentBytes, err := writeShardFile(e.indexDir, contentFile, contentRecs, contentTG)
-	if err != nil {
-		_ = os.Remove(filepath.Join(e.indexDir, nameFile))
-		return err
+
+	var (
+		contentFile  string
+		contentSHA   string
+		contentBytes int64
+		contentMap   platform.MappedFile
+		contentView  *MappedTrigramView
+		decodedDocs  []ContentRecord
+	)
+	if len(contentRecs) > 0 {
+		contentFile = fmt.Sprintf("gen_%d_content.dzc", gen)
+		contentSHA, contentBytes, err = writeContentShardFile(e.indexDir, contentFile, contentRecs, contentTG)
+		contentRecs = nil
+		contentTG = nil
+		if err != nil {
+			if nameIndex != nil {
+				_ = nameIndex.Close()
+			}
+			return err
+		}
+		contentMap, contentView, err = openContentShardMapped(filepath.Join(e.indexDir, contentFile), contentSHA, &decodedDocs)
+		if err != nil {
+			if nameIndex != nil {
+				_ = nameIndex.Close()
+			}
+			return err
+		}
 	}
 
 	manifest := GenerationManifest{
-		IndexFormatVersion: model.IndexFormatVersion,
+		IndexFormatVersion: DZN2FormatVersion,
 		SeekfsBaseline:     model.SeekfsBaseline,
 		ForkVersion:        model.ForkVersion,
 		Generation:         gen,
@@ -2163,44 +2367,39 @@ func (e *Engine) publishSnapshot() error {
 		ContentEpoch:       ce,
 		NameShardFile:      nameFile,
 		NameShardSHA256:    nameSHA,
-		NameEntryCount:     len(entries),
+		NameEntryCount:     nameCount,
 		ContentShardFile:   contentFile,
 		ContentShardSHA256: contentSHA,
-		ContentDocCount:    len(contentRecs),
+		ContentDocCount:    len(decodedDocs),
 		PublishedAt:        time.Now().UTC(),
 	}
 	if err := WriteManifestAtomically(e.indexDir, manifest); err != nil {
+		if nameIndex != nil {
+			_ = nameIndex.Close()
+		}
+		if contentMap != nil {
+			_ = contentMap.Close()
+		}
 		return err
 	}
 
-	// Memory-map the freshly published shards via OS mmap (Windows MapViewOfFile / Linux mmap).
-	var decodedEntries []IndexedEntry
-	nameMap, nameView, err := openShardMapped(filepath.Join(e.indexDir, nameFile), nameSHA, &decodedEntries)
-	if err != nil {
-		return err
+	var nameTGView *MappedTrigramView
+	if nameIndex != nil {
+		nameTGView = nameIndex.Trigrams()
 	}
-	var decodedContent []ContentRecord
-	contentMap, contentView, err := openShardMapped(filepath.Join(e.indexDir, contentFile), contentSHA, &decodedContent)
-	if err != nil {
-		_ = nameMap.Close()
-		return err
-	}
-
 	newSnap := &Snapshot{
-		Generation:      gen,
-		PolicyRevision:  polRev,
-		ContentEpoch:    ce,
-		Entries:         decodedEntries,
-		EntryByOpaqueID: entryByOpaque,
-		EntryByPathKey:  entryByPath,
-		ContentDocs:     decodedContent,
-		ContentByEntry:  contentByEntry,
-		NameTrigrams:    nameView,
-		ContentTrigrams: contentView,
-		nameMap:         nameMap,
-		contentMap:      contentMap,
-		diskBytes:       nameBytes + contentBytes,
-		activeCancel:    make(map[uint64]func()),
+		Generation:         gen,
+		PolicyRevision:     polRev,
+		ContentEpoch:       ce,
+		NameIndex:          nameIndex,
+		NameTrigrams:       nameTGView,
+		ContentDocs:        decodedDocs,
+		ContentTrigrams:    contentView,
+		ContentShardFile:   contentFile,
+		ContentShardSHA256: contentSHA,
+		contentMap:         contentMap,
+		diskBytes:          nameBytes + contentBytes,
+		activeCancel:       make(map[uint64]func()),
 	}
 	newSnap.refs.Store(1)
 
@@ -2223,18 +2422,35 @@ func (e *Engine) publishSnapshot() error {
 	}
 	e.snapMu.Unlock()
 
+	// Release transient e.entries ONLY AFTER e.currentSnap is live AND no concurrent mutation happened!
+	releasedEntries := false
+	if namesMutated {
+		e.mu.Lock()
+		if e.entriesDirtySeq == capturedDirtySeq {
+			e.entries = nil
+			releasedEntries = true
+		}
+		e.mu.Unlock()
+	}
+
 	totalDisk := nameBytes + contentBytes
 	if e.oldSnap != nil {
 		totalDisk += e.oldSnap.DiskBytes()
 	}
 	e.indexDisk.Store(totalDisk)
 
-	// Prune obsolete shard files from generations older than (gen - 1) if unmapped.
-	e.pruneOldShardFiles(gen)
+	// Prune obsolete shard files from generations older than active current/reused shards.
+	e.pruneOldShardFiles(gen, nameFile, contentFile)
+
+	// Immediately release transient build heap back to the OS (v0.1.0 memory discipline).
+	if releasedEntries && nameCount >= 500 {
+		runtime.GC()
+		debug.FreeOSMemory()
+	}
 	return nil
 }
 
-func (e *Engine) pruneOldShardFiles(currentGen uint64) {
+func (e *Engine) pruneOldShardFiles(currentGen uint64, keepNameFile, keepContentFile string) {
 	entries, err := os.ReadDir(e.indexDir)
 	if err != nil {
 		return
@@ -2249,10 +2465,24 @@ func (e *Engine) pruneOldShardFiles(currentGen uint64) {
 		if !strings.HasPrefix(name, "gen_") {
 			continue
 		}
-		if strings.HasPrefix(name, keepCur) || (keepPrev != "" && strings.HasPrefix(name, keepPrev)) {
+		if name == keepNameFile || name == keepContentFile ||
+			strings.HasPrefix(name, keepCur) || (keepPrev != "" && strings.HasPrefix(name, keepPrev)) {
 			continue
 		}
 		_ = os.Remove(filepath.Join(e.indexDir, name))
+	}
+}
+
+func (e *Engine) cleanLegacyShards() {
+	entries, err := os.ReadDir(e.indexDir)
+	if err != nil {
+		return
+	}
+	for _, de := range entries {
+		name := de.Name()
+		if strings.HasPrefix(name, "gen_") || name == "manifest.json" {
+			_ = os.Remove(filepath.Join(e.indexDir, name))
+		}
 	}
 }
 
@@ -2268,11 +2498,9 @@ func (e *Engine) loadCommittedGeneration() error {
 		return err
 	}
 
-	var entries []IndexedEntry
-	var nameMap platform.MappedFile
-	var nameView *MappedTrigramView
+	var nameIndex *MappedNameIndex
 	if manifest.NameShardFile != "" {
-		nameMap, nameView, err = openShardMapped(filepath.Join(e.indexDir, manifest.NameShardFile), manifest.NameShardSHA256, &entries)
+		nameIndex, err = OpenDZN2Mapped(filepath.Join(e.indexDir, manifest.NameShardFile), manifest.NameShardSHA256)
 		if err != nil {
 			return err
 		}
@@ -2282,62 +2510,57 @@ func (e *Engine) loadCommittedGeneration() error {
 	var contentMap platform.MappedFile
 	var contentView *MappedTrigramView
 	if manifest.ContentShardFile != "" {
-		contentMap, contentView, err = openShardMapped(filepath.Join(e.indexDir, manifest.ContentShardFile), manifest.ContentShardSHA256, &contentRecs)
+		contentMap, contentView, err = openContentShardMapped(filepath.Join(e.indexDir, manifest.ContentShardFile), manifest.ContentShardSHA256, &contentRecs)
 		if err != nil {
-			if nameMap != nil {
-				_ = nameMap.Close()
+			if nameIndex != nil {
+				_ = nameIndex.Close()
 			}
 			return err
 		}
 	}
 
-	entryByOpaque := make(map[string]uint32, len(entries))
-	entryByPath := make(map[string]uint32, len(entries))
-	contentByEntry := make(map[string]uint32, len(contentRecs))
-
 	e.mu.Lock()
 	e.generation = manifest.Generation
-	for i := range entries {
-		ent := entries[i]
-		e.entries[ent.FileRef.OpaqueEntryID] = &ent
-		e.entryByPathKey[platform.CanonicalComparePath(ent.FileRef.CurrentNativePath, ent.CaseSensitive)] = ent.FileRef.OpaqueEntryID
-		entryByOpaque[ent.FileRef.OpaqueEntryID] = ent.DocID
-		entryByPath[platform.CanonicalComparePath(ent.FileRef.CurrentNativePath, ent.CaseSensitive)] = ent.DocID
-	}
+	e.currentNameShard = manifest.NameShardFile
+	e.currentNameSHA256 = manifest.NameShardSHA256
+	e.currentNameCount = manifest.NameEntryCount
+	// ZERO Go heap copy of filename entries on startup — they remain purely zero-copy mmap'd!
+	e.entries = nil
 	for i := range contentRecs {
 		rec := contentRecs[i]
 		if rec.Document.ContentEpoch == e.contentEpoch {
 			docCopy := rec.Document
 			e.contentDocs[docCopy.FileRef.OpaqueEntryID] = &docCopy
-			contentByEntry[docCopy.FileRef.OpaqueEntryID] = rec.DocID
 		}
 	}
 	e.mu.Unlock()
 
 	var diskBytes int64
-	if nameMap != nil {
-		diskBytes += nameMap.Size()
+	if nameIndex != nil {
+		diskBytes += nameIndex.SizeBytesOnDisk()
 	}
 	if contentMap != nil {
 		diskBytes += contentMap.Size()
 	}
 	e.indexDisk.Store(diskBytes)
 
+	var nameTGView *MappedTrigramView
+	if nameIndex != nil {
+		nameTGView = nameIndex.Trigrams()
+	}
 	snap := &Snapshot{
-		Generation:      manifest.Generation,
-		PolicyRevision:  e.policyRevision,
-		ContentEpoch:    e.contentEpoch,
-		Entries:         entries,
-		EntryByOpaqueID: entryByOpaque,
-		EntryByPathKey:  entryByPath,
-		ContentDocs:     contentRecs,
-		ContentByEntry:  contentByEntry,
-		NameTrigrams:    nameView,
-		ContentTrigrams: contentView,
-		nameMap:         nameMap,
-		contentMap:      contentMap,
-		diskBytes:       diskBytes,
-		activeCancel:    make(map[uint64]func()),
+		Generation:         manifest.Generation,
+		PolicyRevision:     e.policyRevision,
+		ContentEpoch:       e.contentEpoch,
+		NameIndex:          nameIndex,
+		NameTrigrams:       nameTGView,
+		ContentDocs:        contentRecs,
+		ContentTrigrams:    contentView,
+		ContentShardFile:   manifest.ContentShardFile,
+		ContentShardSHA256: manifest.ContentShardSHA256,
+		contentMap:         contentMap,
+		diskBytes:          diskBytes,
+		activeCancel:       make(map[uint64]func()),
 	}
 	snap.refs.Store(1)
 	e.snapMu.Lock()

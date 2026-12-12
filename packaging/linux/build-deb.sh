@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build a Debian/Ubuntu/Linux Mint .deb package for DeziroMenu (Native GTK 4.14+, zero WebKitGTK).
-VERSION="${VERSION:-0.0.1}"
+# Build Debian/Ubuntu/Linux Mint .deb package for DeziroMenu v0.1.0 (amd64 & arm64, GTK 4.14+, zero WebKitGTK).
+VERSION="${VERSION:-0.1.0}"
 ARCH="${ARCH:-amd64}"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DIST_DIR="${ROOT_DIR}/dist"
@@ -15,15 +15,20 @@ mkdir -p \
   "${PKG_DIR}/usr/bin" \
   "${PKG_DIR}/usr/share/applications" \
   "${PKG_DIR}/usr/share/icons/hicolor/scalable/apps" \
+  "${PKG_DIR}/usr/share/icons/hicolor/64x64/apps" \
+  "${PKG_DIR}/usr/share/icons/hicolor/128x128/apps" \
+  "${PKG_DIR}/usr/share/icons/hicolor/256x256/apps" \
+  "${PKG_DIR}/usr/share/icons/hicolor/512x512/apps" \
+  "${PKG_DIR}/usr/lib/systemd/user" \
   "${PKG_DIR}/usr/share/doc/deziromenu"
 
 LDFLAGS="-s -w -X main.version=${VERSION}"
 
 echo "[deziromenu] Building Linux (${ARCH}) binaries with -tags mygo_nowebview..."
-GOOS=linux GOARCH="${ARCH}" go build -tags mygo_nowebview -ldflags "${LDFLAGS}" -o "${PKG_DIR}/usr/bin/deziromenu" "${ROOT_DIR}/cmd/deziromenu"
-GOOS=linux GOARCH="${ARCH}" go build -ldflags "${LDFLAGS}" -o "${PKG_DIR}/usr/bin/deziromenud" "${ROOT_DIR}/cmd/deziromenud"
-GOOS=linux GOARCH="${ARCH}" go build -ldflags "${LDFLAGS}" -o "${PKG_DIR}/usr/bin/deziromenuctl" "${ROOT_DIR}/cmd/deziromenuctl"
-GOOS=linux GOARCH="${ARCH}" go build -ldflags "${LDFLAGS}" -o "${PKG_DIR}/usr/bin/deziromenu-extractor" "${ROOT_DIR}/cmd/deziromenu-extractor"
+CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build -tags mygo_nowebview -trimpath -ldflags "${LDFLAGS}" -o "${PKG_DIR}/usr/bin/deziromenu" "${ROOT_DIR}/cmd/deziromenu"
+CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build -trimpath -ldflags "${LDFLAGS}" -o "${PKG_DIR}/usr/bin/deziromenud" "${ROOT_DIR}/cmd/deziromenud"
+CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build -trimpath -ldflags "${LDFLAGS}" -o "${PKG_DIR}/usr/bin/deziromenuctl" "${ROOT_DIR}/cmd/deziromenuctl"
+CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build -trimpath -ldflags "${LDFLAGS}" -o "${PKG_DIR}/usr/bin/deziromenu-extractor" "${ROOT_DIR}/cmd/deziromenu-extractor"
 
 chmod 0755 \
   "${PKG_DIR}/usr/bin/deziromenu" \
@@ -35,8 +40,17 @@ install -m 0644 "${ROOT_DIR}/packaging/linux/io.deziro.DeziroMenu.desktop" \
   "${PKG_DIR}/usr/share/applications/io.deziro.DeziroMenu.desktop"
 install -m 0644 "${ROOT_DIR}/packaging/linux/io.deziro.DeziroMenu.svg" \
   "${PKG_DIR}/usr/share/icons/hicolor/scalable/apps/io.deziro.DeziroMenu.svg"
+for sz in 64 128 256 512; do
+  install -m 0644 "${ROOT_DIR}/packaging/icons/hicolor/${sz}x${sz}.png" \
+    "${PKG_DIR}/usr/share/icons/hicolor/${sz}x${sz}/apps/io.deziro.DeziroMenu.png"
+done
+install -m 0644 "${ROOT_DIR}/packaging/linux/deziromenud.service" \
+  "${PKG_DIR}/usr/lib/systemd/user/deziromenud.service"
 install -m 0644 "${ROOT_DIR}/packaging/README.md" \
   "${PKG_DIR}/usr/share/doc/deziromenu/README.md"
+if [[ -f "${ROOT_DIR}/LICENSE" ]]; then
+  install -m 0644 "${ROOT_DIR}/LICENSE" "${PKG_DIR}/usr/share/doc/deziromenu/LICENSE"
+fi
 if [[ -f "${ROOT_DIR}/THIRD_PARTY_NOTICES.md" ]]; then
   install -m 0644 "${ROOT_DIR}/THIRD_PARTY_NOTICES.md" \
     "${PKG_DIR}/usr/share/doc/deziromenu/THIRD_PARTY_NOTICES.md"
@@ -51,10 +65,10 @@ Architecture: ${ARCH}
 Maintainer: DeziroMenu Maintainers <maintainers@deziro.io>
 Depends: libc6, libgtk-4-1 (>= 4.14)
 Recommends: libgtk4-layer-shell0, xdg-desktop-portal
-Description: Native cross-platform application launcher and local search
- DeziroMenu is a native GTK4 application launcher and local filename/content
- search tool powered by a user-owned seekfs-derived engine. Built with MyGo
- Native UI (-tags mygo_nowebview) without WebKitGTK.
+Description: Native cross-platform application launchpad and local search
+ DeziroMenu is a native GTK4 application launchpad and local filename/content
+ card-list search tool powered by a user-owned seekfs-derived engine. Built with
+ MyGo Native UI (-tags mygo_nowebview) and deziro-ui themes without WebKitGTK.
 EOF
 
 cat > "${PKG_DIR}/DEBIAN/postinst" <<'EOF'
@@ -72,8 +86,6 @@ chmod 0755 "${PKG_DIR}/DEBIAN/postinst"
 cat > "${PKG_DIR}/DEBIAN/postrm" <<'EOF'
 #!/usr/bin/env bash
 set -e
-# Spec §14.3 / §17.2: Uninstall preserves user data under XDG config/state/cache
-# and never deletes indexed user directories.
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database /usr/share/applications || true
 fi

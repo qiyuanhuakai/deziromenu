@@ -8,10 +8,10 @@ const (
 	AppID               = "io.deziro.DeziroMenu"
 	LinuxXDGDirName     = "deziro-menu"
 	WindowsDataDirName  = "DeziroMenu"
-	AppVersion          = "0.0.1"
+	AppVersion          = "0.1.0"
 	ProtocolVersion     = 1
 	ConfigSchemaVersion = 1
-	IndexFormatVersion  = 1
+	IndexFormatVersion  = 2
 	SeekfsBaseline      = "v1.12.1 (05bfa9e71b4e9c8cb0dc1dabffded9110f3431ef)"
 	ForkVersion         = "deziromenu-fork-0.1"
 )

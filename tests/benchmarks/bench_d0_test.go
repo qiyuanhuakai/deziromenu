@@ -41,7 +41,21 @@ func (d *d0BenchDesktop) RegisterHotkey(context.Context, string, func()) (deskto
 }
 func (d *d0BenchDesktop) UnregisterHotkey(context.Context) error       { return nil }
 func (d *d0BenchDesktop) HotkeyStatus() desktop.HotkeyStatus           { return desktop.HotkeyStatus{} }
-func (d *d0BenchDesktop) CustomShortcutCommand() string                { return "deziromenu --show" }
+func (d *d0BenchDesktop) RegisterSurfaceHotkey(context.Context, model.SurfaceMode, model.HotkeyBinding, func()) (desktop.HotkeyStatus, error) {
+	return desktop.HotkeyStatus{State: model.HotkeyActive}, nil
+}
+func (d *d0BenchDesktop) UnregisterSurfaceHotkey(context.Context, model.SurfaceMode) error { return nil }
+func (d *d0BenchDesktop) SurfaceHotkeyStatus(model.SurfaceMode) desktop.HotkeyStatus {
+	return desktop.HotkeyStatus{State: model.HotkeyActive}
+}
+func (d *d0BenchDesktop) CustomShortcutCommand() string                { return "deziromenu --search" }
+func (d *d0BenchDesktop) CustomShortcutCommandFor(s model.SurfaceMode) string {
+	if s == model.SurfaceLaunchpad {
+		return "deziromenu --launchpad"
+	}
+	return "deziromenu --search"
+}
+func (d *d0BenchDesktop) Close() error                                 { return nil }
 func (d *d0BenchDesktop) AutostartEnabled(context.Context) (bool, error) { return false, nil }
 func (d *d0BenchDesktop) SetAutostart(context.Context, bool) error     { return nil }
 func (d *d0BenchDesktop) DefaultSearchRoots(context.Context) []desktop.SuggestedRoot { return nil }

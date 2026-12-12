@@ -217,6 +217,10 @@ func (e *Engine) PollNTFSJournal(ctx context.Context, sourceID string) error {
 	cpNew := res.Checkpoint
 	cur.ntfsCheckpoint = &cpNew
 
+	if len(res.Records) > 0 {
+		e.ensureWorkingEntriesLocked()
+		e.entriesDirtySeq++
+	}
 	for _, rec := range res.Records {
 		switch rec.ChangeKind {
 		case ntfshelper.ChangeDeleted, ntfshelper.ChangeACLRevoked:
@@ -237,7 +241,6 @@ func (e *Engine) PollNTFSJournal(ctx context.Context, sourceID string) error {
 			if len(memberships) > 0 {
 				ent := metadataRecordToIndexedEntry(rec, src, memberships, cs)
 				e.entries[ent.FileRef.OpaqueEntryID] = ent
-				e.entryByPathKey[platform.CanonicalComparePath(ent.FileRef.CurrentNativePath, cs)] = ent.FileRef.OpaqueEntryID
 				changed = true
 			}
 		default:
@@ -245,7 +248,6 @@ func (e *Engine) PollNTFSJournal(ctx context.Context, sourceID string) error {
 			if len(memberships) > 0 {
 				ent := metadataRecordToIndexedEntry(rec, src, memberships, cs)
 				e.entries[ent.FileRef.OpaqueEntryID] = ent
-				e.entryByPathKey[platform.CanonicalComparePath(ent.FileRef.CurrentNativePath, cs)] = ent.FileRef.OpaqueEntryID
 				changed = true
 			}
 		}
@@ -278,6 +280,7 @@ func metadataRecordToIndexedEntry(rec ntfshelper.MetadataRecord, src model.Sourc
 	cls := query.ClassifyFile(name, isDir)
 
 	return &IndexedEntry{
+		ObjectID: rec.FRN,
 		FileRef: model.FileRef{
 			IndexDomainID:          defaultDomainID,
 			OpaqueObjectID:         opaqueObjID,

@@ -3,7 +3,11 @@
 ; preserves %LOCALAPPDATA%\DeziroMenu on uninstall by default and never touches indexed user files.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.0.1"
+  #define MyAppVersion "0.1.0"
+#endif
+
+#ifndef MyAppArch
+  #define MyAppArch "amd64"
 #endif
 
 #define MyAppName "DeziroMenu"
@@ -21,12 +25,13 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\..\dist
-OutputBaseFilename=DeziroMenu-{#MyAppVersion}-windows-amd64-setup
+OutputBaseFilename=DeziroMenu-{#MyAppVersion}-windows-{#MyAppArch}-setup
+SetupIconFile=..\icons\deziromenu.ico
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 DisableProgramGroupPage=yes
-UninstallDisplayIcon={app}\{#MyAppExeName}
+UninstallDisplayIcon={app}\deziromenu.ico
 CloseApplications=yes
 
 [Languages]
@@ -37,16 +42,18 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription:
 Name: "autostart"; Description: "Start DeziroMenu at sign-in (single user-level entry)"; GroupDescription: "Startup:"; Flags: unchecked
 
 [Files]
-Source: "..\..\dist\win-stage\deziromenu.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\..\dist\win-stage\deziromenud.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\..\dist\win-stage\deziromenuctl.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\..\dist\win-stage\deziromenu-extractor.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\..\dist\win-stage\deziromenu-ntfs-helper.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\dist\win-stage-{#MyAppArch}\deziromenu.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\dist\win-stage-{#MyAppArch}\deziromenud.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\dist\win-stage-{#MyAppArch}\deziromenuctl.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\dist\win-stage-{#MyAppArch}\deziromenu-extractor.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\dist\win-stage-{#MyAppArch}\deziromenu-ntfs-helper.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\icons\deziromenu.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--show"
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--show"; Tasks: desktopicon
+Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--search"; IconFilename: "{app}\deziromenu.ico"
+Name: "{autoprograms}\{#MyAppName} Launchpad"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--launchpad"; IconFilename: "{app}\deziromenu.ico"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--search"; IconFilename: "{app}\deziromenu.ico"; Tasks: desktopicon
 
 [Registry]
 ; Single user-level autostart entry (Spec §17.2)

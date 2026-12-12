@@ -5,10 +5,11 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 )
 
-func TestThemeModesAndKit(t *testing.T) {
+func TestAllFourCompiledMaterialsLightAndDark(t *testing.T) {
 	if !ResolveDark(ThemeDark, false) {
 		t.Fatalf("ThemeDark should resolve to dark")
 	}
@@ -19,22 +20,42 @@ func TestThemeModesAndKit(t *testing.T) {
 		t.Fatalf("ThemeFollowSystem should follow systemDark")
 	}
 
-	prefs := AppearancePrefs{
-		ThemeMode:     ThemeDark,
-		Density:       DensityCompact,
-		FontScale:     1.25,
-		ReducedMotion: true,
-		BlurAvailable: false,
+	materials := []model.ThemeMaterial{
+		model.MaterialFlat,
+		model.MaterialLiquidGlass,
+		model.MaterialMica,
+		model.MaterialAcrylic,
 	}
-	_, tokens, dark := BuildKit(prefs, false)
-	if !dark {
-		t.Fatalf("expected dark=true")
+	for _, mat := range materials {
+		for _, mode := range []ThemeMode{ThemeLight, ThemeDark} {
+			prefs := AppearancePrefs{
+				Material:      mat,
+				ThemeMode:     mode,
+				Density:       DensityCompact,
+				FontScale:     1.15,
+				ReducedMotion: true,
+				BlurAvailable: true,
+			}
+			_, spec := BuildMaterialKit(prefs, false)
+			if spec.Dark != (mode == ThemeDark) {
+				t.Fatalf("material %s mode %s: unexpected dark=%v", mat, mode, spec.Dark)
+			}
+			if spec.Material != mat {
+				t.Fatalf("expected spec.Material=%s, got %s", mat, spec.Material)
+			}
+			if spec.Tokens.Accent == "" || spec.Tokens.Background == "" {
+				t.Fatalf("material %s mode %s: empty tokens (%+v)", mat, mode, spec.Tokens)
+			}
+			if spec.Tokens.TransitionMs != 0 {
+				t.Fatalf("expected TransitionMs=0 when ReducedMotion=true, got %d", spec.Tokens.TransitionMs)
+			}
+			if spec.Tokens.RowHeight != 42 {
+				t.Fatalf("expected compact RowHeight=42, got %d", spec.Tokens.RowHeight)
+			}
+		}
 	}
-	if tokens.TransitionMs != 0 {
-		t.Fatalf("expected TransitionMs=0 when ReducedMotion=true, got %d", tokens.TransitionMs)
-	}
-	if tokens.RowHeight != 40 {
-		t.Fatalf("expected compact RowHeight=40, got %d", tokens.RowHeight)
+	if got := len(loadCompiledThemes()); got != 4 {
+		t.Fatalf("expected all 4 compiled deziro-ui themes loaded, got %d", got)
 	}
 }
 
@@ -56,12 +77,25 @@ func TestTextureCacheBudgetAndRelease(t *testing.T) {
 	}
 }
 
-func TestFormatHelpers(t *testing.T) {
-	// ScopeAll must explicitly say "应用与文件名" per Spec §3.1
-	all := ScopeMetaFor(model.ScopeAll)
-	if all.Subtitle != "应用与文件名" {
-		t.Fatalf("ScopeAll subtitle = %q, want 应用与文件名", all.Subtitle)
+func TestFormatHelpersAndIcons(t *testing.T) {
+	locZh := i18n.New(model.LangZhCN, "")
+	locEn := i18n.New(model.LangEn, "")
+	locEo := i18n.New(model.LangEo, "")
+
+	// ScopeAll must explicitly say "应用与文件名" (zh-CN) / "Apps & Filenames" (en) / Esperanto
+	allZh := ScopeMetaForLoc(locZh, model.ScopeAll)
+	if allZh.Subtitle != "应用与文件名" {
+		t.Fatalf("ScopeAll zh-CN subtitle = %q, want 应用与文件名", allZh.Subtitle)
 	}
+	allEn := ScopeMetaForLoc(locEn, model.ScopeAll)
+	if !strings.Contains(allEn.Subtitle, "Apps") {
+		t.Fatalf("ScopeAll en subtitle = %q, expected Apps", allEn.Subtitle)
+	}
+	allEo := ScopeMetaForLoc(locEo, model.ScopeAll)
+	if allEo.Subtitle == "" {
+		t.Fatalf("ScopeAll eo subtitle should be non-empty")
+	}
+
 	if NextScope(model.ScopeAll, false) != model.ScopeApps {
 		t.Fatalf("NextScope forward mismatch")
 	}
@@ -78,10 +112,18 @@ func TestFormatHelpers(t *testing.T) {
 	}
 	// Snippet location must never fake line numbers
 	page := 3
-	if got := FormatSnippetLocation(model.Snippet{PageNumber: &page, Section: "Slide 3"}); !strings.Contains(got, "第 3 页") {
+	if got := FormatSnippetLocationLoc(locZh, model.Snippet{PageNumber: &page, Section: "Slide 3"}); !strings.Contains(got, "第 3 页") {
 		t.Fatalf("unexpected snippet page location: %q", got)
 	}
-	if pngBytes := TrayIconPNG(); len(pngBytes) == 0 {
+	// DeziroMenu icon PNG & ICO outputs
+	if pngBytes := TrayIconPNG(); len(pngBytes) < 100 {
 		t.Fatalf("expected non-empty tray icon PNG")
+	}
+	if appPNG := AppIconPNG(); len(appPNG) < 500 {
+		t.Fatalf("expected non-empty app icon PNG")
+	}
+	icoBytes := EncodeWindowsICO([]int{16, 32, 64})
+	if len(icoBytes) < 100 {
+		t.Fatalf("EncodeWindowsICO returned empty/tiny bytes: len=%d", len(icoBytes))
 	}
 }

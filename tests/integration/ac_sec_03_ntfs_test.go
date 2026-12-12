@@ -41,8 +41,8 @@ func TestAC_SEC_03_NTFSHelperAndGracefulFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("deziromenu-ntfs-helper --version failed: %v\n%s", err, string(verOut))
 	}
-	if !strings.Contains(string(verOut), "0.0.1") {
-		t.Errorf("expected version 0.0.1 in %q", string(verOut))
+	if !strings.Contains(string(verOut), model.AppVersion) {
+		t.Errorf("expected version %s in %q", model.AppVersion, string(verOut))
 	}
 	selfOut, err := exec.Command(helperBin, "--self-test").CombinedOutput()
 	if err != nil {

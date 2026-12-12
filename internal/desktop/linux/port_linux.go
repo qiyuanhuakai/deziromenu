@@ -25,7 +25,7 @@ const (
 )
 
 // Port implements desktop.DesktopPort on Linux (Cinnamon/X11, GNOME/Wayland, KDE/Wayland)
-// per Spec §2, §4, §8, §9, §17.2.
+// per Spec §2, §4, §8, §9, §17.2, and v0.1.0 multi-surface hotkeys.
 type Port struct {
 	opts      desktop.PortOptions
 	iconCache *desktop.IconCache
@@ -35,6 +35,8 @@ type Port struct {
 	mu               sync.Mutex
 	activeHotkeyAcc  string
 	registeredWithMG bool
+	surfaceHotkeys   map[model.SurfaceMode]*desktop.HotkeyManager
+	surfaceComboAccs map[model.SurfaceMode]string
 }
 
 // NewPort creates a Linux DesktopPort implementation.
@@ -42,11 +44,18 @@ func NewPort(opts desktop.PortOptions) *Port {
 	if opts.CustomShortcutCommand == "" {
 		opts.CustomShortcutCommand = desktop.DefaultCustomShortcutCommand
 	}
+	searchHM := desktop.NewHotkeyManager(opts.CustomShortcutCommand)
+	launchpadHM := desktop.NewHotkeyManager(desktop.DefaultCustomLaunchpadShortcutCommand)
 	return &Port{
 		opts:      opts,
 		iconCache: desktop.NewIconCache(opts.IconCacheMaxBytes),
-		hotkeys:   desktop.NewHotkeyManager(opts.CustomShortcutCommand),
+		hotkeys:   searchHM,
 		terminal:  NewTerminalLauncher(),
+		surfaceHotkeys: map[model.SurfaceMode]*desktop.HotkeyManager{
+			model.SurfaceSearch:    searchHM,
+			model.SurfaceLaunchpad: launchpadHM,
+		},
+		surfaceComboAccs: make(map[model.SurfaceMode]string),
 	}
 }
 
@@ -559,14 +568,165 @@ func (p *Port) UnregisterHotkey(_ context.Context) error {
 	return nil
 }
 
-// HotkeyStatus returns the current hotkey status snapshot.
+// HotkeyStatus returns the current hotkey status snapshot for Search.
 func (p *Port) HotkeyStatus() desktop.HotkeyStatus {
-	return p.hotkeys.Status()
+	return p.SurfaceHotkeyStatus(model.SurfaceSearch)
 }
 
-// CustomShortcutCommand returns "deziromenu --show".
+// RegisterSurfaceHotkey registers a Combo or reports honest platform status for Double-Tap / Long-Press
+// on Linux (Wayland compositors restrict raw global single-modifier hooks; provides copyable custom commands).
+func (p *Port) RegisterSurfaceHotkey(ctx context.Context, surface model.SurfaceMode, binding model.HotkeyBinding, onActivate func()) (desktop.HotkeyStatus, error) {
+	if !surface.IsValid() {
+		surface = model.SurfaceSearch
+	}
+	hm := p.managerForSurface(surface)
+	customCmd := desktop.CustomShortcutCommandForSurface(surface)
+	if err := binding.Validate(); err != nil {
+		st := hm.SetError(err.Error())
+		st.Trigger = binding.Trigger
+		st.CustomCommand = customCmd
+		return st, err
+	}
+
+	_ = p.UnregisterSurfaceHotkey(ctx, surface)
+
+	session := detectSessionType()
+	if session == model.SessionHeadless {
+		st := hm.SetUnavailable("no graphical session detected; bind a custom shortcut to: " + customCmd)
+		st.Trigger = binding.Trigger
+		st.CustomCommand = customCmd
+		return st, nil
+	}
+
+	// On Linux Wayland (and unprivileged X11 without root evdev), raw global single-modifier tap/hold
+	// hooks are restricted by compositor security; surface explicit fallback guidance cleanly.
+	if binding.Trigger == model.HotkeyTriggerDoubleTap || binding.Trigger == model.HotkeyTriggerLongPress {
+		reason := fmt.Sprintf("global %s modifier hooks are restricted on Linux %s; select a Combo shortcut or bind a desktop shortcut to: %s",
+			binding.DisplayString(), session, customCmd)
+		st := hm.SetUnavailable(reason)
+		st.Trigger = binding.Trigger
+		st.Requested = binding.DisplayString()
+		st.CustomCommand = customCmd
+		st.GestureSupported = false
+		return st, nil
+	}
+
+	// Combo shortcut path (X11 direct or Wayland GlobalShortcuts portal).
+	if session == model.SessionWayland && !probeGlobalShortcutsPortal() {
+		st := hm.SetUnavailable("GlobalShortcuts portal unavailable in this Wayland session; bind a custom desktop shortcut to: " + customCmd)
+		st.Trigger = binding.Trigger
+		st.CustomCommand = customCmd
+		return st, nil
+	}
+	if !p.opts.UseMyGoRuntime {
+		st := hm.SetUnavailable("global hotkey requires active MyGo desktop runtime")
+		st.Trigger = binding.Trigger
+		st.CustomCommand = customCmd
+		return st, nil
+	}
+
+	isWayland := session == model.SessionWayland
+	hm.BeginRegistering(binding.Combo, isWayland)
+
+	opts := mygo.GlobalShortcutOptions{
+		ID:          hotkeyShortcutID + "-" + string(surface),
+		Description: hotkeyDescription + " (" + string(surface) + ")",
+	}
+	if isWayland {
+		opts.OnKeys = func(boundKeys string) {
+			hm.HandleWaylandPortalKeys(boundKeys)
+		}
+	}
+
+	err := mygo.GlobalShortcut.RegisterWith(binding.Combo, opts, func() {
+		if onActivate != nil {
+			onActivate()
+		}
+	})
+	if err != nil {
+		state := desktop.ClassifyRegistrationError(err)
+		var st desktop.HotkeyStatus
+		switch state {
+		case model.HotkeyConflict:
+			st = hm.SetConflict(binding.Combo, err.Error())
+		case model.HotkeyUnavailable:
+			st = hm.SetUnavailable(err.Error())
+		default:
+			st = hm.SetError(err.Error())
+		}
+		st.Trigger = binding.Trigger
+		st.CustomCommand = customCmd
+		return st, err
+	}
+
+	p.mu.Lock()
+	p.surfaceComboAccs[surface] = binding.Combo
+	if surface == model.SurfaceSearch {
+		p.activeHotkeyAcc = binding.Combo
+		p.registeredWithMG = true
+	}
+	p.mu.Unlock()
+
+	if isWayland {
+		st := hm.Status()
+		st.Trigger = binding.Trigger
+		st.CustomCommand = customCmd
+		return st, nil
+	}
+	st := hm.SetActive(binding.Combo)
+	st.Trigger = binding.Trigger
+	st.CustomCommand = customCmd
+	return st, nil
+}
+
+// UnregisterSurfaceHotkey releases the shortcut for surface on Linux.
+func (p *Port) UnregisterSurfaceHotkey(_ context.Context, surface model.SurfaceMode) error {
+	if !surface.IsValid() {
+		surface = model.SurfaceSearch
+	}
+	p.mu.Lock()
+	prev := p.surfaceComboAccs[surface]
+	delete(p.surfaceComboAccs, surface)
+	if surface == model.SurfaceSearch && prev != "" {
+		p.activeHotkeyAcc = ""
+		p.registeredWithMG = false
+	}
+	p.mu.Unlock()
+
+	if prev != "" && p.opts.UseMyGoRuntime {
+		mygo.GlobalShortcut.Unregister(prev)
+	}
+	p.managerForSurface(surface).SetUnbound("global shortcut unregistered")
+	return nil
+}
+
+// SurfaceHotkeyStatus returns the current hotkey status for Search or Launchpad.
+func (p *Port) SurfaceHotkeyStatus(surface model.SurfaceMode) desktop.HotkeyStatus {
+	st := p.managerForSurface(surface).Status()
+	st.CustomCommand = desktop.CustomShortcutCommandForSurface(surface)
+	return st
+}
+
+// CustomShortcutCommand returns "deziromenu --search".
 func (p *Port) CustomShortcutCommand() string {
 	return p.opts.CustomShortcutCommand
+}
+
+// CustomShortcutCommandFor returns "deziromenu --search" or "deziromenu --launchpad".
+func (p *Port) CustomShortcutCommandFor(surface model.SurfaceMode) string {
+	return desktop.CustomShortcutCommandForSurface(surface)
+}
+
+// Close releases Linux DesktopPort resources cleanly.
+func (p *Port) Close() error {
+	return nil
+}
+
+func (p *Port) managerForSurface(surface model.SurfaceMode) *desktop.HotkeyManager {
+	if hm, ok := p.surfaceHotkeys[surface]; ok {
+		return hm
+	}
+	return p.hotkeys
 }
 
 // AutostartEnabled checks the single XDG autostart desktop entry (Spec §17.2).

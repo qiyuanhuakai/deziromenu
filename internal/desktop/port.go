@@ -11,7 +11,18 @@ const DefaultHotkey = "Alt+Space"
 
 // DefaultCustomShortcutCommand is the copyable CLI fallback when Wayland GlobalShortcuts
 // portal is unavailable or declined (Spec §2.3).
-const DefaultCustomShortcutCommand = "deziromenu --show"
+const (
+	DefaultCustomShortcutCommand          = "deziromenu --search"
+	DefaultCustomLaunchpadShortcutCommand = "deziromenu --launchpad"
+)
+
+// CustomShortcutCommandForSurface returns the copyable CLI command for activating surface.
+func CustomShortcutCommandForSurface(surface model.SurfaceMode) string {
+	if surface == model.SurfaceLaunchpad {
+		return DefaultCustomLaunchpadShortcutCommand
+	}
+	return DefaultCustomShortcutCommand
+}
 
 // PortOptions configures platform DesktopPort implementations.
 type PortOptions struct {
@@ -52,14 +63,16 @@ type IconCacheStats struct {
 	Evictions uint64
 }
 
-// HotkeyStatus reports the live state of the global launcher hotkey (Spec §2.3).
+// HotkeyStatus reports the live state of a global launcher hotkey (Spec §2.3, v0.1.0 gestures).
 type HotkeyStatus struct {
-	State          model.HotkeyState `json:"state"`
-	Requested      string            `json:"requested,omitempty"`
-	Bound          string            `json:"bound,omitempty"`
-	Reason         string            `json:"reason,omitempty"`
-	CustomCommand  string            `json:"custom_command"`
-	PortalPrompted bool              `json:"portal_prompted,omitempty"`
+	State            model.HotkeyState   `json:"state"`
+	Trigger          model.HotkeyTrigger `json:"trigger,omitempty"`
+	Requested        string              `json:"requested,omitempty"`
+	Bound            string              `json:"bound,omitempty"`
+	Reason           string              `json:"reason,omitempty"`
+	CustomCommand    string              `json:"custom_command"`
+	PortalPrompted   bool                `json:"portal_prompted,omitempty"`
+	GestureSupported bool                `json:"gesture_supported,omitempty"`
 }
 
 // RevealResult describes how a file/entry reveal action completed (Spec ACT-001).
@@ -122,7 +135,7 @@ type DesktopPort interface {
 	// ReleaseHiddenCaches frees transient icon resources when the launcher panel hides (Spec §9.3, §15.2).
 	ReleaseHiddenCaches()
 
-	// RegisterHotkey registers the global toggle shortcut.
+	// RegisterHotkey registers the global toggle shortcut (legacy combo API, maps to SurfaceSearch).
 	// IMPORTANT (AC-UX-06): onActivate is invoked directly inside the native activation callback scope so
 	// the UI layer can Show/Focus synchronously while the Wayland activation token is valid.
 	RegisterHotkey(ctx context.Context, accelerator string, onActivate func()) (HotkeyStatus, error)
@@ -130,11 +143,27 @@ type DesktopPort interface {
 	// UnregisterHotkey unregisters the current global shortcut.
 	UnregisterHotkey(ctx context.Context) error
 
-	// HotkeyStatus returns the latest global shortcut state.
+	// HotkeyStatus returns the latest global shortcut state for Search.
 	HotkeyStatus() HotkeyStatus
 
-	// CustomShortcutCommand returns the copyable CLI command ("deziromenu --show") for desktop settings fallback.
+	// RegisterSurfaceHotkey registers a Combo, Double-Tap, or Long-Press hotkey for Search or Launchpad (v0.1.0).
+	RegisterSurfaceHotkey(ctx context.Context, surface model.SurfaceMode, binding model.HotkeyBinding, onActivate func()) (HotkeyStatus, error)
+
+	// UnregisterSurfaceHotkey releases the hotkey registered for surface.
+	UnregisterSurfaceHotkey(ctx context.Context, surface model.SurfaceMode) error
+
+	// SurfaceHotkeyStatus returns the current hotkey status for Search or Launchpad.
+	SurfaceHotkeyStatus(surface model.SurfaceMode) HotkeyStatus
+
+	// CustomShortcutCommand returns the copyable CLI command for external shortcut configuration.
 	CustomShortcutCommand() string
+
+	// CustomShortcutCommandFor returns the copyable CLI command for Search ("deziromenu --search")
+	// or Launchpad ("deziromenu --launchpad").
+	CustomShortcutCommandFor(surface model.SurfaceMode) string
+
+	// Close releases background OS resources (e.g., Windows WH_KEYBOARD_LL message-loop thread).
+	Close() error
 
 	// AutostartEnabled reports whether single-path user login autostart is enabled (Spec §17.2).
 	AutostartEnabled(ctx context.Context) (bool, error)

@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf16"
 )
@@ -241,6 +243,10 @@ func GenerateRealFS(root string, seed int64, fileCount int) (DatasetManifest, er
 	}
 
 	remaining := fileCount - len(anchors)
+	if remaining < 0 {
+		remaining = 0
+	}
+	paths := make([]string, remaining)
 	for i := 0; i < remaining; i++ {
 		dir := dirs[i%len(dirs)]
 		isCJK := (i % 5) == 0
@@ -255,12 +261,43 @@ func GenerateRealFS(root string, seed int64, fileCount int) (DatasetManifest, er
 			name = fmt.Sprintf("%s-%s-%06d%s", enWords[rng.Intn(len(enWords))], enWords[rng.Intn(len(enWords))], i, ext)
 		}
 		p := filepath.Join(dir, name)
-		f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
-		if err != nil {
-			return DatasetManifest{}, err
-		}
-		_ = f.Close()
+		paths[i] = p
 		totalPathBytes += int64(len(p))
+	}
+
+	// Create files concurrently across 16 workers for fast 10k-200k real-NTFS generation while preserving exact determinism.
+	const workers = 16
+	var firstErr atomic.Value
+	var wg sync.WaitGroup
+	chunk := (len(paths) + workers - 1) / workers
+	for w := 0; w < workers; w++ {
+		start := w * chunk
+		if start >= len(paths) {
+			break
+		}
+		end := start + chunk
+		if end > len(paths) {
+			end = len(paths)
+		}
+		wg.Add(1)
+		go func(slice []string) {
+			defer wg.Done()
+			for _, p := range slice {
+				if firstErr.Load() != nil {
+					return
+				}
+				f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+				if err != nil {
+					firstErr.CompareAndSwap(nil, err)
+					return
+				}
+				_ = f.Close()
+			}
+		}(paths[start:end])
+	}
+	wg.Wait()
+	if v := firstErr.Load(); v != nil {
+		return DatasetManifest{}, v.(error)
 	}
 
 	manifest := DatasetManifest{

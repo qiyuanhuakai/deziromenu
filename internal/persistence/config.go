@@ -9,18 +9,23 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 )
 
-// StartupConfig maps to Settings Group 2 (Spec §3.4).
+// StartupConfig maps to Settings Group 2 (Spec §3.4, v0.1.0 gesture hotkeys).
 type StartupConfig struct {
-	LaunchOnLogin bool   `toml:"launch_on_login" json:"launch_on_login"`
-	Hotkey        string `toml:"hotkey" json:"hotkey"`
+	LaunchOnLogin   bool                `toml:"launch_on_login" json:"launch_on_login"`
+	Hotkey          string              `toml:"hotkey" json:"hotkey"` // Legacy mirror of SearchHotkey display
+	SearchHotkey    model.HotkeyBinding `toml:"search_hotkey" json:"search_hotkey"`
+	LaunchpadHotkey model.HotkeyBinding `toml:"launchpad_hotkey" json:"launchpad_hotkey"`
 }
 
-// AppearanceConfig maps to Settings Group 3 (Spec §3.4).
+// AppearanceConfig maps to Settings Group 3 (Spec §3.4, v0.1.0 materials + light/dark + i18n).
 type AppearanceConfig struct {
-	Theme         string  `toml:"theme" json:"theme"` // "system", "light", "dark"
-	Density       string  `toml:"density" json:"density"` // "comfortable", "compact"
-	FontScale     float64 `toml:"font_scale" json:"font_scale"`
-	ReducedMotion bool    `toml:"reduced_motion" json:"reduced_motion"`
+	Theme         string              `toml:"theme" json:"theme"` // Legacy alias synced with ColorScheme
+	ColorScheme   model.ColorScheme   `toml:"color_scheme" json:"color_scheme"`
+	Material      model.ThemeMaterial `toml:"material" json:"material"`
+	Language      model.Language      `toml:"language" json:"language"`
+	Density       string              `toml:"density" json:"density"` // "comfortable", "compact"
+	FontScale     float64             `toml:"font_scale" json:"font_scale"`
+	ReducedMotion bool                `toml:"reduced_motion" json:"reduced_motion"`
 }
 
 // HistoryConfig maps to Settings Group 4 (Spec §3.4, §10).
@@ -52,27 +57,35 @@ type AdvancedConfig struct {
 
 // Config is the root TOML configuration schema (Spec §14.2, §17.1).
 type Config struct {
-	SchemaVersion int              `toml:"schema_version" json:"schema_version"`
-	SetupComplete bool             `toml:"setup_complete" json:"setup_complete"`
-	Startup       StartupConfig    `toml:"startup" json:"startup"`
-	Appearance    AppearanceConfig `toml:"appearance" json:"appearance"`
-	History       HistoryConfig    `toml:"history" json:"history"`
-	Indexing      IndexingConfig   `toml:"indexing" json:"indexing"`
-	Advanced      AdvancedConfig   `toml:"advanced" json:"advanced"`
+	SchemaVersion int                    `toml:"schema_version" json:"schema_version"`
+	SetupComplete bool                   `toml:"setup_complete" json:"setup_complete"`
+	Startup       StartupConfig          `toml:"startup" json:"startup"`
+	Appearance    AppearanceConfig       `toml:"appearance" json:"appearance"`
+	History       HistoryConfig          `toml:"history" json:"history"`
+	Indexing      IndexingConfig         `toml:"indexing" json:"indexing"`
+	AutoUpdate    model.AutoUpdateConfig `toml:"auto_update" json:"auto_update"`
+	Advanced      AdvancedConfig         `toml:"advanced" json:"advanced"`
 }
 
-// DefaultConfig returns a valid schema_version=1 configuration using Spec §15.2 budgets.
+// DefaultConfig returns a valid schema_version=1 configuration using Spec §15.2 budgets and v0.1.0 defaults.
 func DefaultConfig() Config {
 	limits := model.DefaultResourceLimits()
+	searchHK := model.DefaultSearchHotkey()
+	launchpadHK := model.DefaultLaunchpadHotkey()
 	return Config{
 		SchemaVersion: model.ConfigSchemaVersion,
 		SetupComplete: false,
 		Startup: StartupConfig{
-			LaunchOnLogin: false,
-			Hotkey:        "Alt+Space",
+			LaunchOnLogin:   false,
+			Hotkey:          searchHK.DisplayString(),
+			SearchHotkey:    searchHK,
+			LaunchpadHotkey: launchpadHK,
 		},
 		Appearance: AppearanceConfig{
-			Theme:         "system",
+			Theme:         string(model.ColorSchemeSystem),
+			ColorScheme:   model.ColorSchemeSystem,
+			Material:      model.MaterialLiquidGlass,
+			Language:      model.LangSystem,
 			Density:       "comfortable",
 			FontScale:     1.0,
 			ReducedMotion: false,
@@ -90,6 +103,7 @@ func DefaultConfig() Config {
 			GlobalNameExcludeGlobs:    nil,
 			GlobalContentExcludeGlobs: append([]string(nil), model.DefaultContentExcludeGlobs...),
 		},
+		AutoUpdate: model.DefaultAutoUpdateConfig(),
 		Advanced: AdvancedConfig{
 			FileDebounceMS:        80,
 			ContentDebounceMS:     150,
@@ -107,14 +121,53 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("config schema_version %d is newer than supported version %d (refusing downgrade overwrite)",
 			c.SchemaVersion, model.ConfigSchemaVersion)
 	}
-	switch c.Appearance.Theme {
-	case "", "system", "light", "dark":
-		if c.Appearance.Theme == "" {
-			c.Appearance.Theme = "system"
-		}
-	default:
-		return fmt.Errorf("invalid appearance.theme %q", c.Appearance.Theme)
+	// Sync ColorScheme and legacy Theme field.
+	if c.Appearance.ColorScheme == "" && c.Appearance.Theme != "" {
+		c.Appearance.ColorScheme = model.ColorScheme(c.Appearance.Theme)
 	}
+	if c.Appearance.ColorScheme == "" {
+		c.Appearance.ColorScheme = model.ColorSchemeSystem
+	}
+	if !c.Appearance.ColorScheme.IsValid() {
+		return fmt.Errorf("invalid appearance.color_scheme %q", c.Appearance.ColorScheme)
+	}
+	c.Appearance.Theme = string(c.Appearance.ColorScheme)
+
+	if c.Appearance.Material == "" {
+		c.Appearance.Material = model.MaterialLiquidGlass
+	}
+	if !c.Appearance.Material.IsValid() {
+		return fmt.Errorf("invalid appearance.material %q", c.Appearance.Material)
+	}
+
+	if c.Appearance.Language == "" {
+		c.Appearance.Language = model.LangSystem
+	}
+	if !c.Appearance.Language.IsValid() {
+		return fmt.Errorf("invalid appearance.language %q", c.Appearance.Language)
+	}
+
+	// Normalize v0.1.0 gesture hotkeys.
+	if c.Startup.SearchHotkey.Trigger == "" {
+		c.Startup.SearchHotkey = model.DefaultSearchHotkey()
+	}
+	if err := c.Startup.SearchHotkey.Validate(); err != nil {
+		return fmt.Errorf("invalid startup.search_hotkey: %w", err)
+	}
+	if c.Startup.LaunchpadHotkey.Trigger == "" {
+		c.Startup.LaunchpadHotkey = model.DefaultLaunchpadHotkey()
+	}
+	if err := c.Startup.LaunchpadHotkey.Validate(); err != nil {
+		return fmt.Errorf("invalid startup.launchpad_hotkey: %w", err)
+	}
+	if c.Startup.Hotkey == "" {
+		c.Startup.Hotkey = c.Startup.SearchHotkey.DisplayString()
+	}
+
+	if c.AutoUpdate.CheckIntervalHours <= 0 {
+		c.AutoUpdate.CheckIntervalHours = 24
+	}
+
 	switch c.Appearance.Density {
 	case "", "comfortable", "compact":
 		if c.Appearance.Density == "" {
@@ -169,8 +222,22 @@ func LoadConfig(path string) (Config, error) {
 
 	cfg := DefaultConfig()
 	cfg.SchemaVersion = 0 // Detect missing schema_version explicitly.
-	if _, err := toml.Decode(string(raw), &cfg); err != nil {
+	md, err := toml.Decode(string(raw), &cfg)
+	if err != nil {
 		return Config{}, fmt.Errorf("decode config %q: %w", path, err)
+	}
+	// Preserve legacy v0/v0.0.1 appearance.theme when color_scheme is not explicitly set (AC-REL-01).
+	if !md.IsDefined("appearance", "color_scheme") && md.IsDefined("appearance", "theme") && cfg.Appearance.Theme != "" {
+		cfg.Appearance.ColorScheme = model.ColorScheme(cfg.Appearance.Theme)
+	}
+	// Preserve custom legacy startup.hotkey when search_hotkey is not explicitly set.
+	if !md.IsDefined("startup", "search_hotkey") && md.IsDefined("startup", "hotkey") && cfg.Startup.Hotkey != "" {
+		if cfg.Startup.Hotkey != "Alt+Space" && cfg.Startup.Hotkey != cfg.Startup.SearchHotkey.DisplayString() {
+			cfg.Startup.SearchHotkey = model.HotkeyBinding{
+				Trigger: model.HotkeyTriggerCombo,
+				Combo:   cfg.Startup.Hotkey,
+			}
+		}
 	}
 
 	if cfg.SchemaVersion > model.ConfigSchemaVersion {

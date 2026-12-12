@@ -11,47 +11,55 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/controls"
 	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/patterns"
-	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/theme"
 	"github.com/qiyuanhuakai/deziromenu/internal/appcore"
 	"github.com/qiyuanhuakai/deziromenu/internal/desktop"
+	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 )
 
-// HostHooks connects the MyGo native view to outer window/dialog lifecycle hooks
+// HostHooks connects the MyGo native view to outer window/dialog/backdrop lifecycle hooks
 // provided by cmd/deziromenu (or headless ui.Tester in unit tests).
 type HostHooks struct {
-	OnHidePanel    func()
-	OnShowPanel    func()
-	OnQuit         func()
-	PickDirectory  func(title string) (string, bool)
-	PickFile       func(title string) (string, bool)
-	SaveFile       func(title, defaultName string) (string, bool)
-	OnDialogActive func(active bool)
+	OnHidePanel       func()
+	OnShowPanel       func()
+	OnQuit            func()
+	OnMaterialChanged func(model.ThemeMaterial)
+	OnSurfaceChanged  func(model.SurfaceMode)
+	PickDirectory     func(title string) (string, bool)
+	PickFile          func(title string) (string, bool)
+	SaveFile          func(title, defaultName string) (string, bool)
+	OnDialogActive    func(active bool)
 }
 
-// LauncherUI owns all MyGo reactive UI state and renders DeziroMenu using deziro-ui Native.
+// LauncherUI owns all MyGo reactive UI state and renders DeziroMenu using compiled deziro-ui Native themes.
 // It ONLY talks to appcore.Core (ViewModel snapshots + Action dispatch) and desktop.DesktopPort.
 type LauncherUI struct {
 	core     *appcore.Core
 	hooks    HostHooks
 	textures *TextureCache
 
-	// MyGo reactive signals (written ONLY on the UI thread)
-	vm          *ui.Signal[*appcore.ViewModel]
-	queryText   *ui.Signal[string]
-	focusSearch *ui.Signal[bool]
-	systemDark  *ui.Signal[bool]
-	iconRev     *ui.Signal[uint64]
-	settingsTab *ui.Signal[string]
+	// Cached DeziroMenu squircle logo bitmap
+	logoBitmap *ui.Bitmap
 
-	// Local UI interaction state (Spec §11.3: composition, focus, scroll stay local to UI)
+	// MyGo reactive signals (written ONLY on the UI thread)
+	vm           *ui.Signal[*appcore.ViewModel]
+	queryText    *ui.Signal[string]
+	lpFilterText *ui.Signal[string]
+	focusSearch  *ui.Signal[bool]
+	focusLP      *ui.Signal[bool]
+	systemDark   *ui.Signal[bool]
+	iconRev      *ui.Signal[uint64]
+	settingsTab  *ui.Signal[string]
+
+	// Local UI interaction state (Spec §11.3)
 	searchInput *ui.TextInputElement
+	lpInput     *ui.TextInputElement
 	listState   *patterns.VirtualListState
 	composing   atomic.Bool
 	visible     atomic.Bool
 	dialogDepth atomic.Int32
 
-	// Modal form signals (kept across re-renders)
+	// Modal & Settings form signals
 	appFormName      *ui.Signal[string]
 	appFormAlias     *ui.Signal[string]
 	appFormKind      *ui.Signal[string]
@@ -64,23 +72,25 @@ type LauncherUI struct {
 	appFormEditID    *ui.Signal[string]
 	appFormLoadedRev uint64
 
-	catNewName       *ui.Signal[string]
-	hotkeyDraft      *ui.Signal[string]
-	resetRankingChk  *ui.Signal[bool]
-	onboardingRoots  *ui.Signal[*[]string]
-	onboardingCRoots *ui.Signal[*[]string]
-	onboardingFmts   *ui.Signal[*[]string]
+	catNewName           *ui.Signal[string]
+	searchComboDraft     *ui.Signal[string]
+	launchpadComboDraft  *ui.Signal[string]
+	resetRankingChk      *ui.Signal[bool]
+	onboardingRoots      *ui.Signal[*[]string]
+	onboardingCRoots     *ui.Signal[*[]string]
+	onboardingFmts       *ui.Signal[*[]string]
+	lastAppliedMaterial  model.ThemeMaterial
+	lastAppliedSurface   model.SurfaceMode
 
 	// Subscription & icon loading state
-	mu            sync.Mutex
-	uiCtx         *ui.Context
-	lastRev       uint64
-	lastHideSeq   uint64
-	unsub         func()
-	loadingIcons  map[string]struct{}
-	syncingQuery  bool
-	extFilterOpen *ui.Signal[bool]
-	extDraft      *ui.Signal[string]
+	mu           sync.Mutex
+	uiCtx        *ui.Context
+	lastRev      uint64
+	lastHideSeq  uint64
+	unsub        func()
+	loadingIcons map[string]struct{}
+	syncingQuery bool
+	syncingLP    bool
 }
 
 // NewLauncherUI creates the native MyGo UI controller bound to core.
@@ -102,47 +112,57 @@ func NewLauncherUI(core *appcore.Core, hooks HostHooks) *LauncherUI {
 			defaultRoots = append(defaultRoots, r.NativePath)
 		}
 	}
-
-	hotkey := initial.Config.Startup.Hotkey
-	if hotkey == "" {
-		hotkey = desktop.DefaultHotkey
-	}
-
 	defaultFmts := []string{"text", "html", "pdf", "ooxml"}
 	emptyCRoots := []string{}
 	initialCopy := initial
+
+	logoBmp, _ := ui.DecodeBitmapScaled(AppIconPNG(), 64)
+
+	searchCombo := initial.SearchHotkey.Combo
+	if searchCombo == "" {
+		searchCombo = desktop.DefaultHotkey
+	}
+	lpCombo := initial.LaunchpadHotkey.Combo
+	if lpCombo == "" {
+		lpCombo = "Ctrl+Alt+Space"
+	}
+
 	l := &LauncherUI{
-		core:             core,
-		hooks:            hooks,
-		textures:         NewTextureCache(budget),
-		vm:               ui.NewSignal(&initialCopy),
-		queryText:        ui.NewSignal(initial.RawQuery),
-		focusSearch:      ui.NewSignal(false),
-		systemDark:       ui.NewSignal(sysDark),
-		iconRev:          ui.NewSignal(uint64(0)),
-		settingsTab:      ui.NewSignal("sources"),
-		listState:        &patterns.VirtualListState{},
-		appFormName:      ui.NewSignal(""),
-		appFormAlias:     ui.NewSignal(""),
-		appFormKind:      ui.NewSignal(string(model.LaunchTargetExecutable)),
-		appFormPath:      ui.NewSignal(""),
-		appFormArgs:      ui.NewSignal(""),
-		appFormCWD:       ui.NewSignal(""),
-		appFormTerminal:  ui.NewSignal(false),
-		appFormCategory:  ui.NewSignal(""),
-		appFormPinned:    ui.NewSignal(false),
-		appFormEditID:    ui.NewSignal(""),
-		catNewName:       ui.NewSignal(""),
-		hotkeyDraft:      ui.NewSignal(hotkey),
-		resetRankingChk:  ui.NewSignal(false),
-		onboardingRoots:  ui.NewSignal(&defaultRoots),
-		onboardingCRoots: ui.NewSignal(&emptyCRoots),
-		onboardingFmts:   ui.NewSignal(&defaultFmts),
-		loadingIcons:     make(map[string]struct{}),
-		extFilterOpen:    ui.NewSignal(false),
-		extDraft:         ui.NewSignal(""),
-		lastRev:          initial.Revision,
-		lastHideSeq:      initial.PanelHideSeq,
+		core:                core,
+		hooks:               hooks,
+		textures:            NewTextureCache(budget),
+		logoBitmap:          logoBmp,
+		vm:                  ui.NewSignal(&initialCopy),
+		queryText:           ui.NewSignal(initial.RawQuery),
+		lpFilterText:        ui.NewSignal(initial.Launchpad.FilterQuery),
+		focusSearch:         ui.NewSignal(false),
+		focusLP:             ui.NewSignal(false),
+		systemDark:          ui.NewSignal(sysDark),
+		iconRev:             ui.NewSignal(uint64(0)),
+		settingsTab:         ui.NewSignal("appearance"),
+		listState:           &patterns.VirtualListState{},
+		appFormName:         ui.NewSignal(""),
+		appFormAlias:        ui.NewSignal(""),
+		appFormKind:         ui.NewSignal(string(model.LaunchTargetExecutable)),
+		appFormPath:         ui.NewSignal(""),
+		appFormArgs:         ui.NewSignal(""),
+		appFormCWD:          ui.NewSignal(""),
+		appFormTerminal:     ui.NewSignal(false),
+		appFormCategory:     ui.NewSignal(""),
+		appFormPinned:       ui.NewSignal(false),
+		appFormEditID:       ui.NewSignal(""),
+		catNewName:          ui.NewSignal(""),
+		searchComboDraft:    ui.NewSignal(searchCombo),
+		launchpadComboDraft: ui.NewSignal(lpCombo),
+		resetRankingChk:     ui.NewSignal(false),
+		onboardingRoots:     ui.NewSignal(&defaultRoots),
+		onboardingCRoots:    ui.NewSignal(&emptyCRoots),
+		onboardingFmts:      ui.NewSignal(&defaultFmts),
+		lastAppliedMaterial: initial.Material,
+		lastAppliedSurface:  initial.Surface,
+		loadingIcons:        make(map[string]struct{}),
+		lastRev:             initial.Revision,
+		lastHideSeq:         initial.PanelHideSeq,
 	}
 	l.visible.Store(true)
 	return l
@@ -155,14 +175,32 @@ func (l *LauncherUI) SetSystemDark(dark bool) {
 	})
 }
 
-// NotifyShown updates local visibility and requests focus on the search field.
+// SetSettingsTab selects a specific tab inside the Settings view ("appearance", "startup", "sources", "history", "updates").
+func (l *LauncherUI) SetSettingsTab(tab string) {
+	if tab == "" {
+		return
+	}
+	l.postUI(func() {
+		l.settingsTab.Set(tab)
+	})
+}
+
+// NotifyShown updates local visibility and focuses the active surface's input.
 // Note: Window.Show() and Window.Focus() MUST already have been called synchronously
 // inside the native activation callback (AC-UX-06) before calling this.
 func (l *LauncherUI) NotifyShown() {
 	l.visible.Store(true)
 	l.core.Dispatch(appcore.Action{Type: appcore.ActionPanelShown})
 	l.postUI(func() {
-		l.focusSearchAndSelect()
+		snap := l.vm.Peek()
+		if snap.Surface == model.SurfaceLaunchpad {
+			l.focusLP.Set(true)
+			if l.lpInput != nil {
+				l.lpInput.Focus()
+			}
+		} else {
+			l.focusSearchAndSelect()
+		}
 	})
 }
 
@@ -229,10 +267,10 @@ func (l *LauncherUI) Render() {
 		l.applySnapshotOnUI(l.core.Snapshot())
 	})
 
-	// Window-level §9.1 keyboard shortcuts (active regardless of which subcontrol holds focus).
+	// Window-level §9.1 + Launchpad paging shortcuts.
 	l.registerShortcuts()
 
-	// Root themed surface using deziro-ui Native tokens (never hardcoded single-theme colors).
+	// Root themed canvas styled by active compiled deziro-ui material × Light/Dark.
 	root := ui.Column().Key("deziromenu-root").
 		Style(
 			style.Width(style.Percent(100)),
@@ -240,13 +278,13 @@ func (l *LauncherUI) Render() {
 			style.MinHeight(0),
 			style.Overflow(style.Clip),
 			style.Dynamic(func() style.Attr {
-				kit, tokens, _ := l.activeKit()
+				kit, mat := l.activeKit()
 				p := kit.Theme(c)
 				return style.Of(
-					style.Background(p.Background),
+					mat.ApplyCanvasStyle(),
 					style.TextColor(p.Text),
 					style.Font(p.Font),
-					style.FontSize(float32(tokens.FontSize)),
+					style.FontSize(float32(mat.Tokens.FontSize)),
 				)
 			}),
 		)
@@ -254,8 +292,9 @@ func (l *LauncherUI) Render() {
 	root.Children(func() {
 		ui.Dynamic(func() {
 			vm := *l.vm.Get()
-			kit, tokens, _ := l.activeKit()
+			kit, mat := l.activeKit()
 			sem := DeriveSemanticColors(kit.Theme(c))
+			loc := l.localizerFor(vm)
 
 			kit.Scope(c).Style(
 				style.Width(style.Percent(100)),
@@ -264,36 +303,56 @@ func (l *LauncherUI) Render() {
 			).Children(func() {
 				switch vm.ActiveView {
 				case appcore.ViewOnboarding:
-					l.renderOnboardingView(c, kit, tokens, sem, vm)
+					l.renderOnboardingView(c, kit, mat, sem, loc, vm)
 				case appcore.ViewSettings:
-					l.renderSettingsView(c, kit, tokens, sem, vm)
+					l.renderSettingsView(c, kit, mat, sem, loc, vm)
 				case appcore.ViewDiagnostics:
-					l.renderDiagnosticsView(c, kit, tokens, sem, vm)
+					l.renderDiagnosticsView(c, kit, mat, sem, loc, vm)
 				default:
-					l.renderLauncherView(c, kit, tokens, sem, vm)
+					if vm.Surface == model.SurfaceLaunchpad {
+						l.renderLaunchpadView(c, kit, mat, sem, loc, vm)
+					} else {
+						l.renderSearchView(c, kit, mat, sem, loc, vm)
+					}
 				}
 
 				// Modals render over the current view while keeping the panel open (Spec §2.2).
-				l.renderModals(c, kit, tokens, sem, vm)
+				l.renderModals(c, kit, mat, sem, loc, vm)
 			})
 		})
 	})
 }
 
-func (l *LauncherUI) activeKit() (controls.Kit, theme.Tokens, bool) {
+func (l *LauncherUI) localizerFor(vm appcore.ViewModel) i18n.Localizer {
+	if vm.ActiveLocale != "" && vm.ActiveLocale != model.LangSystem {
+		return i18n.Localizer{Locale: vm.ActiveLocale}
+	}
+	return i18n.New(vm.Language, "")
+}
+
+func (l *LauncherUI) activeKit() (controls.Kit, MaterialSpec) {
 	vm := *l.vm.Get()
-	blur := false
+	blur := true
 	if vm.Capabilities.Desktop != nil {
 		blur = vm.Capabilities.Desktop.BlurAvailable
 	}
+	mat := vm.Material
+	if !mat.IsValid() {
+		mat = ParseMaterial(string(vm.Config.Appearance.Material))
+	}
+	scheme := vm.ColorScheme
+	if !scheme.IsValid() {
+		scheme = ParseThemeMode(vm.Config.Appearance.Theme)
+	}
 	prefs := AppearancePrefs{
-		ThemeMode:     ParseThemeMode(vm.Config.Appearance.Theme),
+		Material:      mat,
+		ThemeMode:     scheme,
 		Density:       ParseDensity(vm.Config.Appearance.Density),
 		FontScale:     float32(vm.Config.Appearance.FontScale),
 		ReducedMotion: vm.Config.Appearance.ReducedMotion,
 		BlurAvailable: blur,
 	}
-	return BuildKit(prefs, l.systemDark.Get())
+	return BuildMaterialKit(prefs, l.systemDark.Get())
 }
 
 func (l *LauncherUI) onViewModel(next appcore.ViewModel) {
@@ -308,11 +367,32 @@ func (l *LauncherUI) applySnapshotOnUI(next appcore.ViewModel) {
 	}
 	l.lastRev = next.Revision
 
-	// Synchronize search input text if AppCore changed RawQuery (e.g., applying history query or --query).
+	// Synchronize search input text if AppCore changed RawQuery.
 	if !l.composing.Load() && l.queryText.Peek() != next.RawQuery {
 		l.syncingQuery = true
 		l.queryText.Set(next.RawQuery)
 		l.syncingQuery = false
+	}
+
+	// Synchronize launchpad filter text if AppCore changed Launchpad.FilterQuery.
+	if !l.composing.Load() && l.lpFilterText.Peek() != next.Launchpad.FilterQuery {
+		l.syncingLP = true
+		l.lpFilterText.Set(next.Launchpad.FilterQuery)
+		l.syncingLP = false
+	}
+
+	// Notify host window if material or surface changed (for live Vibrancy & Search vs Launchpad sizing).
+	if next.Material.IsValid() && next.Material != l.lastAppliedMaterial {
+		l.lastAppliedMaterial = next.Material
+		if l.hooks.OnMaterialChanged != nil {
+			l.hooks.OnMaterialChanged(next.Material)
+		}
+	}
+	if next.Surface.IsValid() && next.Surface != l.lastAppliedSurface {
+		l.lastAppliedSurface = next.Surface
+		if l.hooks.OnSurfaceChanged != nil {
+			l.hooks.OnSurfaceChanged(next.Surface)
+		}
 	}
 
 	// Sync modal edit form when opening ModalAddApp or ModalEditApp.
@@ -324,12 +404,7 @@ func (l *LauncherUI) applySnapshotOnUI(next appcore.ViewModel) {
 		l.appFormLoadedRev = 0
 	}
 
-	// Sync hotkey draft if not currently edited.
-	if next.Config.Startup.Hotkey != "" && l.hotkeyDraft.Peek() == "" {
-		l.hotkeyDraft.Set(next.Config.Startup.Hotkey)
-	}
-
-	// Trigger panel hide if PanelHideSeq advanced (successful Launch/Open/Reveal; Copy does NOT increment it).
+	// Trigger panel hide if PanelHideSeq advanced (Launch/Open/Reveal; Copy keeps panel open).
 	if next.PanelHideSeq > l.lastHideSeq {
 		l.lastHideSeq = next.PanelHideSeq
 		if l.hooks.OnHidePanel != nil {
@@ -347,9 +422,7 @@ func (l *LauncherUI) postUI(fn func()) {
 	l.mu.Unlock()
 	if c != nil {
 		c.Post(fn)
-		return
 	}
-	// Before Render mounts (e.g. unit setup), ignore or let Render pull latest snapshot.
 }
 
 func (l *LauncherUI) focusSearchAndSelect() {
@@ -364,16 +437,23 @@ func (l *LauncherUI) focusSearchAndSelect() {
 }
 
 func (l *LauncherUI) registerShortcuts() {
-	// Ctrl+L: focus and select query text (Spec §9.1)
+	// Ctrl+L: focus & select search input (Spec §9.1)
 	ui.Shortcut(ui.Ctrl, ui.KeyL, func() {
 		vm := l.vm.Peek()
 		if vm.ActiveView != appcore.ViewLauncher {
 			l.core.Dispatch(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewLauncher})
 		}
+		if vm.Surface == model.SurfaceLaunchpad {
+			l.focusLP.Set(true)
+			if l.lpInput != nil {
+				l.lpInput.Focus()
+			}
+			return
+		}
 		l.focusSearchAndSelect()
 	})
 
-	// Ctrl+1..4: switch scope (Spec §9.1)
+	// Ctrl+1..4: switch scope on Search surface (Spec §9.1)
 	ui.Shortcut(ui.Ctrl, ui.Key1, func() {
 		l.core.Dispatch(appcore.Action{Type: appcore.ActionSetScope, Scope: model.ScopeAll})
 	})
@@ -395,6 +475,18 @@ func (l *LauncherUI) registerShortcuts() {
 		l.core.Dispatch(appcore.Action{Type: appcore.ActionCycleScope, CycleDelta: -1})
 	})
 
+	// Launchpad paging via PageUp / PageDown
+	ui.Shortcut(0, ui.KeyPageUp, func() {
+		if l.vm.Peek().Surface == model.SurfaceLaunchpad {
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPage, MoveDelta: -1})
+		}
+	})
+	ui.Shortcut(0, ui.KeyPageDown, func() {
+		if l.vm.Peek().Surface == model.SurfaceLaunchpad {
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPage, MoveDelta: 1})
+		}
+	})
+
 	// Ctrl+Enter: reveal selected file/entry (Spec §9.1)
 	ui.Shortcut(ui.Ctrl, ui.KeyEnter, func() {
 		if l.composing.Load() {
@@ -408,7 +500,7 @@ func (l *LauncherUI) registerShortcuts() {
 		l.dispatchSelectedCopy()
 	})
 
-	// Escape: IME first (handled by text editor), then modal/secondary view, else hide panel (Spec §9.1)
+	// Escape: IME first, then modal/secondary view, else hide panel (Spec §9.1)
 	ui.Shortcut(0, ui.KeyEscape, func() {
 		if l.composing.Load() {
 			return
@@ -423,12 +515,10 @@ func (l *LauncherUI) handleSearchTextKey(k ui.TextKey) bool {
 		return false
 	}
 
-	// Ctrl+L: select all query text
 	if k.Key == ui.KeyL && k.Mods == ui.Ctrl {
 		l.focusSearchAndSelect()
 		return true
 	}
-	// Ctrl+1..4: switch scope
 	if k.Mods == ui.Ctrl {
 		switch k.Key {
 		case ui.Key1:
@@ -479,6 +569,36 @@ func (l *LauncherUI) handleSearchTextKey(k ui.TextKey) bool {
 	case ui.KeyEscape:
 		l.handleEscape()
 		return true
+	}
+	return false
+}
+
+func (l *LauncherUI) handleLaunchpadTextKey(k ui.TextKey) bool {
+	if l.composing.Load() || (l.lpInput != nil && l.lpInput.Composing()) {
+		return false
+	}
+	if k.Mods == 0 {
+		switch k.Key {
+		case ui.KeyEscape:
+			l.handleEscape()
+			return true
+		case ui.KeyPageUp:
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPage, MoveDelta: -1})
+			return true
+		case ui.KeyPageDown:
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPage, MoveDelta: 1})
+			return true
+		case ui.KeyEnter:
+			vm := l.vm.Peek()
+			if len(vm.Launchpad.PageApps) > 0 {
+				l.core.Dispatch(appcore.Action{
+					Type:       appcore.ActionInvokeItem,
+					ResultID:   vm.Launchpad.PageApps[0].SearchItem.ResultID,
+					ItemAction: model.ActionLaunch,
+				})
+				return true
+			}
+		}
 	}
 	return false
 }
@@ -558,9 +678,12 @@ func (l *LauncherUI) runWithNativeDialog(fn func()) {
 }
 
 // resolveItemIcon returns a cached decoded *ui.Bitmap or triggers an async DesktopPort icon fetch.
-func (l *LauncherUI) resolveItemIcon(item model.SearchItem, dark bool) *ui.Bitmap {
+func (l *LauncherUI) resolveItemIcon(item model.SearchItem, dark bool, size int) *ui.Bitmap {
 	if !l.visible.Load() || l.core.Desktop() == nil {
 		return nil
+	}
+	if size <= 0 {
+		size = 32
 	}
 	themeKey := "light"
 	if dark {
@@ -573,9 +696,9 @@ func (l *LauncherUI) resolveItemIcon(item model.SearchItem, dark bool) *ui.Bitma
 	if target == "" && item.Extension == "" {
 		return nil
 	}
-	cacheKey := fmt.Sprintf("%s|%s|%s|32", target, item.Extension, themeKey)
-	if img, ok := l.textures.Get(cacheKey); ok {
-		return img
+	cacheKey := fmt.Sprintf("%s|%s|%s|%d", target, item.Extension, themeKey, size)
+	if bmp, ok := l.textures.Get(cacheKey); ok {
+		return bmp
 	}
 
 	l.mu.Lock()
@@ -596,7 +719,7 @@ func (l *LauncherUI) resolveItemIcon(item model.SearchItem, dark bool) *ui.Bitma
 			Key:   cacheKey,
 			Path:  target,
 			Ext:   item.Extension,
-			Size:  32,
+			Size:  size,
 			DPI:   1.0,
 			Theme: themeKey,
 		})

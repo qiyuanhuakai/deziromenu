@@ -28,19 +28,22 @@ const (
 var (
 	ErrCorruptIndex            = errors.New("core: index shard or manifest corrupt")
 	ErrIncompatibleIndexFormat = errors.New("core: incompatible index format version")
+	ErrLegacyIndexFormat       = errors.New("core: legacy v1 index format requires automatic rebuild to v2")
 )
 
-// IndexedEntry is a physical directory entry stored in a filename index generation.
+// IndexedEntry is a materialized physical directory entry (allocated transiently during scan/merge
+// or for final top-K search results; NEVER retained as a full-corpus Go slice in Snapshot!).
 type IndexedEntry struct {
-	DocID             uint32          `json:"doc_id"`
-	FileRef           model.FileRef   `json:"file_ref"`
-	Name              string          `json:"name"`
-	NameFold          string          `json:"name_fold"`
-	ParentPath        string          `json:"parent_path"`
-	PathFold          string          `json:"path_fold"`
-	TypeGroup         model.TypeGroup `json:"type_group"`
-	Extension         string          `json:"extension,omitempty"`
-	CaseSensitive     bool            `json:"case_sensitive"`
+	DocID         uint32          `json:"doc_id"`
+	ObjectID      uint64          `json:"object_id,omitempty"`
+	FileRef       model.FileRef   `json:"file_ref"`
+	Name          string          `json:"name"`
+	NameFold      string          `json:"name_fold"`
+	ParentPath    string          `json:"parent_path"`
+	PathFold      string          `json:"path_fold"`
+	TypeGroup     model.TypeGroup `json:"type_group"`
+	Extension     string          `json:"extension,omitempty"`
+	CaseSensitive bool            `json:"case_sensitive"`
 }
 
 // ContentRecord is a persisted content document entry inside a content index generation.
@@ -49,7 +52,7 @@ type ContentRecord struct {
 	Document model.ContentDocument `json:"document"`
 }
 
-// GenerationManifest atomically publishes a consistent filename + content index generation (Spec IDX-003).
+// GenerationManifest atomically publishes a consistent filename (DZN2) + content (DZSH) index generation (Spec IDX-003).
 type GenerationManifest struct {
 	IndexFormatVersion int       `json:"index_format_version"`
 	SeekfsBaseline     string    `json:"seekfs_baseline"`
@@ -67,23 +70,23 @@ type GenerationManifest struct {
 }
 
 // Snapshot is an immutable, reference-counted view of a published index generation.
+// Filename entries live purely in the OS memory-mapped DZN2 binary shard (NameIndex) with ZERO Go heap slices!
 // Cursors NEVER pin a Snapshot; only active in-flight queries call Acquire/Release (Spec IDX-003, QRY-005, AC-QRY-08).
 type Snapshot struct {
 	Generation     uint64
 	PolicyRevision uint64
 	ContentEpoch   uint64
 
-	Entries         []IndexedEntry
-	EntryByOpaqueID map[string]uint32
-	EntryByPathKey  map[string]uint32
+	// Zero-copy mmap-backed packed binary filename index (.dzn v2) + its trigram view.
+	NameIndex    *MappedNameIndex
+	NameTrigrams *MappedTrigramView
 
-	ContentDocs    []ContentRecord
-	ContentByEntry map[string]uint32
+	// Bounded explicit-scope content documents + mmap-backed content trigram index (.dzc).
+	ContentDocs        []ContentRecord
+	ContentTrigrams    *MappedTrigramView
+	ContentShardFile   string
+	ContentShardSHA256 string
 
-	NameTrigrams    *MappedTrigramView
-	ContentTrigrams *MappedTrigramView
-
-	nameMap    platform.MappedFile
 	contentMap platform.MappedFile
 	diskBytes  int64
 
@@ -99,20 +102,24 @@ type Snapshot struct {
 // NewEmptySnapshot builds a zero-entry initial snapshot.
 func NewEmptySnapshot(gen, policyRev, contentEpoch uint64) *Snapshot {
 	s := &Snapshot{
-		Generation:      gen,
-		PolicyRevision:  policyRev,
-		ContentEpoch:    contentEpoch,
-		EntryByOpaqueID: make(map[string]uint32),
-		EntryByPathKey:  make(map[string]uint32),
-		ContentByEntry:  make(map[string]uint32),
-		activeCancel:    make(map[uint64]func()),
+		Generation:     gen,
+		PolicyRevision: policyRev,
+		ContentEpoch:   contentEpoch,
+		activeCancel:   make(map[uint64]func()),
 	}
 	s.refs.Store(1) // Owner reference
 	return s
 }
 
+// EntryCount returns the number of indexed filename entries in this snapshot without heap allocation.
+func (s *Snapshot) EntryCount() int {
+	if s == nil || s.NameIndex == nil {
+		return 0
+	}
+	return s.NameIndex.Count()
+}
+
 // Acquire pins the snapshot for the lifetime of an active deadline-bounded query.
-// Returns (readerID, true) if acquired, or (0, false) if already closed.
 func (s *Snapshot) Acquire(cancelFn func()) (uint64, bool) {
 	if s == nil {
 		return 0, false
@@ -208,9 +215,9 @@ func (s *Snapshot) DiskBytes() int64 {
 
 func (s *Snapshot) closeMappings() {
 	s.closeOnce.Do(func() {
-		if s.nameMap != nil {
-			_ = s.nameMap.Close()
-			s.nameMap = nil
+		if s.NameIndex != nil {
+			_ = s.NameIndex.Close()
+			s.NameIndex = nil
 		}
 		if s.contentMap != nil {
 			_ = s.contentMap.Close()
@@ -221,15 +228,8 @@ func (s *Snapshot) closeMappings() {
 	})
 }
 
-// writeShardFile writes a binary shard atomically via a TempFilePrefix temp file + fsync + rename.
-// Binary layout:
-//   [4] magic "DZSH"
-//   [4] formatVersion (model.IndexFormatVersion)
-//   [8] metaLen
-//   [8] trigramLen
-//   [metaLen] JSON metadata array
-//   [trigramLen] serialized DZTG trigram index
-func writeShardFile(dir, finalName string, metaObj any, trigram *TrigramIndex) (sha256Hex string, sizeBytes int64, err error) {
+// writeContentShardFile writes a bounded explicit-scope content shard (.dzc) atomically via TempFilePrefix + fsync + rename.
+func writeContentShardFile(dir, finalName string, metaObj any, trigram *TrigramIndex) (sha256Hex string, sizeBytes int64, err error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", 0, err
 	}
@@ -241,7 +241,7 @@ func writeShardFile(dir, finalName string, metaObj any, trigram *TrigramIndex) (
 
 	header := make([]byte, 24)
 	copy(header[0:4], shardMagic)
-	binary.LittleEndian.PutUint32(header[4:8], uint32(model.IndexFormatVersion))
+	binary.LittleEndian.PutUint32(header[4:8], uint32(DZN2FormatVersion))
 	binary.LittleEndian.PutUint64(header[8:16], uint64(len(metaBytes)))
 	binary.LittleEndian.PutUint64(header[16:24], uint64(len(tgBytes)))
 
@@ -251,7 +251,7 @@ func writeShardFile(dir, finalName string, metaObj any, trigram *TrigramIndex) (
 	_, _ = h.Write(tgBytes)
 	sumHex := hex.EncodeToString(h.Sum(nil))
 
-	tmpFile, err := os.CreateTemp(dir, TempFilePrefix+"shard-*.tmp")
+	tmpFile, err := os.CreateTemp(dir, TempFilePrefix+"dzc-*.tmp")
 	if err != nil {
 		return "", 0, err
 	}
@@ -282,7 +282,6 @@ func writeShardFile(dir, finalName string, metaObj any, trigram *TrigramIndex) (
 
 	finalPath := filepath.Join(dir, finalName)
 	if err := os.Rename(tmpPath, finalPath); err != nil {
-		// On Windows overwrite if destination already exists (not expected for monotonic generations, safe guard).
 		_ = os.Remove(finalPath)
 		if err2 := os.Rename(tmpPath, finalPath); err2 != nil {
 			return "", 0, err2
@@ -292,9 +291,8 @@ func writeShardFile(dir, finalName string, metaObj any, trigram *TrigramIndex) (
 	return sumHex, int64(len(header) + len(metaBytes) + len(tgBytes)), nil
 }
 
-// openShardMapped memory-maps a shard file using OS mmap (Windows MapViewOfFile / Linux mmap),
-// validates magic, version, and optional SHA-256, and returns the decoded metadata slice + MappedTrigramView.
-func openShardMapped(path, expectedSHA256 string, dstMeta any) (platform.MappedFile, *MappedTrigramView, error) {
+// openContentShardMapped memory-maps a .dzc content shard, validates magic/version/checksum, and returns ContentRecords + MappedTrigramView.
+func openContentShardMapped(path, expectedSHA256 string, dstMeta any) (platform.MappedFile, *MappedTrigramView, error) {
 	mf, err := platform.MapFileReadOnly(path)
 	if err != nil {
 		return nil, nil, err
@@ -305,9 +303,13 @@ func openShardMapped(path, expectedSHA256 string, dstMeta any) (platform.MappedF
 		return nil, nil, ErrCorruptIndex
 	}
 	ver := int(binary.LittleEndian.Uint32(data[4:8]))
-	if ver != model.IndexFormatVersion {
+	if ver < DZN2FormatVersion {
 		_ = mf.Close()
-		return nil, nil, fmt.Errorf("%w: shard version %d (expected %d)", ErrIncompatibleIndexFormat, ver, model.IndexFormatVersion)
+		return nil, nil, fmt.Errorf("%w: content shard version %d", ErrLegacyIndexFormat, ver)
+	}
+	if ver > DZN2FormatVersion {
+		_ = mf.Close()
+		return nil, nil, fmt.Errorf("%w: future content shard version %d (supported %d)", ErrIncompatibleIndexFormat, ver, DZN2FormatVersion)
 	}
 	if expectedSHA256 != "" {
 		sum := sha256.Sum256(data)
@@ -380,7 +382,8 @@ func WriteManifestAtomically(dir string, m GenerationManifest) error {
 	return nil
 }
 
-// ReadManifest loads and validates manifest.json from dir.
+// ReadManifest loads and validates manifest.json from dir, explicitly distinguishing legacy v1
+// (auto-rebuildable per Spec §17.1) from future incompatible versions and corruption.
 func ReadManifest(dir string) (GenerationManifest, error) {
 	b, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
 	if err != nil {
@@ -390,8 +393,11 @@ func ReadManifest(dir string) (GenerationManifest, error) {
 	if err := json.Unmarshal(b, &m); err != nil {
 		return GenerationManifest{}, fmt.Errorf("%w: %v", ErrCorruptIndex, err)
 	}
-	if m.IndexFormatVersion != model.IndexFormatVersion {
-		return GenerationManifest{}, fmt.Errorf("%w: manifest version %d (expected %d)", ErrIncompatibleIndexFormat, m.IndexFormatVersion, model.IndexFormatVersion)
+	if m.IndexFormatVersion > 0 && m.IndexFormatVersion < DZN2FormatVersion {
+		return m, fmt.Errorf("%w: manifest version %d < %d", ErrLegacyIndexFormat, m.IndexFormatVersion, DZN2FormatVersion)
+	}
+	if m.IndexFormatVersion != DZN2FormatVersion {
+		return GenerationManifest{}, fmt.Errorf("%w: manifest version %d (expected %d)", ErrIncompatibleIndexFormat, m.IndexFormatVersion, DZN2FormatVersion)
 	}
 	return m, nil
 }

@@ -315,3 +315,60 @@ func TestLinuxCrossCompile(t *testing.T) {
 		}
 	}
 }
+
+// TestMultiArchCrossCompile verifies v0.1.0 multi-arch release targets:
+// windows/amd64, windows/arm64, linux/amd64, and linux/arm64 with -tags mygo_nowebview.
+func TestMultiArchCrossCompile(t *testing.T) {
+	root := repoRoot(t)
+	tmpBinDir := t.TempDir()
+
+	targets := []struct {
+		goos   string
+		goarch string
+		pkgs   []string
+	}{
+		{
+			goos:   "windows",
+			goarch: "amd64",
+			pkgs:   []string{"./cmd/deziromenu", "./cmd/deziromenud", "./cmd/deziromenuctl", "./cmd/deziromenu-extractor", "./cmd/deziromenu-ntfs-helper"},
+		},
+		{
+			goos:   "windows",
+			goarch: "arm64",
+			pkgs:   []string{"./cmd/deziromenu", "./cmd/deziromenud", "./cmd/deziromenuctl", "./cmd/deziromenu-extractor", "./cmd/deziromenu-ntfs-helper"},
+		},
+		{
+			goos:   "linux",
+			goarch: "amd64",
+			pkgs:   []string{"./cmd/deziromenud", "./cmd/deziromenuctl", "./cmd/deziromenu-extractor", "./cmd/deziromenu-ntfs-helper"},
+		},
+		{
+			goos:   "linux",
+			goarch: "arm64",
+			pkgs:   []string{"./cmd/deziromenud", "./cmd/deziromenuctl", "./cmd/deziromenu-extractor", "./cmd/deziromenu-ntfs-helper"},
+		},
+	}
+
+	for _, tc := range targets {
+		tc := tc
+		t.Run(tc.goos+"_"+tc.goarch, func(t *testing.T) {
+			env := append(os.Environ(), "GOOS="+tc.goos, "GOARCH="+tc.goarch, "CGO_ENABLED=0")
+			outSub := filepath.Join(tmpBinDir, tc.goos+"_"+tc.goarch)
+			if err := os.MkdirAll(outSub, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for _, pkg := range tc.pkgs {
+				outPath := filepath.Join(outSub, filepath.Base(pkg))
+				if tc.goos == "windows" {
+					outPath += ".exe"
+				}
+				cmd := exec.Command("go", "build", "-tags", "mygo_nowebview", "-o", outPath, pkg)
+				cmd.Dir = root
+				cmd.Env = env
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Errorf("build %s/%s %s failed: %v\n%s", tc.goos, tc.goarch, pkg, err, string(out))
+				}
+			}
+		})
+	}
+}

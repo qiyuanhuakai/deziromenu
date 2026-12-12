@@ -77,11 +77,15 @@ type SourceModeView struct {
 type ViewModel struct {
 	Revision uint64 `json:"revision"`
 
-	// Navigation & Modal State
+	// Navigation & Surface State (v0.1.0 separated Search vs Launchpad)
+	Surface            model.SurfaceMode  `json:"surface"`
 	ActiveView         ViewKind           `json:"active_view"`
 	Modal              ModalKind          `json:"modal"`
 	EditingApp         *model.AppEntry    `json:"editing_app,omitempty"`
 	EditingAppOverride *model.AppOverride `json:"editing_app_override,omitempty"`
+
+	// Launchpad Surface State (macOS / tablet-style paged app grid, v0.1.0)
+	Launchpad LaunchpadViewModel `json:"launchpad"`
 
 	// Query & Scope State
 	Scope             model.SearchScope  `json:"scope"`
@@ -135,12 +139,23 @@ type ViewModel struct {
 	NTFSHelper       *model.NTFSHelperInfo   `json:"ntfs_helper,omitempty"`
 	SuggestedRoots   []desktop.SuggestedRoot `json:"suggested_roots,omitempty"`
 
-	// Settings (4 groups) & Platform State
-	Config           persistence.Config   `json:"config"`
-	Incognito        bool                 `json:"incognito"`
-	AutostartEnabled bool                 `json:"autostart_enabled"`
-	HotkeyStatus     desktop.HotkeyStatus `json:"hotkey_status"`
-	Capabilities     model.Capability     `json:"capabilities"`
+	// Settings (4 groups), Appearance (v0.1.0 4 materials + light/dark + i18n), Dual Hotkeys, Auto-Update
+	Config                persistence.Config     `json:"config"`
+	Material              model.ThemeMaterial    `json:"material"`
+	ColorScheme           model.ColorScheme      `json:"color_scheme"`
+	ResolvedTheme         string                 `json:"resolved_theme"` // "light" or "dark"
+	Language              model.Language         `json:"language"`
+	ActiveLocale          model.Language         `json:"active_locale"` // concrete "zh-CN", "en", or "eo"
+	Incognito             bool                   `json:"incognito"`
+	AutostartEnabled      bool                   `json:"autostart_enabled"`
+	HotkeyStatus          desktop.HotkeyStatus   `json:"hotkey_status"`
+	SearchHotkey          model.HotkeyBinding    `json:"search_hotkey"`
+	SearchHotkeyStatus    desktop.HotkeyStatus   `json:"search_hotkey_status"`
+	LaunchpadHotkey       model.HotkeyBinding    `json:"launchpad_hotkey"`
+	LaunchpadHotkeyStatus desktop.HotkeyStatus   `json:"launchpad_hotkey_status"`
+	AutoUpdate            model.AutoUpdateConfig `json:"auto_update"`
+	UpdateStatus          model.UpdateStatus     `json:"update_status"`
+	Capabilities          model.Capability       `json:"capabilities"`
 
 	// Diagnostics
 	Diagnostics              *model.DiagnosticsSummary `json:"diagnostics,omitempty"`
@@ -157,13 +172,23 @@ type ViewModel struct {
 type ActionType string
 
 const (
-	// Lifecycle & Navigation
+	// Lifecycle, Surface Separation (v0.1.0), & Navigation
 	ActionPanelShown   ActionType = "panel_shown"
 	ActionPanelHidden  ActionType = "panel_hidden"
+	ActionOpenSearch   ActionType = "open_search"
+	ActionOpenLaunchpad ActionType = "open_launchpad"
+	ActionToggleSurface ActionType = "toggle_surface"
 	ActionSetView      ActionType = "set_view"
 	ActionOpenModal    ActionType = "open_modal"
 	ActionCloseModal   ActionType = "close_modal"
 	ActionDismissToast ActionType = "dismiss_toast"
+
+	// Launchpad Surface Actions (v0.1.0)
+	ActionLaunchpadSetPage     ActionType = "launchpad_set_page"
+	ActionLaunchpadSetPageSize ActionType = "launchpad_set_page_size"
+	ActionLaunchpadFilter      ActionType = "launchpad_filter"
+	ActionLaunchpadSetCategory ActionType = "launchpad_set_category"
+	ActionLaunchpadReorderApp  ActionType = "launchpad_reorder_app"
 
 	// Query, Scope, Filter, Selection, Pagination
 	ActionSetQuery                ActionType = "set_query"
@@ -212,11 +237,20 @@ const (
 	ActionClearContentIndex  ActionType = "clear_content_index"
 	ActionSetDefaultIndexMode ActionType = "set_default_index_mode"
 
-	// Settings (4 groups), Hotkey, Autostart, History, Import/Export, Diagnostics
-	ActionUpdateAppearance        ActionType = "update_appearance"
-	ActionUpdateHotkey            ActionType = "update_hotkey"
-	ActionSetAutostart            ActionType = "set_autostart"
-	ActionSetHistoryEnabled       ActionType = "set_history_enabled"
+	// Settings (4 groups), Materials, i18n, Gesture Hotkeys, Auto-Update, History, Import/Export, Diagnostics
+	ActionUpdateAppearance         ActionType = "update_appearance"
+	ActionSetMaterial              ActionType = "set_material"
+	ActionSetTheme                 ActionType = "set_theme"
+	ActionSetLanguage              ActionType = "set_language"
+	ActionUpdateHotkey             ActionType = "update_hotkey"
+	ActionSetSurfaceHotkey         ActionType = "set_surface_hotkey"
+	ActionCopySurfaceHotkeyCommand ActionType = "copy_surface_hotkey_command"
+	ActionSetAutostart             ActionType = "set_autostart"
+	ActionCheckUpdates             ActionType = "check_updates"
+	ActionInstallUpdate            ActionType = "install_update"
+	ActionSkipUpdate               ActionType = "skip_update"
+	ActionSetAutoUpdate            ActionType = "set_auto_update"
+	ActionSetHistoryEnabled        ActionType = "set_history_enabled"
 	ActionSetIncognito            ActionType = "set_incognito"
 	ActionDeleteHistoryQuery      ActionType = "delete_history_query"
 	ActionClearHistory            ActionType = "clear_history"
@@ -255,9 +289,12 @@ type OnboardingInput struct {
 type Action struct {
 	Type ActionType
 
-	// Navigation & Modal
-	View  ViewKind
-	Modal ModalKind
+	// Navigation, Surface & Modal
+	Surface  model.SurfaceMode
+	View     ViewKind
+	Modal    ModalKind
+	Page     int
+	PageSize int
 
 	// Query / Scope / Filters / Selection
 	Query            string
@@ -296,15 +333,21 @@ type Action struct {
 	ContentDiskBudget *int64
 	MaxExtractWorkers *int
 
-	// Settings / History / Import-Export
-	Appearance        *persistence.AppearanceConfig
-	Hotkey            string
-	Enabled           bool
-	ResetUsageRanking bool
-	ExportPath        string
-	ImportPath        string
-	ImportBytes       []byte
-	IncludeUnsanitize bool
+	// Settings / Appearance / Gesture Hotkeys / Auto-Update / History / Import-Export
+	Appearance         *persistence.AppearanceConfig
+	Material           model.ThemeMaterial
+	ColorScheme        model.ColorScheme
+	Language           model.Language
+	Hotkey             string
+	HotkeyBinding      *model.HotkeyBinding
+	Enabled            bool
+	CheckIntervalHours int
+	ManualCheck        bool
+	ResetUsageRanking  bool
+	ExportPath         string
+	ImportPath         string
+	ImportBytes        []byte
+	IncludeUnsanitize  bool
 }
 
 // Clone produces a deep copy of ViewModel so snapshots are completely immutable across goroutines.
@@ -352,6 +395,15 @@ func (vm *ViewModel) Clone() ViewModel {
 		out.Toast = &cp
 	}
 
+	out.Launchpad = vm.Launchpad.clone()
+	if vm.UpdateStatus.Available != nil {
+		cp := *vm.UpdateStatus.Available
+		out.UpdateStatus.Available = &cp
+	}
+	if vm.UpdateStatus.LastCheckedAt != nil {
+		cp := *vm.UpdateStatus.LastCheckedAt
+		out.UpdateStatus.LastCheckedAt = &cp
+	}
 	out.ScopeIncompatible = append([]string(nil), vm.ScopeIncompatible...)
 	out.PinnedApps = append([]AppItemView(nil), vm.PinnedApps...)
 	out.Categories = append([]model.AppCategory(nil), vm.Categories...)

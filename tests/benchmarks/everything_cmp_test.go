@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -46,18 +47,22 @@ func TestComparisonEverythingAC_REL_04(t *testing.T) {
 		t.Fatalf("cannot locate repo root from %s", wd)
 	}
 
-	const (
-		seed      int64 = 20261212
-		fileCount       = 10000
-	)
+	const seed int64 = 20261212
+	fileCount := 10000
+	if raw := strings.TrimSpace(os.Getenv("DEZIRO_CMP_FILES")); raw != "" {
+		if n, perr := strconv.Atoi(raw); perr == nil && n > 0 {
+			fileCount = n
+		}
+	}
 	workRoot := t.TempDir()
 	corpusDir := filepath.Join(workRoot, "shared_corpus")
+	genStart := time.Now()
 	manifest, err := GenerateRealFS(corpusDir, seed, fileCount)
 	if err != nil {
 		t.Fatalf("GenerateRealFS: %v", err)
 	}
-	t.Logf("SHARED_CORPUS: root=%s files=%d dirs=%d total_entries=%d avgPath=%.1fB",
-		corpusDir, fileCount, manifest.DirCount, manifest.EntryCount, manifest.AvgPathBytes)
+	t.Logf("SHARED_CORPUS: root=%s files=%d dirs=%d total_entries=%d avgPath=%.1fB gen=%v",
+		corpusDir, fileCount, manifest.DirCount, manifest.EntryCount, manifest.AvgPathBytes, time.Since(genStart).Round(time.Millisecond))
 
 	queries := []string{
 		"report",
@@ -123,10 +128,14 @@ folder_update_types=0
 		_, _ = evCmd.Process.Wait()
 	}()
 
-	// Wait until Everything finishes indexing the shared corpus.
+	// Wait until Everything finishes indexing the shared corpus (scale timeout for 200k+ entries).
 	evReady := false
 	var evIndexedCount int
-	deadline := time.Now().Add(45 * time.Second)
+	indexTimeout := 90 * time.Second
+	if fileCount >= 100000 {
+		indexTimeout = 5 * time.Minute
+	}
+	deadline := time.Now().Add(indexTimeout)
 	for time.Now().Before(deadline) {
 		out, err := exec.Command(esExe, "-instance", evInstance, "-get-result-count").Output()
 		if err == nil {
@@ -229,7 +238,7 @@ folder_update_types=0
 	}
 	// Poll IndexStatus until Ready.
 	var dzIndexedCount int64
-	dzDeadline := time.Now().Add(45 * time.Second)
+	dzDeadline := time.Now().Add(indexTimeout)
 	for time.Now().Before(dzDeadline) {
 		st, err := cli.IndexStatus(ctx, "")
 		if err == nil && len(st.Statuses) == 1 && st.Statuses[0].State == model.SourceStateReady {

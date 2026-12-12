@@ -111,26 +111,45 @@ func TestConfigLoadSaveMigrationAndDowngradeProtection(t *testing.T) {
 
 	// Missing config returns defaults
 	cfg, err := persistence.LoadConfig(cfgPath)
-	if err != nil || cfg.SchemaVersion != model.ConfigSchemaVersion || cfg.Startup.Hotkey != "Alt+Space" {
+	if err != nil || cfg.SchemaVersion != model.ConfigSchemaVersion ||
+		cfg.Startup.SearchHotkey.Trigger != model.HotkeyTriggerDoubleTap ||
+		cfg.Startup.SearchHotkey.Key != "Ctrl" ||
+		cfg.Startup.LaunchpadHotkey.Trigger != model.HotkeyTriggerDoubleTap ||
+		cfg.Startup.LaunchpadHotkey.Key != "Alt" ||
+		cfg.Appearance.Material != model.MaterialLiquidGlass ||
+		cfg.Appearance.ColorScheme != model.ColorSchemeSystem ||
+		cfg.Appearance.Language != model.LangSystem ||
+		!cfg.AutoUpdate.Enabled {
 		t.Fatalf("unexpected default config: %+v err=%v", cfg, err)
 	}
 
 	// Save and reload
-	cfg.Appearance.Theme = "dark"
+	cfg.Appearance.ColorScheme = model.ColorSchemeDark
+	cfg.Appearance.Material = model.MaterialMica
+	cfg.Appearance.Language = model.LangEo
 	cfg.SetupComplete = true
 	if err := persistence.SaveConfig(cfgPath, cfg); err != nil {
 		t.Fatalf("SaveConfig: %v", err)
 	}
 	reloaded, err := persistence.LoadConfig(cfgPath)
-	if err != nil || reloaded.Appearance.Theme != "dark" || !reloaded.SetupComplete {
+	if err != nil || reloaded.Appearance.ColorScheme != model.ColorSchemeDark ||
+		reloaded.Appearance.Theme != "dark" ||
+		reloaded.Appearance.Material != model.MaterialMica ||
+		reloaded.Appearance.Language != model.LangEo ||
+		!reloaded.SetupComplete {
 		t.Fatalf("reloaded config mismatch: %+v err=%v", reloaded, err)
 	}
 
-	// Legacy v0 migration preserves backup
+	// Legacy v0 migration preserves backup, custom hotkey, and legacy theme -> color_scheme (AC-REL-01)
 	legacyPath := filepath.Join(dir, "legacy.toml")
-	_ = os.WriteFile(legacyPath, []byte("[startup]\nhotkey = \"Ctrl+Space\"\n"), 0o600)
+	_ = os.WriteFile(legacyPath, []byte("[startup]\nhotkey = \"Ctrl+Space\"\n[appearance]\ntheme = \"dark\"\n"), 0o600)
 	migrated, err := persistence.LoadConfig(legacyPath)
-	if err != nil || migrated.SchemaVersion != model.ConfigSchemaVersion || migrated.Startup.Hotkey != "Ctrl+Space" {
+	if err != nil || migrated.SchemaVersion != model.ConfigSchemaVersion ||
+		migrated.Startup.Hotkey != "Ctrl+Space" ||
+		migrated.Startup.SearchHotkey.Trigger != model.HotkeyTriggerCombo ||
+		migrated.Startup.SearchHotkey.Combo != "Ctrl+Space" ||
+		migrated.Appearance.Theme != "dark" ||
+		migrated.Appearance.ColorScheme != model.ColorSchemeDark {
 		t.Fatalf("migration failed: %+v err=%v", migrated, err)
 	}
 	if _, err := os.Stat(legacyPath + ".bak-v0"); err != nil {

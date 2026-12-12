@@ -1,0 +1,239 @@
+package model
+
+import (
+	"fmt"
+	"strings"
+	"time"
+)
+
+// ThemeMaterial identifies the 4 supported DeziroMenu surface materials (v0.1.0).
+type ThemeMaterial string
+
+const (
+	MaterialFlat        ThemeMaterial = "flat"         // 平白
+	MaterialLiquidGlass ThemeMaterial = "liquid_glass" // 液态玻璃
+	MaterialMica        ThemeMaterial = "mica"         // 云母
+	MaterialAcrylic     ThemeMaterial = "acrylic"      // 亚克力
+)
+
+// ValidThemeMaterials returns all 4 supported material presets in display order.
+func ValidThemeMaterials() []ThemeMaterial {
+	return []ThemeMaterial{
+		MaterialFlat,
+		MaterialLiquidGlass,
+		MaterialMica,
+		MaterialAcrylic,
+	}
+}
+
+// IsValid reports whether m is a recognized ThemeMaterial.
+func (m ThemeMaterial) IsValid() bool {
+	switch m {
+	case MaterialFlat, MaterialLiquidGlass, MaterialMica, MaterialAcrylic:
+		return true
+	default:
+		return false
+	}
+}
+
+// ColorScheme controls light/dark appearance switching.
+type ColorScheme string
+
+const (
+	ColorSchemeSystem ColorScheme = "system"
+	ColorSchemeLight  ColorScheme = "light"
+	ColorSchemeDark   ColorScheme = "dark"
+)
+
+// IsValid reports whether c is a recognized ColorScheme.
+func (c ColorScheme) IsValid() bool {
+	switch c {
+	case ColorSchemeSystem, ColorSchemeLight, ColorSchemeDark:
+		return true
+	default:
+		return false
+	}
+}
+
+// Language controls the UI display locale (Simplified Chinese, English, Esperanto, or OS follow).
+type Language string
+
+const (
+	LangSystem Language = "system"
+	LangZhCN   Language = "zh-CN"
+	LangEn     Language = "en"
+	LangEo     Language = "eo"
+)
+
+// ValidLanguages returns all supported language preference values.
+func ValidLanguages() []Language {
+	return []Language{LangSystem, LangZhCN, LangEn, LangEo}
+}
+
+// IsValid reports whether l is a recognized Language.
+func (l Language) IsValid() bool {
+	switch l {
+	case LangSystem, LangZhCN, LangEn, LangEo:
+		return true
+	default:
+		return false
+	}
+}
+
+// SurfaceMode distinguishes the two separated top-level launcher surfaces (v0.1.0).
+type SurfaceMode string
+
+const (
+	SurfaceSearch    SurfaceMode = "search"    // Card-list Spotlight/Deziro search window
+	SurfaceLaunchpad SurfaceMode = "launchpad" // macOS / tablet-style paged app grid
+)
+
+// IsValid reports whether s is a recognized SurfaceMode.
+func (s SurfaceMode) IsValid() bool {
+	return s == SurfaceSearch || s == SurfaceLaunchpad
+}
+
+// HotkeyTrigger specifies how a global hotkey activates a surface.
+type HotkeyTrigger string
+
+const (
+	HotkeyTriggerCombo     HotkeyTrigger = "combo"
+	HotkeyTriggerDoubleTap HotkeyTrigger = "double_tap"
+	HotkeyTriggerLongPress HotkeyTrigger = "long_press"
+)
+
+// IsValid reports whether t is a recognized HotkeyTrigger.
+func (t HotkeyTrigger) IsValid() bool {
+	switch t {
+	case HotkeyTriggerCombo, HotkeyTriggerDoubleTap, HotkeyTriggerLongPress:
+		return true
+	default:
+		return false
+	}
+}
+
+// HotkeyBinding configures a Combo, Double-Tap, or Long-Press global hotkey (v0.1.0).
+type HotkeyBinding struct {
+	Trigger     HotkeyTrigger `json:"trigger" toml:"trigger"`
+	Key         string        `json:"key,omitempty" toml:"key"`                   // e.g. "Ctrl", "Alt", "Shift", "Super"
+	Combo       string        `json:"combo,omitempty" toml:"combo"`               // e.g. "Alt+Space"
+	ThresholdMs int           `json:"threshold_ms,omitempty" toml:"threshold_ms"` // Double-tap window or long-press hold ms
+}
+
+// DefaultSearchHotkey returns the v0.1.0 default Search hotkey: Double-Tap Ctrl (350ms).
+func DefaultSearchHotkey() HotkeyBinding {
+	return HotkeyBinding{
+		Trigger:     HotkeyTriggerDoubleTap,
+		Key:         "Ctrl",
+		ThresholdMs: 350,
+	}
+}
+
+// DefaultLaunchpadHotkey returns the v0.1.0 default Launchpad hotkey: Double-Tap Alt (350ms).
+func DefaultLaunchpadHotkey() HotkeyBinding {
+	return HotkeyBinding{
+		Trigger:     HotkeyTriggerDoubleTap,
+		Key:         "Alt",
+		ThresholdMs: 350,
+	}
+}
+
+// Validate checks structural validity and sensible timing bounds for HotkeyBinding.
+func (h HotkeyBinding) Validate() error {
+	switch h.Trigger {
+	case HotkeyTriggerCombo:
+		if strings.TrimSpace(h.Combo) == "" {
+			return fmt.Errorf("combo hotkey requires non-empty combo string")
+		}
+		return nil
+	case HotkeyTriggerDoubleTap:
+		if strings.TrimSpace(h.Key) == "" {
+			return fmt.Errorf("double_tap hotkey requires non-empty key")
+		}
+		if h.ThresholdMs < 150 || h.ThresholdMs > 1000 {
+			return fmt.Errorf("double_tap threshold_ms %d out of bounds [150, 1000]", h.ThresholdMs)
+		}
+		return nil
+	case HotkeyTriggerLongPress:
+		if strings.TrimSpace(h.Key) == "" {
+			return fmt.Errorf("long_press hotkey requires non-empty key")
+		}
+		if h.ThresholdMs < 200 || h.ThresholdMs > 2000 {
+			return fmt.Errorf("long_press threshold_ms %d out of bounds [200, 2000]", h.ThresholdMs)
+		}
+		return nil
+	default:
+		return fmt.Errorf("unknown hotkey trigger %q", h.Trigger)
+	}
+}
+
+// DisplayString returns a compact human-readable representation (e.g. "Double Ctrl", "Hold Alt", "Alt+Space").
+func (h HotkeyBinding) DisplayString() string {
+	switch h.Trigger {
+	case HotkeyTriggerDoubleTap:
+		return "Double " + h.Key
+	case HotkeyTriggerLongPress:
+		return "Hold " + h.Key
+	case HotkeyTriggerCombo:
+		return h.Combo
+	default:
+		return ""
+	}
+}
+
+// AutoUpdateConfig persists user preferences for GitHub Releases update checking (v0.1.0).
+type AutoUpdateConfig struct {
+	Enabled            bool   `json:"enabled" toml:"enabled"`
+	CheckIntervalHours int    `json:"check_interval_hours" toml:"check_interval_hours"`
+	SkippedVersion     string `json:"skipped_version,omitempty" toml:"skipped_version"`
+}
+
+// DefaultAutoUpdateConfig returns the default auto-update settings.
+func DefaultAutoUpdateConfig() AutoUpdateConfig {
+	return AutoUpdateConfig{
+		Enabled:            true,
+		CheckIntervalHours: 24,
+	}
+}
+
+// UpdateState represents the lifecycle state of the auto-updater.
+type UpdateState string
+
+const (
+	UpdateStateIdle           UpdateState = "idle"
+	UpdateStateChecking       UpdateState = "checking"
+	UpdateStateUpToDate       UpdateState = "up_to_date"
+	UpdateStateAvailable      UpdateState = "available"
+	UpdateStateDownloading    UpdateState = "downloading"
+	UpdateStateVerifying      UpdateState = "verifying"
+	UpdateStateReadyToInstall UpdateState = "ready_to_install"
+	UpdateStateInstalling     UpdateState = "installing"
+	UpdateStateError          UpdateState = "error"
+)
+
+// UpdateInfo describes a newer GitHub Release matched to the host platform and architecture.
+type UpdateInfo struct {
+	Version        string    `json:"version"`
+	TagName        string    `json:"tag_name"`
+	ReleaseURL     string    `json:"release_url"`
+	PublishedAt    time.Time `json:"published_at,omitempty"`
+	ReleaseNotes   string    `json:"release_notes,omitempty"`
+	AssetName      string    `json:"asset_name,omitempty"`
+	AssetURL       string    `json:"asset_url,omitempty"`
+	AssetSize      int64     `json:"asset_size,omitempty"`
+	ChecksumURL    string    `json:"checksum_url,omitempty"`
+	ExpectedSHA256 string    `json:"expected_sha256,omitempty"`
+	PackageKind    string    `json:"package_kind,omitempty"` // "exe_installer", "deb", "rpm", "aur"
+	InstallHint    string    `json:"install_hint,omitempty"`
+}
+
+// UpdateStatus reports live auto-updater status for ViewModel and Settings UI.
+type UpdateStatus struct {
+	State          UpdateState `json:"state"`
+	CurrentVersion string      `json:"current_version"`
+	Available      *UpdateInfo `json:"available,omitempty"`
+	DownloadedPath string      `json:"downloaded_path,omitempty"`
+	ProgressPct    int         `json:"progress_pct,omitempty"`
+	LastCheckedAt  *time.Time  `json:"last_checked_at,omitempty"`
+	Error          string      `json:"error,omitempty"`
+}

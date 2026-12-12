@@ -44,15 +44,19 @@ var (
 	procRtlMoveMemory    = kernel32.NewProc("RtlMoveMemory")
 )
 
-// Port implements desktop.DesktopPort on Windows 11 x64 (Spec §2, §4, §8, §9, §17.2).
+// Port implements desktop.DesktopPort on Windows 11 x64/arm64 (Spec §2, §4, §8, §9, §17.2, v0.1.0 gestures).
 type Port struct {
 	opts      desktop.PortOptions
 	iconCache *desktop.IconCache
 	hotkeys   *desktop.HotkeyManager
 
-	mu               sync.Mutex
-	activeHotkeyAcc  string
-	registeredWithMG bool
+	mu                sync.Mutex
+	activeHotkeyAcc   string
+	registeredWithMG  bool
+	surfaceHotkeys    map[model.SurfaceMode]*desktop.HotkeyManager
+	surfaceComboAccs  map[model.SurfaceMode]string
+	gestureRecognizer *desktop.GestureRecognizer
+	keyboardHook      *keyboardHook
 }
 
 // NewPort creates a Windows DesktopPort implementation.
@@ -60,10 +64,20 @@ func NewPort(opts desktop.PortOptions) *Port {
 	if opts.CustomShortcutCommand == "" {
 		opts.CustomShortcutCommand = desktop.DefaultCustomShortcutCommand
 	}
+	searchHM := desktop.NewHotkeyManager(opts.CustomShortcutCommand)
+	launchpadHM := desktop.NewHotkeyManager(desktop.DefaultCustomLaunchpadShortcutCommand)
+	rec := desktop.NewGestureRecognizer(nil, true)
 	return &Port{
 		opts:      opts,
 		iconCache: desktop.NewIconCache(opts.IconCacheMaxBytes),
-		hotkeys:   desktop.NewHotkeyManager(opts.CustomShortcutCommand),
+		hotkeys:   searchHM,
+		surfaceHotkeys: map[model.SurfaceMode]*desktop.HotkeyManager{
+			model.SurfaceSearch:    searchHM,
+			model.SurfaceLaunchpad: launchpadHM,
+		},
+		surfaceComboAccs:  make(map[model.SurfaceMode]string),
+		gestureRecognizer: rec,
+		keyboardHook:      newKeyboardHook(rec),
 	}
 }
 
@@ -514,14 +528,162 @@ func (p *Port) UnregisterHotkey(_ context.Context) error {
 	return nil
 }
 
-// HotkeyStatus returns the current hotkey state.
+// HotkeyStatus returns the current hotkey state for Search.
 func (p *Port) HotkeyStatus() desktop.HotkeyStatus {
-	return p.hotkeys.Status()
+	return p.SurfaceHotkeyStatus(model.SurfaceSearch)
 }
 
-// CustomShortcutCommand returns the copyable CLI command for external shortcut configuration.
+// RegisterSurfaceHotkey registers a Combo, Double-Tap, or Long-Press global hotkey on Windows (v0.1.0).
+// Gesture bindings (Double-Tap / Long-Press) run via a non-blocking WH_KEYBOARD_LL message-loop hook;
+// Combo bindings run via MyGo GlobalShortcut.
+func (p *Port) RegisterSurfaceHotkey(ctx context.Context, surface model.SurfaceMode, binding model.HotkeyBinding, onActivate func()) (desktop.HotkeyStatus, error) {
+	if !surface.IsValid() {
+		surface = model.SurfaceSearch
+	}
+	hm := p.managerForSurface(surface)
+	if err := binding.Validate(); err != nil {
+		st := hm.SetError(err.Error())
+		st.Trigger = binding.Trigger
+		st.GestureSupported = true
+		return st, err
+	}
+
+	// Clean up previous registration for this surface first.
+	_ = p.UnregisterSurfaceHotkey(ctx, surface)
+
+	hm.BeginRegistering(binding.DisplayString(), false)
+
+	switch binding.Trigger {
+	case model.HotkeyTriggerCombo:
+		if !p.opts.UseMyGoRuntime {
+			st := hm.SetUnavailable("combo hotkey requires active MyGo desktop runtime")
+			st.Trigger = binding.Trigger
+			st.GestureSupported = true
+			return st, nil
+		}
+		scID := hotkeyShortcutID + "-" + string(surface)
+		err := mygo.GlobalShortcut.RegisterWith(binding.Combo, mygo.GlobalShortcutOptions{
+			ID:          scID,
+			Description: hotkeyDescription + " (" + string(surface) + ")",
+		}, func() {
+			if onActivate != nil {
+				onActivate()
+			}
+		})
+		if err != nil {
+			state := desktop.ClassifyRegistrationError(err)
+			var st desktop.HotkeyStatus
+			switch state {
+			case model.HotkeyConflict:
+				st = hm.SetConflict(binding.Combo, err.Error())
+			case model.HotkeyUnavailable:
+				st = hm.SetUnavailable(err.Error())
+			default:
+				st = hm.SetError(err.Error())
+			}
+			st.Trigger = binding.Trigger
+			st.GestureSupported = true
+			return st, err
+		}
+		p.mu.Lock()
+		p.surfaceComboAccs[surface] = binding.Combo
+		if surface == model.SurfaceSearch {
+			p.activeHotkeyAcc = binding.Combo
+			p.registeredWithMG = true
+		}
+		p.mu.Unlock()
+		st := hm.SetActive(binding.Combo)
+		st.Trigger = binding.Trigger
+		st.GestureSupported = true
+		return st, nil
+
+	case model.HotkeyTriggerDoubleTap, model.HotkeyTriggerLongPress:
+		// Dispatch activation asynchronously so WH_KEYBOARD_LL returns in microseconds!
+		wrappedActivate := func() {
+			if onActivate != nil {
+				go p.DispatchMain(onActivate)
+			}
+		}
+		p.gestureRecognizer.SetSlot(string(surface), binding, wrappedActivate)
+		if p.opts.UseMyGoRuntime {
+			if err := p.keyboardHook.Start(); err != nil {
+				p.gestureRecognizer.RemoveSlot(string(surface))
+				st := hm.SetError(err.Error())
+				st.Trigger = binding.Trigger
+				st.GestureSupported = true
+				return st, err
+			}
+		}
+		st := hm.SetActive(binding.DisplayString())
+		st.Trigger = binding.Trigger
+		st.GestureSupported = true
+		return st, nil
+
+	default:
+		err := fmt.Errorf("unsupported hotkey trigger %q", binding.Trigger)
+		st := hm.SetError(err.Error())
+		return st, err
+	}
+}
+
+// UnregisterSurfaceHotkey releases the active Combo or Gesture hotkey for surface.
+func (p *Port) UnregisterSurfaceHotkey(_ context.Context, surface model.SurfaceMode) error {
+	if !surface.IsValid() {
+		surface = model.SurfaceSearch
+	}
+	p.mu.Lock()
+	prevCombo := p.surfaceComboAccs[surface]
+	delete(p.surfaceComboAccs, surface)
+	if surface == model.SurfaceSearch && prevCombo != "" {
+		p.activeHotkeyAcc = ""
+		p.registeredWithMG = false
+	}
+	p.mu.Unlock()
+
+	if prevCombo != "" && p.opts.UseMyGoRuntime {
+		mygo.GlobalShortcut.Unregister(prevCombo)
+	}
+	p.gestureRecognizer.RemoveSlot(string(surface))
+	if !p.gestureRecognizer.HasActiveSlots() && p.keyboardHook != nil {
+		p.keyboardHook.Stop()
+	}
+	p.managerForSurface(surface).SetUnbound("global shortcut unregistered")
+	return nil
+}
+
+// SurfaceHotkeyStatus returns the current status for Search or Launchpad.
+func (p *Port) SurfaceHotkeyStatus(surface model.SurfaceMode) desktop.HotkeyStatus {
+	st := p.managerForSurface(surface).Status()
+	st.GestureSupported = true
+	return st
+}
+
+// CustomShortcutCommand returns the copyable CLI command for Search.
 func (p *Port) CustomShortcutCommand() string {
 	return p.opts.CustomShortcutCommand
+}
+
+// CustomShortcutCommandFor returns the copyable CLI command for Search or Launchpad.
+func (p *Port) CustomShortcutCommandFor(surface model.SurfaceMode) string {
+	return desktop.CustomShortcutCommandForSurface(surface)
+}
+
+// Close cleanly stops any running WH_KEYBOARD_LL background hook thread.
+func (p *Port) Close() error {
+	if p.gestureRecognizer != nil {
+		p.gestureRecognizer.Reset()
+	}
+	if p.keyboardHook != nil {
+		p.keyboardHook.Stop()
+	}
+	return nil
+}
+
+func (p *Port) managerForSurface(surface model.SurfaceMode) *desktop.HotkeyManager {
+	if hm, ok := p.surfaceHotkeys[surface]; ok {
+		return hm
+	}
+	return p.hotkeys
 }
 
 // AutostartEnabled checks the single HKCU Run registry path for DeziroMenu (Spec §17.2).

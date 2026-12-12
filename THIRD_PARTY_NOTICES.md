@@ -44,6 +44,8 @@ SOFTWARE.
 | --- | --- | --- | --- |
 | `github.com/egoist/mygo` | `v1.0.0-beta.11` | MIT | Cross-platform Native UI, windowing, shell, hotkey, clipboard, tray |
 | `github.com/qiyuanhuakai/deziro-ui/packages/ui-native` | `v0.6.3` (`packages/ui-native/v0.6.3`) | MIT | Native UI theme tokens, SearchField, VirtualList, UIKit controls |
+| `github.com/qiyuanhuakai/deziro-ui/packages/ui-presets` | `v0.6.3` | MIT | Compiled Deziro material recipes (Flat, Liquid Glass, Mica, Acrylic) |
+| `github.com/tdewolff/parse/v2` | `v2.25.0` | MIT | Transitive parser dependency of `deziro-ui/packages/ui-presets` |
 | `github.com/BurntSushi/toml` | `v1.6.0` | MIT | Versioned TOML configuration encoding/decoding |
 | `github.com/google/uuid` | `v1.6.0` | BSD-3-Clause | Stable UUID generation for manual apps, sources, and request IDs |
 | `github.com/mozillazg/go-pinyin` | `v0.21.0` | MIT | Precomputed Pinyin (full + initials) matching for app catalog entries |

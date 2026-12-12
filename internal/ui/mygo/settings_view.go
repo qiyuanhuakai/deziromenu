@@ -8,15 +8,17 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/controls"
-	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/theme"
 	"github.com/qiyuanhuakai/deziromenu/internal/appcore"
+	"github.com/qiyuanhuakai/deziromenu/internal/desktop"
+	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 	"github.com/qiyuanhuakai/deziromenu/internal/persistence"
 )
 
-// renderSettingsView implements Spec §3.4 with EXACTLY 4 setting groups:
-// (1) 搜索位置与索引, (2) 启动与快捷键, (3) 外观与交互, (4) 历史与数据.
-func (l *LauncherUI) renderSettingsView(c *ui.Context, kit controls.Kit, tokens theme.Tokens, sem SemanticColors, vm appcore.ViewModel) {
+// renderSettingsView renders DeziroMenu v0.1.0 Settings using 100% deziro-ui themed controls and i18n:
+// Appearance & Language (4 materials, light/dark, zh-CN/en/eo), Startup & Gesture Hotkeys,
+// Search Locations & Indexing (incl. IDX-005 NTFS helper), History & Data, and Software Updates.
+func (l *LauncherUI) renderSettingsView(c *ui.Context, kit controls.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
 	palette := kit.Theme(c)
 	activeGroup := l.settingsTab.Get()
 
@@ -24,10 +26,11 @@ func (l *LauncherUI) renderSettingsView(c *ui.Context, kit controls.Kit, tokens 
 		id    string
 		label string
 	}{
-		{"sources", "1. 搜索位置与索引"},
-		{"startup", "2. 启动与快捷键"},
-		{"appearance", "3. 外观与交互"},
-		{"history", "4. 历史与数据"},
+		{"appearance", loc.T("settings.group.appearance")},
+		{"startup", loc.T("settings.group.startup")},
+		{"sources", loc.T("settings.group.indexing")},
+		{"history", loc.T("settings.group.history")},
+		{"updates", loc.T("settings.group.updates")},
 	}
 
 	ui.Column().Key("settings-view").
@@ -35,160 +38,472 @@ func (l *LauncherUI) renderSettingsView(c *ui.Context, kit controls.Kit, tokens 
 			style.Width(style.Percent(100)),
 			style.Height(style.Percent(100)),
 			style.MinHeight(0),
-			style.Padding(14),
-			style.Gap(10),
+			style.Padding(16),
+			style.Gap(12),
 		).Children(func() {
-		// Top bar
-		ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(8)).Children(func() {
-			kit.Button(c, controls.ButtonOptions{Label: "← 返回启动台"}).OnClick(func() {
+		// Top Header Bar
+		header := ui.Row().Style(style.Width(style.Percent(100)), style.Padding(8, 12), style.Align(style.Center), style.Gap(10))
+		mat.ApplyCardSurface(header, false, palette.Accent, sem.AccentSoft, false)
+		header.Children(func() {
+			kit.Button(c, controls.ButtonOptions{Label: "← " + loc.T("nav.back")}).OnClick(func() {
 				l.core.Dispatch(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewLauncher})
 			})
-			ui.Text("设置").Style(
+			if l.logoBitmap != nil {
+				ui.Image(l.logoBitmap).Style(style.Width(24), style.Height(24), style.Shrink(0))
+			}
+			ui.Text(loc.T("settings.title")).Style(
 				style.TextColor(palette.Text),
-				style.FontSize(float32(tokens.FontSize+3)),
+				style.FontSize(float32(mat.Tokens.FontSize+3)),
 				style.FontWeight(style.Weight(700)),
 				style.Grow(1),
 			)
-			kit.Button(c, controls.ButtonOptions{Label: "诊断信息"}).OnClick(func() {
+			kit.Button(c, controls.ButtonOptions{Label: loc.T("nav.diagnostics")}).OnClick(func() {
 				l.core.Dispatch(appcore.Action{Type: appcore.ActionRefreshDiagnostics})
 				l.core.Dispatch(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewDiagnostics})
 			})
 		})
 
-		// Exactly 4 group tabs (Spec §3.4)
-		ui.Row().Role(ui.RoleTabList).Label("设置分组").FocusGroup(ui.Horizontal).
-			Style(style.Width(style.Percent(100)), style.Gap(6)).Children(func() {
+		// Settings Group Tabs (deziro-ui themed buttons)
+		ui.Row().Role(ui.RoleTabList).Label(loc.T("settings.title")).FocusGroup(ui.Horizontal).
+			Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(6)).Children(func() {
 			for _, g := range groups {
 				g := g
 				active := activeGroup == g.id
-				l.renderChipButton(c, palette, sem, tokens, "set-tab-"+g.id, g.label, active, func() {
+				kit.Button(c, controls.ButtonOptions{
+					Label:   g.label,
+					Primary: active,
+				}).Key("set-tab-"+g.id).Role(ui.RoleTab).AccessSelected(active).Checked(active).OnClick(func() {
 					l.settingsTab.Set(g.id)
 				})
 			}
 		})
 
-		// Group content panel
-		ui.ScrollView().Style(
+		// Scrollable Group Content Panel
+		panel := ui.ScrollView().Style(
 			style.Grow(1),
 			style.Width(style.Percent(100)),
 			style.MinHeight(0),
-			style.Background(palette.Surface),
-			style.BorderWidth(1),
-			style.BorderColor(palette.Border),
-			style.Radius(float32(tokens.Radius)),
-		).Children(func() {
-			ui.Column().Style(style.Width(style.Percent(100)), style.Padding(14), style.Gap(12)).Children(func() {
+		)
+		mat.ApplyCardSurface(panel, false, palette.Accent, sem.AccentSoft, false)
+		panel.Children(func() {
+			ui.Column().Style(style.Width(style.Percent(100)), style.Padding(16), style.Gap(14)).Children(func() {
 				switch activeGroup {
 				case "startup":
-					l.renderSettingsStartup(c, kit, tokens, sem, vm)
-				case "appearance":
-					l.renderSettingsAppearance(c, kit, tokens, sem, vm)
+					l.renderSettingsStartup(c, kit, mat, sem, loc, vm)
+				case "sources":
+					l.renderSettingsSources(c, kit, mat, sem, loc, vm)
 				case "history":
-					l.renderSettingsHistory(c, kit, tokens, sem, vm)
+					l.renderSettingsHistory(c, kit, mat, sem, loc, vm)
+				case "updates":
+					l.renderSettingsUpdates(c, kit, mat, sem, loc, vm)
 				default:
-					l.renderSettingsSources(c, kit, tokens, sem, vm)
+					l.renderSettingsAppearance(c, kit, mat, sem, loc, vm)
 				}
 			})
 		})
 
-		// Toast bar if any
 		if vm.Toast != nil && vm.Toast.Message != "" {
 			ui.Text(vm.Toast.Message).Role(ui.RoleStatus).Style(style.TextColor(sem.OkText))
 		}
 	})
 }
 
-// Group 1: 搜索位置与索引
-func (l *LauncherUI) renderSettingsSources(c *ui.Context, kit controls.Kit, tokens theme.Tokens, sem SemanticColors, vm appcore.ViewModel) {
+// Appearance & Language: 4 Deziro Materials (Flat, Liquid Glass, Mica, Acrylic), Light/Dark, i18n (zh-CN/en/eo), Density, Font, Motion.
+func (l *LauncherUI) renderSettingsAppearance(c *ui.Context, kit controls.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
 	palette := kit.Theme(c)
-	ui.Text("搜索位置与索引").Style(style.TextColor(palette.Text), style.FontWeight(style.Weight(600)))
-
-	// Backend connection & owner mode banner (Spec §11.1)
-	backendDesc := "引擎未连接（应用启动台与设置仍可正常使用）"
-	if vm.BackendConnected {
-		ownerLabel := "GUI 会话托管"
-		if vm.BackendOwnerMode == model.OwnerModeDaemon {
-			ownerLabel = "独立用户后台守护进程"
-		}
-		backendDesc = fmt.Sprintf("索引引擎已连接 · 归属模式：%s · 内容磁盘预算：%s",
-			ownerLabel, FormatBytesValue(vm.Config.Indexing.ContentDiskBudgetBytes))
+	appCfg := vm.Config.Appearance
+	updateApp := func(mutate func(*persistence.AppearanceConfig)) {
+		next := appCfg
+		mutate(&next)
+		l.core.Dispatch(appcore.Action{Type: appcore.ActionUpdateAppearance, Appearance: &next})
 	}
-	ui.Row().Style(
-		style.Width(style.Percent(100)),
-		style.Padding(8, 10),
-		style.Radius(6),
-		style.Background(sem.SurfaceAlt),
-		style.Align(style.Center),
-		style.Gap(8),
-	).Children(func() {
-		ui.Text(backendDesc).Style(style.TextColor(palette.TextMuted), style.Grow(1), style.Wrap(true))
-		if vm.BackendConnected && vm.BackendOwnerMode == model.OwnerModeDaemon {
-			kit.Button(c, controls.ButtonOptions{Label: "停止独立后台"}).OnClick(func() {
-				l.core.Dispatch(appcore.Action{Type: appcore.ActionStopDaemon})
+
+	// 1. 4 Material Themes (FlatWhite 平白, Liquid Glass 液态玻璃, Mica 云母, Acrylic 亚克力)
+	ui.Text(loc.T("settings.appearance.material")).Style(
+		style.TextColor(palette.Text),
+		style.FontWeight(style.Weight(600)),
+		style.FontSize(float32(mat.Tokens.FontSize+1)),
+	)
+	ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(10)).Children(func() {
+		materialCards := []struct {
+			id      model.ThemeMaterial
+			swatchA style.Color
+			swatchB style.Color
+		}{
+			{model.MaterialFlat, style.Hex("#ffffff"), style.Hex("#dde1e8")},
+			{model.MaterialLiquidGlass, style.Hex("#453b98"), style.Hex("#8be2d3")},
+			{model.MaterialMica, style.Hex("#d6e0f5"), style.Hex("#4c5d85")},
+			{model.MaterialAcrylic, style.Hex("#b8ccf2"), style.Hex("#356ac8")},
+		}
+		for _, mc := range materialCards {
+			mc := mc
+			active := vm.Material == mc.id
+			card := ui.Column().
+				Key("mat-card-"+string(mc.id)).
+				Role(ui.RoleButton).
+				Label(loc.T("settings.material."+string(mc.id))).
+				AccessSelected(active).
+				FocusRing(true).
+				Style(
+					style.Width(172),
+					style.Padding(12),
+					style.Gap(6),
+					style.Cursor(style.CursorPointer),
+				).
+				OnClick(func() {
+					l.core.Dispatch(appcore.Action{
+						Type:     appcore.ActionSetMaterial,
+						Material: mc.id,
+					})
+				})
+			mat.ApplyCardSurface(card, active, palette.Accent, sem.AccentSoft, true)
+			card.Children(func() {
+				// Material preview swatch bar
+				ui.Box().PassThrough(true).Style(
+					style.Width(style.Percent(100)),
+					style.Height(22),
+					style.Radius(6),
+					ui.GradientFill(ui.LinearGradient{From: mc.swatchA, To: mc.swatchB, Angle: 120}),
+					style.BorderWidth(1),
+					style.BorderColor(mat.CardBorder),
+				)
+				ui.Text(loc.T("settings.material."+string(mc.id))).PassThrough(true).Style(
+					style.TextColor(palette.Text),
+					style.FontWeight(style.Weight(600)),
+				)
+				ui.Text(loc.T("settings.material."+string(mc.id)+".desc")).PassThrough(true).Style(
+					style.TextColor(palette.TextMuted),
+					style.FontSize(11),
+					style.Wrap(true),
+				)
 			})
 		}
 	})
 
-	// IDX-005: Windows NTFS Privileged Helper status & first-build difference disclosure
-	ui.Column().Key("ntfs-helper-card").
-		Style(
-			style.Width(style.Percent(100)),
-			style.Padding(10),
-			style.Radius(6),
-			style.Background(sem.SurfaceAlt),
-			style.BorderWidth(1),
-			style.BorderColor(palette.Border),
-			style.Gap(6),
-		).Children(func() {
+	// 2. Color Scheme (Follow System / Light / Dark)
+	ui.Text(loc.T("settings.appearance.color_scheme")).Style(style.TextColor(palette.Text), style.FontWeight(style.Weight(600)))
+	ui.Row().Style(style.Wrap(true), style.Gap(8)).Children(func() {
+		for _, sc := range []model.ColorScheme{model.ColorSchemeSystem, model.ColorSchemeLight, model.ColorSchemeDark} {
+			sc := sc
+			active := vm.ColorScheme == sc
+			kit.Button(c, controls.ButtonOptions{
+				Label:   loc.T("settings.color_scheme." + string(sc)),
+				Primary: active,
+			}).Key("cs-"+string(sc)).AccessSelected(active).OnClick(func() {
+				l.core.Dispatch(appcore.Action{
+					Type:        appcore.ActionSetTheme,
+					ColorScheme: sc,
+				})
+			})
+		}
+	})
+
+	// 3. Language (System / 简体中文 / English / Esperanto)
+	ui.Text(loc.T("settings.appearance.language")).Style(style.TextColor(palette.Text), style.FontWeight(style.Weight(600)))
+	ui.Row().Style(style.Wrap(true), style.Gap(8)).Children(func() {
+		for _, lang := range model.ValidLanguages() {
+			lang := lang
+			active := vm.Language == lang
+			kit.Button(c, controls.ButtonOptions{
+				Label:   loc.T("settings.language." + string(lang)),
+				Primary: active,
+			}).Key("lang-"+string(lang)).AccessSelected(active).OnClick(func() {
+				l.core.Dispatch(appcore.Action{
+					Type:     appcore.ActionSetLanguage,
+					Language: lang,
+				})
+			})
+		}
+	})
+
+	// 4. Density, Font Scale & Reduced Motion
+	ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(16)).Children(func() {
+		ui.Column().Style(style.Gap(6)).Children(func() {
+			ui.Text(loc.T("settings.appearance.density")).Style(style.TextColor(palette.TextMuted), style.FontWeight(style.Weight(600)))
+			ui.Row().Style(style.Gap(6)).Children(func() {
+				for _, d := range []string{"comfortable", "compact"} {
+					d := d
+					l.renderChipButton(c, kit, palette, sem, mat, "den-"+d, loc.T("settings.density."+d), appCfg.Density == d, func() {
+						updateApp(func(cfg *persistence.AppearanceConfig) { cfg.Density = d })
+					})
+				}
+			})
+		})
+
+		ui.Column().Style(style.Gap(6)).Children(func() {
+			ui.Text(loc.T("settings.appearance.font_scale")).Style(style.TextColor(palette.TextMuted), style.FontWeight(style.Weight(600)))
+			ui.Row().Style(style.Gap(6)).Children(func() {
+				for _, sc := range []struct {
+					val   float64
+					label string
+				}{
+					{0.9, "90%"},
+					{1.0, "100%"},
+					{1.1, "110%"},
+					{1.25, "125%"},
+				} {
+					sc := sc
+					active := appCfg.FontScale >= sc.val-0.03 && appCfg.FontScale <= sc.val+0.03
+					l.renderChipButton(c, kit, palette, sem, mat, "fs-"+sc.label, sc.label, active, func() {
+						updateApp(func(cfg *persistence.AppearanceConfig) { cfg.FontScale = sc.val })
+					})
+				}
+			})
+		})
+	})
+
+	rmSig := ui.NewSignal(appCfg.ReducedMotion)
+	kit.Checkbox(c, rmSig, controls.CheckboxOptions{
+		Label: loc.T("settings.appearance.reduced_motion"),
+	})
+	rmFirst := true
+	ui.Watch(rmSig.Get, func(on, _ bool) {
+		if rmFirst {
+			rmFirst = false
+			return
+		}
+		updateApp(func(cfg *persistence.AppearanceConfig) { cfg.ReducedMotion = on })
+	})
+}
+
+// Startup & Gesture Hotkeys (Separate Search & Launchpad configurators supporting Double-Tap, Long-Press, Combo + threshold ms).
+func (l *LauncherUI) renderSettingsStartup(c *ui.Context, kit controls.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
+	palette := kit.Theme(c)
+
+	autoSig := ui.NewSignal(vm.AutostartEnabled)
+	kit.Checkbox(c, autoSig, controls.CheckboxOptions{
+		Label: loc.T("settings.startup.login"),
+	})
+	autoFirst := true
+	ui.Watch(autoSig.Get, func(on, _ bool) {
+		if autoFirst {
+			autoFirst = false
+			return
+		}
+		l.core.Dispatch(appcore.Action{Type: appcore.ActionSetAutostart, Enabled: on})
+	})
+
+	// Search Surface Hotkey Configurator (Default: Double-Tap Ctrl, 350ms)
+	l.renderHotkeyConfigurator(c, kit, mat, sem, loc,
+		model.SurfaceSearch,
+		loc.T("settings.hotkey.search"),
+		vm.SearchHotkey,
+		vm.SearchHotkeyStatus,
+		l.searchComboDraft,
+	)
+
+	// Launchpad Surface Hotkey Configurator (Default: Double-Tap Alt, 350ms)
+	l.renderHotkeyConfigurator(c, kit, mat, sem, loc,
+		model.SurfaceLaunchpad,
+		loc.T("settings.hotkey.launchpad"),
+		vm.LaunchpadHotkey,
+		vm.LaunchpadHotkeyStatus,
+		l.launchpadComboDraft,
+	)
+	_ = palette
+}
+
+func (l *LauncherUI) renderHotkeyConfigurator(
+	c *ui.Context,
+	kit controls.Kit,
+	mat MaterialSpec,
+	sem SemanticColors,
+	loc i18n.Localizer,
+	surface model.SurfaceMode,
+	title string,
+	binding model.HotkeyBinding,
+	status desktop.HotkeyStatus,
+	comboDraft *ui.Signal[string],
+) {
+	palette := kit.Theme(c)
+	prefix := "hk-" + string(surface) + "-"
+
+	applyBinding := func(next model.HotkeyBinding) {
+		if next.Trigger == model.HotkeyTriggerDoubleTap && (next.ThresholdMs < 150 || next.ThresholdMs > 1000) {
+			next.ThresholdMs = 350
+		}
+		if next.Trigger == model.HotkeyTriggerLongPress && (next.ThresholdMs < 200 || next.ThresholdMs > 2000) {
+			next.ThresholdMs = 450
+		}
+		if next.Trigger != model.HotkeyTriggerCombo && next.Key == "" {
+			next.Key = "Ctrl"
+		}
+		if next.Trigger == model.HotkeyTriggerCombo && strings.TrimSpace(next.Combo) == "" {
+			next.Combo = "Alt+Space"
+		}
+		b := next
+		l.core.Dispatch(appcore.Action{
+			Type:          appcore.ActionSetSurfaceHotkey,
+			Surface:       surface,
+			HotkeyBinding: &b,
+		})
+	}
+
+	card := ui.Column().Key(prefix + "card").Style(style.Width(style.Percent(100)), style.Padding(12), style.Gap(8))
+	mat.ApplyCardSurface(card, false, palette.Accent, sem.AccentSoft, false)
+	card.Children(func() {
 		ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(8)).Children(func() {
-			ui.Text("索引扫描模式与 NTFS 加速状态（IDX-005）").Style(
+			ui.Text(title).Style(style.TextColor(palette.Text), style.FontWeight(style.Weight(600)))
+			l.renderTag(palette, sem, mat, HotkeyStateLabelLoc(loc, status.State), sem.AccentSoft, palette.Accent)
+			ui.Text(FormatHotkeyBindingLoc(loc, binding)).Style(style.TextColor(palette.TextMuted), style.FontSize(12))
+		})
+		if status.Reason != "" {
+			ui.Text(status.Reason).Style(style.TextColor(sem.WarnText), style.FontSize(11), style.Wrap(true))
+		}
+
+		// Trigger selector: Double-Tap / Long-Press / Combo
+		ui.Row().Style(style.Wrap(true), style.Align(style.Center), style.Gap(6)).Children(func() {
+			ui.Text(loc.T("settings.hotkey.trigger") + ":").Style(style.TextColor(palette.TextMuted), style.FontSize(12))
+			for _, tr := range []struct {
+				val model.HotkeyTrigger
+				key string
+			}{
+				{model.HotkeyTriggerDoubleTap, "settings.hotkey.trigger.double"},
+				{model.HotkeyTriggerLongPress, "settings.hotkey.trigger.long"},
+				{model.HotkeyTriggerCombo, "settings.hotkey.trigger.combo"},
+			} {
+				tr := tr
+				active := binding.Trigger == tr.val
+				l.renderChipButton(c, kit, palette, sem, mat, prefix+"tr-"+string(tr.val), loc.T(tr.key), active, func() {
+					next := binding
+					next.Trigger = tr.val
+					if tr.val == model.HotkeyTriggerDoubleTap {
+						next.ThresholdMs = 350
+						if next.Key == "" {
+							next.Key = "Ctrl"
+						}
+					} else if tr.val == model.HotkeyTriggerLongPress {
+						next.ThresholdMs = 450
+						if next.Key == "" {
+							next.Key = "Ctrl"
+						}
+					} else if next.Combo == "" {
+						next.Combo = comboDraft.Peek()
+					}
+					applyBinding(next)
+				})
+			}
+		})
+
+		if binding.Trigger == model.HotkeyTriggerCombo {
+			ui.Row().Style(style.Wrap(true), style.Align(style.Center), style.Gap(8)).Children(func() {
+				ui.Box().Style(style.Width(200)).Children(func() {
+					kit.Field(c, comboDraft, controls.FieldOptions{
+						Label:       loc.T("settings.hotkey.trigger.combo"),
+						Placeholder: "Alt+Space",
+					})
+				})
+				kit.Button(c, controls.ButtonOptions{Label: loc.T("modal.save"), Primary: true}).OnClick(func() {
+					next := binding
+					next.Trigger = model.HotkeyTriggerCombo
+					next.Combo = strings.TrimSpace(comboDraft.Peek())
+					applyBinding(next)
+				})
+			})
+		} else {
+			// Modifier Key selector (Ctrl / Alt / Shift / Super)
+			ui.Row().Style(style.Wrap(true), style.Align(style.Center), style.Gap(6)).Children(func() {
+				ui.Text(loc.T("settings.hotkey.key") + ":").Style(style.TextColor(palette.TextMuted), style.FontSize(12))
+				for _, k := range []string{"Ctrl", "Alt", "Shift", "Super"} {
+					k := k
+					active := strings.EqualFold(binding.Key, k)
+					l.renderChipButton(c, kit, palette, sem, mat, prefix+"k-"+k, k, active, func() {
+						next := binding
+						next.Key = k
+						applyBinding(next)
+					})
+				}
+			})
+
+			// Threshold selector (ms)
+			ui.Row().Style(style.Wrap(true), style.Align(style.Center), style.Gap(6)).Children(func() {
+				ui.Text(loc.T("settings.hotkey.threshold") + ":").Style(style.TextColor(palette.TextMuted), style.FontSize(12))
+				presets := []int{250, 350, 450, 600, 800}
+				for _, ms := range presets {
+					ms := ms
+					active := binding.ThresholdMs == ms
+					l.renderChipButton(c, kit, palette, sem, mat, fmt.Sprintf("%sms-%d", prefix, ms), fmt.Sprintf("%d ms", ms), active, func() {
+						next := binding
+						next.ThresholdMs = ms
+						applyBinding(next)
+					})
+				}
+			})
+		}
+
+		// Copyable fallback desktop command (Wayland / conflict fallback)
+		cmd := status.CustomCommand
+		if cmd == "" {
+			if surface == model.SurfaceLaunchpad {
+				cmd = "deziromenu --launchpad"
+			} else {
+				cmd = "deziromenu --search"
+			}
+		}
+		ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(8)).Children(func() {
+			ui.Text(loc.T("settings.hotkey.custom_cmd")+": "+cmd).
+				Style(style.TextColor(palette.TextMuted), style.FontSize(11), style.Grow(1), style.Wrap(true))
+			kit.WithCompactControls().Button(c, controls.ButtonOptions{Label: loc.T("settings.hotkey.copy_cmd")}).OnClick(func() {
+				l.core.Dispatch(appcore.Action{
+					Type:    appcore.ActionCopySurfaceHotkeyCommand,
+					Surface: surface,
+				})
+			})
+		})
+	})
+}
+
+// Search Locations & Indexing (including IDX-005 NTFS Helper status & Windows mode toggle).
+func (l *LauncherUI) renderSettingsSources(c *ui.Context, kit controls.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
+	palette := kit.Theme(c)
+
+	// IDX-005 NTFS Helper Status Card
+	ntfsCard := ui.Column().Key("ntfs-helper-card").Style(style.Width(style.Percent(100)), style.Padding(12), style.Gap(6))
+	mat.ApplyCardSurface(ntfsCard, false, palette.Accent, sem.AccentSoft, false)
+	ntfsCard.Children(func() {
+		ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(8)).Children(func() {
+			ui.Text(loc.T("settings.indexing.ntfs_helper")).Style(
 				style.TextColor(palette.Text),
 				style.FontWeight(style.Weight(600)),
 			)
-			helperTag := "普通目录扫描"
+			helperTag := loc.T("settings.indexing.ntfs_fallback")
 			tagBg, tagFg := sem.BadgeBg, palette.TextMuted
 			if vm.NTFSHelper != nil && vm.NTFSHelper.Available && vm.NTFSHelper.Running {
-				helperTag = "NTFS 助手就绪"
+				helperTag = loc.T("settings.indexing.ntfs_ready")
 				tagBg, tagFg = sem.OkBg, sem.OkText
 			}
-			l.renderTag(palette, sem, tokens, helperTag, tagBg, tagFg)
+			l.renderTag(palette, sem, mat, helperTag, tagBg, tagFg)
 		})
-		ui.Text("助手状态：" + NTFSHelperStatusText(vm.NTFSHelper)).
-			Style(style.TextColor(palette.Text), style.FontSize(12), style.Wrap(true))
-		ui.Text("模式差异说明：普通目录扫描模式以当前普通用户权限递归扫描目录，首次全量构建耗时较长；Windows 可选 NTFS 特权加速模式仅通过 deziromenu-ntfs-helper.exe 读取已授权目录的 MFT/USN 元数据以显著缩短首次构建时间，不读取文件内容也不提权整个 GUI。当助手未安装、未提权或目标非 NTFS 卷时会自动回退到普通目录扫描模式。").
-			Style(style.TextColor(palette.TextMuted), style.FontSize(11), style.Wrap(true))
+		ui.Text(NTFSHelperStatusTextLoc(loc, vm.NTFSHelper)).Style(style.TextColor(palette.Text), style.FontSize(12), style.Wrap(true))
+		ui.Text(loc.T("settings.indexing.ntfs_disclosure")).Style(style.TextColor(palette.TextMuted), style.FontSize(11), style.Wrap(true))
 
 		if runtime.GOOS == "windows" {
 			ui.Row().Style(style.Wrap(true), style.Align(style.Center), style.Gap(6)).Children(func() {
-				ui.Text("新建源默认模式：").Style(style.TextColor(palette.TextMuted), style.FontSize(12))
 				for _, opt := range []struct {
-					mode  model.SourceMode
-					label string
+					mode model.SourceMode
+					key  string
 				}{
-					{model.SourceModeDirectoryWalk, "普通目录扫描模式"},
-					{model.SourceModeAuto, "自动选择"},
-					{model.SourceModeNTFSAccelerated, "NTFS 特权加速模式"},
+					{model.SourceModeDirectoryWalk, "settings.indexing.mode.walk"},
+					{model.SourceModeAuto, "settings.indexing.mode.auto"},
+					{model.SourceModeNTFSAccelerated, "settings.indexing.mode.ntfs"},
 				} {
 					opt := opt
 					active := vm.Config.Indexing.DefaultMode == opt.mode
-					l.renderChipButton(c, palette, sem, tokens, "def-mode-"+string(opt.mode), opt.label, active, func() {
+					l.renderChipButton(c, kit, palette, sem, mat, "def-mode-"+string(opt.mode), loc.T(opt.key), active, func() {
 						m := opt.mode
-						l.core.Dispatch(appcore.Action{
-							Type:       appcore.ActionSetDefaultIndexMode,
-							SourceMode: &m,
-						})
+						l.core.Dispatch(appcore.Action{Type: appcore.ActionSetDefaultIndexMode, SourceMode: &m})
 					})
 				}
 			})
 		}
 	})
 
-	// Action row
+	// Source Action Buttons
 	ui.Row().Style(style.Wrap(true), style.Gap(8)).Children(func() {
-		kit.Button(c, controls.ButtonOptions{Label: "+ 添加搜索目录…", Primary: true}).OnClick(func() {
+		kit.Button(c, controls.ButtonOptions{Label: "+ " + loc.T("settings.indexing.add_source"), Primary: true}).OnClick(func() {
 			if l.hooks.PickDirectory != nil {
 				l.runWithNativeDialog(func() {
-					if dir, ok := l.hooks.PickDirectory("选择要添加的搜索目录"); ok && dir != "" {
+					if dir, ok := l.hooks.PickDirectory(loc.T("settings.indexing.add_source")); ok && dir != "" {
 						np := model.NamePolicy{Enabled: true}
 						cp := model.DefaultContentPolicy()
 						l.core.Dispatch(appcore.Action{
@@ -202,336 +517,96 @@ func (l *LauncherUI) renderSettingsSources(c *ui.Context, kit controls.Kit, toke
 				})
 			}
 		})
-		kit.Button(c, controls.ButtonOptions{Label: "配置内容索引范围"}).OnClick(func() {
+		kit.Button(c, controls.ButtonOptions{Label: loc.T("search.content.unconfigured.cta")}).OnClick(func() {
 			l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenModal, Modal: appcore.ModalContentSetup})
 		})
-		kit.Button(c, controls.ButtonOptions{Label: "暂停全部"}).OnClick(func() {
+		kit.Button(c, controls.ButtonOptions{Label: loc.T("settings.indexing.pause")}).OnClick(func() {
 			l.core.Dispatch(appcore.Action{Type: appcore.ActionPauseIndex})
 		})
-		kit.Button(c, controls.ButtonOptions{Label: "恢复全部"}).OnClick(func() {
+		kit.Button(c, controls.ButtonOptions{Label: loc.T("settings.indexing.resume")}).OnClick(func() {
 			l.core.Dispatch(appcore.Action{Type: appcore.ActionResumeIndex})
 		})
-		kit.Button(c, controls.ButtonOptions{Label: "删除内容索引数据"}).
-			Tooltip("仅清除正文索引缓存，不删除任何用户原文件，也不删除文件名索引").
-			OnClick(func() {
-				l.core.Dispatch(appcore.Action{Type: appcore.ActionClearContentIndex})
-			})
+		kit.Button(c, controls.ButtonOptions{Label: loc.T("settings.indexing.content_clear")}).OnClick(func() {
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionClearContentIndex})
+		})
 	})
 
-	// Sources list with live 11-state IndexStatus
 	statusByID := make(map[string]model.IndexStatus, len(vm.IndexStatuses))
 	for _, st := range vm.IndexStatuses {
 		statusByID[st.SourceID] = st
-	}
-
-	if len(vm.Sources) == 0 {
-		ui.Text("尚未配置任何文件搜索位置。点击“+ 添加搜索目录…”开始建立文件名索引。").
-			Style(style.TextColor(palette.TextMuted))
-		return
 	}
 
 	for _, src := range vm.Sources {
 		src := src
 		st := statusByID[src.SourceID]
 		modeView := vm.SourceModeFor(src.SourceID)
-		stateText := SourceStateLabel(st.State)
-		if st.State == "" {
-			stateText = SourceStateLabel(model.SourceStateUnconfigured)
-		}
-		effModeLabel := modeView.EffectiveModeLabel
-		if effModeLabel == "" {
-			effModeLabel = SourceModeLabel(modeView.EffectiveMode)
-		}
+		effLabel := SourceModeLabelLoc(loc, modeView.EffectiveMode)
 
-		ui.Column().Key("src-card-"+src.SourceID).
-			Style(
-				style.Width(style.Percent(100)),
-				style.Padding(10),
-				style.Radius(6),
-				style.Background(sem.SurfaceAlt),
-				style.BorderWidth(1),
-				style.BorderColor(palette.Border),
-				style.Gap(6),
-			).Children(func() {
-			ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Wrap(true), style.Gap(8)).Children(func() {
+		srcCard := ui.Column().Key("src-card-"+src.SourceID).Style(style.Width(style.Percent(100)), style.Padding(10), style.Gap(6))
+		mat.ApplyCardSurface(srcCard, false, palette.Accent, sem.AccentSoft, false)
+		srcCard.Children(func() {
+			ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Wrap(true), style.Gap(6)).Children(func() {
 				title := src.DisplayName
 				if title == "" {
 					title = shortBase(src.NativeRoot)
 				}
 				ui.Text(title).Style(style.TextColor(palette.Text), style.FontWeight(style.Weight(600)))
-				l.renderTag(palette, sem, tokens, stateText, sem.BadgeBg, palette.Accent)
+				l.renderTag(palette, sem, mat, SourceStateLabel(st.State), sem.BadgeBg, palette.Accent)
 				modeBg, modeFg := sem.BadgeBg, palette.TextMuted
 				if modeView.EffectiveMode == model.SourceModeNTFSAccelerated {
 					modeBg, modeFg = sem.OkBg, sem.OkText
 				}
-				l.renderTag(palette, sem, tokens, effModeLabel, modeBg, modeFg)
+				l.renderTag(palette, sem, mat, effLabel, modeBg, modeFg)
 				if src.ContentPolicy.Enabled {
-					l.renderTag(palette, sem, tokens, "已启用正文", sem.OkBg, sem.OkText)
+					l.renderTag(palette, sem, mat, loc.T("search.scope.content"), sem.OkBg, sem.OkText)
 				}
-				if src.PendingRepair {
-					l.renderTag(palette, sem, tokens, "待修复", sem.WarnBg, sem.WarnText)
-				}
-				ui.Box().Style(style.Grow(1))
 			})
-
 			ui.Text(src.NativeRoot).Style(style.TextColor(palette.TextMuted), style.FontSize(12))
-			ui.Text(fmt.Sprintf("已扫描 %d · 已索引 %d · 待提取 %d · 跳过 %d · 失败 %d",
-				st.Counts.Scanned, st.Counts.Indexed, st.Counts.PendingExtract, st.Counts.Skipped, st.Counts.Failed)).
-				Style(style.TextColor(palette.TextMuted), style.FontSize(11))
-			if modeView.FallbackActive || modeView.FallbackReason != "" {
-				fb := modeView.FallbackReason
-				if fb == "" {
-					fb = "NTFS 加速不可用，已自动回退为普通目录扫描模式"
-				}
-				ui.Text("模式回退说明：" + fb).Style(style.TextColor(sem.WarnText), style.FontSize(11), style.Wrap(true))
-			}
-			if modeView.PerformanceNote != "" {
-				ui.Text(modeView.PerformanceNote).Style(style.TextColor(palette.TextMuted), style.FontSize(11), style.Wrap(true))
-			}
-			if st.Reason != "" {
-				ui.Text("说明：" + st.Reason).Style(style.TextColor(sem.WarnText), style.FontSize(11), style.Wrap(true))
+			if modeView.FallbackActive && modeView.FallbackReason != "" {
+				ui.Text(modeView.FallbackReason).Style(style.TextColor(sem.WarnText), style.FontSize(11), style.Wrap(true))
 			}
 
+			compact := kit.WithCompactControls()
 			ui.Row().Style(style.Wrap(true), style.Gap(6)).Children(func() {
-				// Windows-only optional NTFS acceleration toggle per source (Spec IDX-005)
 				if runtime.GOOS == "windows" {
 					wantNTFS := src.Mode != model.SourceModeNTFSAccelerated
-					ntfsBtnLabel := "启用 NTFS 加速"
+					btnLbl := loc.T("settings.indexing.mode.ntfs")
 					if !wantNTFS {
-						ntfsBtnLabel = "切换回普通目录扫描"
+						btnLbl = loc.T("settings.indexing.mode.walk")
 					}
-					kit.Button(c, controls.ButtonOptions{Label: ntfsBtnLabel}).
-						Tooltip("在 Windows NTFS 卷上可选启用 deziromenu-ntfs-helper.exe 元数据加速；不可用时自动回退").
-						OnClick(func() {
-							nextMode := model.SourceModeDirectoryWalk
-							if wantNTFS {
-								nextMode = model.SourceModeNTFSAccelerated
-							}
-							l.core.Dispatch(appcore.Action{
-								Type:       appcore.ActionUpdateSource,
-								SourceID:   src.SourceID,
-								SourceMode: &nextMode,
-							})
-						})
+					compact.Button(c, controls.ButtonOptions{Label: btnLbl}).OnClick(func() {
+						nextMode := model.SourceModeDirectoryWalk
+						if wantNTFS {
+							nextMode = model.SourceModeNTFSAccelerated
+						}
+						l.core.Dispatch(appcore.Action{Type: appcore.ActionUpdateSource, SourceID: src.SourceID, SourceMode: &nextMode})
+					})
 				}
-				// Toggle content indexing for this source
-				contentToggleLabel := "启用正文索引"
-				if src.ContentPolicy.Enabled {
-					contentToggleLabel = "关闭正文索引"
-				}
-				kit.Button(c, controls.ButtonOptions{Label: contentToggleLabel}).OnClick(func() {
+				compact.Button(c, controls.ButtonOptions{Label: loc.T("settings.indexing.content_toggle")}).OnClick(func() {
 					cp := src.ContentPolicy
 					cp.Enabled = !cp.Enabled
 					if cp.Enabled && len(cp.FormatGroups) == 0 {
 						cp.FormatGroups = []string{"text", "html", "pdf", "ooxml"}
 					}
-					l.core.Dispatch(appcore.Action{
-						Type:          appcore.ActionUpdateSource,
-						SourceID:      src.SourceID,
-						ContentPolicy: &cp,
-					})
+					l.core.Dispatch(appcore.Action{Type: appcore.ActionUpdateSource, SourceID: src.SourceID, ContentPolicy: &cp})
 				})
-
-				if st.State == model.SourceStatePaused {
-					kit.Button(c, controls.ButtonOptions{Label: "恢复"}).OnClick(func() {
-						l.core.Dispatch(appcore.Action{Type: appcore.ActionResumeIndex, SourceID: src.SourceID})
-					})
-				} else {
-					kit.Button(c, controls.ButtonOptions{Label: "暂停"}).OnClick(func() {
-						l.core.Dispatch(appcore.Action{Type: appcore.ActionPauseIndex, SourceID: src.SourceID})
-					})
-				}
-
-				kit.Button(c, controls.ButtonOptions{Label: "重建文件名"}).OnClick(func() {
-					l.core.Dispatch(appcore.Action{Type: appcore.ActionRebuildIndex, SourceID: src.SourceID, RebuildScope: "names"})
+				compact.Button(c, controls.ButtonOptions{Label: loc.T("settings.indexing.rebuild")}).OnClick(func() {
+					l.core.Dispatch(appcore.Action{Type: appcore.ActionRebuildIndex, SourceID: src.SourceID, RebuildScope: "all"})
 				})
-				if src.ContentPolicy.Enabled {
-					kit.Button(c, controls.ButtonOptions{Label: "重建正文"}).OnClick(func() {
-						l.core.Dispatch(appcore.Action{Type: appcore.ActionRebuildIndex, SourceID: src.SourceID, RebuildScope: "content"})
-					})
-				}
-				kit.Button(c, controls.ButtonOptions{Label: "移除源"}).
-					Tooltip("仅从索引移除该目录，绝不删除磁盘上的用户文件").
-					OnClick(func() {
-						l.core.Dispatch(appcore.Action{Type: appcore.ActionRemoveSource, SourceID: src.SourceID})
-					})
+				compact.Button(c, controls.ButtonOptions{Label: loc.T("action.remove_source")}).OnClick(func() {
+					l.core.Dispatch(appcore.Action{Type: appcore.ActionRemoveSource, SourceID: src.SourceID})
+				})
 			})
 		})
 	}
 }
 
-// Group 2: 启动与快捷键
-func (l *LauncherUI) renderSettingsStartup(c *ui.Context, kit controls.Kit, tokens theme.Tokens, sem SemanticColors, vm appcore.ViewModel) {
+// History & Data
+func (l *LauncherUI) renderSettingsHistory(c *ui.Context, kit controls.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
 	palette := kit.Theme(c)
-	ui.Text("启动与快捷键").Style(style.TextColor(palette.Text), style.FontWeight(style.Weight(600)))
 
-	// Single-path user login autostart (Spec §17.2)
-	autoSig := ui.NewSignal(vm.AutostartEnabled)
-	kit.Checkbox(c, autoSig, controls.CheckboxOptions{
-		Label: "登录系统时自动启动 DeziroMenu（单路径用户级自启动）",
-	})
-	autoFirst := true
-	ui.Watch(autoSig.Get, func(on, _ bool) {
-		if autoFirst {
-			autoFirst = false
-			return
-		}
-		l.core.Dispatch(appcore.Action{Type: appcore.ActionSetAutostart, Enabled: on})
-	})
-
-	ui.Box().Style(style.Width(style.Percent(100)), style.Height(1), style.Background(palette.Border))
-
-	// Global Hotkey Status (all 6 states, Spec §2.3)
-	ui.Text("主唤起快捷键").Style(style.TextColor(palette.Text), style.FontWeight(style.Weight(500)))
-	ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-		ui.Text("当前状态：").Style(style.TextColor(palette.TextMuted))
-		l.renderTag(palette, sem, tokens, HotkeyStateLabel(vm.HotkeyStatus.State), sem.AccentSoft, palette.Accent)
-		if vm.HotkeyStatus.Bound != "" {
-			ui.Text("已绑定：" + vm.HotkeyStatus.Bound).Style(style.TextColor(palette.Text))
-		}
-	})
-	if vm.HotkeyStatus.Reason != "" {
-		ui.Text(vm.HotkeyStatus.Reason).Style(style.TextColor(sem.WarnText), style.Wrap(true))
-	}
-
-	// Quick preset shortcuts + custom input
-	ui.Row().Style(style.Wrap(true), style.Gap(6)).Children(func() {
-		for _, preset := range []string{"Alt+Space", "Ctrl+Space", "Ctrl+Alt+Space", "Alt+Q"} {
-			preset := preset
-			active := strings.EqualFold(vm.Config.Startup.Hotkey, preset)
-			l.renderChipButton(c, palette, sem, tokens, "hk-"+preset, preset, active, func() {
-				l.hotkeyDraft.Set(preset)
-				l.core.Dispatch(appcore.Action{Type: appcore.ActionUpdateHotkey, Hotkey: preset})
-			})
-		}
-	})
-
-	ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(8)).Children(func() {
-		ui.Box().Style(style.Width(220)).Children(func() {
-			kit.Field(c, l.hotkeyDraft, controls.FieldOptions{
-				Label:       "自定义快捷键",
-				Placeholder: "例如 Alt+Space",
-			})
-		})
-		kit.Button(c, controls.ButtonOptions{Label: "应用快捷键", Primary: true}).OnClick(func() {
-			l.core.Dispatch(appcore.Action{Type: appcore.ActionUpdateHotkey, Hotkey: l.hotkeyDraft.Peek()})
-		})
-	})
-
-	// Wayland / conflict fallback command copy (Spec §2.3)
-	ui.Row().Style(
-		style.Width(style.Percent(100)),
-		style.Padding(8, 10),
-		style.Radius(6),
-		style.Background(sem.SurfaceAlt),
-		style.Align(style.Center),
-		style.Gap(8),
-	).Children(func() {
-		cmd := vm.HotkeyStatus.CustomCommand
-		if cmd == "" {
-			cmd = "deziromenu --show"
-		}
-		ui.Text("桌面自定义快捷键命令（Wayland / 冲突回退）：" + cmd).
-			Style(style.TextColor(palette.TextMuted), style.Grow(1), style.Wrap(true))
-		kit.Button(c, controls.ButtonOptions{Label: "复制命令"}).OnClick(func() {
-			l.core.Dispatch(appcore.Action{Type: appcore.ActionCopyCustomHotkeyCommand})
-		})
-	})
-}
-
-// Group 3: 外观与交互
-func (l *LauncherUI) renderSettingsAppearance(c *ui.Context, kit controls.Kit, tokens theme.Tokens, sem SemanticColors, vm appcore.ViewModel) {
-	palette := kit.Theme(c)
-	appCfg := vm.Config.Appearance
-	updateApp := func(mutate func(*persistence.AppearanceConfig)) {
-		next := appCfg
-		mutate(&next)
-		l.core.Dispatch(appcore.Action{Type: appcore.ActionUpdateAppearance, Appearance: &next})
-	}
-
-	ui.Text("外观与交互").Style(style.TextColor(palette.Text), style.FontWeight(style.Weight(600)))
-
-	// Theme mode: Follow System / Light / Dark
-	ui.Text("主题模式（使用 deziro-ui Native 通用主题 token）").Style(style.TextColor(palette.TextMuted))
-	ui.Row().Style(style.Gap(8)).Children(func() {
-		for _, opt := range []struct{ id, label string }{
-			{"system", "跟随系统"},
-			{"light", "明亮"},
-			{"dark", "深色"},
-		} {
-			opt := opt
-			l.renderChipButton(c, palette, sem, tokens, "th-"+opt.id, opt.label, appCfg.Theme == opt.id, func() {
-				updateApp(func(cfg *persistence.AppearanceConfig) { cfg.Theme = opt.id })
-			})
-		}
-	})
-
-	// Density: Comfortable / Compact
-	ui.Text("布局密度").Style(style.TextColor(palette.TextMuted))
-	ui.Row().Style(style.Gap(8)).Children(func() {
-		for _, opt := range []struct{ id, label string }{
-			{"comfortable", "舒适"},
-			{"compact", "紧凑"},
-		} {
-			opt := opt
-			l.renderChipButton(c, palette, sem, tokens, "den-"+opt.id, opt.label, appCfg.Density == opt.id, func() {
-				updateApp(func(cfg *persistence.AppearanceConfig) { cfg.Density = opt.id })
-			})
-		}
-	})
-
-	// Font Scale
-	ui.Text("字体缩放").Style(style.TextColor(palette.TextMuted))
-	ui.Row().Style(style.Gap(8)).Children(func() {
-		for _, sc := range []struct {
-			val   float64
-			label string
-		}{
-			{0.9, "90%"},
-			{1.0, "100%"},
-			{1.1, "110%"},
-			{1.25, "125%"},
-		} {
-			sc := sc
-			active := appCfg.FontScale >= sc.val-0.03 && appCfg.FontScale <= sc.val+0.03
-			l.renderChipButton(c, palette, sem, tokens, "fs-"+sc.label, sc.label, active, func() {
-				updateApp(func(cfg *persistence.AppearanceConfig) { cfg.FontScale = sc.val })
-			})
-		}
-	})
-
-	// Reduced Motion
-	rmSig := ui.NewSignal(appCfg.ReducedMotion)
-	kit.Checkbox(c, rmSig, controls.CheckboxOptions{
-		Label: "减少动画（关闭界面过渡动画）",
-	})
-	rmFirst := true
-	ui.Watch(rmSig.Get, func(on, _ bool) {
-		if rmFirst {
-			rmFirst = false
-			return
-		}
-		updateApp(func(cfg *persistence.AppearanceConfig) { cfg.ReducedMotion = on })
-	})
-
-	// Blur / solid fallback note
-	blurNote := "当前桌面不支持窗口实时模糊，已自动启用实色背景（Spec §9.3）。"
-	if vm.Capabilities.Desktop != nil && vm.Capabilities.Desktop.BlurAvailable {
-		blurNote = "当前桌面支持半透明材质；如开启系统降低透明度，将自动回退为实色背景。"
-	}
-	ui.Text(blurNote).Style(style.TextColor(palette.TextMuted), style.FontSize(12), style.Wrap(true))
-}
-
-// Group 4: 历史与数据
-func (l *LauncherUI) renderSettingsHistory(c *ui.Context, kit controls.Kit, tokens theme.Tokens, sem SemanticColors, vm appcore.ViewModel) {
-	palette := kit.Theme(c)
-	ui.Text("历史与数据").Style(style.TextColor(palette.Text), style.FontWeight(style.Weight(600)))
-
-	// History recording toggle
 	histSig := ui.NewSignal(vm.Config.History.Enabled)
-	kit.Checkbox(c, histSig, controls.CheckboxOptions{
-		Label: "记录已执行动作对应的搜索历史（上限 200 条 / 30 天，不保存正文摘要）",
-	})
+	kit.Checkbox(c, histSig, controls.CheckboxOptions{Label: loc.T("settings.history.enabled")})
 	histFirst := true
 	ui.Watch(histSig.Get, func(on, _ bool) {
 		if histFirst {
@@ -541,11 +616,8 @@ func (l *LauncherUI) renderSettingsHistory(c *ui.Context, kit controls.Kit, toke
 		l.core.Dispatch(appcore.Action{Type: appcore.ActionSetHistoryEnabled, Enabled: on})
 	})
 
-	// Incognito toggle
 	incSig := ui.NewSignal(vm.Incognito)
-	kit.Checkbox(c, incSig, controls.CheckboxOptions{
-		Label: "本次会话临时隐身模式（不记录、退出后不补写）",
-	})
+	kit.Checkbox(c, incSig, controls.CheckboxOptions{Label: loc.T("settings.history.incognito")})
 	incFirst := true
 	ui.Watch(incSig.Get, func(on, _ bool) {
 		if incFirst {
@@ -555,65 +627,154 @@ func (l *LauncherUI) renderSettingsHistory(c *ui.Context, kit controls.Kit, toke
 		l.core.Dispatch(appcore.Action{Type: appcore.ActionSetIncognito, Enabled: on})
 	})
 
-	// Clear History + separate Reset Usage Ranking checkbox (Spec HIS-002)
-	ui.Column().Style(
-		style.Width(style.Percent(100)),
-		style.Padding(10),
-		style.Radius(6),
-		style.Background(sem.SurfaceAlt),
-		style.Gap(8),
-	).Children(func() {
-		kit.Checkbox(c, l.resetRankingChk, controls.CheckboxOptions{
-			Label: "清除历史时同时重置使用频率排序",
-		})
-		ui.Row().Style(style.Gap(8)).Children(func() {
-			kit.Button(c, controls.ButtonOptions{Label: "清除搜索历史"}).
-				Tooltip("不删除源文件、索引、固定应用或手动应用").
-				OnClick(func() {
-					l.core.Dispatch(appcore.Action{
-						Type:              appcore.ActionClearHistory,
-						ResetUsageRanking: l.resetRankingChk.Peek(),
-					})
-				})
-			kit.Button(c, controls.ButtonOptions{Label: "仅重置使用排序"}).OnClick(func() {
-				l.core.Dispatch(appcore.Action{Type: appcore.ActionResetUsageRanking})
+	kit.Checkbox(c, l.resetRankingChk, controls.CheckboxOptions{Label: loc.T("settings.history.reset_ranking")})
+
+	ui.Row().Style(style.Wrap(true), style.Gap(8)).Children(func() {
+		kit.Button(c, controls.ButtonOptions{Label: loc.T("settings.history.clear")}).OnClick(func() {
+			l.core.Dispatch(appcore.Action{
+				Type:              appcore.ActionClearHistory,
+				ResetUsageRanking: l.resetRankingChk.Peek(),
 			})
 		})
-	})
-
-	ui.Box().Style(style.Width(style.Percent(100)), style.Height(1), style.Background(palette.Border))
-
-	// Restore hidden system apps + Import/Export config (Spec §3.4, §14.3)
-	ui.Row().Style(style.Wrap(true), style.Gap(8)).Children(func() {
+		kit.Button(c, controls.ButtonOptions{Label: loc.T("settings.history.reset_ranking")}).OnClick(func() {
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionResetUsageRanking})
+		})
 		kit.Button(c, controls.ButtonOptions{
-			Label: fmt.Sprintf("恢复已隐藏应用 (%d)", len(vm.HiddenApps)),
+			Label: fmt.Sprintf("%s (%d)", loc.T("settings.history.restore_hidden"), len(vm.HiddenApps)),
 		}).OnClick(func() {
 			l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenModal, Modal: appcore.ModalHiddenApps})
 		})
-
-		kit.Button(c, controls.ButtonOptions{Label: "导出配置…"}).
-			Tooltip("导出手动应用、分类、覆盖与搜索策略（不含搜索历史与正文）").
-			OnClick(func() {
-				if l.hooks.SaveFile != nil {
-					l.runWithNativeDialog(func() {
-						if path, ok := l.hooks.SaveFile("导出 DeziroMenu 配置", "deziromenu-config.json"); ok && path != "" {
-							l.core.Dispatch(appcore.Action{Type: appcore.ActionExportConfig, ExportPath: path})
-						}
-					})
-				}
-			})
-
-		kit.Button(c, controls.ButtonOptions{Label: "导入配置…"}).
-			Tooltip("跨系统无法解析的目标将标记为“待修复”，不自动改写路径").
-			OnClick(func() {
-				if l.hooks.PickFile != nil {
-					l.runWithNativeDialog(func() {
-						if path, ok := l.hooks.PickFile("导入 DeziroMenu 配置"); ok && path != "" {
-							l.core.Dispatch(appcore.Action{Type: appcore.ActionImportConfig, ImportPath: path})
-						}
-					})
-				}
-			})
+		kit.Button(c, controls.ButtonOptions{Label: loc.T("settings.data.export")}).OnClick(func() {
+			if l.hooks.SaveFile != nil {
+				l.runWithNativeDialog(func() {
+					if path, ok := l.hooks.SaveFile(loc.T("settings.data.export"), "deziromenu-config.json"); ok && path != "" {
+						l.core.Dispatch(appcore.Action{Type: appcore.ActionExportConfig, ExportPath: path})
+					}
+				})
+			}
+		})
+		kit.Button(c, controls.ButtonOptions{Label: loc.T("settings.data.import")}).OnClick(func() {
+			if l.hooks.PickFile != nil {
+				l.runWithNativeDialog(func() {
+					if path, ok := l.hooks.PickFile(loc.T("settings.data.import")); ok && path != "" {
+						l.core.Dispatch(appcore.Action{Type: appcore.ActionImportConfig, ImportPath: path})
+					}
+				})
+			}
+		})
 	})
-	_ = tokens
+	_ = palette
+	_ = mat
+	_ = sem
+}
+
+// Software Updates (GitHub Releases Auto-Updater, v0.1.0)
+func (l *LauncherUI) renderSettingsUpdates(c *ui.Context, kit controls.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
+	palette := kit.Theme(c)
+	st := vm.UpdateStatus
+	curVer := st.CurrentVersion
+	if curVer == "" {
+		curVer = model.AppVersion
+	}
+
+	card := ui.Column().Key("update-card").Style(style.Width(style.Percent(100)), style.Padding(14), style.Gap(10))
+	mat.ApplyCardSurface(card, false, palette.Accent, sem.AccentSoft, false)
+	card.Children(func() {
+		ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(10)).Children(func() {
+			if l.logoBitmap != nil {
+				ui.Image(l.logoBitmap).Style(style.Width(36), style.Height(36), style.Shrink(0))
+			}
+			ui.Column().Style(style.Grow(1), style.Gap(2)).Children(func() {
+				ui.Text(loc.Tf("update.current_version", curVer)).Style(
+					style.TextColor(palette.Text),
+					style.FontWeight(style.Weight(600)),
+				)
+				ui.Text(updateStatusLine(loc, st)).Style(
+					style.TextColor(palette.TextMuted),
+					style.FontSize(12),
+					style.Wrap(true),
+				)
+			})
+			kit.Button(c, controls.ButtonOptions{
+				Label:   loc.T("update.check_now"),
+				Primary: st.State != model.UpdateStateAvailable && st.State != model.UpdateStateReadyToInstall,
+				Busy:    st.State == model.UpdateStateChecking || st.State == model.UpdateStateDownloading || st.State == model.UpdateStateVerifying,
+			}).OnClick(func() {
+				l.core.Dispatch(appcore.Action{Type: appcore.ActionCheckUpdates, ManualCheck: true})
+			})
+		})
+
+		autoUpdSig := ui.NewSignal(vm.AutoUpdate.Enabled)
+		kit.Checkbox(c, autoUpdSig, controls.CheckboxOptions{Label: loc.T("update.auto_check")})
+		autoUpdFirst := true
+		ui.Watch(autoUpdSig.Get, func(on, _ bool) {
+			if autoUpdFirst {
+				autoUpdFirst = false
+				return
+			}
+			l.core.Dispatch(appcore.Action{
+				Type:               appcore.ActionSetAutoUpdate,
+				Enabled:            on,
+				CheckIntervalHours: vm.AutoUpdate.CheckIntervalHours,
+			})
+		})
+
+		if st.Available != nil {
+			if st.Available.ReleaseNotes != "" {
+				ui.Text(st.Available.ReleaseNotes).Style(
+					style.TextColor(palette.TextMuted),
+					style.FontSize(12),
+					style.Wrap(true),
+				)
+			}
+			if st.Available.PackageKind == "aur" && st.Available.InstallHint != "" {
+				ui.Text(loc.Tf("update.aur_hint", st.Available.InstallHint)).Style(
+					style.TextColor(sem.OkText),
+					style.FontSize(12),
+					style.Wrap(true),
+				)
+			}
+			ui.Row().Style(style.Wrap(true), style.Gap(8)).Children(func() {
+				if st.Available.PackageKind != "aur" {
+					kit.Button(c, controls.ButtonOptions{
+						Label:   loc.T("update.install_now"),
+						Primary: true,
+					}).OnClick(func() {
+						l.core.Dispatch(appcore.Action{Type: appcore.ActionInstallUpdate})
+					})
+				}
+				kit.Button(c, controls.ButtonOptions{Label: loc.T("update.skip_version")}).OnClick(func() {
+					l.core.Dispatch(appcore.Action{Type: appcore.ActionSkipUpdate})
+				})
+			})
+		}
+
+		if st.Error != "" {
+			ui.Text(loc.Tf("update.error", st.Error)).Role(ui.RoleAlert).Style(style.TextColor(sem.ErrorText), style.Wrap(true))
+		}
+	})
+}
+
+func updateStatusLine(loc i18n.Localizer, st model.UpdateStatus) string {
+	switch st.State {
+	case model.UpdateStateChecking:
+		return loc.T("update.checking")
+	case model.UpdateStateUpToDate:
+		return loc.T("update.up_to_date")
+	case model.UpdateStateAvailable:
+		if st.Available != nil {
+			return loc.Tf("update.available", st.Available.Version)
+		}
+		return loc.T("update.up_to_date")
+	case model.UpdateStateDownloading:
+		return loc.Tf("update.downloading", st.ProgressPct)
+	case model.UpdateStateVerifying:
+		return loc.T("update.verifying")
+	case model.UpdateStateReadyToInstall, model.UpdateStateInstalling:
+		return loc.T("update.ready")
+	case model.UpdateStateError:
+		return loc.Tf("update.error", st.Error)
+	default:
+		return loc.T("update.up_to_date")
+	}
 }

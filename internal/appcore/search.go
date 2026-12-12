@@ -35,7 +35,7 @@ func (c *Core) setScopeLocked(scope model.SearchScope) {
 	}
 	// Spec §3.1: Preserve RawQuery and compatible filters on scope switch; mark incompatible filters cleanly.
 	c.vm.Scope = scope
-	c.vm.ScopeSubtitle = scopeSubtitle(scope)
+	c.vm.ScopeSubtitle = c.scopeSubtitleLocked(scope)
 	c.userMovedSelect = false
 	c.refreshEmptyStateLocked()
 	c.recomputeQueryLocked()

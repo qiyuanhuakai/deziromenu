@@ -10,22 +10,28 @@ import (
 	"time"
 
 	"github.com/qiyuanhuakai/deziromenu/internal/desktop"
+	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 	"github.com/qiyuanhuakai/deziromenu/internal/persistence"
 	"github.com/qiyuanhuakai/deziromenu/internal/protocol"
+	"github.com/qiyuanhuakai/deziromenu/internal/updater"
 )
 
 // CoreOptions configures AppCore construction and dependency injection.
 type CoreOptions struct {
-	Paths                   persistence.Paths
-	Desktop                 desktop.DesktopPort
-	Engine                  EngineClient
-	OnHidePanel             func()
-	OnHotkeyActivate        func()
-	FileDebounceOverride    *time.Duration
-	ContentDebounceOverride *time.Duration
-	Now                     func() time.Time
-	DisableReconnectLoop    bool
+	Paths                     persistence.Paths
+	Desktop                   desktop.DesktopPort
+	Engine                    EngineClient
+	Updater                   *updater.Client
+	UpgradeHooks              updater.UpgradeHooks
+	OnHidePanel               func()
+	OnHotkeyActivate          func()
+	OnSearchHotkeyActivate    func()
+	OnLaunchpadHotkeyActivate func()
+	FileDebounceOverride      *time.Duration
+	ContentDebounceOverride   *time.Duration
+	Now                       func() time.Time
+	DisableReconnectLoop      bool
 }
 
 type actionEnvelope struct {
@@ -47,6 +53,10 @@ const (
 	evAutostartLoaded
 	evCapabilitiesLoaded
 	evHotkeyUpdated
+	evSurfaceHotkeyUpdated
+	evUpdateChecked
+	evUpdateProgress
+	evUpdateFinished
 	evToast
 )
 
@@ -85,9 +95,18 @@ type internalEvent struct {
 	diagnostics   *model.DiagnosticsSummary
 
 	// Platform state
-	autostart bool
-	desktopCap *model.DesktopCapabilities
-	hotkeySt  *desktop.HotkeyStatus
+	autostart     bool
+	desktopCap    *model.DesktopCapabilities
+	hotkeySt      *desktop.HotkeyStatus
+	hotkeySurface model.SurfaceMode
+
+	// Updater state
+	updateInfo      *model.UpdateInfo
+	updateAvailable bool
+	updateCheckedAt time.Time
+	updateState     model.UpdateState
+	updateProgress  int
+	updatePath      string
 
 	err error
 }
@@ -105,6 +124,7 @@ type Core struct {
 	opts    CoreOptions
 	desktop desktop.DesktopPort
 	engine  EngineClient
+	updater *updater.Client
 	catalog *AppCatalog
 	history *persistence.HistoryStore
 	config  persistence.Config
@@ -137,11 +157,13 @@ type Core struct {
 	// Lock-free published snapshot & subscriber registry
 	latestSnap atomic.Pointer[ViewModel]
 
-	subMu            sync.RWMutex
-	nextSubID        uint64
-	subscribers      map[uint64]*subscriber
-	onHidePanel      func()
-	onHotkeyActivate func()
+	subMu                     sync.RWMutex
+	nextSubID                 uint64
+	subscribers               map[uint64]*subscriber
+	onHidePanel               func()
+	onHotkeyActivate          func()
+	onSearchHotkeyActivate    func()
+	onLaunchpadHotkeyActivate func()
 
 	startOnce sync.Once
 	closeOnce sync.Once
@@ -190,22 +212,29 @@ func New(opts CoreOptions) (*Core, error) {
 		return nil, fmt.Errorf("open history store: %w", err)
 	}
 
+	upd := opts.Updater
+	if upd == nil {
+		upd = updater.New(updater.Options{})
+	}
 	c := &Core{
-		opts:         opts,
-		desktop:      opts.Desktop,
-		engine:       opts.Engine,
-		catalog:      NewAppCatalog(appsSt),
-		history:      histStore,
-		config:       cfg,
-		actionCh:     make(chan actionEnvelope, 128),
-		eventCh:      make(chan internalEvent, 256),
-		stopCh:       make(chan struct{}),
-		doneCh:       make(chan struct{}),
-		recentErrors: make(map[model.ErrorCode]int),
-		startedAt:        opts.Now(),
-		subscribers:      make(map[uint64]*subscriber),
-		onHidePanel:      opts.OnHidePanel,
-		onHotkeyActivate: opts.OnHotkeyActivate,
+		opts:                      opts,
+		desktop:                   opts.Desktop,
+		engine:                    opts.Engine,
+		updater:                   upd,
+		catalog:                   NewAppCatalog(appsSt),
+		history:                   histStore,
+		config:                    cfg,
+		actionCh:                  make(chan actionEnvelope, 128),
+		eventCh:                   make(chan internalEvent, 256),
+		stopCh:                    make(chan struct{}),
+		doneCh:                    make(chan struct{}),
+		recentErrors:              make(map[model.ErrorCode]int),
+		startedAt:                 opts.Now(),
+		subscribers:               make(map[uint64]*subscriber),
+		onHidePanel:               opts.OnHidePanel,
+		onHotkeyActivate:          opts.OnHotkeyActivate,
+		onSearchHotkeyActivate:    opts.OnSearchHotkeyActivate,
+		onLaunchpadHotkeyActivate: opts.OnLaunchpadHotkeyActivate,
 	}
 
 	initialView := ViewLauncher
@@ -213,26 +242,49 @@ func New(opts CoreOptions) (*Core, error) {
 		initialView = ViewOnboarding
 	}
 	deskCap := opts.Desktop.Capabilities(context.Background())
-	hkSt := opts.Desktop.HotkeyStatus()
-	if hkSt.CustomCommand == "" {
-		hkSt.CustomCommand = opts.Desktop.CustomShortcutCommand()
+	searchHKSt := opts.Desktop.SurfaceHotkeyStatus(model.SurfaceSearch)
+	if searchHKSt.CustomCommand == "" {
+		searchHKSt.CustomCommand = opts.Desktop.CustomShortcutCommandFor(model.SurfaceSearch)
 	}
+	launchpadHKSt := opts.Desktop.SurfaceHotkeyStatus(model.SurfaceLaunchpad)
+	if launchpadHKSt.CustomCommand == "" {
+		launchpadHKSt.CustomCommand = opts.Desktop.CustomShortcutCommandFor(model.SurfaceLaunchpad)
+	}
+	activeLocale := i18n.ResolveLocale(cfg.Appearance.Language, "")
+	resolvedTheme := resolveColorScheme(cfg.Appearance.ColorScheme, opts.Desktop.SystemTheme(context.Background()))
 
 	c.vm = ViewModel{
-		Revision:       1,
-		ActiveView:     initialView,
-		Scope:          model.ScopeAll,
-		ScopeSubtitle:  ScopeSubtitleAll,
-		Sort:           model.SortRelevance,
-		IsEmptyInput:   true,
-		Config:         cfg,
-		HotkeyStatus:   hkSt,
+		Revision:              1,
+		Surface:               model.SurfaceSearch,
+		ActiveView:            initialView,
+		Launchpad:             LaunchpadViewModel{PageSize: defaultLaunchpadPageSize, TotalPages: 1},
+		Scope:                 model.ScopeAll,
+		ScopeSubtitle:         i18n.T(activeLocale, "scope.all.subtitle"),
+		Sort:                  model.SortRelevance,
+		IsEmptyInput:          true,
+		Config:                cfg,
+		Material:              cfg.Appearance.Material,
+		ColorScheme:           cfg.Appearance.ColorScheme,
+		ResolvedTheme:         resolvedTheme,
+		Language:              cfg.Appearance.Language,
+		ActiveLocale:          activeLocale,
+		HotkeyStatus:          searchHKSt,
+		SearchHotkey:          cfg.Startup.SearchHotkey,
+		SearchHotkeyStatus:    searchHKSt,
+		LaunchpadHotkey:       cfg.Startup.LaunchpadHotkey,
+		LaunchpadHotkeyStatus: launchpadHKSt,
+		AutoUpdate:            cfg.AutoUpdate,
+		UpdateStatus: model.UpdateStatus{
+			State:          model.UpdateStateIdle,
+			CurrentVersion: model.AppVersion,
+		},
 		SuggestedRoots: opts.Desktop.DefaultSearchRoots(context.Background()),
 		Capabilities: model.Capability{
 			Desktop: &deskCap,
 		},
 	}
 	c.refreshEmptyStateLocked()
+	c.refreshLaunchpadLocked()
 	snap := c.vm.Clone()
 	c.latestSnap.Store(&snap)
 	return c, nil
@@ -278,7 +330,24 @@ func (c *Core) Close() {
 			close(s.stopCh)
 			<-s.doneCh
 		}
+		if c.desktop != nil {
+			_ = c.desktop.Close()
+		}
 	})
+}
+
+// SetOnSearchHotkeyActivate sets the synchronous activation callback for Search surface hotkeys.
+func (c *Core) SetOnSearchHotkeyActivate(fn func()) {
+	c.subMu.Lock()
+	c.onSearchHotkeyActivate = fn
+	c.subMu.Unlock()
+}
+
+// SetOnLaunchpadHotkeyActivate sets the synchronous activation callback for Launchpad surface hotkeys.
+func (c *Core) SetOnLaunchpadHotkeyActivate(fn func()) {
+	c.subMu.Lock()
+	c.onLaunchpadHotkeyActivate = fn
+	c.subMu.Unlock()
 }
 
 // SetOnHidePanel sets the callback invoked when a Launch/Open/Reveal action succeeds and the panel should hide.
@@ -479,6 +548,63 @@ func (c *Core) handleActionLocked(a Action) error {
 		c.cancelInFlightSearchLocked()
 		c.desktop.ReleaseHiddenCaches()
 		return nil
+
+	case ActionOpenSearch:
+		c.vm.Surface = model.SurfaceSearch
+		c.vm.ActiveView = ViewLauncher
+		c.vm.PanelVisible = true
+		c.spawnCapabilitiesProbe()
+		return nil
+
+	case ActionOpenLaunchpad:
+		c.vm.Surface = model.SurfaceLaunchpad
+		c.vm.ActiveView = ViewLauncher
+		c.vm.PanelVisible = true
+		c.refreshLaunchpadLocked()
+		c.spawnCapabilitiesProbe()
+		return nil
+
+	case ActionToggleSurface:
+		if c.vm.Surface == model.SurfaceLaunchpad {
+			c.vm.Surface = model.SurfaceSearch
+		} else {
+			c.vm.Surface = model.SurfaceLaunchpad
+			c.refreshLaunchpadLocked()
+		}
+		c.vm.ActiveView = ViewLauncher
+		return nil
+
+	case ActionLaunchpadSetPage:
+		if a.MoveDelta != 0 {
+			c.vm.Launchpad.Page += a.MoveDelta
+		} else {
+			c.vm.Launchpad.Page = a.Page
+		}
+		c.refreshLaunchpadLocked()
+		return nil
+
+	case ActionLaunchpadSetPageSize:
+		if a.PageSize > 0 {
+			c.vm.Launchpad.PageSize = a.PageSize
+			c.vm.Launchpad.Page = 0
+			c.refreshLaunchpadLocked()
+		}
+		return nil
+
+	case ActionLaunchpadFilter:
+		c.vm.Launchpad.FilterQuery = a.Query
+		c.vm.Launchpad.Page = 0
+		c.refreshLaunchpadLocked()
+		return nil
+
+	case ActionLaunchpadSetCategory:
+		c.vm.Launchpad.ActiveCategoryID = a.CategoryID
+		c.vm.Launchpad.Page = 0
+		c.refreshLaunchpadLocked()
+		return nil
+
+	case ActionLaunchpadReorderApp:
+		return c.handleLaunchpadReorderLocked(a.AppID, a.Order)
 
 	case ActionSetView:
 		c.vm.ActiveView = a.View
@@ -697,8 +823,12 @@ func (c *Core) handleActionLocked(a Action) error {
 		if c.vm.ActiveCategoryID == a.CategoryID {
 			c.vm.ActiveCategoryID = ""
 		}
+		if c.vm.Launchpad.ActiveCategoryID == a.CategoryID {
+			c.vm.Launchpad.ActiveCategoryID = ""
+		}
 		c.persistAppsStateLocked()
 		c.refreshEmptyStateLocked()
+		c.refreshLaunchpadLocked()
 		return nil
 
 	// Onboarding, Sources & Indexing
@@ -732,15 +862,48 @@ func (c *Core) handleActionLocked(a Action) error {
 	case ActionSetDefaultIndexMode:
 		return c.handleSetDefaultIndexModeLocked(a.SourceMode)
 
-	// Settings, History, Import/Export, Diagnostics
+	// Settings, Materials, i18n, Gesture Hotkeys, Auto-Update, History, Import/Export, Diagnostics
 	case ActionUpdateAppearance:
 		return c.handleUpdateAppearanceLocked(a.Appearance)
+
+	case ActionSetMaterial:
+		return c.handleSetMaterialLocked(a.Material)
+
+	case ActionSetTheme:
+		return c.handleSetThemeLocked(a.ColorScheme)
+
+	case ActionSetLanguage:
+		return c.handleSetLanguageLocked(a.Language)
 
 	case ActionUpdateHotkey:
 		return c.handleUpdateHotkeyLocked(a.Hotkey)
 
+	case ActionSetSurfaceHotkey:
+		return c.handleSetSurfaceHotkeyLocked(a.Surface, a.HotkeyBinding)
+
+	case ActionCopySurfaceHotkeyCommand:
+		cmd := c.desktop.CustomShortcutCommandFor(a.Surface)
+		if err := c.desktop.CopyText(c.loopCtx, cmd); err != nil {
+			c.setErrorToastLocked(err)
+			return err
+		}
+		c.setToastLocked("success", i18n.Tf(c.vm.ActiveLocale, "toast.copied_command", cmd))
+		return nil
+
 	case ActionSetAutostart:
 		return c.handleSetAutostartLocked(a.Enabled)
+
+	case ActionCheckUpdates:
+		return c.handleCheckUpdatesLocked(a.ManualCheck)
+
+	case ActionInstallUpdate:
+		return c.handleInstallUpdateLocked()
+
+	case ActionSkipUpdate:
+		return c.handleSkipUpdateLocked()
+
+	case ActionSetAutoUpdate:
+		return c.handleSetAutoUpdateLocked(a.Enabled, a.CheckIntervalHours)
 
 	case ActionSetHistoryEnabled:
 		c.config.History.Enabled = a.Enabled
@@ -868,11 +1031,52 @@ func (c *Core) handleInternalEventLocked(ev internalEvent) {
 	case evHotkeyUpdated:
 		if ev.hotkeySt != nil {
 			c.vm.HotkeyStatus = *ev.hotkeySt
+			c.vm.SearchHotkeyStatus = *ev.hotkeySt
 			if c.vm.Capabilities.Desktop != nil {
 				c.vm.Capabilities.Desktop.HotkeyState = ev.hotkeySt.State
 				c.vm.Capabilities.Desktop.HotkeyBinding = ev.hotkeySt.Bound
 				c.vm.Capabilities.Desktop.HotkeyReason = ev.hotkeySt.Reason
 			}
+		}
+
+	case evSurfaceHotkeyUpdated:
+		if ev.hotkeySt != nil {
+			if ev.hotkeySurface == model.SurfaceLaunchpad {
+				c.vm.LaunchpadHotkeyStatus = *ev.hotkeySt
+			} else {
+				c.vm.SearchHotkeyStatus = *ev.hotkeySt
+				c.vm.HotkeyStatus = *ev.hotkeySt
+				if c.vm.Capabilities.Desktop != nil {
+					c.vm.Capabilities.Desktop.HotkeyState = ev.hotkeySt.State
+					c.vm.Capabilities.Desktop.HotkeyBinding = ev.hotkeySt.Bound
+					c.vm.Capabilities.Desktop.HotkeyReason = ev.hotkeySt.Reason
+				}
+			}
+		}
+
+	case evUpdateChecked:
+		c.handleUpdateCheckedLocked(ev)
+
+	case evUpdateProgress:
+		if ev.updateState != "" {
+			c.vm.UpdateStatus.State = ev.updateState
+		}
+		c.vm.UpdateStatus.ProgressPct = ev.updateProgress
+		if ev.updatePath != "" {
+			c.vm.UpdateStatus.DownloadedPath = ev.updatePath
+		}
+
+	case evUpdateFinished:
+		c.vm.UpdateStatus.State = ev.updateState
+		if ev.updatePath != "" {
+			c.vm.UpdateStatus.DownloadedPath = ev.updatePath
+		}
+		if ev.err != nil {
+			c.vm.UpdateStatus.Error = ev.err.Error()
+			c.setToastLocked("error", ev.err.Error())
+		} else {
+			c.vm.UpdateStatus.Error = ""
+			c.vm.UpdateStatus.ProgressPct = 100
 		}
 
 	case evToast:
@@ -959,9 +1163,24 @@ func (c *Core) refreshEmptyStateLocked() {
 
 func (c *Core) refreshCatalogViewsAndQueryLocked() {
 	c.refreshEmptyStateLocked()
+	c.refreshLaunchpadLocked()
 	if !c.vm.IsEmptyInput && (c.vm.Scope == model.ScopeAll || c.vm.Scope == model.ScopeApps) {
 		c.runLocalAppSearchLocked()
 		c.rebuildFlatResultsLocked()
+	}
+}
+
+func resolveColorScheme(scheme model.ColorScheme, sysTheme string) string {
+	switch scheme {
+	case model.ColorSchemeLight:
+		return "light"
+	case model.ColorSchemeDark:
+		return "dark"
+	default:
+		if sysTheme == "dark" {
+			return "dark"
+		}
+		return "light"
 	}
 }
 
@@ -1083,7 +1302,7 @@ func (c *Core) applyHistoryQueryLocked(entryID string) error {
 	for _, q := range histSnap.Queries {
 		if q.ID == entryID {
 			c.vm.Scope = q.Scope
-			c.vm.ScopeSubtitle = scopeSubtitle(q.Scope)
+			c.vm.ScopeSubtitle = c.scopeSubtitleLocked(q.Scope)
 			c.vm.RawQuery = q.RawQuery
 			c.vm.FilterChips = q.Filters
 			c.userMovedSelect = false
@@ -1094,9 +1313,9 @@ func (c *Core) applyHistoryQueryLocked(entryID string) error {
 	return model.NewError(model.ErrNotFound, "history entry not found")
 }
 
-func scopeSubtitle(scope model.SearchScope) string {
+func (c *Core) scopeSubtitleLocked(scope model.SearchScope) string {
 	if scope == model.ScopeAll {
-		return ScopeSubtitleAll
+		return i18n.T(c.vm.ActiveLocale, "scope.all.subtitle")
 	}
 	return ""
 }

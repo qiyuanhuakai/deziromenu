@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/qiyuanhuakai/deziromenu/internal/desktop"
+	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 	"github.com/qiyuanhuakai/deziromenu/internal/persistence"
 	"github.com/qiyuanhuakai/deziromenu/internal/protocol"
@@ -674,8 +675,122 @@ func (c *Core) handleUpdateAppearanceLocked(ap *persistence.AppearanceConfig) er
 	}
 	c.config = nextCfg
 	c.vm.Config = c.config
+	c.syncAppearanceViewLocked()
 	c.persistConfigLocked()
 	return nil
+}
+
+func (c *Core) handleSetMaterialLocked(mat model.ThemeMaterial) error {
+	if !mat.IsValid() {
+		err := model.NewError(model.ErrInvalidQuery, fmt.Sprintf("invalid theme material %q", mat))
+		c.setErrorToastLocked(err)
+		return err
+	}
+	c.config.Appearance.Material = mat
+	c.vm.Config = c.config
+	c.vm.Material = mat
+	c.persistConfigLocked()
+	return nil
+}
+
+func (c *Core) handleSetThemeLocked(scheme model.ColorScheme) error {
+	if !scheme.IsValid() {
+		err := model.NewError(model.ErrInvalidQuery, fmt.Sprintf("invalid color scheme %q", scheme))
+		c.setErrorToastLocked(err)
+		return err
+	}
+	c.config.Appearance.ColorScheme = scheme
+	c.config.Appearance.Theme = string(scheme)
+	c.vm.Config = c.config
+	c.vm.ColorScheme = scheme
+	c.vm.ResolvedTheme = resolveColorScheme(scheme, c.desktop.SystemTheme(c.loopCtx))
+	c.persistConfigLocked()
+	return nil
+}
+
+func (c *Core) handleSetLanguageLocked(lang model.Language) error {
+	if !lang.IsValid() {
+		err := model.NewError(model.ErrInvalidQuery, fmt.Sprintf("invalid language %q", lang))
+		c.setErrorToastLocked(err)
+		return err
+	}
+	c.config.Appearance.Language = lang
+	c.vm.Config = c.config
+	c.vm.Language = lang
+	c.vm.ActiveLocale = i18n.ResolveLocale(lang, "")
+	if c.vm.Scope == model.ScopeAll {
+		c.vm.ScopeSubtitle = i18n.T(c.vm.ActiveLocale, "scope.all.subtitle")
+	}
+	c.persistConfigLocked()
+	return nil
+}
+
+func (c *Core) syncAppearanceViewLocked() {
+	c.vm.Material = c.config.Appearance.Material
+	c.vm.ColorScheme = c.config.Appearance.ColorScheme
+	c.vm.ResolvedTheme = resolveColorScheme(c.config.Appearance.ColorScheme, c.desktop.SystemTheme(c.loopCtx))
+	c.vm.Language = c.config.Appearance.Language
+	c.vm.ActiveLocale = i18n.ResolveLocale(c.config.Appearance.Language, "")
+	if c.vm.Scope == model.ScopeAll {
+		c.vm.ScopeSubtitle = i18n.T(c.vm.ActiveLocale, "scope.all.subtitle")
+	}
+}
+
+func (c *Core) handleSetSurfaceHotkeyLocked(surface model.SurfaceMode, binding *model.HotkeyBinding) error {
+	if binding == nil {
+		return model.NewError(model.ErrInvalidQuery, "hotkey_binding is required")
+	}
+	if !surface.IsValid() {
+		surface = model.SurfaceSearch
+	}
+	if err := binding.Validate(); err != nil {
+		c.setErrorToastLocked(err)
+		return err
+	}
+
+	c.subMu.RLock()
+	var onActivate func()
+	if surface == model.SurfaceLaunchpad {
+		onActivate = c.onLaunchpadHotkeyActivate
+	} else {
+		onActivate = c.onSearchHotkeyActivate
+		if onActivate == nil {
+			onActivate = c.onHotkeyActivate
+		}
+	}
+	c.subMu.RUnlock()
+
+	st, err := c.desktop.RegisterSurfaceHotkey(c.loopCtx, surface, *binding, onActivate)
+	if surface == model.SurfaceLaunchpad {
+		c.config.Startup.LaunchpadHotkey = *binding
+		c.vm.LaunchpadHotkey = *binding
+		c.vm.LaunchpadHotkeyStatus = st
+	} else {
+		c.config.Startup.SearchHotkey = *binding
+		c.config.Startup.Hotkey = binding.DisplayString()
+		c.vm.SearchHotkey = *binding
+		c.vm.SearchHotkeyStatus = st
+		c.vm.HotkeyStatus = st
+		if c.vm.Capabilities.Desktop != nil {
+			c.vm.Capabilities.Desktop.HotkeyState = st.State
+			c.vm.Capabilities.Desktop.HotkeyBinding = st.Bound
+			c.vm.Capabilities.Desktop.HotkeyReason = st.Reason
+		}
+	}
+	c.vm.Config = c.config
+	c.persistConfigLocked()
+
+	if err != nil {
+		c.setToastLocked("warning", st.Reason)
+		return err
+	}
+	return nil
+}
+
+// NotifySurfaceHotkeyStatus updates Search or Launchpad hotkey status after external native registration.
+func (c *Core) NotifySurfaceHotkeyStatus(surface model.SurfaceMode, st desktop.HotkeyStatus) {
+	cp := st
+	c.emitInternal(internalEvent{kind: evSurfaceHotkeyUpdated, hotkeySurface: surface, hotkeySt: &cp})
 }
 
 func (c *Core) handleUpdateHotkeyLocked(accelerator string) error {

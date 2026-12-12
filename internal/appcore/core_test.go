@@ -2,6 +2,11 @@ package appcore
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -12,6 +17,7 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 	"github.com/qiyuanhuakai/deziromenu/internal/persistence"
 	"github.com/qiyuanhuakai/deziromenu/internal/protocol"
+	"github.com/qiyuanhuakai/deziromenu/internal/updater"
 )
 
 // mockDesktop implements desktop.DesktopPort for 100% headless AppCore tests.
@@ -133,7 +139,27 @@ func (m *mockDesktop) UnregisterHotkey(context.Context) error {
 }
 
 func (m *mockDesktop) HotkeyStatus() desktop.HotkeyStatus { return m.hotkeys.Status() }
-func (m *mockDesktop) CustomShortcutCommand() string      { return desktop.DefaultCustomShortcutCommand }
+func (m *mockDesktop) RegisterSurfaceHotkey(_ context.Context, _ model.SurfaceMode, b model.HotkeyBinding, _ func()) (desktop.HotkeyStatus, error) {
+	st := m.hotkeys.SetActive(b.DisplayString())
+	st.Trigger = b.Trigger
+	st.GestureSupported = true
+	return st, nil
+}
+func (m *mockDesktop) UnregisterSurfaceHotkey(context.Context, model.SurfaceMode) error {
+	m.hotkeys.SetUnbound("unregistered")
+	return nil
+}
+func (m *mockDesktop) SurfaceHotkeyStatus(surface model.SurfaceMode) desktop.HotkeyStatus {
+	st := m.hotkeys.Status()
+	st.CustomCommand = desktop.CustomShortcutCommandForSurface(surface)
+	st.GestureSupported = true
+	return st
+}
+func (m *mockDesktop) CustomShortcutCommand() string { return desktop.DefaultCustomShortcutCommand }
+func (m *mockDesktop) CustomShortcutCommandFor(surface model.SurfaceMode) string {
+	return desktop.CustomShortcutCommandForSurface(surface)
+}
+func (m *mockDesktop) Close() error { return nil }
 func (m *mockDesktop) AutostartEnabled(context.Context) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -306,10 +332,14 @@ func newTestCore(t *testing.T, desk *mockDesktop, eng *mockEngine) *Core {
 		AppsStateFile:    filepath.Join(tmp, "apps_state.json"),
 		HistoryStateFile: filepath.Join(tmp, "history_state.json"),
 	}
+	var engClient EngineClient
+	if eng != nil {
+		engClient = eng
+	}
 	core, err := New(CoreOptions{
 		Paths:                   paths,
 		Desktop:                 desk,
-		Engine:                  eng,
+		Engine:                  engClient,
 		FileDebounceOverride:    &zero,
 		ContentDebounceOverride: &zero,
 		DisableReconnectLoop:    true,
@@ -734,5 +764,200 @@ func TestCoreNTFSHelperStatusAndSourceModeToggle(t *testing.T) {
 	}
 	if core.Snapshot().Config.Indexing.DefaultMode != model.SourceModeAuto {
 		t.Fatalf("expected persisted DefaultMode=auto, got %q", core.Snapshot().Config.Indexing.DefaultMode)
+	}
+}
+
+func TestCoreSeparatedSearchAndLaunchpad(t *testing.T) {
+	desk := newMockDesktop()
+	names := []string{"Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta", "Eta", "Theta", "Iota", "微信"}
+	for i, n := range names {
+		desk.apps = append(desk.apps, model.AppEntry{
+			AppID:       "app:" + string(rune('a'+i)),
+			SourceKind:  model.AppSourceSystem,
+			DisplayName: n,
+			LaunchTarget: model.LaunchTarget{
+				Kind:      model.LaunchTargetSystemApp,
+				SystemApp: &model.SystemAppRef{PlatformID: n},
+			},
+			Available: true,
+		})
+	}
+	core := newTestCore(t, desk, nil)
+
+	// Default surface is Search; switching to Launchpad separates Launchpad pagination/filter from Search query.
+	if core.Snapshot().Surface != model.SurfaceSearch {
+		t.Fatalf("expected default SurfaceSearch, got %q", core.Snapshot().Surface)
+	}
+	_ = core.DispatchSync(Action{Type: ActionSetQuery, Query: "alpha"})
+	_ = core.DispatchSync(Action{Type: ActionOpenLaunchpad})
+	_ = core.DispatchSync(Action{Type: ActionLaunchpadSetPageSize, PageSize: 6})
+
+	vm := core.Snapshot()
+	if vm.Surface != model.SurfaceLaunchpad || vm.Launchpad.TotalApps != 10 || vm.Launchpad.TotalPages != 2 {
+		t.Fatalf("unexpected Launchpad pagination: surface=%q total=%d pages=%d", vm.Surface, vm.Launchpad.TotalApps, vm.Launchpad.TotalPages)
+	}
+	if len(vm.Launchpad.PageApps) != 6 {
+		t.Fatalf("expected 6 apps on page 0, got %d", len(vm.Launchpad.PageApps))
+	}
+
+	// Next page -> 4 remaining apps.
+	_ = core.DispatchSync(Action{Type: ActionLaunchpadSetPage, MoveDelta: 1})
+	vm = core.Snapshot()
+	if vm.Launchpad.Page != 1 || len(vm.Launchpad.PageApps) != 4 {
+		t.Fatalf("expected page 1 with 4 apps, got page=%d count=%d", vm.Launchpad.Page, len(vm.Launchpad.PageApps))
+	}
+
+	// Inline Launchpad Pinyin filter ("wx" -> 微信) does NOT overwrite Search RawQuery ("alpha").
+	_ = core.DispatchSync(Action{Type: ActionLaunchpadFilter, Query: "wx"})
+	vm = core.Snapshot()
+	if vm.Launchpad.TotalApps != 1 || vm.Launchpad.PageApps[0].Entry.DisplayName != "微信" {
+		t.Fatalf("expected Launchpad Pinyin filter to find 微信, got %+v", vm.Launchpad.PageApps)
+	}
+	if vm.RawQuery != "alpha" {
+		t.Fatalf("Launchpad filter must not clobber Search RawQuery, got %q", vm.RawQuery)
+	}
+
+	// Clear filter and reorder an app to slot 0.
+	_ = core.DispatchSync(Action{Type: ActionLaunchpadFilter, Query: ""})
+	_ = core.DispatchSync(Action{Type: ActionLaunchpadReorderApp, AppID: "app:j", Order: 0})
+	vm = core.Snapshot()
+	if vm.Launchpad.PageApps[0].Entry.AppID != "app:j" {
+		t.Fatalf("expected reordered app:j at index 0, got %q", vm.Launchpad.PageApps[0].Entry.AppID)
+	}
+
+	// Toggle surface back to Search.
+	_ = core.DispatchSync(Action{Type: ActionToggleSurface})
+	if core.Snapshot().Surface != model.SurfaceSearch {
+		t.Fatalf("expected SurfaceSearch after toggle")
+	}
+}
+
+func TestCoreThemesMaterialsI18nGestureHotkeysAndUpdater(t *testing.T) {
+	// Mock GitHub Releases + installer + SHA256SUMS server.
+	installerPayload := []byte("mock-windows-installer-v0.2.0")
+	sumBytes := sha256.Sum256(installerPayload)
+	sumHex := hex.EncodeToString(sumBytes[:])
+
+	var srvURL string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/latest":
+			rel := updater.GitHubRelease{
+				TagName: "v0.2.0",
+				HTMLURL: "https://github.com/qiyuanhuakai/deziromenu/releases/tag/v0.2.0",
+				Body:    "Release notes for 0.2.0",
+				Assets: []updater.GitHubAsset{
+					{Name: "deziromenu-0.2.0-windows-amd64-setup.exe", Size: int64(len(installerPayload)), BrowserDownloadURL: srvURL + "/setup.exe"},
+					{Name: "SHA256SUMS.txt", BrowserDownloadURL: srvURL + "/SHA256SUMS.txt"},
+				},
+			}
+			_ = json.NewEncoder(w).Encode(rel)
+		case "/SHA256SUMS.txt":
+			_, _ = w.Write([]byte(sumHex + "  deziromenu-0.2.0-windows-amd64-setup.exe\n"))
+		case "/setup.exe":
+			_, _ = w.Write(installerPayload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	srvURL = srv.URL
+
+	desk := newMockDesktop()
+	tmp := t.TempDir()
+	zero := time.Duration(0)
+	var checkpointCalled, stopCalled, launchCalled atomic.Bool
+
+	updClient := updater.New(updater.Options{
+		EndpointURL:    srvURL + "/latest",
+		CurrentVersion: "0.1.0",
+		OS:             "windows",
+		Arch:           "amd64",
+		HTTPClient:     srv.Client(),
+	})
+
+	core, err := New(CoreOptions{
+		Paths: persistence.Paths{
+			ConfigFile:       filepath.Join(tmp, "config.toml"),
+			AppsStateFile:    filepath.Join(tmp, "apps_state.json"),
+			HistoryStateFile: filepath.Join(tmp, "history_state.json"),
+			TempDir:          filepath.Join(tmp, "tmp"),
+		},
+		Desktop: desk,
+		Updater: updClient,
+		UpgradeHooks: updater.UpgradeHooks{
+			CommitCheckpoint: func(context.Context) error { checkpointCalled.Store(true); return nil },
+			StopEngine:       func(context.Context) error { stopCalled.Store(true); return nil },
+			LaunchInstaller:  func(context.Context, string) error { launchCalled.Store(true); return nil },
+		},
+		FileDebounceOverride:    &zero,
+		ContentDebounceOverride: &zero,
+		DisableReconnectLoop:    true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	core.Start(context.Background())
+	defer core.Close()
+
+	// 1. Cycle all 4 materials, light/dark, and all 3 languages (zh-CN, en, eo).
+	for _, mat := range model.ValidThemeMaterials() {
+		if err := core.DispatchSync(Action{Type: ActionSetMaterial, Material: mat}); err != nil {
+			t.Fatalf("ActionSetMaterial(%s) failed: %v", mat, err)
+		}
+		if core.Snapshot().Material != mat {
+			t.Fatalf("expected Material=%s, got %s", mat, core.Snapshot().Material)
+		}
+	}
+	if err := core.DispatchSync(Action{Type: ActionSetTheme, ColorScheme: model.ColorSchemeLight}); err != nil {
+		t.Fatal(err)
+	}
+	if core.Snapshot().ResolvedTheme != "light" {
+		t.Fatalf("expected ResolvedTheme=light, got %q", core.Snapshot().ResolvedTheme)
+	}
+	if err := core.DispatchSync(Action{Type: ActionSetLanguage, Language: model.LangEo}); err != nil {
+		t.Fatal(err)
+	}
+	if core.Snapshot().ActiveLocale != model.LangEo {
+		t.Fatalf("expected ActiveLocale=eo, got %q", core.Snapshot().ActiveLocale)
+	}
+
+	// 2. Dual-surface gesture hotkeys (Double Ctrl & Hold Alt) + copy custom command.
+	holdAlt := model.HotkeyBinding{Trigger: model.HotkeyTriggerLongPress, Key: "Alt", ThresholdMs: 450}
+	if err := core.DispatchSync(Action{Type: ActionSetSurfaceHotkey, Surface: model.SurfaceLaunchpad, HotkeyBinding: &holdAlt}); err != nil {
+		t.Fatalf("ActionSetSurfaceHotkey failed: %v", err)
+	}
+	if core.Snapshot().LaunchpadHotkey.DisplayString() != "Hold Alt" {
+		t.Fatalf("expected LaunchpadHotkey 'Hold Alt', got %q", core.Snapshot().LaunchpadHotkey.DisplayString())
+	}
+	if err := core.DispatchSync(Action{Type: ActionCopySurfaceHotkeyCommand, Surface: model.SurfaceLaunchpad}); err != nil {
+		t.Fatal(err)
+	}
+	desk.mu.Lock()
+	copiedCmd := desk.copiedTexts[len(desk.copiedTexts)-1]
+	desk.mu.Unlock()
+	if copiedCmd != desktop.DefaultCustomLaunchpadShortcutCommand {
+		t.Fatalf("expected copied command %q, got %q", desktop.DefaultCustomLaunchpadShortcutCommand, copiedCmd)
+	}
+
+	// 3. Auto-update check -> available -> download + SHA-256 verify + safe upgrade hooks!
+	if err := core.DispatchSync(Action{Type: ActionCheckUpdates, ManualCheck: true}); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 3*time.Second, func() bool {
+		return core.Snapshot().UpdateStatus.State == model.UpdateStateAvailable
+	})
+	if core.Snapshot().UpdateStatus.Available.Version != "0.2.0" {
+		t.Fatalf("expected update version 0.2.0, got %+v", core.Snapshot().UpdateStatus.Available)
+	}
+	if err := core.DispatchSync(Action{Type: ActionInstallUpdate}); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 3*time.Second, func() bool {
+		return core.Snapshot().UpdateStatus.State == model.UpdateStateReadyToInstall
+	})
+	if !checkpointCalled.Load() || !stopCalled.Load() || !launchCalled.Load() {
+		t.Fatalf("expected all Spec §17.1 upgrade hooks invoked: checkpoint=%v stop=%v launch=%v",
+			checkpointCalled.Load(), stopCalled.Load(), launchCalled.Load())
 	}
 }

@@ -1,0 +1,12 @@
+[Unit]
+Description=DeziroMenu User Local Search Indexing Engine
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/deziromenud serve --foreground --owner daemon
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

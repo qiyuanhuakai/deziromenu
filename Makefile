@@ -1,35 +1,57 @@
-# DeziroMenu Makefile
-# Native UI builds MUST use -tags mygo_nowebview (no WebView2 / WebKitGTK).
+# DeziroMenu Makefile (v0.1.0 multi-arch: Windows amd64/arm64, Linux amd64/arm64; no portable release)
+# Native UI builds MUST use -tags mygo_nowebview (zero WebView2 / WebKitGTK).
 
 GO ?= go
 BUILD_TAGS ?= mygo_nowebview
 BIN_DIR ?= bin
+LDFLAGS ?= -s -w
 
-.PHONY: all build build-gui build-engine build-cli build-extractor build-ntfs-helper build-linux-headless test test-race vet tidy clean
+.PHONY: all build build-gui build-engine build-cli build-extractor build-ntfs-helper \
+        build-windows-amd64 build-windows-arm64 build-linux-amd64-headless build-linux-arm64-headless \
+        test test-race vet clean
 
 all: build
 
 build: build-gui build-engine build-cli build-extractor build-ntfs-helper
 
 build-gui:
-	$(GO) build -tags $(BUILD_TAGS) -o $(BIN_DIR)/deziromenu$(shell $(GO) env GOEXE) ./cmd/deziromenu
+	$(GO) build -tags $(BUILD_TAGS) -trimpath -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/deziromenu$(shell $(GO) env GOEXE) ./cmd/deziromenu
 
 build-engine:
-	$(GO) build -o $(BIN_DIR)/deziromenud$(shell $(GO) env GOEXE) ./cmd/deziromenud
+	$(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/deziromenud$(shell $(GO) env GOEXE) ./cmd/deziromenud
 
 build-cli:
-	$(GO) build -o $(BIN_DIR)/deziromenuctl$(shell $(GO) env GOEXE) ./cmd/deziromenuctl
+	$(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/deziromenuctl$(shell $(GO) env GOEXE) ./cmd/deziromenuctl
 
 build-extractor:
-	$(GO) build -o $(BIN_DIR)/deziromenu-extractor$(shell $(GO) env GOEXE) ./cmd/deziromenu-extractor
+	$(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/deziromenu-extractor$(shell $(GO) env GOEXE) ./cmd/deziromenu-extractor
 
 build-ntfs-helper:
-	$(GO) build -o $(BIN_DIR)/deziromenu-ntfs-helper$(shell $(GO) env GOEXE) ./cmd/deziromenu-ntfs-helper
+	$(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/deziromenu-ntfs-helper$(shell $(GO) env GOEXE) ./cmd/deziromenu-ntfs-helper
 
-build-linux-headless:
-	GOOS=linux GOARCH=amd64 $(GO) build -o $(BIN_DIR)/linux-amd64/deziromenud ./cmd/deziromenud
-	GOOS=linux GOARCH=amd64 $(GO) build -o $(BIN_DIR)/linux-amd64/deziromenuctl ./cmd/deziromenuctl
-	GOOS=linux GOARCH=amd64 $(GO) build -o $(BIN_DIR)/linux-amd64/deziromenu-extractor ./cmd/deziromenu-extractor
+build-windows-amd64:
+	GOOS=windows GOARCH=amd64 $(GO) build -tags $(BUILD_TAGS) -trimpath -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/windows-amd64/deziromenu.exe ./cmd/deziromenu
+	GOOS=windows GOARCH=amd64 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/windows-amd64/deziromenud.exe ./cmd/deziromenud
+	GOOS=windows GOARCH=amd64 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/windows-amd64/deziromenuctl.exe ./cmd/deziromenuctl
+	GOOS=windows GOARCH=amd64 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/windows-amd64/deziromenu-extractor.exe ./cmd/deziromenu-extractor
+	GOOS=windows GOARCH=amd64 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/windows-amd64/deziromenu-ntfs-helper.exe ./cmd/deziromenu-ntfs-helper
+
+build-windows-arm64:
+	GOOS=windows GOARCH=arm64 $(GO) build -tags $(BUILD_TAGS) -trimpath -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/windows-arm64/deziromenu.exe ./cmd/deziromenu
+	GOOS=windows GOARCH=arm64 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/windows-arm64/deziromenud.exe ./cmd/deziromenud
+	GOOS=windows GOARCH=arm64 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/windows-arm64/deziromenuctl.exe ./cmd/deziromenuctl
+	GOOS=windows GOARCH=arm64 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/windows-arm64/deziromenu-extractor.exe ./cmd/deziromenu-extractor
+	GOOS=windows GOARCH=arm64 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/windows-arm64/deziromenu-ntfs-helper.exe ./cmd/deziromenu-ntfs-helper
+
+build-linux-amd64-headless:
+	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/linux-amd64/deziromenud ./cmd/deziromenud
+	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/linux-amd64/deziromenuctl ./cmd/deziromenuctl
+	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/linux-amd64/deziromenu-extractor ./cmd/deziromenu-extractor
+
+build-linux-arm64-headless:
+	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/linux-arm64/deziromenud ./cmd/deziromenud
+	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/linux-arm64/deziromenuctl ./cmd/deziromenuctl
+	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/linux-arm64/deziromenu-extractor ./cmd/deziromenu-extractor
 
 test:
 	$(GO) test -tags $(BUILD_TAGS) ./...

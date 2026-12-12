@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 )
 
@@ -17,145 +18,156 @@ type ScopeMeta struct {
 	Shortcut string
 }
 
-// AllScopes defines the 4 required search scopes in display order.
-// ScopeAll explicitly labels "应用与文件名" per Spec §3.1 so users never mistake it for full-text content search.
-var AllScopes = []ScopeMeta{
-	{
-		Scope:    model.ScopeAll,
-		Label:    "综合",
-		Subtitle: "应用与文件名",
-		Tooltip:  "综合范围：仅搜索应用与文件名（内容检索请切换到“内容”范围）",
-		Shortcut: "Ctrl+1",
-	},
-	{
-		Scope:    model.ScopeApps,
-		Label:    "应用",
-		Subtitle: "已安装与手动应用",
-		Tooltip:  "应用范围：仅搜索可见应用入口与平面分类",
-		Shortcut: "Ctrl+2",
-	},
-	{
-		Scope:    model.ScopeFiles,
-		Label:    "文件",
-		Subtitle: "文件名与路径",
-		Tooltip:  "文件范围：搜索已索引文件名与文件夹，支持类型/大小/时间过滤",
-		Shortcut: "Ctrl+3",
-	},
-	{
-		Scope:    model.ScopeContent,
-		Label:    "内容",
-		Subtitle: "已配置目录正文",
-		Tooltip:  "内容范围：仅在用户显式启用的内容目录内搜索正文",
-		Shortcut: "Ctrl+4",
-	},
+// AllScopes returns the 4 search scopes localized for loc.
+// ScopeAll always explicitly includes the "Apps & Filenames" subtitle per Spec §3.1.
+func AllScopesFor(loc i18n.Localizer) []ScopeMeta {
+	return []ScopeMeta{
+		{
+			Scope:    model.ScopeAll,
+			Label:    loc.T("search.scope.all"),
+			Subtitle: loc.T("search.scope.all.subtitle"),
+			Tooltip:  loc.T("search.scope.all") + " — " + loc.T("search.scope.all.subtitle"),
+			Shortcut: "Ctrl+1",
+		},
+		{
+			Scope:    model.ScopeApps,
+			Label:    loc.T("search.scope.apps"),
+			Subtitle: loc.T("launchpad.title"),
+			Tooltip:  loc.T("search.scope.apps"),
+			Shortcut: "Ctrl+2",
+		},
+		{
+			Scope:    model.ScopeFiles,
+			Label:    loc.T("search.scope.files"),
+			Subtitle: loc.T("filter.kind.file"),
+			Tooltip:  loc.T("search.scope.files"),
+			Shortcut: "Ctrl+3",
+		},
+		{
+			Scope:    model.ScopeContent,
+			Label:    loc.T("search.scope.content"),
+			Subtitle: loc.T("search.content.unconfigured.cta"),
+			Tooltip:  loc.T("search.scope.content"),
+			Shortcut: "Ctrl+4",
+		},
+	}
 }
+
+// AllScopes preserves backward compatibility for tests (defaults to zh-CN).
+var AllScopes = AllScopesFor(i18n.New(model.LangZhCN, ""))
 
 // NextScope cycles to the next or previous scope (Ctrl+Tab / Ctrl+Shift+Tab).
 func NextScope(cur model.SearchScope, reverse bool) model.SearchScope {
+	order := []model.SearchScope{model.ScopeAll, model.ScopeApps, model.ScopeFiles, model.ScopeContent}
 	idx := 0
-	for i, s := range AllScopes {
-		if s.Scope == cur {
+	for i, s := range order {
+		if s == cur {
 			idx = i
 			break
 		}
 	}
 	if reverse {
-		idx = (idx - 1 + len(AllScopes)) % len(AllScopes)
+		idx = (idx - 1 + len(order)) % len(order)
 	} else {
-		idx = (idx + 1) % len(AllScopes)
+		idx = (idx + 1) % len(order)
 	}
-	return AllScopes[idx].Scope
+	return order[idx]
 }
 
-// ScopeMetaFor returns metadata for scope, defaulting to ScopeAll.
+// ScopeMetaFor returns localized metadata for scope.
 func ScopeMetaFor(scope model.SearchScope) ScopeMeta {
-	for _, m := range AllScopes {
+	return ScopeMetaForLoc(i18n.New(model.LangZhCN, ""), scope)
+}
+
+// ScopeMetaForLoc returns metadata for scope in loc.
+func ScopeMetaForLoc(loc i18n.Localizer, scope model.SearchScope) ScopeMeta {
+	for _, m := range AllScopesFor(loc) {
 		if m.Scope == scope {
 			return m
 		}
 	}
-	return AllScopes[0]
+	return AllScopesFor(loc)[0]
 }
 
-// TypeGroupLabel returns the Chinese UI label for a TypeGroup (Spec QRY-002).
-func TypeGroupLabel(tg model.TypeGroup) string {
+// TypeGroupLabelLoc returns the localized label for a TypeGroup.
+func TypeGroupLabelLoc(loc i18n.Localizer, tg model.TypeGroup) string {
 	switch tg {
 	case model.TypeGroupDocument:
-		return "文档"
+		return loc.T("type.document")
 	case model.TypeGroupImage:
-		return "图片"
+		return loc.T("type.image")
 	case model.TypeGroupAudio:
-		return "音频"
+		return loc.T("type.audio")
 	case model.TypeGroupVideo:
-		return "视频"
+		return loc.T("type.video")
 	case model.TypeGroupCode:
-		return "代码"
+		return loc.T("type.code")
 	case model.TypeGroupArchive:
-		return "压缩包"
+		return loc.T("type.archive")
 	case model.TypeGroupApp:
-		return "应用"
+		return loc.T("type.app")
 	case model.TypeGroupFolder:
-		return "文件夹"
+		return loc.T("type.folder")
 	default:
-		return "其他"
+		return loc.T("type.other")
 	}
 }
 
-// SortOrderLabel returns the UI label for a SortOrder (Spec QRY-004).
-func SortOrderLabel(sort model.SortOrder) string {
+// SortOrderLabelLoc returns the localized label for a SortOrder.
+func SortOrderLabelLoc(loc i18n.Localizer, sort model.SortOrder) string {
 	switch sort {
 	case model.SortNameAsc:
-		return "名称 A-Z"
+		return loc.T("sort.name_asc")
 	case model.SortNameDesc:
-		return "名称 Z-A"
+		return loc.T("sort.name_desc")
 	case model.SortModifiedDesc:
-		return "最近修改"
+		return loc.T("sort.modified_desc")
 	case model.SortModifiedAsc:
-		return "最早修改"
+		return loc.T("sort.modified_asc")
 	case model.SortSizeDesc:
-		return "大小降序"
+		return loc.T("sort.size_desc")
 	case model.SortSizeAsc:
-		return "大小升序"
+		return loc.T("sort.size_asc")
 	default:
-		return "相关度"
+		return loc.T("sort.relevance")
 	}
 }
 
-// ActionLabel returns the localized label for an ActionKind (Spec §8 ACT-001/002).
-func ActionLabel(action model.ActionKind) string {
+// ActionLabelLoc returns the localized label for an ActionKind.
+func ActionLabelLoc(loc i18n.Localizer, action model.ActionKind) string {
 	switch action {
 	case model.ActionLaunch:
-		return "启动"
+		return loc.T("action.launch")
 	case model.ActionOpen:
-		return "打开"
+		return loc.T("action.open")
 	case model.ActionReveal:
-		return "定位"
+		return loc.T("action.reveal")
 	case model.ActionCopyPath:
-		return "复制路径"
+		return loc.T("action.copy_path")
 	case model.ActionCopyAppID:
-		return "复制应用标识"
+		return loc.T("action.copy_app_id")
 	case model.ActionCopyURI:
-		return "复制 URI"
+		return loc.T("action.copy_uri")
 	case model.ActionCopyQuotedPath:
-		return "复制带引号路径"
+		return loc.T("action.copy_quoted")
 	case model.ActionPin:
-		return "固定"
+		return loc.T("action.pin")
 	case model.ActionUnpin:
-		return "取消固定"
+		return loc.T("action.unpin")
 	case model.ActionHide:
-		return "隐藏此应用"
+		return loc.T("action.hide")
 	case model.ActionRestore:
-		return "恢复此应用"
+		return loc.T("action.restore")
 	case model.ActionEdit:
-		return "编辑"
+		return loc.T("action.edit")
 	case model.ActionDeleteManual:
-		return "删除手动项"
+		return loc.T("action.delete_manual")
 	case model.ActionAddToLauncher:
-		return "添加到启动台"
+		return loc.T("action.add_to_launcher")
 	case model.ActionRetrySource:
-		return "重试连接"
+		return loc.T("action.retry_source")
 	case model.ActionRemoveSource:
-		return "移除源"
+		return loc.T("action.remove_source")
 	default:
 		return string(action)
 	}
@@ -165,81 +177,78 @@ func ActionLabel(action model.ActionKind) string {
 func SourceStateLabel(state model.SourceState) string {
 	switch state {
 	case model.SourceStateUnconfigured:
-		return "未配置"
+		return "Unconfigured"
 	case model.SourceStateScanning:
-		return "首次扫描中"
+		return "Scanning"
 	case model.SourceStateReady:
-		return "就绪"
+		return "Ready"
 	case model.SourceStateCatchingUp:
-		return "追赶变化中"
+		return "CatchingUp"
 	case model.SourceStatePaused:
-		return "已暂停"
+		return "Paused"
 	case model.SourceStateOffline:
-		return "离线"
+		return "Offline"
 	case model.SourceStatePermissionDenied:
-		return "无权访问"
+		return "PermissionDenied"
 	case model.SourceStateDegraded:
-		return "监听降级"
+		return "Degraded"
 	case model.SourceStateRebuilding:
-		return "重建中"
+		return "Rebuilding"
 	case model.SourceStateCorrupt:
-		return "索引损坏"
+		return "Corrupt"
 	case model.SourceStateError:
-		return "错误"
+		return "Error"
 	default:
 		return string(state)
 	}
 }
 
-// SourceModeLabel returns the clear localized indexing mode label (Spec IDX-005).
-func SourceModeLabel(mode model.SourceMode) string {
+// SourceModeLabelLoc returns the localized indexing mode label (IDX-005).
+func SourceModeLabelLoc(loc i18n.Localizer, mode model.SourceMode) string {
 	switch mode {
 	case model.SourceModeNTFSAccelerated:
-		return "NTFS 特权加速模式"
+		return loc.T("settings.indexing.mode.ntfs")
 	case model.SourceModeAuto:
-		return "自动（优先 NTFS，否则目录扫描）"
+		return loc.T("settings.indexing.mode.auto")
 	default:
-		return "普通目录扫描模式"
+		return loc.T("settings.indexing.mode.walk")
 	}
 }
 
-// NTFSHelperStatusText formats the Windows NTFS privileged helper availability status (Spec IDX-005).
-func NTFSHelperStatusText(info *model.NTFSHelperInfo) string {
+// NTFSHelperStatusTextLoc formats the Windows NTFS privileged helper status in loc.
+func NTFSHelperStatusTextLoc(loc i18n.Localizer, info *model.NTFSHelperInfo) string {
 	if info == nil {
-		return "未启用（普通目录扫描模式）"
+		return loc.T("settings.indexing.ntfs_fallback")
 	}
 	if info.Available && info.Running {
-		return fmt.Sprintf("已就绪（%s，权限提升=%v）", SourceModeLabel(info.ActiveMode), info.Elevated)
-	}
-	if info.Installed && !info.Running {
-		if info.FallbackReason != "" {
-			return fmt.Sprintf("已安装但未运行（回退原因：%s）", info.FallbackReason)
-		}
-		return "已安装但未运行（当前回退为普通目录扫描模式）"
+		return fmt.Sprintf("%s (%s)", loc.T("settings.indexing.ntfs_ready"), SourceModeLabelLoc(loc, info.ActiveMode))
 	}
 	if info.FallbackReason != "" {
-		return fmt.Sprintf("不可用（%s）", info.FallbackReason)
+		return fmt.Sprintf("%s — %s", loc.T("settings.indexing.ntfs_fallback"), info.FallbackReason)
 	}
-	return "未安装或不可用（当前使用普通目录扫描模式）"
+	return loc.T("settings.indexing.ntfs_fallback")
 }
 
-// HotkeyStateLabel formats all 6 required hotkey states (Spec §2.3).
-func HotkeyStateLabel(state model.HotkeyState) string {
-	switch state {
-	case model.HotkeyActive:
-		return "已生效"
-	case model.HotkeyRegistering:
-		return "注册中"
-	case model.HotkeyConflict:
-		return "快捷键冲突"
-	case model.HotkeyUnbound:
-		return "未绑定"
-	case model.HotkeyUnavailable:
-		return "当前桌面不可用"
-	case model.HotkeyError:
-		return "注册失败"
+// HotkeyStateLabelLoc formats all 6 hotkey states in loc.
+func HotkeyStateLabelLoc(loc i18n.Localizer, state model.HotkeyState) string {
+	key := "hotkey.state." + string(state)
+	if i18n.HasKey(loc.Locale, key) {
+		return loc.T(key)
+	}
+	return string(state)
+}
+
+// FormatHotkeyBindingLoc formats a Gesture/Combo HotkeyBinding cleanly in loc.
+func FormatHotkeyBindingLoc(loc i18n.Localizer, b model.HotkeyBinding) string {
+	switch b.Trigger {
+	case model.HotkeyTriggerDoubleTap:
+		return fmt.Sprintf("%s %s (%dms)", loc.T("settings.hotkey.trigger.double"), b.Key, b.ThresholdMs)
+	case model.HotkeyTriggerLongPress:
+		return fmt.Sprintf("%s %s (%dms)", loc.T("settings.hotkey.trigger.long"), b.Key, b.ThresholdMs)
+	case model.HotkeyTriggerCombo:
+		return b.Combo
 	default:
-		return string(state)
+		return b.DisplayString()
 	}
 }
 
@@ -254,7 +263,7 @@ func FormatBytes(size *int64) string {
 // FormatBytesValue formats a non-negative byte count into a compact human string.
 func FormatBytesValue(v int64) string {
 	if v < 0 {
-		return "未知"
+		return "—"
 	}
 	const (
 		kiB = 1024
@@ -281,7 +290,7 @@ func FormatModTime(t *time.Time, now time.Time) string {
 	local := t.Local()
 	nowLocal := now.Local()
 	if local.Year() == nowLocal.Year() && local.YearDay() == nowLocal.YearDay() {
-		return "今天 " + local.Format("15:04")
+		return local.Format("15:04")
 	}
 	if local.Year() == nowLocal.Year() {
 		return local.Format("01-02 15:04")
@@ -289,33 +298,30 @@ func FormatModTime(t *time.Time, now time.Time) string {
 	return local.Format("2006-01-02")
 }
 
-// FormatCount formats ResultCount per Spec §3.3 ("50+" or "已显示 50 条" when exact count unknown).
-func FormatCount(c model.ResultCount) string {
+// FormatCountLoc formats ResultCount in loc.
+func FormatCountLoc(loc i18n.Localizer, c model.ResultCount) string {
 	if c.Kind == model.CountExact && c.Matched != nil {
-		if *c.Matched > int64(c.Shown) {
-			return fmt.Sprintf("已显示 %d / 共 %d 条", c.Shown, *c.Matched)
-		}
-		return fmt.Sprintf("共 %d 条", *c.Matched)
+		return loc.Tf("search.count.exact", *c.Matched, c.Shown)
 	}
-	if c.Kind == model.CountEstimated && c.Matched != nil && *c.Matched > int64(c.Shown) {
-		return fmt.Sprintf("已显示 %d / 约 %d+ 条", c.Shown, *c.Matched)
+	if c.Kind == model.CountEstimated && c.Matched != nil {
+		return loc.Tf("search.count.estimated", *c.Matched, c.Shown)
 	}
 	if c.Shown > 0 {
-		return fmt.Sprintf("已显示 %d 条", c.Shown)
+		return loc.Tf("search.count.unknown", c.Shown)
 	}
 	return ""
 }
 
-// FormatSnippetLocation formats ONLY verified line numbers (plain text) or page/section (PDF/OOXML) per Spec TXT-004.
-func FormatSnippetLocation(s model.Snippet) string {
+// FormatSnippetLocationLoc formats ONLY verified line numbers (plain text) or page/section (PDF/OOXML).
+func FormatSnippetLocationLoc(loc i18n.Localizer, s model.Snippet) string {
 	if s.LineNumber != nil && *s.LineNumber > 0 {
-		return fmt.Sprintf("第 %d 行", *s.LineNumber)
+		return loc.Tf("badge.line", *s.LineNumber)
 	}
 	if s.PageNumber != nil && *s.PageNumber > 0 {
 		if s.Section != "" {
-			return fmt.Sprintf("第 %d 页 · %s", *s.PageNumber, s.Section)
+			return loc.Tf("badge.page", *s.PageNumber) + " · " + s.Section
 		}
-		return fmt.Sprintf("第 %d 页", *s.PageNumber)
+		return loc.Tf("badge.page", *s.PageNumber)
 	}
 	if strings.TrimSpace(s.Section) != "" {
 		return s.Section
@@ -323,10 +329,15 @@ func FormatSnippetLocation(s model.Snippet) string {
 	return ""
 }
 
+// FormatSnippetLocation keeps compatibility for existing tests.
+func FormatSnippetLocation(s model.Snippet) string {
+	return FormatSnippetLocationLoc(i18n.New(model.LangZhCN, ""), s)
+}
+
 // FormatSanitizedDiagnostics renders a copy-friendly sanitized diagnostics summary (Spec §17.3).
 func FormatSanitizedDiagnostics(d *model.DiagnosticsSummary) string {
 	if d == nil {
-		return "诊断信息暂不可用"
+		return "Diagnostics unavailable"
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "=== DeziroMenu Sanitized Diagnostics ===\n")

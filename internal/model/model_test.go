@@ -127,8 +127,35 @@ func TestDefaultsAndAppError(t *testing.T) {
 	}
 
 	ver := model.CurrentVersionInfo()
-	if ver.AppVersion != "0.0.1" {
-		t.Fatalf("expected AppVersion 0.0.1, got %q", ver.AppVersion)
+	if ver.AppVersion != "0.1.0" || ver.IndexFormatVersion != 2 {
+		t.Fatalf("expected AppVersion 0.1.0 & IndexFormatVersion 2, got %+v", ver)
+	}
+
+	// Verify v0.1.0 appearance, surface, hotkey, and updater contracts.
+	if len(model.ValidThemeMaterials()) != 4 {
+		t.Fatalf("expected 4 theme materials, got %d", len(model.ValidThemeMaterials()))
+	}
+	for _, m := range model.ValidThemeMaterials() {
+		if !m.IsValid() {
+			t.Errorf("material %q invalid", m)
+		}
+	}
+	if !model.SurfaceSearch.IsValid() || !model.SurfaceLaunchpad.IsValid() || model.SurfaceMode("bogus").IsValid() {
+		t.Fatalf("unexpected SurfaceMode validation")
+	}
+	shk := model.DefaultSearchHotkey()
+	if err := shk.Validate(); err != nil || shk.Trigger != model.HotkeyTriggerDoubleTap || shk.Key != "Ctrl" || shk.ThresholdMs != 350 {
+		t.Fatalf("unexpected DefaultSearchHotkey: %+v err=%v", shk, err)
+	}
+	lhk := model.DefaultLaunchpadHotkey()
+	if err := lhk.Validate(); err != nil || lhk.Trigger != model.HotkeyTriggerDoubleTap || lhk.Key != "Alt" || lhk.ThresholdMs != 350 {
+		t.Fatalf("unexpected DefaultLaunchpadHotkey: %+v err=%v", lhk, err)
+	}
+	if err := (model.HotkeyBinding{Trigger: model.HotkeyTriggerLongPress, Key: "Ctrl", ThresholdMs: 450}).Validate(); err != nil {
+		t.Fatalf("long_press should validate: %v", err)
+	}
+	if err := (model.HotkeyBinding{Trigger: model.HotkeyTriggerDoubleTap, Key: "Ctrl", ThresholdMs: 50}).Validate(); err == nil {
+		t.Fatalf("out-of-bounds threshold should fail")
 	}
 
 	caps := model.EngineCapabilities{

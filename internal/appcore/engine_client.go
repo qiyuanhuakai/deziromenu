@@ -28,3 +28,29 @@ type EngineClient interface {
 	// Subscribe streams engine events to onEvent until ctx is cancelled or the connection closes.
 	Subscribe(ctx context.Context, lastSeq uint64, onEvent func(protocol.Frame)) (*protocol.SubscribeResult, error)
 }
+
+// engineMemoryTrimmer / engineMemoryTrimmerWithParams are optional EngineClient extensions
+// invoked during Low-Memory Mode panel hide (v0.1.2).
+type engineMemoryTrimmer interface {
+	TrimMemory(ctx context.Context) (*protocol.MemoryTrimResult, error)
+}
+
+type engineMemoryTrimmerWithParams interface {
+	TrimMemory(ctx context.Context, params protocol.MemoryTrimParams) (*protocol.MemoryTrimResult, error)
+}
+
+func callEngineTrimMemory(ctx context.Context, eng EngineClient) (*protocol.MemoryTrimResult, error) {
+	if eng == nil {
+		return nil, nil
+	}
+	if t, ok := eng.(engineMemoryTrimmer); ok {
+		return t.TrimMemory(ctx)
+	}
+	if t, ok := eng.(engineMemoryTrimmerWithParams); ok {
+		return t.TrimMemory(ctx, protocol.MemoryTrimParams{
+			ClearCaches:    true,
+			TrimWorkingSet: true,
+		})
+	}
+	return nil, nil
+}

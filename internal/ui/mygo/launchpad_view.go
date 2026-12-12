@@ -2,6 +2,9 @@ package mygoui
 
 import (
 	"fmt"
+	"runtime"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -12,37 +15,73 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 )
 
-// renderLaunchpadView renders the fixed, non-scrolling 6x4 paged macOS/tablet-style Launchpad tab
-// inside the unified DeziroMenu window (ZERO vertical ScrollView, ZERO card-inside-card nesting,
-// O(1) instant page switching, right-click uikit.AttachContextMenu on every tile).
+// launchpadGridDims returns exact non-scrolling (cols, rows) fitting cleanly inside the 920x640 viewport
+// for any Launchpad icon size (28..64px) with ZERO vertical scrollbar!
+func launchpadGridDims(iconSize int) (cols, rows int) {
+	if iconSize <= 0 {
+		iconSize = 40
+	}
+	switch {
+	case iconSize <= 34:
+		return 7, 4
+	case iconSize <= 48:
+		return 6, 4
+	default:
+		return 5, 3
+	}
+}
+
+// renderLaunchpadView renders the fixed, non-scrolling paged Launchpad tab inside the unified window:
+// - Compact default 40px icons (adjustable 28..64px), dynamic cols x rows with ZERO vertical scrollbar
+// - Pure O(1) non-blocking cached icons (zero first-visit lag; crisp monogram while pre-warming)
+// - Windows / WSL / Manual origin filter pills + subtle WSL badge
+// - Multi-select batch hide mode (toggle -> tile selection -> Hide Selected / Select Page / Cancel)
+// - Right-click uikit.AttachContextMenu (Launch, Pin/Unpin, Set Alias, Copy App ID, Edit, Hide)
 func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit controls.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
 	palette := c.Theme()
 	lp := vm.Launchpad
+	iconSize := vm.LaunchpadIconSize
+	if iconSize < 28 || iconSize > 64 {
+		iconSize = 40
+	}
+	cols, maxRows := launchpadGridDims(iconSize)
+	multiSelect := l.lpMultiSelect.Get()
+	selMap := *l.lpSelectedIDs.Get()
+
+	hasWSL := runtime.GOOS == "windows"
+	if !hasWSL {
+		for _, a := range vm.CatalogApps {
+			if a.Entry.Origin == model.AppOriginWSL {
+				hasWSL = true
+				break
+			}
+		}
+	}
 
 	ui.Column().Key("launchpad-surface").
 		Style(
 			style.Width(style.Percent(100)),
 			style.Height(style.Percent(100)),
 			style.MinHeight(0),
-			style.Padding(12, 20),
-			style.Gap(10),
+			style.Padding(10, 18),
+			style.Gap(8),
 			style.Overflow(style.Clip),
 		).Children(func() {
-		// 1. Flat inline toolbar: pill filter + category tabs + icon buttons (+ Add App, Manage Categories)
+		// 1. Flat inline toolbar: uikit themed search box + category pills + authentic uikit.IconButton controls
 		ui.Row().Key("lp-toolbar").
 			Style(
 				style.Width(style.Percent(100)),
 				style.Align(style.Center),
-				style.Gap(10),
+				style.Gap(8),
 				style.Shrink(0),
 			).Children(func() {
-			// Compact inline app filter
-			ui.Box().Key("lp-filter-wrap").Style(style.Width(220), style.Shrink(0)).Children(func() {
-				in := kit.SearchField(c, l.lpFilterText, controls.SearchFieldOptions{
-					Label:       loc.T("launchpad.search"),
+			// Authentic deziro-ui uikit search box (ClipboardSearch appearance with full IME support!)
+			ui.Box().Key("lp-filter-wrap").Style(style.Width(210), style.Shrink(0)).Children(func() {
+				uk.ClipboardSearch(c, uikit.HeaderOptions{
+					Query:       l.lpFilterText,
 					Placeholder: loc.T("launchpad.search"),
-					Focus:       l.focusLP,
-					OnEdit: func(composing bool) {
+					FocusQuery:  l.focusLP,
+					OnQueryEdit: func(composing bool) {
 						l.composing.Store(composing)
 						if composing || l.syncingLP {
 							return
@@ -56,13 +95,11 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 							Query: next,
 						})
 					},
-					OnKey: l.handleLaunchpadTextKey,
+					OnQueryKey: l.handleLaunchpadTextKey,
 				})
-				in.Search()
-				l.lpInput = in
 			})
 
-			// Flat category filter pills (horizontal row, no nested card)
+			// Flat category filter pills
 			ui.Row().Key("lp-categories").
 				Role(ui.RoleTabList).
 				Label(loc.T("launchpad.title")).
@@ -82,16 +119,85 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 					}
 				})
 
-			// Icon buttons for Manage Categories and Add Manual App
-			renderIconBtn("lp-manage-cats", svgTags, loc.T("launchpad.manage_categories"), 28, palette, sem, false, false, false, func() {
+			// Authentic uikit.IconButton controls: Multi-select Batch Hide, Manage Categories, Add App
+			uk.IconButton(c, "manage", loc.T("launchpad.multiselect.toggle"), multiSelect, false).Key("lp-multi-toggle").OnClick(func() {
+				l.ToggleLaunchpadMultiSelect(!multiSelect)
+			})
+			uk.IconButton(c, "tag", loc.T("launchpad.manage_categories"), false, false).Key("lp-manage-cats").OnClick(func() {
 				l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenModal, Modal: appcore.ModalManageCategories})
 			})
-			renderIconBtn("lp-add-app", svgAdd, loc.T("launchpad.add_app"), 28, palette, sem, false, false, false, func() {
+			uk.IconButton(c, "add", loc.T("launchpad.add_app"), false, false).Key("lp-add-app").OnClick(func() {
 				l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenModal, Modal: appcore.ModalAddApp})
 			})
 		})
 
-		// 2. Fixed Non-Scrolling 6x4 Viewport Grid (wrapped in WheelHotZone for instant wheel paging!)
+		// 2. Compact sub-row: Windows / WSL / Manual Origin Filter Pills + Multi-Select Batch Action Bar
+		if hasWSL || multiSelect {
+			ui.Row().Key("lp-subbar").
+				Style(
+					style.Width(style.Percent(100)),
+					style.Align(style.Center),
+					style.Gap(6),
+					style.Shrink(0),
+				).Children(func() {
+				if hasWSL {
+					for _, opt := range []struct {
+						origin model.AppOrigin
+						key    string
+					}{
+						{"", "launchpad.origin.all"},
+						{model.AppOriginWindows, "launchpad.origin.windows"},
+						{model.AppOriginWSL, "launchpad.origin.wsl"},
+						{model.AppOriginManual, "launchpad.origin.manual"},
+					} {
+						opt := opt
+						l.renderCompactChip("lp-origin-"+string(opt.origin), loc.T(opt.key), lp.OriginFilter == opt.origin, palette, sem, func() {
+							l.core.Dispatch(appcore.Action{
+								Type:         appcore.ActionLaunchpadSetOriginFilter,
+								OriginFilter: opt.origin,
+							})
+						})
+					}
+				}
+
+				ui.Box().Style(style.Grow(1))
+
+				if multiSelect {
+					count := len(selMap)
+					uk.CompactSettingsAction(c, loc.T("launchpad.multiselect.select_page"), false).OnClick(func() {
+						next := make(map[string]bool, len(selMap)+len(lp.PageApps))
+						for k, v := range selMap {
+							next[k] = v
+						}
+						for _, a := range lp.PageApps {
+							next[a.Entry.AppID] = true
+						}
+						l.lpSelectedIDs.Set(&next)
+					})
+					uk.Button(c, uikit.ButtonOptions{
+						Label:    loc.Tf("launchpad.multiselect.hide_selected", count),
+						Primary:  count > 0,
+						Disabled: count == 0,
+					}).OnClick(func() {
+						ids := make([]string, 0, len(selMap))
+						for id, ok := range selMap {
+							if ok {
+								ids = append(ids, id)
+							}
+						}
+						if len(ids) > 0 {
+							l.core.Dispatch(appcore.Action{Type: appcore.ActionBatchHideApps, AppIDs: ids})
+						}
+						l.ToggleLaunchpadMultiSelect(false)
+					})
+					uk.CompactSettingsAction(c, loc.T("launchpad.multiselect.cancel"), false).OnClick(func() {
+						l.ToggleLaunchpadMultiSelect(false)
+					})
+				}
+			})
+		}
+
+		// 3. Fixed Non-Scrolling Viewport Grid (wrapped in WheelHotZone for instant O(1) wheel paging!)
 		pageBody := func() {
 			if len(lp.PageApps) == 0 {
 				ui.Column().Key("lp-empty").
@@ -102,10 +208,10 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 						style.Align(style.Center),
 						style.Gap(10),
 					).Children(func() {
-					ui.Icon(svgLaunchpad).Style(style.Width(36), style.Height(36), style.TextColor(palette.TextMuted.Alpha(0.5)))
+					ui.Icon(svgLaunchpad).Style(style.Width(32), style.Height(32), style.TextColor(palette.TextMuted.Alpha(0.5)))
 					ui.Text(loc.T("launchpad.empty")).Style(
 						style.TextColor(palette.TextMuted),
-						style.FontSize(14),
+						style.FontSize(13),
 						style.FontWeight(style.Weight(500)),
 					)
 					uk.Button(c, uikit.ButtonOptions{
@@ -118,17 +224,14 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 				return
 			}
 
-			// Exact 6 columns x 4 rows = 24 tiles, zero vertical scroll!
-			const cols = 6
-			const maxRows = 4
-			ui.Column().Key(fmt.Sprintf("lp-grid-p%d", lp.Page)).
+			ui.Column().Key(fmt.Sprintf("lp-grid-p%d-s%d", lp.Page, iconSize)).
 				Role(ui.RoleList).
 				Label(loc.T("launchpad.title")).
 				Style(
 					style.Grow(1),
 					style.Width(style.Percent(100)),
 					style.MinHeight(0),
-					style.Gap(8),
+					style.Gap(6),
 					style.Justify(style.Start),
 				).Children(func() {
 				for rowIdx := 0; rowIdx < maxRows; rowIdx++ {
@@ -146,13 +249,13 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 							style.Width(style.Percent(100)),
 							style.Grow(1),
 							style.MinHeight(0),
-							style.Gap(8),
+							style.Gap(6),
 						).Children(func() {
 						for colIdx := 0; colIdx < cols; colIdx++ {
 							if colIdx < len(rowApps) {
-								l.renderLaunchpadTile(c, uk, mat, sem, loc, rowApps[colIdx])
+								app := rowApps[colIdx]
+								l.renderLaunchpadTile(c, uk, mat, sem, loc, app, iconSize, multiSelect, selMap[app.Entry.AppID])
 							} else {
-								// Invisible placeholder cell to keep 6-column alignment crisp on partial last row
 								ui.Box().Key(fmt.Sprintf("lp-pad-%d-%d", rowIdx, colIdx)).Style(style.Grow(1), style.MinWidth(0))
 							}
 						}
@@ -161,7 +264,6 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 			})
 		}
 
-		// Wheel paging hot zone: vertical or horizontal mouse wheel flips Launchpad pages instantly!
 		uikit.WheelHotZone(c, func(ev ui.ScrollEvent) {
 			if l.HasOpenContextMenu() {
 				return
@@ -182,26 +284,25 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 			style.Overflow(style.Clip),
 		)
 
-		// 3. Compact Bottom Pagination Dock: < icon + clickable dots + page indicator + > icon
+		// 4. Compact Bottom Pagination Dock: < icon + clickable dots + page indicator + > icon
 		ui.Row().Key("lp-pagination-dock").
 			Style(
 				style.Width(style.Percent(100)),
-				style.Height(34),
+				style.Height(32),
 				style.Justify(style.Center),
 				style.Align(style.Center),
 				style.Gap(10),
 				style.Shrink(0),
 			).Children(func() {
-			renderIconBtn("lp-prev", svgChevronLeft, loc.T("launchpad.prev_page"), 28, palette, sem, false, false, lp.Page <= 0, func() {
+			uk.IconButton(c, "back", loc.T("launchpad.prev_page"), false, lp.Page <= 0).Key("lp-prev").OnClick(func() {
 				l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPage, Page: lp.Page - 1})
 			})
 
-			// Clickable page dots
 			ui.Row().Key("lp-page-dots").
 				Style(
 					style.Align(style.Center),
 					style.Gap(6),
-					style.Padding(5, 12),
+					style.Padding(4, 12),
 					style.Radius(999),
 					style.Background(sem.SurfaceAlt),
 					style.BorderWidth(1),
@@ -241,20 +342,27 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 				)
 			})
 
-			renderIconBtn("lp-next", svgChevronRight, loc.T("launchpad.next_page"), 28, palette, sem, false, false, lp.Page+1 >= lp.TotalPages, func() {
+			uk.IconButton(c, "forward", loc.T("launchpad.next_page"), false, lp.Page+1 >= lp.TotalPages).Key("lp-next").OnClick(func() {
 				l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPage, Page: lp.Page + 1})
 			})
 		})
 	})
+	_ = kit
 }
 
-func (l *LauncherUI) renderLaunchpadTile(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, app appcore.AppItemView) {
+func (l *LauncherUI) renderLaunchpadTile(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, app appcore.AppItemView, iconSize int, multiSelect bool, checked bool) {
 	palette := c.Theme()
 	item := app.SearchItem
 	menuKey := "lp:" + app.Entry.AppID
 	menuOpen := l.contextMenuSignal(menuKey)
 
-	// Single-level flat interactive tile (no nested inner icon box card, no bulky Pin/Hide text buttons!)
+	tileBg := style.Transparent
+	borderCol := style.Transparent
+	if multiSelect && checked {
+		tileBg = sem.AccentSoft
+		borderCol = palette.Accent
+	}
+
 	tile := ui.Column().Key("lp-tile-"+app.Entry.AppID).
 		Role(ui.RoleListItem).
 		Label(app.Entry.DisplayName).
@@ -263,15 +371,31 @@ func (l *LauncherUI) renderLaunchpadTile(c *ui.Context, uk uikit.Kit, mat Materi
 			style.Grow(1),
 			style.MinWidth(0),
 			style.Height(style.Percent(100)),
-			style.Padding(10, 8),
+			style.Padding(6, 6),
 			style.Align(style.Center),
 			style.Justify(style.Center),
-			style.Gap(7),
+			style.Gap(5),
 			style.Radius(10),
-			style.Background(style.Transparent),
+			style.Background(tileBg),
+			style.BorderWidth(1),
+			style.BorderColor(borderCol),
 			style.Cursor(style.CursorPointer),
 			style.Hover(style.Background(mat.RowHoverBg)),
 		).OnClick(func() {
+		if multiSelect {
+			cur := *l.lpSelectedIDs.Peek()
+			next := make(map[string]bool, len(cur)+1)
+			for k, v := range cur {
+				next[k] = v
+			}
+			if next[app.Entry.AppID] {
+				delete(next, app.Entry.AppID)
+			} else {
+				next[app.Entry.AppID] = true
+			}
+			l.lpSelectedIDs.Set(&next)
+			return
+		}
 		l.core.Dispatch(appcore.Action{
 			Type:       appcore.ActionInvokeItem,
 			ResultID:   item.ResultID,
@@ -279,45 +403,95 @@ func (l *LauncherUI) renderLaunchpadTile(c *ui.Context, uk uikit.Kit, mat Materi
 		})
 	})
 
-	// Attach authentic deziro-ui right-click context menu directly to the tile!
+	// Attach authentic deziro-ui right-click context menu directly to every tile!
 	uk.AttachContextMenu(c, tile, menuOpen, func() []uikit.MenuAction {
 		return l.buildAppTileContextActions(loc, app)
 	})
 
+	sz := float32(iconSize)
 	tile.Children(func() {
-		// 46px OS app icon (no nested border card!)
+		// Compact adjustable OS icon (non-blocking O(1) cache lookup -> zero first-visit lag!)
 		ui.Box().Style(
-			style.Width(46),
-			style.Height(46),
+			style.Width(sz),
+			style.Height(sz),
 			style.Justify(style.Center),
 			style.Align(style.Center),
 			style.Shrink(0),
 		).Children(func() {
 			ui.Dynamic(func() {
 				_ = l.iconRev.Get()
-				if bmp := l.resolveItemIcon(item, 48); bmp != nil {
-					ui.Image(bmp).Style(style.Width(42), style.Height(42))
+				if bmp := l.resolveItemIcon(item, iconSize); bmp != nil {
+					ui.Image(bmp).Style(style.Width(sz), style.Height(sz))
 				} else {
-					ui.Icon(svgLaunchpad).Style(style.Width(28), style.Height(28), style.TextColor(palette.Accent))
+					// Instant crisp monogram placeholder while background pre-warmer decodes
+					monogram := firstRuneUpper(app.Entry.DisplayName)
+					ui.Box().Style(
+						style.Width(sz),
+						style.Height(sz),
+						style.Radius(sz*0.26),
+						style.Background(sem.AccentSoft),
+						style.Justify(style.Center),
+						style.Align(style.Center),
+					).Children(func() {
+						ui.Text(monogram).Style(
+							style.TextColor(palette.Accent),
+							style.FontSize(sz*0.44),
+							style.FontWeight(style.Weight(700)),
+						)
+					})
 				}
 			})
 		})
 
-		// Crisp 1-line centered label (+ subtle pin dot if pinned)
+		// Crisp 1-line centered label (+ subtle pin dot / WSL tag / multi-select indicator)
 		ui.Row().Style(style.Align(style.Center), style.Justify(style.Center), style.Gap(4), style.MaxWidth(style.Percent(100))).Children(func() {
-			if app.Override.Pinned {
+			if multiSelect {
+				boxBg := style.Transparent
+				boxBorder := palette.TextMuted.Alpha(0.5)
+				if checked {
+					boxBg = palette.Accent
+					boxBorder = palette.Accent
+				}
+				ui.Box().Style(
+					style.Width(12),
+					style.Height(12),
+					style.Radius(3),
+					style.Background(boxBg),
+					style.BorderWidth(1),
+					style.BorderColor(boxBorder),
+					style.Shrink(0),
+				)
+			} else if app.Override.Pinned {
 				ui.Box().Style(style.Width(5), style.Height(5), style.Radius(999), style.Background(palette.Accent), style.Shrink(0))
 			}
 			ui.Text(app.Entry.DisplayName).Style(
 				style.TextColor(palette.Text),
-				style.FontSize(12),
+				style.FontSize(11),
 				style.FontWeight(style.Weight(500)),
 				style.MaxLines(1),
 				style.Ellipsis("…"),
 			)
+			if app.Entry.Origin == model.AppOriginWSL {
+				ui.Box().Style(
+					style.Padding(0, 4),
+					style.Radius(3),
+					style.Background(sem.BadgeBg),
+					style.Shrink(0),
+				).Children(func() {
+					ui.Text(loc.T("badge.wsl")).Style(style.TextColor(palette.TextMuted), style.FontSize(9), style.FontWeight(style.Weight(600)))
+				})
+			}
 		})
 	})
-	_ = sem
+}
+
+func firstRuneUpper(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "D"
+	}
+	r, _ := utf8.DecodeRuneInString(s)
+	return strings.ToUpper(string(r))
 }
 
 func (l *LauncherUI) renderFlatPill(key, label string, active bool, palette *ui.Theme, sem SemanticColors, onClick func()) {

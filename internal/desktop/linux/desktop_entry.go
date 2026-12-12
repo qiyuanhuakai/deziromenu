@@ -147,6 +147,7 @@ func (e *ParsedDesktopEntry) ToAppEntry() model.AppEntry {
 	return model.AppEntry{
 		AppID:       "xdg:" + id,
 		SourceKind:  model.AppSourceSystem,
+		Origin:      model.AppOriginLinux,
 		PlatformID:  id,
 		DisplayName: e.Name,
 		LaunchTarget: model.LaunchTarget{

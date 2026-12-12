@@ -46,6 +46,17 @@ func (s *stubDesktop) CopyText(context.Context, string) error { return nil }
 func (s *stubDesktop) GetIcon(context.Context, desktop.IconRequest) (desktop.IconData, error) {
 	return desktop.IconData{}, nil
 }
+func (s *stubDesktop) IconCached(desktop.IconRequest) (desktop.IconData, bool) {
+	return desktop.IconData{}, false
+}
+func (s *stubDesktop) StartHotkeyCapture(model.HotkeyTrigger, int, func(model.HotkeyBinding), func()) error {
+	return nil
+}
+func (s *stubDesktop) StopHotkeyCapture()                                       {}
+func (s *stubDesktop) PickFile(string, []string) (string, error)                { return "", nil }
+func (s *stubDesktop) SaveFile(string, string) (string, error)                  { return "", nil }
+func (s *stubDesktop) LaunchNTFSHelperElevated(string) error                    { return nil }
+func (s *stubDesktop) TrimWorkingSet() error                                    { return nil }
 func (s *stubDesktop) IconCacheStats() desktop.IconCacheStats { return desktop.IconCacheStats{} }
 func (s *stubDesktop) ReleaseHiddenCaches()                   {}
 func (s *stubDesktop) RegisterHotkey(_ context.Context, acc string, _ func()) (desktop.HotkeyStatus, error) {
@@ -275,7 +286,7 @@ func TestLauncherUIViewsSeparatedSurfacesI18nAndIMEGuard(t *testing.T) {
 		})
 	}
 
-	// 6. Settings View with uikit SettingsRail + Select + HotkeyRecorder + live i18n (zh-CN -> en -> eo)
+	// 6. Settings View with uikit SettingsRail + Select + HotkeyRecorder (clean labels, NO 已生效, NO vv0.1.2) + live i18n
 	if err := core.DispatchSync(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewSettings}); err != nil {
 		t.Fatalf("SetView Settings: %v", err)
 	}
@@ -285,6 +296,18 @@ func TestLauncherUIViewsSeparatedSurfacesI18nAndIMEGuard(t *testing.T) {
 	lui.SetSettingsTab("startup")
 	waitForText(t, tt, "搜索窗口快捷键")
 	waitForText(t, tt, "启动台快捷键")
+	if tt.HasText("已生效") {
+		t.Fatalf("Settings Hotkeys must NOT render meaningless 已生效 badge")
+	}
+
+	lui.SetSettingsTab("updates")
+	waitForText(t, tt, "v0.1.2")
+	if tt.HasText("vv0.1.2") {
+		t.Fatalf("UpdateVersionRow must NEVER render double-v vv0.1.2")
+	}
+
+	lui.SetSettingsTab("performance")
+	waitForText(t, tt, "低内存模式")
 
 	lui.SetSettingsTab("sources")
 	waitForText(t, tt, "Windows NTFS 元数据加速助手")
@@ -306,21 +329,48 @@ func TestLauncherUIViewsSeparatedSurfacesI18nAndIMEGuard(t *testing.T) {
 	lui.SetSettingsTab("updates")
 	waitForText(t, tt, "Kontroli Ĝisdatigojn")
 
-	// 7. Diagnostics View
+	// 7. Manual App Modal (Portable-first) prevents blur dismissal
 	if err := core.DispatchSync(appcore.Action{Type: appcore.ActionSetLanguage, Language: model.LangZhCN}); err != nil {
 		t.Fatalf("SetLanguage zh-CN: %v", err)
 	}
-	if err := core.DispatchSync(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewDiagnostics}); err != nil {
-		t.Fatalf("SetView Diagnostics: %v", err)
-	}
-	waitForText(t, tt, "复制脱敏诊断摘要")
-
-	// 8. Manual App Modal prevents blur dismissal
 	if err := core.DispatchSync(appcore.Action{Type: appcore.ActionOpenModal, Modal: appcore.ModalAddApp}); err != nil {
 		t.Fatalf("OpenModal AddApp: %v", err)
 	}
-	waitForText(t, tt, "添加手动应用")
+	waitForText(t, tt, "添加便携/手动应用")
+	waitForText(t, tt, "选择程序")
 	if !lui.HasActiveOverlay() {
 		t.Fatalf("HasActiveOverlay must be true while modal is open")
+	}
+}
+
+func TestSettingsScrollPreservedOnToggleClick(t *testing.T) {
+	core := newTestCore(t)
+	lui := NewLauncherUI(core, HostHooks{})
+	t.Cleanup(lui.Close)
+
+	// Narrow height so Settings pane has real vertical scroll overflow
+	tt := ui.NewTester(lui.Render, 920, 420)
+	t.Cleanup(tt.Close)
+
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetLanguage, Language: model.LangZhCN})
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionCompleteOnboarding, Onboarding: &appcore.OnboardingInput{}})
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewSettings})
+	lui.SetSettingsTab("performance")
+	waitForText(t, tt, "低内存模式")
+
+	// Scroll down inside the right Settings ScrollView (x=500, y=240)
+	tt.Scroll(ui.Point{X: 500, Y: 240}, 0, 180)
+	tt.Frame()
+
+	// Toggle LowMemory.Enabled via persistent signal (simulating switch click) -> ScrollView must NOT remount/jump!
+	before := lui.shellKey.Peek()
+	lui.setLMEnabledSig.Set(true)
+	waitForCond(t, tt, "LowMemory.Enabled propagated", func() bool {
+		return core.Snapshot().LowMemory.Enabled
+	})
+	tt.Frame()
+
+	if after := lui.shellKey.Peek(); after != before {
+		t.Fatalf("toggling LowMemory switch unexpectedly changed shellKey (%q -> %q), which would reset ScrollView!", before, after)
 	}
 }

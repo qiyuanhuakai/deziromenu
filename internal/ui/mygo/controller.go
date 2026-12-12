@@ -3,6 +3,8 @@ package mygoui
 import (
 	"context"
 	"fmt"
+	"math"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,8 +27,10 @@ type HostHooks struct {
 	OnMinimize        func()
 	OnQuit            func()
 	OnMaterialChanged func(model.ThemeMaterial)
+	OnOpacityChanged  func(float64)
 	OnSurfaceChanged  func(model.SurfaceMode)
 	OnLanguageChanged func(model.Language)
+	OnPinChanged      func(bool)
 	PickDirectory     func(title string) (string, bool)
 	PickFile          func(title string) (string, bool)
 	SaveFile          func(title, defaultName string) (string, bool)
@@ -44,15 +48,56 @@ type LauncherUI struct {
 	logoBitmap *ui.Bitmap
 
 	// MyGo reactive signals (written ONLY on the UI thread)
-	vm               *ui.Signal[*appcore.ViewModel]
-	queryText        *ui.Signal[string]
-	lpFilterText     *ui.Signal[string]
-	focusSearch      *ui.Signal[bool]
-	focusLP          *ui.Signal[bool]
-	systemDark       *ui.Signal[bool]
-	iconRev          *ui.Signal[uint64]
-	settingsTab      *ui.Signal[string]
-	recordingSurface *ui.Signal[string] // "", "search", or "launchpad"
+	vm           *ui.Signal[*appcore.ViewModel]
+	shellKey     *ui.Signal[string] // structural key: ONLY changes on view/theme/locale/material changes (prevents Settings ScrollView reset!)
+	queryText    *ui.Signal[string]
+	lpFilterText *ui.Signal[string]
+	focusSearch  *ui.Signal[bool]
+	focusLP      *ui.Signal[bool]
+	systemDark   *ui.Signal[bool]
+	iconRev      *ui.Signal[uint64]
+	settingsTab  *ui.Signal[string]
+
+	// Launchpad multi-select batch hide state (local UI interaction state)
+	lpMultiSelect *ui.Signal[bool]
+	lpSelectedIDs *ui.Signal[*map[string]bool]
+
+	// Hidden Apps Manager modal state
+	hiddenFilterText  *ui.Signal[string]
+	hiddenOriginFilt  *ui.Signal[string]
+	hiddenSelectedIDs *ui.Signal[*map[string]bool]
+
+	// Set-Alias modal state
+	aliasModalOpen  *ui.Signal[bool]
+	aliasModalAppID *ui.Signal[string]
+	aliasModalName  *ui.Signal[string]
+	aliasModalInput *ui.Signal[string]
+
+	// Persistent Settings control signals (NEVER recreated on ViewModel updates -> ZERO ScrollView jump!)
+	syncingSettings      bool
+	setMatSig            *ui.Signal[string]
+	setSchemeSig         *ui.Signal[string]
+	setLangSig           *ui.Signal[string]
+	setOpacitySig        *ui.Signal[float64]
+	setIconSizeSig       *ui.Signal[float64]
+	setScaleSig          *ui.Signal[float64]
+	setReducedMotionSig  *ui.Signal[bool]
+	setAutostartSig      *ui.Signal[bool]
+	setSearchTrigSig     *ui.Signal[string]
+	setSearchMsSig       *ui.Signal[float64]
+	setLPTrigSig         *ui.Signal[string]
+	setLPMsSig           *ui.Signal[float64]
+	setIndexModeSig      *ui.Signal[string]
+	setContentEnabledSig *ui.Signal[bool]
+	setContentFmtSigs    map[string]*ui.Signal[bool]
+	setHistEnabledSig    *ui.Signal[bool]
+	setIncogSig          *ui.Signal[bool]
+	setAutoUpdateSig     *ui.Signal[bool]
+	setLMEnabledSig      *ui.Signal[bool]
+	setLMDestroySig      *ui.Signal[bool]
+	setLMTrimWSSig       *ui.Signal[bool]
+	setLMTrimEngSig      *ui.Signal[bool]
+	setLMSoftRenderSig   *ui.Signal[bool]
 
 	// Shared context menu open signals for Search rows & Launchpad tiles (deziro-ui uikit.AttachContextMenu)
 	menuSignalsMu sync.Mutex
@@ -77,6 +122,7 @@ type LauncherUI struct {
 	appFormCategory  *ui.Signal[string]
 	appFormPinned    *ui.Signal[bool]
 	appFormEditID    *ui.Signal[string]
+	appFormAdvOpen   *ui.Signal[bool]
 	appFormLoadedRev uint64
 
 	catNewName          *ui.Signal[string]
@@ -85,8 +131,11 @@ type LauncherUI struct {
 	onboardingCRoots    *ui.Signal[*[]string]
 	onboardingFmts      *ui.Signal[*[]string]
 	lastAppliedMaterial model.ThemeMaterial
+	lastAppliedOpacity  float64
 	lastAppliedSurface  model.SurfaceMode
 	lastAppliedLocale   model.Language
+	lastAppliedPinned   bool
+	lastIconsReadySeq   uint64
 	lastThemeKey        string
 
 	// Subscription & icon loading state
@@ -122,41 +171,124 @@ func NewLauncherUI(core *appcore.Core, hooks HostHooks) *LauncherUI {
 		budget = 32 * 1024 * 1024
 	}
 
+	emptySel1 := make(map[string]bool)
+	emptySel2 := make(map[string]bool)
+
+	fmtSigs := make(map[string]*ui.Signal[bool], len(defaultFmts))
+	activeFmts := defaultContentFormatsForSources(initial.Sources)
+	for _, f := range defaultFmts {
+		fmtSigs[f] = ui.NewSignal(slices.Contains(activeFmts, f))
+	}
+
+	opacity := initial.Opacity
+	if opacity <= 0 {
+		opacity = 0.92
+	}
+	iconSz := initial.LaunchpadIconSize
+	if iconSz <= 0 {
+		iconSz = 40
+	}
+	fontScale := initial.Config.Appearance.FontScale
+	if fontScale < 0.85 || fontScale > 1.35 {
+		fontScale = 1.0
+	}
+	searchTrig := initial.SearchHotkey.Trigger
+	if searchTrig == "" {
+		searchTrig = model.HotkeyTriggerDoubleTap
+	}
+	searchMs := initial.SearchHotkey.ThresholdMs
+	if searchMs <= 0 {
+		searchMs = 350
+	}
+	lpTrig := initial.LaunchpadHotkey.Trigger
+	if lpTrig == "" {
+		lpTrig = model.HotkeyTriggerDoubleTap
+	}
+	lpMs := initial.LaunchpadHotkey.ThresholdMs
+	if lpMs <= 0 {
+		lpMs = 350
+	}
+	idxMode := initial.Config.Indexing.DefaultMode
+	if idxMode == "" {
+		idxMode = model.SourceModeAuto
+	}
+
 	l := &LauncherUI{
-		core:             core,
-		hooks:            hooks,
-		textures:         NewTextureCache(budget),
-		logoBitmap:       logoBmp,
-		vm:               ui.NewSignal(&initial),
-		queryText:        ui.NewSignal(initial.RawQuery),
-		lpFilterText:     ui.NewSignal(initial.Launchpad.FilterQuery),
-		focusSearch:      ui.NewSignal(true),
-		focusLP:          ui.NewSignal(false),
-		systemDark:       ui.NewSignal(false),
-		iconRev:          ui.NewSignal(uint64(0)),
-		settingsTab:      ui.NewSignal("appearance"),
-		recordingSurface: ui.NewSignal(""),
-		menuSignals:      make(map[string]*ui.Signal[bool]),
-		listState:        &patterns.VirtualListState{},
-		appFormName:      ui.NewSignal(""),
-		appFormAlias:     ui.NewSignal(""),
-		appFormKind:      ui.NewSignal(string(model.LaunchTargetExecutable)),
-		appFormPath:      ui.NewSignal(""),
-		appFormArgs:      ui.NewSignal(""),
-		appFormCWD:       ui.NewSignal(""),
-		appFormTerminal:  ui.NewSignal(false),
-		appFormCategory:  ui.NewSignal(""),
-		appFormPinned:    ui.NewSignal(false),
-		appFormEditID:    ui.NewSignal(""),
-		catNewName:       ui.NewSignal(""),
-		resetRankingChk:  ui.NewSignal(false),
-		onboardingRoots:  ui.NewSignal(&defaultRoots),
-		onboardingCRoots: ui.NewSignal(&emptyCRoots),
-		onboardingFmts:   ui.NewSignal(&defaultFmts),
-		loadingIcons:     make(map[string]struct{}),
+		core:                 core,
+		hooks:                hooks,
+		textures:             NewTextureCache(budget),
+		logoBitmap:           logoBmp,
+		vm:                   ui.NewSignal(&initial),
+		shellKey:             ui.NewSignal(""),
+		queryText:            ui.NewSignal(initial.RawQuery),
+		lpFilterText:         ui.NewSignal(initial.Launchpad.FilterQuery),
+		focusSearch:          ui.NewSignal(true),
+		focusLP:              ui.NewSignal(false),
+		systemDark:           ui.NewSignal(false),
+		iconRev:              ui.NewSignal(uint64(0)),
+		settingsTab:          ui.NewSignal("appearance"),
+		lpMultiSelect:        ui.NewSignal(false),
+		lpSelectedIDs:        ui.NewSignal(&emptySel1),
+		hiddenFilterText:     ui.NewSignal(""),
+		hiddenOriginFilt:     ui.NewSignal(""),
+		hiddenSelectedIDs:    ui.NewSignal(&emptySel2),
+		aliasModalOpen:       ui.NewSignal(false),
+		aliasModalAppID:      ui.NewSignal(""),
+		aliasModalName:       ui.NewSignal(""),
+		aliasModalInput:      ui.NewSignal(""),
+		setMatSig:            ui.NewSignal(string(initial.Material)),
+		setSchemeSig:         ui.NewSignal(string(initial.ColorScheme)),
+		setLangSig:           ui.NewSignal(string(initial.Language)),
+		setOpacitySig:        ui.NewSignal(opacity),
+		setIconSizeSig:       ui.NewSignal(float64(iconSz)),
+		setScaleSig:          ui.NewSignal(fontScale),
+		setReducedMotionSig:  ui.NewSignal(initial.Config.Appearance.ReducedMotion),
+		setAutostartSig:      ui.NewSignal(initial.AutostartEnabled),
+		setSearchTrigSig:     ui.NewSignal(string(searchTrig)),
+		setSearchMsSig:       ui.NewSignal(float64(searchMs)),
+		setLPTrigSig:         ui.NewSignal(string(lpTrig)),
+		setLPMsSig:           ui.NewSignal(float64(lpMs)),
+		setIndexModeSig:      ui.NewSignal(string(idxMode)),
+		setContentEnabledSig: ui.NewSignal(initial.ContentConfigured),
+		setContentFmtSigs:    fmtSigs,
+		setHistEnabledSig:    ui.NewSignal(initial.Config.History.Enabled),
+		setIncogSig:          ui.NewSignal(initial.Incognito),
+		setAutoUpdateSig:     ui.NewSignal(initial.AutoUpdate.Enabled),
+		setLMEnabledSig:      ui.NewSignal(initial.LowMemory.Enabled),
+		setLMDestroySig:      ui.NewSignal(initial.LowMemory.DestroyWindowOnHide),
+		setLMTrimWSSig:       ui.NewSignal(initial.LowMemory.TrimWorkingSetOnHide),
+		setLMTrimEngSig:      ui.NewSignal(initial.LowMemory.TrimEngineMemoryOnHide),
+		setLMSoftRenderSig:   ui.NewSignal(initial.LowMemory.SoftwareRendering),
+		menuSignals:          make(map[string]*ui.Signal[bool]),
+		listState:            &patterns.VirtualListState{},
+		appFormName:          ui.NewSignal(""),
+		appFormAlias:         ui.NewSignal(""),
+		appFormKind:          ui.NewSignal(string(model.LaunchTargetExecutable)),
+		appFormPath:          ui.NewSignal(""),
+		appFormArgs:          ui.NewSignal(""),
+		appFormCWD:           ui.NewSignal(""),
+		appFormTerminal:      ui.NewSignal(false),
+		appFormCategory:      ui.NewSignal(""),
+		appFormPinned:        ui.NewSignal(false),
+		appFormEditID:        ui.NewSignal(""),
+		appFormAdvOpen:       ui.NewSignal(false),
+		catNewName:           ui.NewSignal(""),
+		resetRankingChk:      ui.NewSignal(false),
+		onboardingRoots:      ui.NewSignal(&defaultRoots),
+		onboardingCRoots:     ui.NewSignal(&emptyCRoots),
+		onboardingFmts:       ui.NewSignal(&defaultFmts),
+		loadingIcons:         make(map[string]struct{}),
 	}
 	l.visible.Store(true)
 	return l
+}
+
+// ResetWindowBinding clears the bound ui.Context before recreating a destroyed window in Low-Memory Mode.
+func (l *LauncherUI) ResetWindowBinding() {
+	l.mu.Lock()
+	l.uiCtx = nil
+	l.lastThemeKey = ""
+	l.mu.Unlock()
 }
 
 // contextMenuSignal returns a stable *ui.Signal[bool] keyed by item/tile ID for uikit.AttachContextMenu.
@@ -171,7 +303,7 @@ func (l *LauncherUI) contextMenuSignal(key string) *ui.Signal[bool] {
 	return sig
 }
 
-// OpenContextMenuFor programmatically opens the right-click context menu for a given key (used in QA/smoke capture).
+// OpenContextMenuFor programmatically opens the dropdown menu for a given key (used in QA/smoke capture).
 func (l *LauncherUI) OpenContextMenuFor(key string) {
 	l.postUI(func() {
 		sig := l.contextMenuSignal(key)
@@ -179,7 +311,7 @@ func (l *LauncherUI) OpenContextMenuFor(key string) {
 	})
 }
 
-// CloseAllContextMenus closes any open right-click context menu.
+// CloseAllContextMenus closes any open context/dropdown menu.
 func (l *LauncherUI) CloseAllContextMenus() {
 	l.postUI(func() {
 		l.menuSignalsMu.Lock()
@@ -208,16 +340,30 @@ func (l *LauncherUI) HasOpenContextMenu() bool {
 func (l *LauncherUI) SetSystemDark(dark bool) {
 	l.postUI(func() {
 		l.systemDark.Set(dark)
+		if snap := l.vm.Peek(); snap != nil {
+			l.updateShellKey(*snap, dark)
+		}
 	})
 }
 
-// SetSettingsTab selects a specific section inside the Settings rail ("appearance", "startup", "sources", "history", "updates").
+// SetSettingsTab selects a specific section inside the Settings rail.
 func (l *LauncherUI) SetSettingsTab(tab string) {
 	if tab == "" {
 		return
 	}
 	l.postUI(func() {
 		l.settingsTab.Set(tab)
+	})
+}
+
+// ToggleLaunchpadMultiSelect toggles Launchpad multi-select batch hide mode (exposed for QA/smoke capture).
+func (l *LauncherUI) ToggleLaunchpadMultiSelect(on bool) {
+	l.postUI(func() {
+		l.lpMultiSelect.Set(on)
+		if !on {
+			empty := make(map[string]bool)
+			l.lpSelectedIDs.Set(&empty)
+		}
 	})
 }
 
@@ -245,22 +391,19 @@ func (l *LauncherUI) NotifyHidden() {
 	l.visible.Store(false)
 	l.CloseAllContextMenus()
 	l.textures.ReleaseAll()
-	l.mu.Lock()
-	clear(l.loadingIcons)
-	l.mu.Unlock()
 	l.core.Dispatch(appcore.Action{Type: appcore.ActionPanelHidden})
 }
 
-// HasActiveOverlay reports whether a modal, native file picker, context menu, hotkey recorder, or IME is active
+// HasActiveOverlay reports whether a modal, native file picker, context menu, hotkey recorder, window pin, or IME is active
 // so click-outside-hide will NOT prematurely dismiss the launcher panel (Spec §2.2).
 func (l *LauncherUI) HasActiveOverlay() bool {
-	if l.dialogDepth.Load() > 0 || l.composing.Load() || l.HasOpenContextMenu() {
-		return true
-	}
-	if l.recordingSurface.Peek() != "" {
+	if l.dialogDepth.Load() > 0 || l.composing.Load() || l.HasOpenContextMenu() || l.aliasModalOpen.Peek() {
 		return true
 	}
 	snap := l.core.Snapshot()
+	if snap.WindowPinned || snap.RecordingHotkeySurface != "" {
+		return true
+	}
 	if snap.Modal != appcore.ModalNone {
 		return true
 	}
@@ -292,6 +435,26 @@ func (l *LauncherUI) Content() *ui.Content {
 	return ui.View(l.Render)
 }
 
+func (l *LauncherUI) computeShellKey(vm appcore.ViewModel, sysDark bool) string {
+	mat := vm.ResolvedMaterial
+	if !mat.IsValid() || mat == model.MaterialSystem {
+		mat = ResolveMaterial(vm.Material)
+	}
+	dark := ResolveDark(vm.ColorScheme, sysDark)
+	opacityBucket := int(math.Round(vm.Opacity * 100))
+	scaleBucket := int(math.Round(vm.Config.Appearance.FontScale * 100))
+	return fmt.Sprintf("%s|%s|%v|%s|%s|%d|%d|%v",
+		vm.ActiveView, mat, dark, vm.ActiveLocale,
+		vm.Config.Appearance.Density, opacityBucket, scaleBucket, vm.Config.Appearance.ReducedMotion)
+}
+
+func (l *LauncherUI) updateShellKey(vm appcore.ViewModel, sysDark bool) {
+	next := l.computeShellKey(vm, sysDark)
+	if l.shellKey.Peek() != next {
+		l.shellKey.Set(next)
+	}
+}
+
 // Render mounts the root DeziroMenu native UI view (called once per window or ui.Tester).
 func (l *LauncherUI) Render() {
 	c := ui.Current()
@@ -311,22 +474,28 @@ func (l *LauncherUI) Render() {
 		l.applySnapshotOnUI(l.core.Snapshot())
 	})
 
-	// Register window-level §9.1 shortcuts + Launchpad paging + interactive hotkey recording shortcuts
+	// Bind persistent Settings watches ONCE per mount so toggling switches/checkboxes NEVER rebuilds the ScrollView!
+	l.bindSettingsWatches()
+
+	// Register window-level §9.1 shortcuts + Launchpad paging + in-window hotkey recording fallback
 	l.registerShortcuts()
 
+	// Outer shell ONLY re-renders when ActiveView / Theme / Material / Locale / Opacity / Density / FontScale changes!
+	// Inside Settings, toggling switches/checkboxes updates persistent signals WITHOUT touching the ScrollView -> ZERO scroll jump!
 	ui.Dynamic(func() {
-		snapPtr := l.vm.Get()
+		_ = l.shellKey.Get()
+		snapPtr := l.vm.Peek()
 		if snapPtr == nil {
 			return
 		}
 		vm := *snapPtr
-		sysDark := l.systemDark.Get()
+		sysDark := l.systemDark.Peek()
 		prefs := l.appearancePrefs(vm)
 		uk, kit, mat := BuildDeziroKit(prefs, sysDark)
 		loc := i18n.New(vm.ActiveLocale, "")
 
-		// Apply authentic deziro-ui theme tokens ONLY when material/dark/scale changes (never inside reactive loop!)
-		themeKey := fmt.Sprintf("%s:%v:%d", mat.Material, mat.Dark, mat.Tokens.FontSize)
+		// Apply authentic deziro-ui theme tokens ONLY when material/dark/scale/opacity changes
+		themeKey := fmt.Sprintf("%s:%v:%d:%d", mat.Material, mat.Dark, mat.Tokens.FontSize, int(math.Round(prefs.Opacity*100)))
 		if l.lastThemeKey != themeKey {
 			l.lastThemeKey = themeKey
 			uk.Apply(c)
@@ -350,8 +519,14 @@ func (l *LauncherUI) Render() {
 			)
 
 		root.Children(func() {
-			// 1. Custom dezirclip-style frameless top bar (shared across ALL views!)
-			l.renderDezirclipTopBar(c, uk, mat, sem, loc, vm)
+			// 1. Custom dezirclip-style frameless top bar (dynamically tracks Surface / WindowPinned)
+			ui.Dynamic(func() {
+				cur := l.vm.Get()
+				if cur == nil {
+					return
+				}
+				l.renderDezirclipTopBar(c, uk, mat, sem, loc, *cur)
+			})
 
 			// 2. Active view content directly inside the single window backdrop (no wrapper card!)
 			ui.Column().Key("deziromenu-body").
@@ -362,24 +537,50 @@ func (l *LauncherUI) Render() {
 					style.Overflow(style.Clip),
 				).Children(func() {
 				switch vm.ActiveView {
-				case appcore.ViewOnboarding:
-					l.renderOnboardingView(c, uk, kit, mat, sem, loc, vm)
 				case appcore.ViewSettings:
-					l.renderSettingsView(c, uk, kit, mat, sem, loc, vm)
+					// Settings keeps its ScrollView & Rail STABLE across vm updates -> ZERO scroll jump!
+					l.renderSettingsView(c, uk, kit, mat, sem, loc)
+				case appcore.ViewOnboarding:
+					ui.Dynamic(func() {
+						cur := l.vm.Get()
+						if cur == nil {
+							return
+						}
+						l.renderOnboardingView(c, uk, kit, mat, sem, loc, *cur)
+					})
 				case appcore.ViewDiagnostics:
-					l.renderDiagnosticsView(c, uk, kit, mat, sem, loc, vm)
+					ui.Dynamic(func() {
+						cur := l.vm.Get()
+						if cur == nil {
+							return
+						}
+						l.renderDiagnosticsView(c, uk, kit, mat, sem, loc, *cur)
+					})
 				default:
-					if vm.Surface == model.SurfaceLaunchpad {
-						l.renderLaunchpadView(c, uk, kit, mat, sem, loc, vm)
-					} else {
-						l.renderSearchView(c, uk, kit, mat, sem, loc, vm)
-					}
+					ui.Dynamic(func() {
+						cur := l.vm.Get()
+						if cur == nil {
+							return
+						}
+						if cur.Surface == model.SurfaceLaunchpad {
+							l.renderLaunchpadView(c, uk, kit, mat, sem, loc, *cur)
+						} else {
+							l.renderSearchView(c, uk, kit, mat, sem, loc, *cur)
+						}
+					})
 				}
 			})
 
-			// 3. Modals & non-focus-stealing toast
-			l.renderModals(c, uk, kit, mat, sem, loc, vm)
-			l.renderToast(c, uk, mat, sem, vm)
+			// 3. Modals (Add/Edit Portable App, Hidden Apps Manager, Categories, Set Alias) & Toast
+			ui.Dynamic(func() {
+				cur := l.vm.Get()
+				if cur == nil {
+					return
+				}
+				l.renderModals(c, uk, kit, mat, sem, loc, *cur)
+				l.renderAliasModal(c, uk, kit, sem, loc)
+				l.renderToast(c, uk, mat, sem, *cur)
+			})
 		})
 	})
 }
@@ -397,13 +598,29 @@ func (l *LauncherUI) appearancePrefs(vm appcore.ViewModel) AppearancePrefs {
 	if vm.Capabilities.Desktop != nil {
 		blur = vm.Capabilities.Desktop.BlurAvailable
 	}
+	opacity := vm.Opacity
+	if opacity <= 0 {
+		opacity = vm.Config.Appearance.Opacity
+	}
+	if opacity <= 0 {
+		opacity = 0.92
+	}
+	iconSz := vm.LaunchpadIconSize
+	if iconSz <= 0 {
+		iconSz = vm.Config.Appearance.LaunchpadIconSize
+	}
+	if iconSz <= 0 {
+		iconSz = 40
+	}
 	return AppearancePrefs{
-		Material:      mat,
-		ThemeMode:     scheme,
-		Density:       ParseDensity(vm.Config.Appearance.Density),
-		FontScale:     float32(vm.Config.Appearance.FontScale),
-		ReducedMotion: vm.Config.Appearance.ReducedMotion,
-		BlurAvailable: blur,
+		Material:          mat,
+		ThemeMode:         scheme,
+		Density:           ParseDensity(vm.Config.Appearance.Density),
+		FontScale:         float32(vm.Config.Appearance.FontScale),
+		Opacity:           opacity,
+		LaunchpadIconSize: iconSz,
+		ReducedMotion:     vm.Config.Appearance.ReducedMotion,
+		BlurAvailable:     blur,
 	}
 }
 
@@ -438,6 +655,9 @@ func (l *LauncherUI) applySnapshotOnUI(snap appcore.ViewModel) {
 		l.syncingLP = false
 	}
 
+	// Sync persistent Settings signals in-place (ZERO widget recreation, ZERO scroll jump!)
+	l.syncSettingsSignalsFromVM(snap)
+
 	// Notify host window when resolved Material changes so native OS Vibrancy updates live
 	effectiveMat := snap.ResolvedMaterial
 	if !effectiveMat.IsValid() || effectiveMat == model.MaterialSystem {
@@ -447,6 +667,22 @@ func (l *LauncherUI) applySnapshotOnUI(snap appcore.ViewModel) {
 		l.lastAppliedMaterial = effectiveMat
 		if l.hooks.OnMaterialChanged != nil {
 			l.hooks.OnMaterialChanged(effectiveMat)
+		}
+	}
+
+	// Notify host window when Opacity changes
+	if snap.Opacity > 0 && math.Abs(snap.Opacity-l.lastAppliedOpacity) >= 0.01 {
+		l.lastAppliedOpacity = snap.Opacity
+		if l.hooks.OnOpacityChanged != nil {
+			l.hooks.OnOpacityChanged(snap.Opacity)
+		}
+	}
+
+	// Notify host when WindowPinned changes -> sets win.SetAlwaysOnTop(pinned)
+	if snap.WindowPinned != l.lastAppliedPinned {
+		l.lastAppliedPinned = snap.WindowPinned
+		if l.hooks.OnPinChanged != nil {
+			l.hooks.OnPinChanged(snap.WindowPinned)
 		}
 	}
 
@@ -466,6 +702,15 @@ func (l *LauncherUI) applySnapshotOnUI(snap appcore.ViewModel) {
 		}
 	}
 
+	// Sync Launchpad non-scrolling PageSize whenever LaunchpadIconSize changes
+	if snap.Surface == model.SurfaceLaunchpad {
+		cols, rows := launchpadGridDims(snap.LaunchpadIconSize)
+		wantPageSize := cols * rows
+		if snap.Launchpad.PageSize != wantPageSize {
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPageSize, PageSize: wantPageSize})
+		}
+	}
+
 	// Sync modal form signals once when Add/Edit app modal opens
 	if (snap.Modal == appcore.ModalAddApp || snap.Modal == appcore.ModalEditApp) && l.appFormLoadedRev != snap.Revision {
 		if snap.EditingApp != nil {
@@ -480,13 +725,15 @@ func (l *LauncherUI) applySnapshotOnUI(snap appcore.ViewModel) {
 		l.appFormLoadedRev = 0
 	}
 
+	// Single coalesced texture refresh when AppCore's background icon pre-warmer completes a batch!
+	if snap.IconsReadySeq > l.lastIconsReadySeq {
+		l.lastIconsReadySeq = snap.IconsReadySeq
+		l.iconRev.Set(l.iconRev.Peek() + 1)
+	}
+
 	cp := snap
 	l.vm.Set(&cp)
-
-	// Pre-warm icons for current and adjacent Launchpad pages asynchronously so page switching is instant!
-	if snap.ActiveView == appcore.ViewLauncher && snap.Surface == model.SurfaceLaunchpad {
-		l.prewarmLaunchpadIcons(snap)
-	}
+	l.updateShellKey(cp, l.systemDark.Peek())
 
 	// Honor panel hide signals from AppCore
 	if snap.PanelHideSeq > l.lastHideSeq {
@@ -497,32 +744,85 @@ func (l *LauncherUI) applySnapshotOnUI(snap appcore.ViewModel) {
 	}
 }
 
-func (l *LauncherUI) prewarmLaunchpadIcons(vm appcore.ViewModel) {
-	if !l.visible.Load() {
-		return
-	}
-	lp := vm.Launchpad
-	if len(lp.AllFilteredApps) == 0 || lp.PageSize <= 0 {
-		return
-	}
-	startPage := lp.Page - 1
-	if startPage < 0 {
-		startPage = 0
-	}
-	endPage := lp.Page + 1
-	if endPage >= lp.TotalPages {
-		endPage = lp.TotalPages - 1
-	}
-	startIdx := startPage * lp.PageSize
-	endIdx := (endPage + 1) * lp.PageSize
-	if endIdx > len(lp.AllFilteredApps) {
-		endIdx = len(lp.AllFilteredApps)
-	}
-	if startIdx < endIdx {
-		for _, app := range lp.AllFilteredApps[startIdx:endIdx] {
-			_ = l.resolveItemIcon(app.SearchItem, 48)
+func (l *LauncherUI) syncSettingsSignalsFromVM(vm appcore.ViewModel) {
+	l.syncingSettings = true
+	defer func() { l.syncingSettings = false }()
+
+	setStr := func(sig *ui.Signal[string], val string) {
+		if val != "" && sig.Peek() != val {
+			sig.Set(val)
 		}
 	}
+	setBool := func(sig *ui.Signal[bool], val bool) {
+		if sig.Peek() != val {
+			sig.Set(val)
+		}
+	}
+	setF64 := func(sig *ui.Signal[float64], val float64) {
+		if math.Abs(sig.Peek()-val) >= 0.005 {
+			sig.Set(val)
+		}
+	}
+
+	mat := vm.Material
+	if mat == "" {
+		mat = model.MaterialSystem
+	}
+	scheme := vm.ColorScheme
+	if scheme == "" {
+		scheme = model.ColorSchemeSystem
+	}
+	lang := vm.Language
+	if lang == "" {
+		lang = model.LangSystem
+	}
+	setStr(l.setMatSig, string(mat))
+	setStr(l.setSchemeSig, string(scheme))
+	setStr(l.setLangSig, string(lang))
+
+	if vm.Opacity >= 0.20 && vm.Opacity <= 1.0 {
+		setF64(l.setOpacitySig, vm.Opacity)
+	}
+	if vm.LaunchpadIconSize >= 28 && vm.LaunchpadIconSize <= 64 {
+		setF64(l.setIconSizeSig, float64(vm.LaunchpadIconSize))
+	}
+	if vm.Config.Appearance.FontScale >= 0.85 && vm.Config.Appearance.FontScale <= 1.35 {
+		setF64(l.setScaleSig, vm.Config.Appearance.FontScale)
+	}
+	setBool(l.setReducedMotionSig, vm.Config.Appearance.ReducedMotion)
+	setBool(l.setAutostartSig, vm.AutostartEnabled)
+
+	if vm.SearchHotkey.Trigger != "" {
+		setStr(l.setSearchTrigSig, string(vm.SearchHotkey.Trigger))
+	}
+	if vm.SearchHotkey.ThresholdMs > 0 {
+		setF64(l.setSearchMsSig, float64(vm.SearchHotkey.ThresholdMs))
+	}
+	if vm.LaunchpadHotkey.Trigger != "" {
+		setStr(l.setLPTrigSig, string(vm.LaunchpadHotkey.Trigger))
+	}
+	if vm.LaunchpadHotkey.ThresholdMs > 0 {
+		setF64(l.setLPMsSig, float64(vm.LaunchpadHotkey.ThresholdMs))
+	}
+	if vm.Config.Indexing.DefaultMode != "" {
+		setStr(l.setIndexModeSig, string(vm.Config.Indexing.DefaultMode))
+	}
+	setBool(l.setContentEnabledSig, vm.ContentConfigured)
+
+	activeFmts := defaultContentFormatsForSources(vm.Sources)
+	for fmtName, sig := range l.setContentFmtSigs {
+		setBool(sig, slices.Contains(activeFmts, fmtName))
+	}
+
+	setBool(l.setHistEnabledSig, vm.Config.History.Enabled)
+	setBool(l.setIncogSig, vm.Incognito)
+	setBool(l.setAutoUpdateSig, vm.AutoUpdate.Enabled)
+
+	setBool(l.setLMEnabledSig, vm.LowMemory.Enabled)
+	setBool(l.setLMDestroySig, vm.LowMemory.DestroyWindowOnHide)
+	setBool(l.setLMTrimWSSig, vm.LowMemory.TrimWorkingSetOnHide)
+	setBool(l.setLMTrimEngSig, vm.LowMemory.TrimEngineMemoryOnHide)
+	setBool(l.setLMSoftRenderSig, vm.LowMemory.SoftwareRendering)
 }
 
 func (l *LauncherUI) focusSearchAndSelect() {
@@ -556,7 +856,7 @@ func (l *LauncherUI) registerShortcuts() {
 		l.focusSearchAndSelect()
 	})
 
-	// Alt+Space / Ctrl+Space / Alt+L / Ctrl+Shift+Space common combo recording capture
+	// In-window combo recording fallback (Linux/Wayland where global WH_KEYBOARD_LL isn't available)
 	for _, pair := range []struct {
 		mods ui.Modifiers
 		key  ui.Key
@@ -567,6 +867,8 @@ func (l *LauncherUI) registerShortcuts() {
 		{ui.Ctrl | ui.Shift, ui.KeySpace},
 		{ui.Ctrl | ui.Alt, ui.KeySpace},
 		{ui.Ctrl | ui.Alt, ui.KeyL},
+		{ui.Alt, ui.KeyK},
+		{ui.Ctrl | ui.Shift, ui.KeyK},
 	} {
 		pair := pair
 		ui.Shortcut(pair.mods, pair.key, func() {
@@ -643,13 +945,17 @@ func (l *LauncherUI) registerShortcuts() {
 		l.executeSelectedCopy()
 	})
 
-	// Escape: cancel recording / close context menu / IME first / modal / secondary view / hide panel
+	// Escape: cancel live hotkey capture / alias modal / context menu / IME first / modal / secondary view / hide panel
 	ui.Shortcut(0, ui.KeyEscape, func() {
 		if l.composing.Load() {
 			return
 		}
-		if l.recordingSurface.Peek() != "" {
-			l.recordingSurface.Set("")
+		if l.vm.Peek().RecordingHotkeySurface != "" {
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionCancelHotkeyCapture})
+			return
+		}
+		if l.aliasModalOpen.Peek() {
+			l.aliasModalOpen.Set(false)
 			return
 		}
 		if l.HasOpenContextMenu() {
@@ -661,8 +967,8 @@ func (l *LauncherUI) registerShortcuts() {
 }
 
 func (l *LauncherUI) tryCaptureRecordedCombo(mods ui.Modifiers, k ui.Key) bool {
-	surfaceStr := l.recordingSurface.Peek()
-	if surfaceStr == "" {
+	snap := l.vm.Peek()
+	if snap == nil || snap.RecordingHotkeySurface == "" {
 		return false
 	}
 	keyName := uiKeyToAcceleratorName(k)
@@ -687,18 +993,13 @@ func (l *LauncherUI) tryCaptureRecordedCombo(mods ui.Modifiers, k ui.Key) bool {
 	}
 	parts = append(parts, keyName)
 	combo := strings.Join(parts, "+")
-	surface := model.SurfaceSearch
-	if surfaceStr == string(model.SurfaceLaunchpad) {
-		surface = model.SurfaceLaunchpad
-	}
 	binding := model.HotkeyBinding{
 		Trigger: model.HotkeyTriggerCombo,
 		Combo:   combo,
 	}
-	l.recordingSurface.Set("")
 	l.core.Dispatch(appcore.Action{
-		Type:          appcore.ActionSetSurfaceHotkey,
-		Surface:       surface,
+		Type:          appcore.ActionCompleteHotkeyCapture,
+		Surface:       snap.RecordingHotkeySurface,
 		HotkeyBinding: &binding,
 	})
 	return true
@@ -712,6 +1013,8 @@ func uiKeyToAcceleratorName(k ui.Key) string {
 		return "Tab"
 	case ui.KeyEnter:
 		return "Enter"
+	case ui.KeyK:
+		return "K"
 	case ui.KeyL:
 		return "L"
 	case ui.Key1:
@@ -789,6 +1092,10 @@ func (l *LauncherUI) handleLaunchpadTextKey(k ui.TextKey) bool {
 	snap := l.vm.Peek()
 	switch k.Key {
 	case ui.KeyEscape:
+		if l.lpMultiSelect.Peek() {
+			l.ToggleLaunchpadMultiSelect(false)
+			return true
+		}
 		if strings.TrimSpace(l.lpFilterText.Peek()) != "" {
 			l.lpFilterText.Set("")
 			l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadFilter, Query: ""})
@@ -834,7 +1141,7 @@ func (l *LauncherUI) handleEscape() {
 		l.core.Dispatch(appcore.Action{Type: appcore.ActionSetQuery, Query: ""})
 		return
 	}
-	if l.hooks.OnHidePanel != nil {
+	if l.hooks.OnHidePanel != nil && !snap.WindowPinned {
 		l.hooks.OnHidePanel()
 	}
 }
@@ -879,6 +1186,14 @@ func (l *LauncherUI) buildItemContextActions(loc i18n.Localizer, item model.Sear
 			},
 		})
 	}
+	if item.Kind == model.ItemKindApp && item.AppID != "" {
+		actions = append(actions, uikit.MenuAction{
+			Label: loc.T("action.set_alias"),
+			Run: func() {
+				l.openAliasModal(item.AppID, item.DisplayName)
+			},
+		})
+	}
 	return actions
 }
 
@@ -907,6 +1222,12 @@ func (l *LauncherUI) buildAppTileContextActions(loc i18n.Localizer, app appcore.
 					AppID:  app.Entry.AppID,
 					Pinned: !app.Override.Pinned,
 				})
+			},
+		},
+		{
+			Label: loc.T("action.set_alias"),
+			Run: func() {
+				l.openAliasModalWithValue(app.Entry.AppID, app.Entry.DisplayName, strings.Join(app.Override.AllAliases(), ", "))
 			},
 		},
 		{
@@ -942,6 +1263,26 @@ func (l *LauncherUI) buildAppTileContextActions(loc i18n.Localizer, app appcore.
 		},
 	})
 	return actions
+}
+
+func (l *LauncherUI) openAliasModal(appID, displayName string) {
+	existing := ""
+	if snap := l.vm.Peek(); snap != nil {
+		for _, av := range snap.CatalogApps {
+			if av.Entry.AppID == appID {
+				existing = strings.Join(av.Override.AllAliases(), ", ")
+				break
+			}
+		}
+	}
+	l.openAliasModalWithValue(appID, displayName, existing)
+}
+
+func (l *LauncherUI) openAliasModalWithValue(appID, displayName, existing string) {
+	l.aliasModalAppID.Set(appID)
+	l.aliasModalName.Set(displayName)
+	l.aliasModalInput.Set(existing)
+	l.aliasModalOpen.Set(true)
 }
 
 func (l *LauncherUI) dispatchItemAction(item model.SearchItem, act model.ActionKind, isPinned bool) {
@@ -1002,49 +1343,73 @@ func (l *LauncherUI) pickDirectory(title string, onPicked func(path string)) {
 }
 
 func (l *LauncherUI) pickFile(title string, onPicked func(path string)) {
-	if l.hooks.PickFile == nil {
-		return
-	}
 	go func() {
 		l.withNativeDialog(func() {
-			if p, ok := l.hooks.PickFile(title); ok && p != "" {
-				l.postUI(func() { onPicked(p) })
+			if l.hooks.PickFile != nil {
+				if p, ok := l.hooks.PickFile(title); ok && p != "" {
+					l.postUI(func() { onPicked(p) })
+					return
+				}
+			}
+			if desk := l.core.Desktop(); desk != nil {
+				if p, err := desk.PickFile(title, []string{"*.exe", "*.lnk", "*.bat", "*.cmd", "*.desktop", "*"}); err == nil && p != "" {
+					l.postUI(func() { onPicked(p) })
+				}
 			}
 		})
 	}()
 }
 
 func (l *LauncherUI) saveFile(title, defaultName string, onPicked func(path string)) {
-	if l.hooks.SaveFile == nil {
-		return
-	}
 	go func() {
 		l.withNativeDialog(func() {
-			if p, ok := l.hooks.SaveFile(title, defaultName); ok && p != "" {
-				l.postUI(func() { onPicked(p) })
+			if l.hooks.SaveFile != nil {
+				if p, ok := l.hooks.SaveFile(title, defaultName); ok && p != "" {
+					l.postUI(func() { onPicked(p) })
+					return
+				}
+			}
+			if desk := l.core.Desktop(); desk != nil {
+				if p, err := desk.SaveFile(title, defaultName); err == nil && p != "" {
+					l.postUI(func() { onPicked(p) })
+				}
 			}
 		})
 	}()
 }
 
+// resolveItemIcon performs ONLY O(1) non-blocking cache lookup (GPU TextureCache -> Desktop.IconCached).
+// NEVER calls blocking Win32/GTK icon extraction on the UI render path (eliminates Launchpad first-visit lag!).
 func (l *LauncherUI) resolveItemIcon(item model.SearchItem, size int) *ui.Bitmap {
 	if size <= 0 {
-		size = 32
+		size = 40
 	}
-	target := item.NativePath
-	kind := "file"
-	if item.Kind == model.ItemKindApp {
-		kind = "app"
-		if item.AppID != "" {
-			target = item.AppID
-		}
-	} else if item.Kind == model.ItemKindFolder {
-		kind = "folder"
+	iconPath := item.NativePath
+	if iconPath == "" {
+		iconPath = item.IconRef
 	}
-	if target == "" {
+	if iconPath == "" && item.Kind == model.ItemKindApp && item.AppID != "" {
+		iconPath = item.DisplayPath
+	}
+	keyBase := iconPath
+	if item.Kind == model.ItemKindApp && item.AppID != "" {
+		keyBase = item.AppID
+	}
+	if keyBase == "" {
 		return nil
 	}
-	cacheKey := fmt.Sprintf("%s:%d:%s", kind, size, target)
+	snap := l.vm.Peek()
+	themeName := "light"
+	lpSize := 40
+	if snap != nil {
+		if snap.ResolvedTheme != "" {
+			themeName = snap.ResolvedTheme
+		}
+		if snap.LaunchpadIconSize > 0 {
+			lpSize = snap.LaunchpadIconSize
+		}
+	}
+	cacheKey := fmt.Sprintf("%s:%d:%s", keyBase, size, themeName)
 	if bmp, ok := l.textures.Get(cacheKey); ok {
 		return bmp
 	}
@@ -1054,49 +1419,53 @@ func (l *LauncherUI) resolveItemIcon(item model.SearchItem, size int) *ui.Bitmap
 		return nil
 	}
 
-	l.mu.Lock()
-	if _, pending := l.loadingIcons[cacheKey]; pending {
-		l.mu.Unlock()
-		return nil
+	// Non-blocking O(1) lookup matching AppCore PrewarmAppIcons's exact IconRequest{Key, Path, Size, DPI: 1.0, Theme}!
+	candidates := []desktop.IconRequest{
+		{Key: item.AppID, Path: iconPath, Ext: item.Extension, Size: size, DPI: 1.0, Theme: themeName},
+		{Key: item.AppID, Path: iconPath, Ext: item.Extension, Size: lpSize, DPI: 1.0, Theme: themeName},
+		{Key: item.AppID, Path: iconPath, Ext: item.Extension, Size: lpSize, DPI: 1.0, Theme: ""},
+		{Key: item.AppID, Path: iconPath, Ext: item.Extension, Size: 40, DPI: 1.0, Theme: themeName},
 	}
-	l.loadingIcons[cacheKey] = struct{}{}
-	l.mu.Unlock()
+	for _, req := range candidates {
+		if data, ok := desk.IconCached(req); ok && len(data.Bytes) > 0 {
+			if bmp, err := ui.DecodeBitmapScaled(data.Bytes, size); err == nil {
+				l.textures.Put(cacheKey, bmp, int64(size*size*4))
+				return bmp
+			}
+		}
+	}
 
-	go func() {
-		defer func() {
-			l.mu.Lock()
-			delete(l.loadingIcons, cacheKey)
+	// For non-app file/folder items (or icons not yet prewarmed), decode asynchronously off the UI thread.
+	if item.Kind != model.ItemKindApp {
+		l.mu.Lock()
+		if _, pending := l.loadingIcons[cacheKey]; pending {
 			l.mu.Unlock()
+			return nil
+		}
+		l.loadingIcons[cacheKey] = struct{}{}
+		l.mu.Unlock()
+		req := candidates[0]
+		go func() {
+			defer func() {
+				l.mu.Lock()
+				delete(l.loadingIcons, cacheKey)
+				l.mu.Unlock()
+			}()
+			if !l.visible.Load() {
+				return
+			}
+			data, err := desk.GetIcon(context.Background(), req)
+			if err != nil || len(data.Bytes) == 0 {
+				return
+			}
+			if bmp, err := ui.DecodeBitmapScaled(data.Bytes, size); err == nil {
+				l.textures.Put(cacheKey, bmp, int64(size*size*4))
+				l.postUI(func() {
+					l.iconRev.Set(l.iconRev.Peek() + 1)
+				})
+			}
 		}()
-		if !l.visible.Load() {
-			return
-		}
-		iconPath := item.NativePath
-		if iconPath == "" {
-			iconPath = item.IconRef
-		}
-		if iconPath == "" && item.Kind == model.ItemKindApp && item.AppID != "" {
-			iconPath = item.DisplayPath
-		}
-		data, err := desk.GetIcon(context.Background(), desktop.IconRequest{
-			Key:  cacheKey,
-			Path: iconPath,
-			Ext:  item.Extension,
-			Size: size,
-		})
-		if err != nil || len(data.Bytes) == 0 {
-			return
-		}
-		bmp, err := ui.DecodeBitmapScaled(data.Bytes, size)
-		if err != nil {
-			return
-		}
-		estBytes := int64(size * size * 4)
-		l.textures.Put(cacheKey, bmp, estBytes)
-		l.postUI(func() {
-			l.iconRev.Set(l.iconRev.Peek() + 1)
-		})
-	}()
+	}
 	return nil
 }
 
@@ -1125,11 +1494,7 @@ func (l *LauncherUI) loadAppFormFromEntry(ent model.AppEntry, ov *model.AppOverr
 	catStr := ""
 	pinned := false
 	if ov != nil {
-		if len(ov.Aliases) > 0 {
-			aliasStr = strings.Join(ov.Aliases, ", ")
-		} else {
-			aliasStr = ov.Alias
-		}
+		aliasStr = strings.Join(ov.AllAliases(), ", ")
 		catStr = ov.Category
 		pinned = ov.Pinned
 	}
@@ -1137,6 +1502,7 @@ func (l *LauncherUI) loadAppFormFromEntry(ent model.AppEntry, ov *model.AppOverr
 	l.appFormKind.Set(string(ent.LaunchTarget.Kind))
 	l.appFormCategory.Set(catStr)
 	l.appFormPinned.Set(pinned)
+	l.appFormAdvOpen.Set(false)
 	switch ent.LaunchTarget.Kind {
 	case model.LaunchTargetExecutable:
 		if ent.LaunchTarget.Executable != nil {
@@ -1173,4 +1539,5 @@ func (l *LauncherUI) resetAppForm() {
 	l.appFormTerminal.Set(false)
 	l.appFormCategory.Set("")
 	l.appFormPinned.Set(false)
+	l.appFormAdvOpen.Set(false)
 }

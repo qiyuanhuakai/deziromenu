@@ -25,12 +25,14 @@ import (
 )
 
 func main() {
-	// v0.1.0 memory discipline: tune GC aggressiveness and soft memory limit unless caller overrides via env.
+	// v0.1.2 memory discipline: avoid overly tight GOGC=50 / GOMEMLIMIT=256MiB GC-thrash cliff
+	// during full-drive scans while explicit post-publish FreeOSMemory() + TrimProcessWorkingSet()
+	// keeps idle Working Set tiny (~15-45 MiB).
 	if os.Getenv("GOGC") == "" {
-		debug.SetGCPercent(50)
+		debug.SetGCPercent(100)
 	}
 	if os.Getenv("GOMEMLIMIT") == "" {
-		debug.SetMemoryLimit(256 << 20)
+		debug.SetMemoryLimit(512 << 20)
 	}
 	os.Exit(run(os.Args[1:]))
 }
@@ -124,10 +126,19 @@ func run(args []string) int {
 	}
 
 	eng, err := core.Open(core.Options{
-		InstanceID:       instanceID,
-		OwnerMode:        ownerMode,
-		StateDir:         paths.EngineStateDir,
-		IndexDir:         paths.IndexCacheDir,
+		InstanceID: instanceID,
+		OwnerMode:  ownerMode,
+		StateDir:   paths.EngineStateDir,
+		IndexDir:   paths.IndexCacheDir,
+		ProtectedPaths: []string{
+			paths.ConfigDir,
+			paths.StateDir,
+			paths.EngineStateDir,
+			paths.IndexCacheDir,
+			paths.IconCacheDir,
+			paths.RuntimeDir,
+			paths.TempDir,
+		},
 		Extractor:        core.NewExtractorPoolAdapter(pool),
 		NTFSHelperClient: ntfsCli,
 		Limits:           model.DefaultResourceLimits(),

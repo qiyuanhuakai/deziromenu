@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -58,6 +60,9 @@ const (
 	evUpdateChecked
 	evUpdateProgress
 	evUpdateFinished
+	evHotkeyCaptured
+	evHotkeyCaptureCancelled
+	evIconsPrewarmed
 	evToast
 )
 
@@ -96,10 +101,11 @@ type internalEvent struct {
 	diagnostics   *model.DiagnosticsSummary
 
 	// Platform state
-	autostart     bool
-	desktopCap    *model.DesktopCapabilities
-	hotkeySt      *desktop.HotkeyStatus
-	hotkeySurface model.SurfaceMode
+	autostart       bool
+	desktopCap      *model.DesktopCapabilities
+	hotkeySt        *desktop.HotkeyStatus
+	hotkeySurface   model.SurfaceMode
+	capturedBinding *model.HotkeyBinding
 
 	// Updater state
 	updateInfo      *model.UpdateInfo
@@ -272,6 +278,9 @@ func New(opts CoreOptions) (*Core, error) {
 		Config:                cfg,
 		Material:              cfg.Appearance.Material,
 		ResolvedMaterial:      resolvedMaterial,
+		Opacity:               cfg.Appearance.Opacity,
+		LaunchpadIconSize:     cfg.Appearance.LaunchpadIconSize,
+		LowMemory:             cfg.LowMemory,
 		ColorScheme:           cfg.Appearance.ColorScheme,
 		ResolvedTheme:         resolvedTheme,
 		Language:              cfg.Appearance.Language,
@@ -564,6 +573,7 @@ func (c *Core) handleActionLocked(a Action) error {
 		c.vm.PanelVisible = false
 		c.cancelInFlightSearchLocked()
 		c.desktop.ReleaseHiddenCaches()
+		c.triggerLowMemoryOnHideLocked()
 		return nil
 
 	case ActionOpenSearch:
@@ -631,6 +641,15 @@ func (c *Core) handleActionLocked(a Action) error {
 	case ActionLaunchpadSetCategory:
 		if c.vm.Launchpad.ActiveCategoryID != a.CategoryID {
 			c.vm.Launchpad.ActiveCategoryID = a.CategoryID
+			c.vm.Launchpad.Page = 0
+			c.markLaunchpadDirtyLocked()
+			c.refreshLaunchpadLocked()
+		}
+		return nil
+
+	case ActionLaunchpadSetOriginFilter:
+		if c.vm.Launchpad.OriginFilter != a.OriginFilter {
+			c.vm.Launchpad.OriginFilter = a.OriginFilter
 			c.vm.Launchpad.Page = 0
 			c.markLaunchpadDirtyLocked()
 			c.refreshLaunchpadLocked()
@@ -783,7 +802,25 @@ func (c *Core) handleActionLocked(a Action) error {
 		}
 		c.persistAppsStateLocked()
 		c.refreshCatalogViewsAndQueryLocked()
-		c.setToastLocked("success", "已恢复应用")
+		c.setToastLocked("success", i18n.Tf(c.vm.ActiveLocale, "toast.batch_restored", 1))
+		return nil
+
+	case ActionBatchHideApps:
+		n := c.catalog.BatchHideApps(a.AppIDs)
+		if n > 0 {
+			c.persistAppsStateLocked()
+			c.refreshCatalogViewsAndQueryLocked()
+			c.setToastLocked("info", i18n.Tf(c.vm.ActiveLocale, "toast.batch_hidden", n))
+		}
+		return nil
+
+	case ActionBatchRestoreApps:
+		n := c.catalog.BatchRestoreApps(a.AppIDs)
+		if n > 0 {
+			c.persistAppsStateLocked()
+			c.refreshCatalogViewsAndQueryLocked()
+			c.setToastLocked("success", i18n.Tf(c.vm.ActiveLocale, "toast.batch_restored", n))
+		}
 		return nil
 
 	case ActionSetAppPin:
@@ -804,13 +841,14 @@ func (c *Core) handleActionLocked(a Action) error {
 		c.refreshCatalogViewsAndQueryLocked()
 		return nil
 
-	case ActionSetAppAlias:
+	case ActionSetAppAlias, ActionSetAppAliases:
 		if err := c.catalog.SetAlias(a.AppID, a.Alias, a.Aliases); err != nil {
 			c.setErrorToastLocked(err)
 			return err
 		}
 		c.persistAppsStateLocked()
 		c.refreshCatalogViewsAndQueryLocked()
+		c.setToastLocked("success", i18n.T(c.vm.ActiveLocale, "toast.alias_saved"))
 		return nil
 
 	case ActionSetAppCategory:
@@ -904,6 +942,23 @@ func (c *Core) handleActionLocked(a Action) error {
 	case ActionSetMaterial:
 		return c.handleSetMaterialLocked(a.Material)
 
+	case ActionSetOpacity:
+		return c.handleSetOpacityLocked(a.Opacity)
+
+	case ActionSetLaunchpadIconSize:
+		return c.handleSetLaunchpadIconSizeLocked(a.IconSize)
+
+	case ActionToggleWindowPin:
+		c.vm.WindowPinned = !c.vm.WindowPinned
+		return nil
+
+	case ActionSetWindowPin:
+		c.vm.WindowPinned = a.Pinned
+		return nil
+
+	case ActionSetLowMemoryConfig:
+		return c.handleSetLowMemoryConfigLocked(a.LowMemory)
+
 	case ActionSetTheme:
 		return c.handleSetThemeLocked(a.ColorScheme)
 
@@ -915,6 +970,27 @@ func (c *Core) handleActionLocked(a Action) error {
 
 	case ActionSetSurfaceHotkey:
 		return c.handleSetSurfaceHotkeyLocked(a.Surface, a.HotkeyBinding)
+
+	case ActionStartHotkeyCapture:
+		return c.handleStartHotkeyCaptureLocked(a.Surface, a.HotkeyTrigger)
+
+	case ActionCancelHotkeyCapture:
+		c.desktop.StopHotkeyCapture()
+		c.vm.RecordingHotkeySurface = ""
+		c.vm.RecordingHotkeyTrigger = ""
+		return nil
+
+	case ActionCompleteHotkeyCapture:
+		c.desktop.StopHotkeyCapture()
+		c.vm.RecordingHotkeySurface = ""
+		c.vm.RecordingHotkeyTrigger = ""
+		return c.handleSetSurfaceHotkeyLocked(a.Surface, a.HotkeyBinding)
+
+	case ActionLaunchNTFSHelperElevated:
+		return c.handleLaunchNTFSHelperElevatedLocked(a.HelperPath)
+
+	case ActionExportDiagnosticsJSON:
+		return c.handleExportDiagnosticsJSONLocked(a.ExportPath)
 
 	case ActionCopySurfaceHotkeyCommand:
 		cmd := c.desktop.CustomShortcutCommandFor(a.Surface)
@@ -1020,7 +1096,6 @@ func (c *Core) handleInternalEventLocked(ev internalEvent) {
 	case evAppsDiscovered:
 		if ev.err != nil {
 			c.recordErrorLocked(model.ErrInternal)
-			c.setToastLocked("warning", "应用扫描部分失败: "+ev.err.Error())
 			return
 		}
 		c.catalog.MergeDiscovered(ev.discoveredApps)
@@ -1028,6 +1103,7 @@ func (c *Core) handleInternalEventLocked(ev internalEvent) {
 			return c.desktop.ValidateAppTarget(c.loopCtx, ent)
 		})
 		c.refreshCatalogViewsAndQueryLocked()
+		c.spawnPrewarmAppIconsLocked()
 
 	case evSearchBatch:
 		c.handleSearchBatchEventLocked(ev)
@@ -1114,6 +1190,20 @@ func (c *Core) handleInternalEventLocked(ev internalEvent) {
 			c.vm.UpdateStatus.Error = ""
 			c.vm.UpdateStatus.ProgressPct = 100
 		}
+
+	case evHotkeyCaptured:
+		c.vm.RecordingHotkeySurface = ""
+		c.vm.RecordingHotkeyTrigger = ""
+		if ev.capturedBinding != nil {
+			_ = c.handleSetSurfaceHotkeyLocked(ev.hotkeySurface, ev.capturedBinding)
+		}
+
+	case evHotkeyCaptureCancelled:
+		c.vm.RecordingHotkeySurface = ""
+		c.vm.RecordingHotkeyTrigger = ""
+
+	case evIconsPrewarmed:
+		c.vm.IconsReadySeq++
 
 	case evToast:
 		c.setToastLocked(ev.toastSeverity, ev.toastMsg)
@@ -1354,6 +1444,92 @@ func (c *Core) spawnCapabilitiesProbe() {
 			desktopCap: &cap,
 		})
 	}()
+}
+
+// spawnPrewarmAppIconsLocked decodes Launchpad app icons asynchronously right after discovery
+// so the very first visit to Launchpad and every page flip never block UI rendering (v0.1.2).
+func (c *Core) spawnPrewarmAppIconsLocked() {
+	if c.desktop == nil || c.loopCtx == nil {
+		return
+	}
+	apps := c.launchpadFiltered
+	if len(apps) == 0 {
+		return
+	}
+	reqs := make([]desktop.IconRequest, 0, len(apps))
+	size := c.vm.LaunchpadIconSize
+	if size <= 0 {
+		size = 40
+	}
+	themeName := c.vm.ResolvedTheme
+	for _, av := range apps {
+		ref := av.Override.CustomIcon
+		if ref == "" {
+			ref = av.Entry.IconRef
+		}
+		if ref == "" {
+			ref = av.Entry.EntryPath
+		}
+		if ref == "" {
+			continue
+		}
+		reqs = append(reqs, desktop.IconRequest{
+			Key:   av.Entry.AppID,
+			Path:  ref,
+			Size:  size,
+			DPI:   1.0,
+			Theme: themeName,
+		})
+	}
+	ctx := c.loopCtx
+	go func() {
+		decodedInBatch := 0
+		for _, req := range reqs {
+			if ctx.Err() != nil {
+				return
+			}
+			if _, hit := c.desktop.IconCached(req); hit {
+				continue
+			}
+			if _, err := c.desktop.GetIcon(ctx, req); err == nil {
+				decodedInBatch++
+				if decodedInBatch >= 24 {
+					decodedInBatch = 0
+					c.emitInternal(internalEvent{kind: evIconsPrewarmed})
+				}
+			}
+		}
+		if decodedInBatch > 0 && ctx.Err() == nil {
+			c.emitInternal(internalEvent{kind: evIconsPrewarmed})
+		}
+	}()
+}
+
+// triggerLowMemoryOnHideLocked executes opt-in Low-Memory Mode cleanup when the window hides (v0.1.2).
+func (c *Core) triggerLowMemoryOnHideLocked() {
+	lm := c.config.LowMemory
+	if !lm.Enabled {
+		return
+	}
+	if lm.TrimEngineMemoryOnHide && c.engine != nil && c.vm.BackendConnected {
+		eng := c.engine
+		ctx := c.loopCtx
+		go func() {
+			tCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			defer cancel()
+			_, _ = callEngineTrimMemory(tCtx, eng)
+		}()
+	}
+	if lm.TrimWorkingSetOnHide {
+		desk := c.desktop
+		go func() {
+			runtime.GC()
+			debug.FreeOSMemory()
+			if desk != nil {
+				_ = desk.TrimWorkingSet()
+			}
+		}()
+	}
 }
 
 func (c *Core) applyHistoryQueryLocked(entryID string) error {

@@ -440,6 +440,21 @@ func (c *clientConn) dispatch(f protocol.Frame) {
 		summary := c.server.engine.DiagnosticsSummary(p.IncludeUnsanitized)
 		c.sendResponse(f.ID, protocol.DiagnosticsSummaryResult{Summary: summary})
 
+	case protocol.MethodMemoryTrim:
+		var p protocol.MemoryTrimParams
+		if err := f.UnmarshalParams(&p); err != nil {
+			c.sendError(f.ID, model.NewError(model.ErrInvalidQuery, err.Error()))
+			return
+		}
+		tctx, tcancel := context.WithTimeout(context.Background(), 10*time.Second)
+		res, err := c.server.engine.TrimMemoryWithParams(tctx, p)
+		tcancel()
+		if err != nil {
+			c.sendError(f.ID, toAppError(err))
+			return
+		}
+		c.sendResponse(f.ID, res)
+
 	case protocol.MethodDaemonStop:
 		var p protocol.DaemonStopParams
 		if err := f.UnmarshalParams(&p); err != nil {

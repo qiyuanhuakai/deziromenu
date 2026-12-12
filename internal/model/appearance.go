@@ -170,17 +170,60 @@ func (h HotkeyBinding) Validate() error {
 }
 
 // DisplayString returns a compact human-readable representation (e.g. "Double Ctrl", "Hold Alt", "Alt+Space").
+// Never appends "(350ms)" threshold clutter to the keycap text.
 func (h HotkeyBinding) DisplayString() string {
+	return h.DisplayLabel(LangEn)
+}
+
+// DisplayLabel formats the hotkey keycap cleanly in the target locale without threshold suffixes.
+// Examples: zh-CN -> "双击 Ctrl" / "长按 Alt" / "Alt+Space"; en -> "Double Ctrl" / "Hold Alt"; eo -> "Duobla Ctrl" / "Tenu Alt".
+func (h HotkeyBinding) DisplayLabel(locale Language) string {
 	switch h.Trigger {
 	case HotkeyTriggerDoubleTap:
-		return "Double " + h.Key
+		key := strings.TrimSpace(h.Key)
+		if key == "" {
+			key = "Ctrl"
+		}
+		switch locale {
+		case LangZhCN:
+			return "双击 " + key
+		case LangEo:
+			return "Duobla " + key
+		default:
+			return "Double " + key
+		}
 	case HotkeyTriggerLongPress:
-		return "Hold " + h.Key
+		key := strings.TrimSpace(h.Key)
+		if key == "" {
+			key = "Alt"
+		}
+		switch locale {
+		case LangZhCN:
+			return "长按 " + key
+		case LangEo:
+			return "Tenu " + key
+		default:
+			return "Hold " + key
+		}
 	case HotkeyTriggerCombo:
-		return h.Combo
+		return strings.TrimSpace(h.Combo)
 	default:
 		return ""
 	}
+}
+
+// LowMemoryConfig controls opt-in aggressive memory reduction behaviors (v0.1.2).
+type LowMemoryConfig struct {
+	Enabled                bool `json:"enabled" toml:"enabled"`
+	DestroyWindowOnHide    bool `json:"destroy_window_on_hide" toml:"destroy_window_on_hide"`
+	TrimWorkingSetOnHide   bool `json:"trim_working_set_on_hide" toml:"trim_working_set_on_hide"`
+	TrimEngineMemoryOnHide bool `json:"trim_engine_memory_on_hide" toml:"trim_engine_memory_on_hide"`
+	SoftwareRendering      bool `json:"software_rendering" toml:"software_rendering"`
+}
+
+// DefaultLowMemoryConfig returns the default opt-in LowMemoryConfig (all disabled by default).
+func DefaultLowMemoryConfig() LowMemoryConfig {
+	return LowMemoryConfig{}
 }
 
 // AutoUpdateConfig persists user preferences for GitHub Releases update checking (v0.1.0).

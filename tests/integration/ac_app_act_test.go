@@ -29,6 +29,8 @@ type stubDesktop struct {
 	copiedTexts    []string
 	hotkeyStatus   desktop.HotkeyStatus
 	autostart      bool
+	trimWSCalls    atomic.Int32
+	captureStartFn func(model.HotkeyTrigger, int, func(model.HotkeyBinding), func()) error
 }
 
 func newStubDesktop(apps []model.AppEntry) *stubDesktop {
@@ -117,6 +119,9 @@ func (s *stubDesktop) CopyText(_ context.Context, text string) error {
 func (s *stubDesktop) GetIcon(context.Context, desktop.IconRequest) (desktop.IconData, error) {
 	return desktop.IconData{}, nil
 }
+func (s *stubDesktop) IconCached(desktop.IconRequest) (desktop.IconData, bool) {
+	return desktop.IconData{}, false
+}
 func (s *stubDesktop) IconCacheStats() desktop.IconCacheStats { return desktop.IconCacheStats{MaxBytes: 16 << 20} }
 func (s *stubDesktop) ReleaseHiddenCaches()                   {}
 func (s *stubDesktop) RegisterHotkey(_ context.Context, acc string, _ func()) (desktop.HotkeyStatus, error) {
@@ -141,7 +146,21 @@ func (s *stubDesktop) CustomShortcutCommandFor(surf model.SurfaceMode) string {
 	}
 	return "deziromenu --search"
 }
-func (s *stubDesktop) Close() error                            { return nil }
+func (s *stubDesktop) StartHotkeyCapture(tr model.HotkeyTrigger, th int, onCap func(model.HotkeyBinding), onCancel func()) error {
+	if s.captureStartFn != nil {
+		return s.captureStartFn(tr, th, onCap, onCancel)
+	}
+	return nil
+}
+func (s *stubDesktop) StopHotkeyCapture()                        {}
+func (s *stubDesktop) PickFile(string, []string) (string, error) { return "", nil }
+func (s *stubDesktop) SaveFile(string, string) (string, error)   { return "", nil }
+func (s *stubDesktop) LaunchNTFSHelperElevated(string) error     { return nil }
+func (s *stubDesktop) TrimWorkingSet() error {
+	s.trimWSCalls.Add(1)
+	return nil
+}
+func (s *stubDesktop) Close() error                                            { return nil }
 func (s *stubDesktop) AutostartEnabled(context.Context) (bool, error) { return s.autostart, nil }
 func (s *stubDesktop) SetAutostart(_ context.Context, en bool) error  { s.autostart = en; return nil }
 func (s *stubDesktop) DefaultSearchRoots(context.Context) []desktop.SuggestedRoot { return nil }
@@ -154,6 +173,8 @@ type stubEngine struct {
 	searchFn     func(ctx context.Context, params protocol.SearchParams) (*model.SearchBatch, error)
 	cancelledIDs []string
 	searchCalls  atomic.Int32
+	trimCalls    atomic.Int32
+	addedSources []protocol.SourcesAddParams
 }
 
 func (e *stubEngine) Hello(context.Context) (*protocol.HelloResult, error) {
@@ -191,8 +212,11 @@ func (e *stubEngine) Cancel(_ context.Context, params protocol.CancelParams) err
 func (e *stubEngine) SourcesList(context.Context) (*protocol.SourcesListResult, error) {
 	return &protocol.SourcesListResult{}, nil
 }
-func (e *stubEngine) SourcesAdd(context.Context, protocol.SourcesAddParams) (*protocol.SourcesAddResult, error) {
-	return &protocol.SourcesAddResult{}, nil
+func (e *stubEngine) SourcesAdd(_ context.Context, p protocol.SourcesAddParams) (*protocol.SourcesAddResult, error) {
+	e.mu.Lock()
+	e.addedSources = append(e.addedSources, p)
+	e.mu.Unlock()
+	return &protocol.SourcesAddResult{Source: model.Source{SourceID: "src-seeded", NativeRoot: p.NativeRoot, Mode: p.Mode, ContentPolicy: p.ContentPolicy}}, nil
 }
 func (e *stubEngine) SourcesUpdate(context.Context, protocol.SourcesUpdateParams) (*protocol.SourcesUpdateResult, error) {
 	return &protocol.SourcesUpdateResult{}, nil
@@ -223,6 +247,10 @@ func (e *stubEngine) DiagnosticsSummary(context.Context, bool) (*model.Diagnosti
 }
 func (e *stubEngine) DaemonStop(context.Context, string) (*protocol.DaemonStopResult, error) {
 	return &protocol.DaemonStopResult{}, nil
+}
+func (e *stubEngine) TrimMemory(context.Context) (*protocol.MemoryTrimResult, error) {
+	e.trimCalls.Add(1)
+	return &protocol.MemoryTrimResult{CachesCleared: 1, WorkingSetTrimmed: true}, nil
 }
 func (e *stubEngine) Subscribe(ctx context.Context, _ uint64, _ func(protocol.Frame)) (*protocol.SubscribeResult, error) {
 	<-ctx.Done()

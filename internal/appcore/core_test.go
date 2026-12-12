@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -31,6 +32,12 @@ type mockDesktop struct {
 	copiedTexts      []string
 	autostart        bool
 	hotkeys          *desktop.HotkeyManager
+	iconCache        *desktop.IconCache
+	captureOnDone    func(model.HotkeyBinding)
+	captureOnCancel  func()
+	captureTrigger   model.HotkeyTrigger
+	ntfsElevatedHits atomic.Int32
+	trimWSHits       atomic.Int32
 	launchGate       chan struct{} // optional block to test async race / epoch fencing
 	validateOverride func(model.AppEntry) (bool, string)
 }
@@ -39,6 +46,7 @@ func newMockDesktop() *mockDesktop {
 	return &mockDesktop{
 		validFiles: make(map[string]bool),
 		hotkeys:    desktop.NewHotkeyManager(desktop.DefaultCustomShortcutCommand),
+		iconCache:  desktop.NewIconCache(desktop.DefaultIconCacheMaxBytes),
 	}
 }
 
@@ -119,12 +127,18 @@ func (m *mockDesktop) CopyText(_ context.Context, text string) error {
 	return nil
 }
 
-func (m *mockDesktop) GetIcon(context.Context, desktop.IconRequest) (desktop.IconData, error) {
-	return desktop.IconData{Bytes: []byte{1, 2, 3}, Format: "png", Width: 32, Height: 32}, nil
+func (m *mockDesktop) GetIcon(_ context.Context, req desktop.IconRequest) (desktop.IconData, error) {
+	d := desktop.IconData{Bytes: []byte{1, 2, 3}, Format: "png", Width: 32, Height: 32}
+	m.iconCache.Put(desktop.CacheKey(req), d)
+	return d, nil
+}
+
+func (m *mockDesktop) IconCached(req desktop.IconRequest) (desktop.IconData, bool) {
+	return m.iconCache.Get(desktop.CacheKey(req))
 }
 
 func (m *mockDesktop) IconCacheStats() desktop.IconCacheStats {
-	return desktop.IconCacheStats{MaxBytes: desktop.DefaultIconCacheMaxBytes}
+	return m.iconCache.Stats()
 }
 
 func (m *mockDesktop) ReleaseHiddenCaches() {}
@@ -159,6 +173,30 @@ func (m *mockDesktop) CustomShortcutCommand() string { return desktop.DefaultCus
 func (m *mockDesktop) CustomShortcutCommandFor(surface model.SurfaceMode) string {
 	return desktop.CustomShortcutCommandForSurface(surface)
 }
+func (m *mockDesktop) StartHotkeyCapture(trigger model.HotkeyTrigger, _ int, onCaptured func(model.HotkeyBinding), onCancel func()) error {
+	m.mu.Lock()
+	m.captureTrigger = trigger
+	m.captureOnDone = onCaptured
+	m.captureOnCancel = onCancel
+	m.mu.Unlock()
+	return nil
+}
+func (m *mockDesktop) StopHotkeyCapture() {
+	m.mu.Lock()
+	m.captureOnDone = nil
+	m.captureOnCancel = nil
+	m.mu.Unlock()
+}
+func (m *mockDesktop) PickFile(string, []string) (string, error) { return "", nil }
+func (m *mockDesktop) SaveFile(string, string) (string, error)   { return "", nil }
+func (m *mockDesktop) LaunchNTFSHelperElevated(string) error {
+	m.ntfsElevatedHits.Add(1)
+	return nil
+}
+func (m *mockDesktop) TrimWorkingSet() error {
+	m.trimWSHits.Add(1)
+	return nil
+}
 func (m *mockDesktop) Close() error { return nil }
 func (m *mockDesktop) AutostartEnabled(context.Context) (bool, error) {
 	m.mu.Lock()
@@ -186,6 +224,7 @@ type mockEngine struct {
 	searchFn     func(ctx context.Context, params protocol.SearchParams) (*model.SearchBatch, error)
 	searchCalls  atomic.Int32
 	cancelCalls  atomic.Int32
+	trimCalls    atomic.Int32
 	onEventFn    func(protocol.Frame)
 }
 
@@ -303,6 +342,11 @@ func (e *mockEngine) DiagnosticsSummary(context.Context, bool) (*model.Diagnosti
 func (e *mockEngine) DaemonStop(context.Context, string) (*protocol.DaemonStopResult, error) {
 	return &protocol.DaemonStopResult{Accepted: true, CheckpointCommitted: true}, nil
 }
+func (e *mockEngine) TrimMemory(context.Context) (*protocol.MemoryTrimResult, error) {
+	e.trimCalls.Add(1)
+	return &protocol.MemoryTrimResult{CachesCleared: 2, WorkingSetTrimmed: true}, nil
+}
+
 func (e *mockEngine) Subscribe(ctx context.Context, _ uint64, onEvent func(protocol.Frame)) (*protocol.SubscribeResult, error) {
 	e.mu.Lock()
 	e.onEventFn = onEvent
@@ -1037,5 +1081,116 @@ func TestCoreFollowSystemDefaultsLocaleCallbackAndInstantLaunchpadPaging(t *test
 	if core.Snapshot().Launchpad.Page != 9 || len(core.Snapshot().Launchpad.PageApps) != 24 {
 		t.Fatalf("unexpected final Launchpad page state: page=%d apps=%d",
 			core.Snapshot().Launchpad.Page, len(core.Snapshot().Launchpad.PageApps))
+	}
+}
+
+func TestCoreV012DefaultSourceOriginBatchHideAliasesCaptureLowMemoryAndExport(t *testing.T) {
+	desk := newMockDesktop()
+	desk.apps = []model.AppEntry{
+		{
+			AppID: "win:notepad", SourceKind: model.AppSourceSystem, Origin: model.AppOriginWindows,
+			DisplayName: "Notepad", IconRef: "notepad.exe", Available: true,
+			LaunchTarget: model.LaunchTarget{Kind: model.LaunchTargetSystemApp, SystemApp: &model.SystemAppRef{PlatformID: "notepad"}},
+		},
+		{
+			AppID: "wsl:firefox", SourceKind: model.AppSourceSystem, Origin: model.AppOriginWSL,
+			DisplayName: "Firefox (Ubuntu)", IconRef: "firefox.lnk", Available: true,
+			LaunchTarget: model.LaunchTarget{Kind: model.LaunchTargetSystemApp, SystemApp: &model.SystemAppRef{PlatformID: "wsl-firefox"}},
+		},
+	}
+
+	eng := newMockEngine()
+	eng.sources = nil  // Empty on first startup -> triggers automatic default source seeding!
+	eng.statuses = nil // Routine empty state -> ZERO banner spam!
+
+	core := newTestCore(t, desk, eng)
+
+	// 1. Default source seeded automatically (C:\ on Windows, $HOME on Linux) with ZERO top banner spam!
+	waitUntil(t, 2*time.Second, func() bool {
+		return len(core.Snapshot().Sources) == 1 && core.Snapshot().Config.Indexing.DefaultsSeeded
+	})
+	vm := core.Snapshot()
+	if vm.Banner != nil {
+		t.Fatalf("expected ZERO top banner spam on normal startup, got %+v", vm.Banner)
+	}
+	if vm.Sources[0].ContentPolicy.Enabled {
+		t.Fatalf("default seeded source must be filename-only (ContentPolicy.Enabled=false)")
+	}
+	// Background icon pre-warmer ran without blocking.
+	waitUntil(t, 2*time.Second, func() bool { return core.Snapshot().IconsReadySeq > 0 })
+
+	// 2. Origin filter (windows vs wsl).
+	_ = core.DispatchSync(Action{Type: ActionLaunchpadSetOriginFilter, OriginFilter: model.AppOriginWSL})
+	if lp := core.Snapshot().Launchpad; lp.TotalApps != 1 || lp.PageApps[0].Entry.AppID != "wsl:firefox" {
+		t.Fatalf("expected only WSL app under WSL filter, got %+v", lp.PageApps)
+	}
+	_ = core.DispatchSync(Action{Type: ActionLaunchpadSetOriginFilter, OriginFilter: ""})
+
+	// 3. Multi-select batch hide & restore.
+	_ = core.DispatchSync(Action{Type: ActionBatchHideApps, AppIDs: []string{"win:notepad", "wsl:firefox"}})
+	if len(core.Snapshot().HiddenApps) != 2 || core.Snapshot().Launchpad.TotalApps != 0 {
+		t.Fatalf("expected both apps hidden via batch hide")
+	}
+	_ = core.DispatchSync(Action{Type: ActionBatchRestoreApps}) // empty = restore all
+	if len(core.Snapshot().HiddenApps) != 0 || core.Snapshot().Launchpad.TotalApps != 2 {
+		t.Fatalf("expected all apps restored via batch restore")
+	}
+
+	// 4. Multi-alias searchability in BOTH Search and Launchpad filter.
+	_ = core.DispatchSync(Action{Type: ActionSetAppAliases, AppID: "win:notepad", Aliases: []string{"np", "记事本"}})
+	_ = core.DispatchSync(Action{Type: ActionSetQuery, Query: "np"})
+	if res := core.Snapshot().AppResults; len(res) != 1 || res[0].AppID != "win:notepad" {
+		t.Fatalf("expected alias 'np' to match Notepad in Search, got %+v", res)
+	}
+	_ = core.DispatchSync(Action{Type: ActionLaunchpadFilter, Query: "jsb"}) // Pinyin initials of alias "记事本"
+	if lp := core.Snapshot().Launchpad; lp.TotalApps != 1 || lp.PageApps[0].Entry.AppID != "win:notepad" {
+		t.Fatalf("expected alias Pinyin 'jsb' to match Notepad in Launchpad, got %+v", lp.PageApps)
+	}
+
+	// 5. Real live hotkey capture.
+	_ = core.DispatchSync(Action{Type: ActionStartHotkeyCapture, Surface: model.SurfaceSearch, HotkeyTrigger: model.HotkeyTriggerDoubleTap})
+	if core.Snapshot().RecordingHotkeySurface != model.SurfaceSearch {
+		t.Fatalf("expected RecordingHotkeySurface=search")
+	}
+	desk.mu.Lock()
+	cb := desk.captureOnDone
+	desk.mu.Unlock()
+	if cb == nil {
+		t.Fatalf("expected DesktopPort.StartHotkeyCapture invoked")
+	}
+	cb(model.HotkeyBinding{Trigger: model.HotkeyTriggerDoubleTap, Key: "Shift", ThresholdMs: 350})
+	waitUntil(t, 2*time.Second, func() bool {
+		v := core.Snapshot()
+		return v.RecordingHotkeySurface == "" && v.SearchHotkey.Key == "Shift"
+	})
+
+	// 6. Opacity, LaunchpadIconSize, WindowPinned, LowMemory on hide, NTFS admin launch, Export Diagnostics JSON.
+	_ = core.DispatchSync(Action{Type: ActionSetOpacity, Opacity: 0.75})
+	_ = core.DispatchSync(Action{Type: ActionSetLaunchpadIconSize, IconSize: 48})
+	_ = core.DispatchSync(Action{Type: ActionToggleWindowPin})
+	vm = core.Snapshot()
+	if vm.Opacity != 0.75 || vm.LaunchpadIconSize != 48 || !vm.WindowPinned {
+		t.Fatalf("unexpected v0.1.2 appearance/pin state: opacity=%v iconSize=%d pinned=%v", vm.Opacity, vm.LaunchpadIconSize, vm.WindowPinned)
+	}
+
+	lm := model.LowMemoryConfig{Enabled: true, TrimWorkingSetOnHide: true, TrimEngineMemoryOnHide: true}
+	_ = core.DispatchSync(Action{Type: ActionSetLowMemoryConfig, LowMemory: &lm})
+	_ = core.DispatchSync(Action{Type: ActionPanelHidden})
+	waitUntil(t, 2*time.Second, func() bool {
+		return eng.trimCalls.Load() == 1 && desk.trimWSHits.Load() == 1
+	})
+
+	_ = core.DispatchSync(Action{Type: ActionLaunchNTFSHelperElevated})
+	if desk.ntfsElevatedHits.Load() != 1 {
+		t.Fatalf("expected LaunchNTFSHelperElevated called")
+	}
+
+	diagPath := filepath.Join(t.TempDir(), "diag.json")
+	if err := core.DispatchSync(Action{Type: ActionExportDiagnosticsJSON, ExportPath: diagPath}); err != nil {
+		t.Fatalf("ActionExportDiagnosticsJSON failed: %v", err)
+	}
+	rawDiag, err := os.ReadFile(diagPath)
+	if err != nil || len(rawDiag) == 0 {
+		t.Fatalf("expected exported diagnostics JSON file at %s, err=%v", diagPath, err)
 	}
 }

@@ -34,6 +34,9 @@ func (d *d0BenchDesktop) CopyText(context.Context, string) error { return nil }
 func (d *d0BenchDesktop) GetIcon(context.Context, desktop.IconRequest) (desktop.IconData, error) {
 	return desktop.IconData{}, nil
 }
+func (d *d0BenchDesktop) IconCached(desktop.IconRequest) (desktop.IconData, bool) {
+	return desktop.IconData{}, false
+}
 func (d *d0BenchDesktop) IconCacheStats() desktop.IconCacheStats { return desktop.IconCacheStats{} }
 func (d *d0BenchDesktop) ReleaseHiddenCaches()                   {}
 func (d *d0BenchDesktop) RegisterHotkey(context.Context, string, func()) (desktop.HotkeyStatus, error) {
@@ -55,7 +58,15 @@ func (d *d0BenchDesktop) CustomShortcutCommandFor(s model.SurfaceMode) string {
 	}
 	return "deziromenu --search"
 }
-func (d *d0BenchDesktop) Close() error                                 { return nil }
+func (d *d0BenchDesktop) StartHotkeyCapture(model.HotkeyTrigger, int, func(model.HotkeyBinding), func()) error {
+	return nil
+}
+func (d *d0BenchDesktop) StopHotkeyCapture()                        {}
+func (d *d0BenchDesktop) PickFile(string, []string) (string, error) { return "", nil }
+func (d *d0BenchDesktop) SaveFile(string, string) (string, error)   { return "", nil }
+func (d *d0BenchDesktop) LaunchNTFSHelperElevated(string) error     { return nil }
+func (d *d0BenchDesktop) TrimWorkingSet() error                     { return nil }
+func (d *d0BenchDesktop) Close() error                              { return nil }
 func (d *d0BenchDesktop) AutostartEnabled(context.Context) (bool, error) { return false, nil }
 func (d *d0BenchDesktop) SetAutostart(context.Context, bool) error     { return nil }
 func (d *d0BenchDesktop) DefaultSearchRoots(context.Context) []desktop.SuggestedRoot { return nil }

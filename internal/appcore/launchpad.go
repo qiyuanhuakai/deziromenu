@@ -16,14 +16,15 @@ const (
 // LaunchpadViewModel holds the separated macOS/tablet-style paged app grid state (v0.1.1).
 // Kept strictly independent from Search's RawQuery and card-list results.
 type LaunchpadViewModel struct {
-	FilterQuery      string        `json:"filter_query,omitempty"`
-	ActiveCategoryID string        `json:"active_category_id,omitempty"`
-	Page             int           `json:"page"`
-	PageSize         int           `json:"page_size"`
-	TotalPages       int           `json:"total_pages"`
-	TotalApps        int           `json:"total_apps"`
-	PageApps         []AppItemView `json:"page_apps,omitempty"`
-	AllFilteredApps  []AppItemView `json:"all_filtered_apps,omitempty"`
+	FilterQuery      string          `json:"filter_query,omitempty"`
+	ActiveCategoryID string          `json:"active_category_id,omitempty"`
+	OriginFilter     model.AppOrigin `json:"origin_filter,omitempty"` // "", "windows", "wsl", "manual"
+	Page             int             `json:"page"`
+	PageSize         int             `json:"page_size"`
+	TotalPages       int             `json:"total_pages"`
+	TotalApps        int             `json:"total_apps"`
+	PageApps         []AppItemView   `json:"page_apps,omitempty"`
+	AllFilteredApps  []AppItemView   `json:"all_filtered_apps,omitempty"`
 }
 
 // clone returns an immutable shallow copy of LaunchpadViewModel in O(1) time.
@@ -117,6 +118,9 @@ func (c *Core) rebuildLaunchpadFilteredCacheLocked() {
 			if lp.ActiveCategoryID != "" && ov.Category != lp.ActiveCategoryID {
 				continue
 			}
+			if !matchesOriginFilter(ent, lp.OriginFilter) {
+				continue
+			}
 			filtered = append(filtered, AppItemView{
 				Entry:      ent,
 				Override:   ov,
@@ -128,6 +132,9 @@ func (c *Core) rebuildLaunchpadFilteredCacheLocked() {
 		// Place pinned apps first in Launchpad grid, preserving user custom Order within pinned & unpinned groups.
 		var pinnedGroup, otherGroup []AppItemView
 		for _, av := range catalogApps {
+			if !matchesOriginFilter(av.Entry, lp.OriginFilter) {
+				continue
+			}
 			if av.Override.Pinned {
 				pinnedGroup = append(pinnedGroup, av)
 			} else {
@@ -139,6 +146,16 @@ func (c *Core) rebuildLaunchpadFilteredCacheLocked() {
 		filtered = append(filtered, otherGroup...)
 	}
 	c.launchpadFiltered = filtered[:len(filtered):len(filtered)]
+}
+
+func matchesOriginFilter(ent model.AppEntry, filter model.AppOrigin) bool {
+	if filter == "" {
+		return true
+	}
+	if filter == model.AppOriginManual {
+		return ent.SourceKind == model.AppSourceManual || ent.Origin == model.AppOriginManual
+	}
+	return ent.Origin == filter
 }
 
 func (c *Core) handleLaunchpadReorderLocked(appID string, targetIndex int) error {

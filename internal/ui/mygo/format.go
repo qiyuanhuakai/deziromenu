@@ -238,18 +238,24 @@ func HotkeyStateLabelLoc(loc i18n.Localizer, state model.HotkeyState) string {
 	return string(state)
 }
 
-// FormatHotkeyBindingLoc formats a Gesture/Combo HotkeyBinding cleanly in loc.
+// FormatHotkeyBindingLoc formats a Gesture/Combo HotkeyBinding cleanly WITHOUT "(350ms)" clutter
+// (e.g. "双击 Ctrl", "长按 Alt", "Alt+Space" / "Double Ctrl", "Hold Alt" / "Duobla Ctrl", "Tenu Alt").
 func FormatHotkeyBindingLoc(loc i18n.Localizer, b model.HotkeyBinding) string {
 	switch b.Trigger {
 	case model.HotkeyTriggerDoubleTap:
-		return fmt.Sprintf("%s %s (%dms)", loc.T("settings.hotkey.trigger.double"), b.Key, b.ThresholdMs)
+		if b.Key != "" {
+			return loc.Tf("hotkey.keycap.double", b.Key)
+		}
 	case model.HotkeyTriggerLongPress:
-		return fmt.Sprintf("%s %s (%dms)", loc.T("settings.hotkey.trigger.long"), b.Key, b.ThresholdMs)
+		if b.Key != "" {
+			return loc.Tf("hotkey.keycap.long", b.Key)
+		}
 	case model.HotkeyTriggerCombo:
-		return b.Combo
-	default:
-		return b.DisplayString()
+		if b.Combo != "" {
+			return b.Combo
+		}
 	}
+	return b.DisplayLabel(loc.Locale)
 }
 
 // FormatBytes formats an explicit byte size pointer, distinguishing nil (unknown) from 0 (Spec §12.3).

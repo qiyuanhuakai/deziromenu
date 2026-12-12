@@ -179,3 +179,78 @@ func TestCheckDownloadVerifyAndSafeUpgradeHooks(t *testing.T) {
 		t.Fatalf("unexpected upgrade hook order: %v", steps)
 	}
 }
+
+func TestCheckSucceedsWhenGitHubAPIReturns403(t *testing.T) {
+	payload := []byte("deziromenu-0.1.2-windows-amd64-setup-bytes")
+	sum := sha256.Sum256(payload)
+	sumHex := hex.EncodeToString(sum[:])
+
+	var srv *httptest.Server
+	apiHits := 0
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/releases/latest":
+			apiHits++
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"message":"API rate limit exceeded"}`))
+		case "/releases/latest":
+			http.Redirect(w, r, srv.URL+"/releases/tag/v0.1.2", http.StatusFound)
+		case "/releases/download/v0.1.2/SHA256SUMS.txt":
+			_, _ = fmt.Fprintf(w, "%s  deziromenu-0.1.2-windows-amd64-setup.exe\n", sumHex)
+			_, _ = fmt.Fprintf(w, "%s  deziromenu_0.1.2_amd64.deb\n", sumHex)
+		case "/releases/download/v0.1.2/deziromenu-0.1.2-windows-amd64-setup.exe":
+			_, _ = w.Write(payload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client := updater.New(updater.Options{
+		WebRepoURL:     srv.URL,
+		EndpointURL:    srv.URL + "/api/releases/latest",
+		CurrentVersion: "0.1.1",
+		OS:             "windows",
+		Arch:           "amd64",
+		HTTPClient:     srv.Client(),
+	})
+
+	ctx := context.Background()
+	info, avail, err := client.Check(ctx, "")
+	if err != nil {
+		t.Fatalf("Check MUST succeed even when api.github.com returns HTTP 403, got err: %v", err)
+	}
+	if !avail || info == nil {
+		t.Fatalf("expected update available v0.1.2")
+	}
+	if info.Version != "0.1.2" {
+		t.Fatalf("expected normalized bare version 0.1.2 (never vv0.1.2), got %q", info.Version)
+	}
+	if info.AssetName != "deziromenu-0.1.2-windows-amd64-setup.exe" {
+		t.Fatalf("unexpected asset: %q", info.AssetName)
+	}
+	if info.ExpectedSHA256 != sumHex {
+		t.Fatalf("expected pre-populated SHA256 %q, got %q", sumHex, info.ExpectedSHA256)
+	}
+	if apiHits == 0 {
+		t.Fatalf("expected best-effort API enrichment attempt (and silent 403 ignore)")
+	}
+
+	// Verify full download & SHA256 check works end-to-end via web URL.
+	dlPath, err := client.DownloadAndVerify(ctx, info, t.TempDir(), nil)
+	if err != nil || dlPath == "" {
+		t.Fatalf("DownloadAndVerify via web redirect URL failed: %v", err)
+	}
+}
+
+func TestNormalizeVersionNoDoubleV(t *testing.T) {
+	if got := updater.NormalizeVersion("vv0.1.2"); got != "0.1.2" {
+		t.Fatalf("NormalizeVersion(vv0.1.2) = %q", got)
+	}
+	if got := updater.NormalizeVersion("v0.1.2"); got != "0.1.2" {
+		t.Fatalf("NormalizeVersion(v0.1.2) = %q", got)
+	}
+	if got := updater.NormalizeVersion("0.1.2"); got != "0.1.2" {
+		t.Fatalf("NormalizeVersion(0.1.2) = %q", got)
+	}
+}

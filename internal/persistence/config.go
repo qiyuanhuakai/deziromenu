@@ -17,15 +17,17 @@ type StartupConfig struct {
 	LaunchpadHotkey model.HotkeyBinding `toml:"launchpad_hotkey" json:"launchpad_hotkey"`
 }
 
-// AppearanceConfig maps to Settings Group 3 (Spec §3.4, v0.1.0 materials + light/dark + i18n).
+// AppearanceConfig maps to Settings Group 3 (Spec §3.4, v0.1.2 materials + opacity + icon size + i18n).
 type AppearanceConfig struct {
-	Theme         string              `toml:"theme" json:"theme"` // Legacy alias synced with ColorScheme
-	ColorScheme   model.ColorScheme   `toml:"color_scheme" json:"color_scheme"`
-	Material      model.ThemeMaterial `toml:"material" json:"material"`
-	Language      model.Language      `toml:"language" json:"language"`
-	Density       string              `toml:"density" json:"density"` // "comfortable", "compact"
-	FontScale     float64             `toml:"font_scale" json:"font_scale"`
-	ReducedMotion bool                `toml:"reduced_motion" json:"reduced_motion"`
+	Theme             string              `toml:"theme" json:"theme"` // Legacy alias synced with ColorScheme
+	ColorScheme       model.ColorScheme   `toml:"color_scheme" json:"color_scheme"`
+	Material          model.ThemeMaterial `toml:"material" json:"material"`
+	Language          model.Language      `toml:"language" json:"language"`
+	Opacity           float64             `toml:"opacity" json:"opacity"`                         // 0.20..1.00 (default 0.92)
+	LaunchpadIconSize int                 `toml:"launchpad_icon_size" json:"launchpad_icon_size"` // 28..64 (default 40)
+	Density           string              `toml:"density" json:"density"`                         // "comfortable", "compact"
+	FontScale         float64             `toml:"font_scale" json:"font_scale"`
+	ReducedMotion     bool                `toml:"reduced_motion" json:"reduced_motion"`
 }
 
 // HistoryConfig maps to Settings Group 4 (Spec §3.4, §10).
@@ -38,6 +40,7 @@ type HistoryConfig struct {
 
 // IndexingConfig maps to Settings Group 1 (Spec §3.4, §15.2).
 type IndexingConfig struct {
+	DefaultsSeeded            bool             `toml:"defaults_seeded" json:"defaults_seeded"`
 	DefaultMode               model.SourceMode `toml:"default_mode" json:"default_mode"`
 	ContentDiskBudgetBytes    int64            `toml:"content_disk_budget_bytes" json:"content_disk_budget_bytes"`
 	MaxExtractWorkers         int              `toml:"max_extract_workers" json:"max_extract_workers"`
@@ -64,10 +67,11 @@ type Config struct {
 	History       HistoryConfig          `toml:"history" json:"history"`
 	Indexing      IndexingConfig         `toml:"indexing" json:"indexing"`
 	AutoUpdate    model.AutoUpdateConfig `toml:"auto_update" json:"auto_update"`
+	LowMemory     model.LowMemoryConfig  `toml:"low_memory" json:"low_memory"`
 	Advanced      AdvancedConfig         `toml:"advanced" json:"advanced"`
 }
 
-// DefaultConfig returns a valid schema_version=1 configuration using Spec §15.2 budgets and v0.1.0 defaults.
+// DefaultConfig returns a valid schema_version=1 configuration using Spec §15.2 budgets and v0.1.2 defaults.
 func DefaultConfig() Config {
 	limits := model.DefaultResourceLimits()
 	searchHK := model.DefaultSearchHotkey()
@@ -82,13 +86,15 @@ func DefaultConfig() Config {
 			LaunchpadHotkey: launchpadHK,
 		},
 		Appearance: AppearanceConfig{
-			Theme:         string(model.ColorSchemeSystem),
-			ColorScheme:   model.ColorSchemeSystem,
-			Material:      model.MaterialSystem,
-			Language:      model.LangSystem,
-			Density:       "comfortable",
-			FontScale:     1.0,
-			ReducedMotion: false,
+			Theme:             string(model.ColorSchemeSystem),
+			ColorScheme:       model.ColorSchemeSystem,
+			Material:          model.MaterialSystem,
+			Language:          model.LangSystem,
+			Opacity:           0.92,
+			LaunchpadIconSize: 40,
+			Density:           "comfortable",
+			FontScale:         1.0,
+			ReducedMotion:     false,
 		},
 		History: HistoryConfig{
 			Enabled:        true,
@@ -97,6 +103,7 @@ func DefaultConfig() Config {
 			MaxRecentItems: limits.HistoryMaxRecentItems,
 		},
 		Indexing: IndexingConfig{
+			DefaultsSeeded:            false,
 			DefaultMode:               model.SourceModeDirectoryWalk,
 			ContentDiskBudgetBytes:    limits.ContentDiskBudgetBytes,
 			MaxExtractWorkers:         limits.MaxExtractWorkers,
@@ -104,6 +111,7 @@ func DefaultConfig() Config {
 			GlobalContentExcludeGlobs: append([]string(nil), model.DefaultContentExcludeGlobs...),
 		},
 		AutoUpdate: model.DefaultAutoUpdateConfig(),
+		LowMemory:  model.DefaultLowMemoryConfig(),
 		Advanced: AdvancedConfig{
 			FileDebounceMS:        80,
 			ContentDebounceMS:     150,
@@ -145,6 +153,24 @@ func (c *Config) Validate() error {
 	}
 	if !c.Appearance.Language.IsValid() {
 		return fmt.Errorf("invalid appearance.language %q", c.Appearance.Language)
+	}
+	if c.Appearance.Opacity <= 0 {
+		c.Appearance.Opacity = 0.92
+	}
+	if c.Appearance.Opacity < 0.20 {
+		c.Appearance.Opacity = 0.20
+	}
+	if c.Appearance.Opacity > 1.00 {
+		c.Appearance.Opacity = 1.00
+	}
+	if c.Appearance.LaunchpadIconSize <= 0 {
+		c.Appearance.LaunchpadIconSize = 40
+	}
+	if c.Appearance.LaunchpadIconSize < 28 {
+		c.Appearance.LaunchpadIconSize = 28
+	}
+	if c.Appearance.LaunchpadIconSize > 64 {
+		c.Appearance.LaunchpadIconSize = 64
 	}
 
 	// Normalize v0.1.0 gesture hotkeys.

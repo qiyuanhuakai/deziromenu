@@ -17,8 +17,8 @@ import (
 )
 
 // renderSearchView renders the flat, zero-nesting Deziro Card-List Search tab inside the unified window:
-// SearchField (IME-safe) + 4 Scope tabs + wrapped Filter chips + single-level elevated rows inside
-// patterns.VirtualList (keyed by result_id) with crisp custom vector icon buttons and uikit right-click menus!
+// Authentic deziro-ui uikit.ClipboardSearch (IME-safe) + 4 Scope tabs + wrapped Filter chips +
+// single-level rows inside patterns.VirtualList keyed by result_id + uikit.AttachContextMenu & anchored dropdown!
 func (l *LauncherUI) renderSearchView(c *ui.Context, uk uikit.Kit, kit controls.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
 	palette := c.Theme()
 
@@ -30,8 +30,8 @@ func (l *LauncherUI) renderSearchView(c *ui.Context, uk uikit.Kit, kit controls.
 			style.Padding(12, 18),
 			style.Gap(10),
 		).Children(func() {
-		// 1. Clean flat Search Input row (NO wrapper card!)
-		l.renderSearchInputRow(c, kit, sem, loc, vm)
+		// 1. Authentic deziro-ui uikit search bar (ZERO wrapper card!)
+		l.renderSearchInputRow(c, uk, sem, loc, vm)
 
 		// 2. Scope tabs ("综合 · 应用与文件名" | "应用" | "文件" | "内容") + live result counter
 		l.renderScopeTabs(c, palette, sem, loc, vm)
@@ -41,13 +41,13 @@ func (l *LauncherUI) renderSearchView(c *ui.Context, uk uikit.Kit, kit controls.
 			l.renderFilterBar(c, palette, sem, loc, vm)
 		}
 
-		// 4. Incompatible filter banner (if any)
+		// 4. Incompatible filter notice (only when user explicitly enters an incompatible filter)
 		if len(vm.ScopeIncompatible) > 0 {
 			l.renderIncompatibleBanner(c, uk, palette, sem, loc, vm.ScopeIncompatible)
 		}
 
-		// 5. Non-focus-stealing status banner (indexing progress / offline / degraded)
-		if vm.Banner != nil && vm.Banner.Message != "" {
+		// 5. ZERO top banner spam: ONLY render a status banner for genuine critical errors!
+		if vm.Banner != nil && vm.Banner.Severity == "error" && vm.Banner.Message != "" {
 			l.renderStatusBanner(c, uk, palette, sem, loc, *vm.Banner)
 		}
 
@@ -66,42 +66,32 @@ func (l *LauncherUI) renderSearchView(c *ui.Context, uk uikit.Kit, kit controls.
 			}
 		})
 
-		// 7. Subtle bottom keyboard hints + resolved material/hotkey status
+		// 7. Subtle bottom keyboard hints + resolved material & clean hotkey keycap (NO "(350ms)")
 		l.renderSearchFooter(palette, sem, mat, loc, vm)
 	})
 }
 
-func (l *LauncherUI) renderSearchInputRow(c *ui.Context, kit controls.Kit, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
-	ui.Row().Key("search-input-row").
-		Style(
-			style.Width(style.Percent(100)),
-			style.Align(style.Center),
-			style.Gap(8),
-			style.Shrink(0),
-		).Children(func() {
-		ui.Box().Key("search-field-wrap").Style(style.Grow(1), style.MinWidth(0)).Children(func() {
-			in := kit.SearchField(c, l.queryText, controls.SearchFieldOptions{
-				Label:       loc.T("surface.search"),
-				Placeholder: loc.T("search.placeholder"),
-				Focus:       l.focusSearch,
-				OnEdit: func(composing bool) {
-					l.composing.Store(composing)
-					if composing || l.syncingQuery {
-						return
-					}
-					next := l.queryText.Peek()
-					if next == l.vm.Peek().RawQuery {
-						return
-					}
-					l.core.Dispatch(appcore.Action{
-						Type:  appcore.ActionSetQuery,
-						Query: next,
-					})
-				},
-				OnKey: l.handleSearchTextKey,
-			})
-			in.Search()
-			l.searchInput = in
+func (l *LauncherUI) renderSearchInputRow(c *ui.Context, uk uikit.Kit, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
+	ui.Box().Key("search-field-wrap").Style(style.Width(style.Percent(100)), style.Shrink(0)).Children(func() {
+		uk.ClipboardSearch(c, uikit.HeaderOptions{
+			Query:       l.queryText,
+			Placeholder: loc.T("search.placeholder"),
+			FocusQuery:  l.focusSearch,
+			OnQueryEdit: func(composing bool) {
+				l.composing.Store(composing)
+				if composing || l.syncingQuery {
+					return
+				}
+				next := l.queryText.Peek()
+				if next == l.vm.Peek().RawQuery {
+					return
+				}
+				l.core.Dispatch(appcore.Action{
+					Type:  appcore.ActionSetQuery,
+					Query: next,
+				})
+			},
+			OnQueryKey: l.handleSearchTextKey,
 		})
 	})
 	_ = sem
@@ -313,30 +303,20 @@ func (l *LauncherUI) renderIncompatibleBanner(c *ui.Context, uk uikit.Kit, palet
 }
 
 func (l *LauncherUI) renderStatusBanner(c *ui.Context, uk uikit.Kit, palette *ui.Theme, sem SemanticColors, loc i18n.Localizer, banner appcore.BannerMessage) {
-	bg := sem.AccentSoft
-	fg := palette.Accent
-	switch banner.Severity {
-	case "warn", "warning":
-		bg = sem.WarningSoft
-		fg = sem.Warning
-	case "error":
-		bg = sem.DangerSoft
-		fg = sem.Danger
-	}
 	ui.Row().Key("status-banner").
-		Role(ui.RoleStatus).
+		Role(ui.RoleAlert).
 		Style(
 			style.Width(style.Percent(100)),
 			style.Padding(6, 10),
 			style.Radius(8),
-			style.Background(bg),
+			style.Background(sem.DangerSoft),
 			style.Align(style.Center),
 			style.Gap(8),
 			style.Shrink(0),
 		).Children(func() {
 		ui.Text(banner.Message).Style(
 			style.Grow(1),
-			style.TextColor(fg),
+			style.TextColor(sem.Danger),
 			style.FontSize(12),
 			style.MaxLines(2),
 		)
@@ -352,6 +332,7 @@ func (l *LauncherUI) renderStatusBanner(c *ui.Context, uk uikit.Kit, palette *ui
 				}
 			})
 		}
+		_ = palette
 		_ = loc
 	})
 }
@@ -368,7 +349,6 @@ func (l *LauncherUI) renderSearchEmptyState(c *ui.Context, uk uikit.Kit, mat Mat
 		Style(style.Grow(1), style.Width(style.Percent(100)), style.MinHeight(0)).
 		Children(func() {
 			ui.Column().Style(style.Width(style.Percent(100)), style.Gap(14), style.Padding(6, 2)).Children(func() {
-				// Clean hero guidance row (flat, no nested card!)
 				ui.Row().Style(
 					style.Width(style.Percent(100)),
 					style.Padding(12, 14),
@@ -399,7 +379,6 @@ func (l *LauncherUI) renderSearchEmptyState(c *ui.Context, uk uikit.Kit, mat Mat
 					})
 				})
 
-				// Pinned Quick-Launch strip (single-level tiles)
 				if len(vm.PinnedApps) > 0 {
 					ui.Column().Style(style.Width(style.Percent(100)), style.Gap(8)).Children(func() {
 						ui.Text(loc.T("search.empty.pinned")).Style(
@@ -446,7 +425,6 @@ func (l *LauncherUI) renderSearchEmptyState(c *ui.Context, uk uikit.Kit, mat Mat
 					})
 				}
 
-				// Recent search history
 				if len(vm.RecentQueries) > 0 {
 					ui.Column().Style(style.Width(style.Percent(100)), style.Gap(6)).Children(func() {
 						ui.Text(loc.T("search.empty.recent")).Style(
@@ -554,7 +532,6 @@ func (l *LauncherUI) renderCardResultsList(c *ui.Context, uk uikit.Kit, kit cont
 	ui.Column().Key("results-card-list").
 		Style(style.Grow(1), style.Width(style.Percent(100)), style.MinHeight(0), style.Gap(6)).
 		Children(func() {
-			// Compact section header for ScopeAll app expansion (top 5 + Expand)
 			if vm.Scope == model.ScopeAll && vm.AppResultsTotal > 0 {
 				ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Padding(0, 4), style.Shrink(0)).Children(func() {
 					ui.Text(fmt.Sprintf("%s  %d", loc.T("search.scope.apps"), vm.AppResultsTotal)).Style(
@@ -575,7 +552,6 @@ func (l *LauncherUI) renderCardResultsList(c *ui.Context, uk uikit.Kit, kit cont
 				})
 			}
 
-			// Single-level cards inside VirtualList keyed strictly by stable result_id
 			patterns.VirtualList(l.listState, patterns.VirtualListOptions{
 				Items: func() []any { return keys },
 				Label: loc.T("surface.search"),
@@ -608,7 +584,6 @@ func (l *LauncherUI) renderResultRowCard(c *ui.Context, uk uikit.Kit, kit contro
 	rightClickOpen := l.contextMenuSignal("rc:" + item.ResultID)
 	dropOpen := l.contextMenuSignal("res:" + item.ResultID)
 
-	// Single-level row card (zero nested icon-well cards, zero bulky text action buttons!)
 	ui.Box().Key("row-wrap-" + item.ResultID).
 		Style(style.Width(style.Percent(100)), style.Padding(1, 2)).
 		Children(func() {
@@ -641,14 +616,12 @@ func (l *LauncherUI) renderResultRowCard(c *ui.Context, uk uikit.Kit, kit contro
 			})
 			mat.ApplySingleLevelSurface(rowEl, selected, palette.Accent, sem.AccentSoft, true)
 
-			// Attach authentic deziro-ui right-click context menu!
 			uk.AttachContextMenu(c, rowEl, rightClickOpen, func() []uikit.MenuAction {
 				return l.buildItemContextActions(loc, item, isPinned)
 			})
 
 			rowEl.Children(func() {
 				ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(10)).Children(func() {
-					// Clean 32px icon directly inside row (no nested border box!)
 					ui.Box().Style(style.Width(32), style.Height(32), style.Justify(style.Center), style.Align(style.Center), style.Shrink(0)).Children(func() {
 						ui.Dynamic(func() {
 							_ = l.iconRev.Get()
@@ -668,7 +641,6 @@ func (l *LauncherUI) renderResultRowCard(c *ui.Context, uk uikit.Kit, kit contro
 						})
 					})
 
-					// Title + subtitle / path / tags
 					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 						ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(6)).Children(func() {
 							ui.Text(item.DisplayName).Style(
@@ -703,7 +675,6 @@ func (l *LauncherUI) renderResultRowCard(c *ui.Context, uk uikit.Kit, kit contro
 						}
 					})
 
-					// File metadata (size + mtime)
 					if item.Kind != model.ItemKindApp {
 						var meta []string
 						if sz := FormatBytes(item.SizeBytes); sz != "" {
@@ -721,24 +692,27 @@ func (l *LauncherUI) renderResultRowCard(c *ui.Context, uk uikit.Kit, kit contro
 						}
 					}
 
-					// Sleek custom icon buttons on selected row + always-available "More" menu button!
 					ui.Row().Style(style.Align(style.Center), style.Gap(2), style.Shrink(0)).Children(func() {
 						if selected {
 							for _, act := range item.AvailableActions {
 								act := act
-								icon := actionIconSVG(act, isPinned)
 								lbl := ActionLabelLoc(loc, act)
 								if act == model.ActionPin && isPinned {
 									lbl = loc.T("action.unpin")
 								}
 								active := act == model.ActionOpen || act == model.ActionLaunch || (act == model.ActionPin && isPinned)
-								renderIconBtn("act-"+item.ResultID+"-"+string(act), icon, lbl, 26, palette, sem, active, act == model.ActionHide, false, func() {
-									l.dispatchItemAction(item, act, isPinned)
-								})
+								if ukName := actionUIKitIconName(act, isPinned); ukName != "" {
+									uk.IconButton(c, ukName, lbl, active, false).Key("act-" + item.ResultID + "-" + string(act)).OnClick(func() {
+										l.dispatchItemAction(item, act, isPinned)
+									})
+								} else {
+									renderIconBtn("act-"+item.ResultID+"-"+string(act), actionIconSVG(act, isPinned), lbl, 26, palette, sem, active, act == model.ActionHide, false, func() {
+										l.dispatchItemAction(item, act, isPinned)
+									})
+								}
 							}
 						}
-						// Anchored deziro-ui dropdown menu triggered by compact "⋯" button
-						choices := make([]controls.MenuChoice, 0, len(item.AvailableActions))
+						choices := make([]controls.MenuChoice, 0, len(item.AvailableActions)+1)
 						for _, act := range item.AvailableActions {
 							lbl := ActionLabelLoc(loc, act)
 							if act == model.ActionPin && isPinned {
@@ -749,15 +723,24 @@ func (l *LauncherUI) renderResultRowCard(c *ui.Context, uk uikit.Kit, kit contro
 								Label: lbl,
 							})
 						}
+						if item.Kind == model.ItemKindApp && item.AppID != "" {
+							choices = append(choices, controls.MenuChoice{
+								ID:    "__set_alias__",
+								Label: loc.T("action.set_alias"),
+							})
+						}
 						if len(choices) > 0 {
 							kit.WithCompactControls().Menu(c, dropOpen, "⋯", choices, func(pickedID string) {
+								if pickedID == "__set_alias__" {
+									l.openAliasModal(item.AppID, item.DisplayName)
+									return
+								}
 								l.dispatchItemAction(item, model.ActionKind(pickedID), isPinned)
 							}).Tooltip(loc.T("context.menu.more"))
 						}
 					})
 				})
 
-				// Verified content snippets (max 2, Spec §3.1)
 				if len(item.MatchInfo.Snippets) > 0 {
 					maxSnip := len(item.MatchInfo.Snippets)
 					if maxSnip > 2 {
@@ -788,6 +771,26 @@ func (l *LauncherUI) renderResultRowCard(c *ui.Context, uk uikit.Kit, kit contro
 				}
 			})
 		})
+}
+
+func actionUIKitIconName(act model.ActionKind, isPinned bool) string {
+	switch act {
+	case model.ActionOpen, model.ActionLaunch:
+		return "open"
+	case model.ActionPin:
+		if isPinned {
+			return "unpin"
+		}
+		return "pin"
+	case model.ActionUnpin:
+		return "unpin"
+	case model.ActionEdit:
+		return "edit"
+	case model.ActionAddToLauncher:
+		return "add"
+	default:
+		return ""
+	}
 }
 
 func actionIconSVG(act model.ActionKind, isPinned bool) *ui.SVG {

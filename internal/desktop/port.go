@@ -129,6 +129,9 @@ type DesktopPort interface {
 	// GetIcon retrieves icon bytes via the bounded 16 MiB LRU cache keyed by target+size+DPI+theme.
 	GetIcon(ctx context.Context, req IconRequest) (IconData, error)
 
+	// IconCached performs a pure O(1) non-blocking icon cache lookup without invoking OS icon extraction (v0.1.2).
+	IconCached(req IconRequest) (IconData, bool)
+
 	// IconCacheStats returns current icon cache memory usage and hit/eviction counters.
 	IconCacheStats() IconCacheStats
 
@@ -161,6 +164,27 @@ type DesktopPort interface {
 	// CustomShortcutCommandFor returns the copyable CLI command for Search ("deziromenu --search")
 	// or Launchpad ("deziromenu --launchpad").
 	CustomShortcutCommandFor(surface model.SurfaceMode) string
+
+	// StartHotkeyCapture begins live global key/combo recording (v0.1.2).
+	// Pressing Esc invokes onCancel; pressing a valid key (double_tap/long_press) or combo invokes onCaptured.
+	StartHotkeyCapture(trigger model.HotkeyTrigger, thresholdMs int, onCaptured func(model.HotkeyBinding), onCancel func()) error
+
+	// StopHotkeyCapture cancels any active live hotkey recording session.
+	StopHotkeyCapture()
+
+	// PickFile opens a native OS file picker dialog (e.g. for adding portable executables, v0.1.2).
+	// Returns ("", nil) if the user cancels the dialog.
+	PickFile(title string, filters []string) (string, error)
+
+	// SaveFile opens a native OS save-file dialog (e.g. for exporting diagnostics JSON, v0.1.2).
+	// Returns ("", nil) if the user cancels the dialog.
+	SaveFile(title, defaultName string) (string, error)
+
+	// LaunchNTFSHelperElevated launches the Windows NTFS metadata helper with UAC elevation ("runas", v0.1.2).
+	LaunchNTFSHelperElevated(helperPath string) error
+
+	// TrimWorkingSet requests the OS to trim the current process's working set (v0.1.2 low-memory mode).
+	TrimWorkingSet() error
 
 	// Close releases background OS resources (e.g., Windows WH_KEYBOARD_LL message-loop thread).
 	Close() error

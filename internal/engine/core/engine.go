@@ -26,24 +26,28 @@ import (
 )
 
 const (
-	defaultDomainID          = "dom_local"
-	maxPendingWatchEvents    = 2048
-	maxEventHistory          = 512
-	defaultDebounceInterval  = 120 * time.Millisecond
-	diskReserveSafetyBytes   = 64 << 20 // Keep 64 MiB headroom for atomic manifest/revocation commits
+	defaultDomainID           = "dom_local"
+	maxPendingWatchEvents     = 2048
+	maxEventHistory           = 512
+	defaultDebounceInterval   = 400 * time.Millisecond
+	minOverflowRescanCooldown = 30 * time.Second
+	diskReserveSafetyBytes    = 64 << 20 // Keep 64 MiB headroom for atomic manifest/revocation commits
 )
 
 // Options configures a DeziroMenu Engine instance.
 type Options struct {
-	InstanceID       string
-	OwnerMode        model.OwnerMode
-	StateDir         string
-	IndexDir         string
-	Extractor        ContentExtractor
-	NTFSHelperClient *ntfshelper.HelperClient
-	Limits           model.ResourceLimits
-	DebounceWindow   time.Duration
-	DisableWatchers  bool
+	InstanceID            string
+	OwnerMode             model.OwnerMode
+	StateDir              string
+	IndexDir              string
+	ProtectedPaths        []string
+	Extractor             ContentExtractor
+	NTFSHelperClient      *ntfshelper.HelperClient
+	Limits                model.ResourceLimits
+	DebounceWindow        time.Duration
+	DeltaCompactThreshold int
+	DeltaCompactQuiet     time.Duration
+	DisableWatchers       bool
 }
 
 // EngineEvent is broadcast to IPC subscribers with a monotonically increasing Seq.
@@ -66,15 +70,18 @@ type persistedEngineState struct {
 }
 
 type sourceRuntime struct {
-	source         model.Source
-	status         model.IndexStatus
-	watcher        platform.Watcher
-	watchCancel    context.CancelFunc
-	ntfsCheckpoint *ntfshelper.JournalCheckpoint
-	dirtySubtrees  map[string]struct{}
-	dirtyFull      bool
-	pausedDirty    bool
-	pausedEvents   int
+	source          model.Source
+	status          model.IndexStatus
+	watcher         platform.Watcher
+	watchCancel     context.CancelFunc
+	ntfsCheckpoint  *ntfshelper.JournalCheckpoint
+	dirtySubtrees   map[string]struct{}
+	dirtyPaths      map[string]struct{}
+	dirtyFull       bool
+	overflowPending bool
+	lastFullScan    time.Time
+	pausedDirty     bool
+	pausedEvents    int
 }
 
 type contentTask struct {
@@ -117,8 +124,9 @@ type Engine struct {
 
 	// Transient working entry map hydrated ONLY during mutations and dropped ONLY AFTER
 	// publishSnapshot() swaps e.currentSnap and verifies entriesDirtySeq is unchanged (v0.1.0).
-	entries            map[string]*IndexedEntry // nil at rest!
-	entriesDirtySeq    uint64
+	entries             map[string]*IndexedEntry // nil at rest!
+	entriesDirtySeq     uint64
+	publishedEntriesSeq uint64
 	currentNameShard   string
 	currentNameSHA256  string
 	currentNameCount   int
@@ -133,6 +141,14 @@ type Engine struct {
 	snapMu      sync.RWMutex
 	currentSnap *Snapshot
 	oldSnap     *Snapshot
+
+	// Lightweight in-memory live watcher delta overlay + deferred compaction (v0.1.2).
+	deltaCompactThreshold int
+	deltaCompactQuiet     time.Duration
+	deltaMu               sync.RWMutex
+	delta                 deltaState
+	compactions           atomic.Uint64
+	fullPublishes         atomic.Uint64
 
 	// Bounded LRU caches (32 MiB filename, 32 MiB content/snippet; Spec §15.2).
 	nameQueryCache *BoundedByteCache[[]uint32]
@@ -206,6 +222,24 @@ func Open(opts Options) (*Engine, error) {
 	if debounce <= 0 {
 		debounce = defaultDebounceInterval
 	}
+	compactThreshold := opts.DeltaCompactThreshold
+	if compactThreshold <= 0 {
+		compactThreshold = defaultDeltaCompactThreshold
+	}
+	compactQuiet := opts.DeltaCompactQuiet
+	if compactQuiet <= 0 {
+		compactQuiet = defaultDeltaCompactQuiet
+	}
+
+	protected := []string{platform.NormalizeRootPath(opts.StateDir), platform.NormalizeRootPath(opts.IndexDir)}
+	for _, pp := range opts.ProtectedPaths {
+		if pp != "" {
+			normPP := platform.NormalizeRootPath(pp)
+			if !containsString(protected, normPP) {
+				protected = append(protected, normPP)
+			}
+		}
+	}
 
 	ntfsCli := opts.NTFSHelperClient
 	if ntfsCli == nil && runtime.GOOS == "windows" {
@@ -219,9 +253,12 @@ func Open(opts Options) (*Engine, error) {
 		startedAt:                 time.Now().UTC(),
 		stateDir:                  opts.StateDir,
 		indexDir:                  opts.IndexDir,
-		protectedPaths:            []string{platform.NormalizeRootPath(opts.StateDir), platform.NormalizeRootPath(opts.IndexDir)},
+		protectedPaths:            protected,
 		limits:                    limits,
 		debounceWindow:            debounce,
+		deltaCompactThreshold:     compactThreshold,
+		deltaCompactQuiet:         compactQuiet,
+		delta:                     newDeltaState(0),
 		disableWatch:              opts.DisableWatchers,
 		extractor:                 opts.Extractor,
 		ntfsClient:                ntfsCli,
@@ -275,9 +312,15 @@ func Open(opts Options) (*Engine, error) {
 		e.snapMu.Unlock()
 	}
 
-	// Start bounded content extraction worker goroutine.
-	e.wg.Add(1)
+	// Sync delta base generation with loaded snapshot.
+	e.deltaMu.Lock()
+	e.delta.resetLocked(e.generation)
+	e.deltaMu.Unlock()
+
+	// Start bounded content extraction worker goroutine and deferred quiet-period delta compactor.
+	e.wg.Add(2)
 	go e.contentWorkerLoop()
+	go e.deltaCompactionLoop()
 
 	// Start watchers and startup bounded metadata reconciliation for existing sources (Spec IDX-004, AC-IDX-04).
 	e.startExistingSources()
@@ -290,9 +333,8 @@ func (e *Engine) Close() error {
 	if e == nil || !e.closed.CompareAndSwap(false, true) {
 		return nil
 	}
-	e.cancel()
 
-	// Stop all watchers.
+	// Stop all watchers first so no new live deltas arrive during final compaction.
 	e.mu.Lock()
 	for _, sr := range e.sources {
 		if sr.watchCancel != nil {
@@ -306,6 +348,12 @@ func (e *Engine) Close() error {
 	_ = e.saveStateLocked()
 	e.mu.Unlock()
 
+	// Persist any accumulated live watcher delta overlay cleanly before shutting down.
+	if e.hasPendingDelta() {
+		_ = e.compactDeltaToBase()
+	}
+
+	e.cancel()
 	e.wg.Wait()
 
 	// Cancel any lingering readers and release mappings.
@@ -595,6 +643,10 @@ func (e *Engine) AddSource(params protocol.SourcesAddParams) (protocol.SourcesAd
 	// Apply safe default content policy bounds while strictly keeping IncludeGitWorktrees=false (TXT-001).
 	cp := sanitizeContentPolicy(params.ContentPolicy, e.limits)
 	np := params.NamePolicy
+	// Populate visible, user-editable default volatile OS/cache exclusions when indexing a whole Windows drive root (v0.1.2).
+	if len(np.ExcludePaths) == 0 && len(np.ExcludeGlobs) == 0 && platform.IsDriveRoot(normRoot) {
+		np.ExcludePaths, np.ExcludeGlobs = platform.DefaultDriveExclusions(normRoot)
+	}
 
 	e.mu.Lock()
 	existingList := e.sourceSliceLocked()
@@ -649,6 +701,7 @@ func (e *Engine) AddSource(params protocol.SourcesAddParams) (protocol.SourcesAd
 		source:        src,
 		status:        st,
 		dirtySubtrees: make(map[string]struct{}),
+		dirtyPaths:    make(map[string]struct{}),
 	}
 	e.sources[src.SourceID] = sr
 	if err := e.saveStateLocked(); err != nil {
@@ -843,7 +896,7 @@ func (e *Engine) ResumeIndex(sourceID string) protocol.IndexControlResult {
 			continue
 		}
 		if sr.status.State == model.SourceStatePaused {
-			if sr.pausedDirty || sr.dirtyFull || len(sr.dirtySubtrees) > 0 {
+			if sr.pausedDirty || sr.dirtyFull || sr.overflowPending || len(sr.dirtyPaths) > 0 || len(sr.dirtySubtrees) > 0 {
 				sr.status.State = model.SourceStateCatchingUp
 				sr.status.Reason = "reconciling changes accumulated while paused"
 				targets = append(targets, resumeTarget{id: id, inc: sr.source.Incarnation})
@@ -1184,12 +1237,15 @@ func (e *Engine) startWatcherForSource(sourceID string) {
 	crossMount := sr.source.NamePolicy.CrossMountPoints
 	excludes := append([]string(nil), e.protectedPaths...)
 	excludes = append(excludes, sr.source.NamePolicy.ExcludePaths...)
+	excludeGlobs := append([]string(nil), sr.source.NamePolicy.ExcludeGlobs...)
+	excludeGlobs = append(excludeGlobs, e.globalNameExcludeGlobs...)
 	inc := sr.source.Incarnation
 	e.mu.Unlock()
 
 	w, err := platform.NewWatcher(platform.WatcherOptions{
 		Root:             root,
 		ExcludePaths:     excludes,
+		ExcludeGlobs:     excludeGlobs,
 		CrossMountPoints: crossMount,
 	})
 	if err != nil {
@@ -1221,14 +1277,19 @@ func (e *Engine) startWatcherForSource(sourceID string) {
 	sr.watchCancel = wcancel
 	e.mu.Unlock()
 
-	e.wg.Add(1)
+	flushCh := make(chan struct{}, 1)
+	e.wg.Add(2)
 	go func() {
 		defer e.wg.Done()
-		e.watchLoop(wctx, sourceID, inc, w)
+		e.watchLoop(wctx, sourceID, inc, w, flushCh)
+	}()
+	go func() {
+		defer e.wg.Done()
+		e.watchFlushLoop(wctx, sourceID, inc, flushCh)
 	}()
 }
 
-func (e *Engine) watchLoop(ctx context.Context, sourceID string, inc uint64, w platform.Watcher) {
+func (e *Engine) watchLoop(ctx context.Context, sourceID string, inc uint64, w platform.Watcher, flushCh chan<- struct{}) {
 	timer := time.NewTimer(e.debounceWindow)
 	if !timer.Stop() {
 		select {
@@ -1254,6 +1315,21 @@ func (e *Engine) watchLoop(ctx context.Context, sourceID string, inc uint64, w p
 			}
 		case <-timer.C:
 			timerArmed = false
+			// Non-blocking handoff to watchFlushLoop so watchLoop NEVER stalls draining OS events!
+			select {
+			case flushCh <- struct{}{}:
+			default:
+			}
+		}
+	}
+}
+
+func (e *Engine) watchFlushLoop(ctx context.Context, sourceID string, inc uint64, flushCh <-chan struct{}) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-flushCh:
 			e.flushDirtySubtrees(sourceID, inc)
 		}
 	}
@@ -1281,15 +1357,14 @@ func (e *Engine) handleWatchEvent(sourceID string, inc uint64, ev platform.Watch
 	switch ev.Kind {
 	case platform.WatchEventOverflow:
 		sr.status.State = model.SourceStateCatchingUp
-		sr.status.Reason = "watcher event overflow; reconciling root"
-		sr.dirtyFull = true
-		sr.dirtySubtrees = make(map[string]struct{})
+		sr.status.Reason = "watcher event overflow; reconciling after burst settles"
+		sr.overflowPending = true
 		e.publishEvent(protocol.EventIndexStatus, sr.status)
 		return
 	case platform.WatchEventLimitReached:
 		sr.status.State = model.SourceStateDegraded
 		sr.status.Reason = "inotify watch limit reached; partial real-time coverage"
-		sr.dirtyFull = true
+		sr.overflowPending = true
 		e.publishEvent(protocol.EventIndexStatus, sr.status)
 		return
 	case platform.WatchEventRootRemoved:
@@ -1303,21 +1378,32 @@ func (e *Engine) handleWatchEvent(sourceID string, inc uint64, ev platform.Watch
 		if ev.Err != nil {
 			sr.status.Reason = ev.Err.Error()
 		}
-		sr.dirtyFull = true
+		sr.overflowPending = true
 		e.publishEvent(protocol.EventIndexStatus, sr.status)
 		return
 	}
 
-	// Coalesce into dirty parent subtrees (Spec IDX-004: avoid full-root rebuild on single file edits).
+	// Drop excluded paths immediately in O(1) before queueing any delta work (v0.1.2).
+	pathExcl := e.isWatchPathExcludedLocked(ev.Path, sr)
+	oldExcl := ev.OldPath == "" || e.isWatchPathExcludedLocked(ev.OldPath, sr)
+	if pathExcl && oldExcl {
+		return
+	}
+
+	// Coalesce changed paths into sr.dirtyPaths for O(changed) delta overlay updates (NO full-shard rebuild!).
 	if !sr.dirtyFull {
-		dir := filepath.Dir(ev.Path)
-		if ev.OldPath != "" {
-			oldDir := filepath.Dir(ev.OldPath)
-			sr.dirtySubtrees[oldDir] = struct{}{}
+		if sr.dirtyPaths == nil {
+			sr.dirtyPaths = make(map[string]struct{})
 		}
-		sr.dirtySubtrees[dir] = struct{}{}
-		if len(sr.dirtySubtrees) > 256 {
-			sr.dirtyFull = true
+		if !pathExcl && ev.Path != "" {
+			sr.dirtyPaths[ev.Path] = struct{}{}
+		}
+		if !oldExcl && ev.OldPath != "" {
+			sr.dirtyPaths[ev.OldPath] = struct{}{}
+		}
+		if len(sr.dirtyPaths) > 4096 {
+			sr.overflowPending = true
+			sr.dirtyPaths = make(map[string]struct{})
 			sr.dirtySubtrees = make(map[string]struct{})
 		}
 	}
@@ -1331,11 +1417,16 @@ func (e *Engine) flushDirtySubtrees(sourceID string, inc uint64) {
 		return
 	}
 	full := sr.dirtyFull
-	subtrees := make([]string, 0, len(sr.dirtySubtrees))
-	for d := range sr.dirtySubtrees {
-		subtrees = append(subtrees, d)
+	if sr.overflowPending && time.Since(sr.lastFullScan) >= minOverflowRescanCooldown {
+		full = true
+		sr.overflowPending = false
+	}
+	paths := make([]string, 0, len(sr.dirtyPaths))
+	for p := range sr.dirtyPaths {
+		paths = append(paths, p)
 	}
 	sr.dirtyFull = false
+	sr.dirtyPaths = make(map[string]struct{})
 	sr.dirtySubtrees = make(map[string]struct{})
 	e.mu.Unlock()
 
@@ -1343,10 +1434,10 @@ func (e *Engine) flushDirtySubtrees(sourceID string, inc uint64) {
 		e.scanAndReconcileSource(sourceID, inc, "reconcile_"+sourceID, false)
 		return
 	}
-	if len(subtrees) == 0 {
+	if len(paths) == 0 {
 		return
 	}
-	e.reconcileSubtrees(sourceID, inc, subtrees)
+	e.applyWatchDelta(sourceID, inc, paths)
 }
 
 func (e *Engine) reconcileSubtrees(sourceID string, inc uint64, subtrees []string) {
@@ -1502,11 +1593,28 @@ func (e *Engine) scanAndReconcileSource(sourceID string, inc uint64, jobID strin
 			}
 		}
 		if !usedNTFS {
-			if werr := e.walkDirInto(src.NativeRoot, src, rootStat.DeviceID, allSources, globalNameEx, discovered, &counts); werr != nil {
+			// Ordinary directory walk mode: stream directly into pointer-free CompactWalkBuilder
+			// using batched FindFirstFileExW (zero per-file CreateFileW) + low-priority pacing (v0.1.2).
+			sourceList := make([]string, 0, len(allSources))
+			for _, s := range allSources {
+				sourceList = append(sourceList, s.SourceID)
+			}
+			sort.Strings(sourceList)
+			sourceBit := make(map[string]uint32, len(sourceList))
+			for i, id := range sourceList {
+				if i < 32 {
+					sourceBit[id] = uint32(1) << uint(i)
+				}
+			}
+			walkBuilder := NewCompactWalkBuilder(1024)
+			if werr := e.walkDirCompact(src.NativeRoot, src, rootStat.DeviceID, allSources, globalNameEx, sourceBit, walkBuilder, &counts, true); werr != nil {
 				if errors.Is(werr, context.Canceled) {
 					return
 				}
 			}
+			walkedSingle := len(allSources) == 1 && allSources[0].SourceID == src.SourceID
+			e.publishCompactScan(sourceID, inc, src.PolicyRevision, walkBuilder, walkedSingle, counts, effectiveMode, fallbackReason, ntfsCP, jobID)
+			return
 		}
 	}
 
@@ -1624,6 +1732,8 @@ func (e *Engine) scanAndReconcileSource(sourceID string, inc uint64, jobID strin
 	e.mu.Lock()
 	if curSR, ok := e.sources[sourceID]; ok && curSR.source.Incarnation == inc {
 		now := time.Now().UTC()
+		curSR.lastFullScan = now
+		curSR.overflowPending = false
 		curSR.status.Generation = e.generation
 		curSR.status.LastSyncTime = &now
 		curSR.status.CheckpointTime = &now
@@ -1827,7 +1937,7 @@ func (e *Engine) ensureWorkingEntriesLocked() {
 	}
 	e.snapMu.RLock()
 	snap := e.currentSnap
-	if snap == nil || snap.NameIndex == nil || snap.NameIndex.Count() == 0 {
+	if snap == nil {
 		e.snapMu.RUnlock()
 		e.entries = make(map[string]*IndexedEntry)
 		return
@@ -1841,12 +1951,31 @@ func (e *Engine) ensureWorkingEntriesLocked() {
 	defer snap.Release(rid)
 
 	ni := snap.NameIndex
-	n := ni.Count()
-	e.entries = make(map[string]*IndexedEntry, n)
-	scratch := make([]byte, 0, 512)
-	for i := 0; i < n; i++ {
-		ent := ni.MaterializeEntry(uint32(i), scratch)
-		e.entries[ent.FileRef.OpaqueEntryID] = &ent
+	n := 0
+	if ni != nil {
+		n = ni.Count()
+	}
+	deltaSnap := e.getDeltaSnapshot(snap.Generation)
+	capHint := n
+	if deltaSnap != nil {
+		capHint += len(deltaSnap.Upserts)
+	}
+	e.entries = make(map[string]*IndexedEntry, capHint)
+	if n > 0 {
+		scratch := make([]byte, 0, 512)
+		for i := 0; i < n; i++ {
+			if deltaSnap != nil && deltaSnap.IsMasked(uint32(i)) {
+				continue
+			}
+			ent := ni.MaterializeEntry(uint32(i), scratch)
+			e.entries[ent.FileRef.OpaqueEntryID] = &ent
+		}
+	}
+	if deltaSnap != nil {
+		for _, uent := range deltaSnap.Upserts {
+			cp := *uent
+			e.entries[cp.FileRef.OpaqueEntryID] = &cp
+		}
 	}
 }
 
@@ -2404,23 +2533,12 @@ func (e *Engine) publishSnapshot() error {
 	newSnap.refs.Store(1)
 
 	// Swap snapshots enforcing MAX 1 old generation retained for active readers (Spec IDX-003, AC-QRY-08).
-	e.snapMu.Lock()
-	if e.oldSnap != nil {
-		e.oldSnap.CancelActiveReaders()
-		e.oldSnap.Retire()
-		e.oldSnap = nil
+	if namesMutated {
+		e.swapSnapshotAndResetDelta(newSnap, 0)
+		e.fullPublishes.Add(1)
+	} else {
+		e.swapSnapshotPreserveDelta(newSnap)
 	}
-	prev := e.currentSnap
-	e.currentSnap = newSnap
-	if prev != nil {
-		if prev.ActiveReaders() > 0 {
-			e.oldSnap = prev
-			prev.Retire()
-		} else {
-			prev.Retire()
-		}
-	}
-	e.snapMu.Unlock()
 
 	// Release transient e.entries ONLY AFTER e.currentSnap is live AND no concurrent mutation happened!
 	releasedEntries := false
@@ -2428,24 +2546,28 @@ func (e *Engine) publishSnapshot() error {
 		e.mu.Lock()
 		if e.entriesDirtySeq == capturedDirtySeq {
 			e.entries = nil
+			e.publishedEntriesSeq = capturedDirtySeq
 			releasedEntries = true
 		}
 		e.mu.Unlock()
 	}
 
 	totalDisk := nameBytes + contentBytes
+	e.snapMu.RLock()
 	if e.oldSnap != nil {
 		totalDisk += e.oldSnap.DiskBytes()
 	}
+	e.snapMu.RUnlock()
 	e.indexDisk.Store(totalDisk)
 
 	// Prune obsolete shard files from generations older than active current/reused shards.
 	e.pruneOldShardFiles(gen, nameFile, contentFile)
 
-	// Immediately release transient build heap back to the OS (v0.1.0 memory discipline).
+	// Immediately release transient build heap & trim OS working set back to OS (v0.1.2 memory discipline).
 	if releasedEntries && nameCount >= 500 {
 		runtime.GC()
 		debug.FreeOSMemory()
+		_ = platform.TrimProcessWorkingSet()
 	}
 	return nil
 }
@@ -2691,6 +2813,92 @@ func (e *Engine) ActiveSnapshotReaders() (currentReaders, oldReaders int) {
 		oldReaders = e.oldSnap.ActiveReaders()
 	}
 	return currentReaders, oldReaders
+}
+
+// TrimMemory releases idle query/snippet caches, idle transient working maps, Go heap pages,
+// and requests an OS working-set trim (v0.1.2 Low-Memory Mode).
+func (e *Engine) TrimMemory(ctx context.Context) (*protocol.MemoryTrimResult, error) {
+	return e.TrimMemoryWithParams(ctx, protocol.MemoryTrimParams{
+		ClearCaches:    true,
+		TrimWorkingSet: true,
+	})
+}
+
+// TrimMemoryWithParams executes a selective or full memory trim and returns before/after memory stats.
+func (e *Engine) TrimMemoryWithParams(ctx context.Context, p protocol.MemoryTrimParams) (*protocol.MemoryTrimResult, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	if e.closed.Load() {
+		return nil, model.NewError(model.ErrBackendUnavailable, "engine is closed")
+	}
+
+	clearCaches := p.ClearCaches
+	trimWorkingSet := p.TrimWorkingSet
+	if !clearCaches && !trimWorkingSet {
+		clearCaches = true
+		trimWorkingSet = true
+	}
+
+	before := captureProcessMemorySnapshot()
+	cachesCleared := 0
+
+	if clearCaches {
+		if e.nameQueryCache != nil {
+			cachesCleared += e.nameQueryCache.Len()
+			e.nameQueryCache.Clear()
+		}
+		if e.snippetCache != nil {
+			cachesCleared += e.snippetCache.Len()
+			e.snippetCache.Clear()
+		}
+
+		// Safely drop idle read-only hydrated e.entries ONLY if no uncommitted mutations exist.
+		e.mu.Lock()
+		if e.entries != nil && e.entriesDirtySeq == e.publishedEntriesSeq {
+			e.entries = nil
+		}
+		e.mu.Unlock()
+
+		// Safely drop retired old snapshot reference ONLY if zero active readers remain.
+		e.snapMu.Lock()
+		if e.oldSnap != nil && e.oldSnap.ActiveReaders() == 0 {
+			e.oldSnap.Retire()
+			e.oldSnap = nil
+		}
+		e.snapMu.Unlock()
+	}
+
+	runtime.GC()
+	debug.FreeOSMemory()
+
+	workingSetTrimmed := false
+	if trimWorkingSet {
+		if err := platform.TrimProcessWorkingSet(); err == nil {
+			workingSetTrimmed = true
+		}
+	}
+
+	after := captureProcessMemorySnapshot()
+	return &protocol.MemoryTrimResult{
+		Before:            before,
+		After:             after,
+		CachesCleared:     cachesCleared,
+		WorkingSetTrimmed: workingSetTrimmed,
+	}, nil
+}
+
+func captureProcessMemorySnapshot() protocol.MemorySnapshot {
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	ps := platform.ProcessMemoryStats()
+	return protocol.MemorySnapshot{
+		PrivateBytes:    ps.PrivateBytes,
+		WorkingSetBytes: ps.WorkingSetBytes,
+		GoHeapBytes:     ms.HeapAlloc,
+	}
 }
 
 func containsString(s []string, v string) bool {

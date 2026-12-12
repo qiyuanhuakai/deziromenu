@@ -115,10 +115,12 @@ func lowLevelKeyboardProc(nCode int32, wParam uintptr, lParam uintptr) uintptr {
 			active := llHookActive
 			llHookGlobalMu.RUnlock()
 			if active != nil && active.recognizer != nil {
+				gKey, keyName := mapVKToGestureKeyAndName(kb.vkCode)
 				ev := desktop.KeyEvent{
-					Key:  mapVKToGestureKey(kb.vkCode),
-					Down: down,
-					At:   time.Now(),
+					Key:     gKey,
+					KeyName: keyName,
+					Down:    down,
+					At:      time.Now(),
 				}
 				active.recognizer.ProcessEvent(ev)
 			}
@@ -129,19 +131,62 @@ func lowLevelKeyboardProc(nCode int32, wParam uintptr, lParam uintptr) uintptr {
 	return ret
 }
 
-func mapVKToGestureKey(vk uint32) desktop.GestureKey {
+func mapVKToGestureKeyAndName(vk uint32) (desktop.GestureKey, string) {
 	switch vk {
 	case vkControl, vkLControl, vkRControl:
-		return desktop.GestureKeyCtrl
+		return desktop.GestureKeyCtrl, "Ctrl"
 	case vkMenu, vkLMenu, vkRMenu:
-		return desktop.GestureKeyAlt
+		return desktop.GestureKeyAlt, "Alt"
 	case vkShift, vkLShift, vkRShift:
-		return desktop.GestureKeyShift
+		return desktop.GestureKeyShift, "Shift"
 	case vkLWin, vkRWin:
-		return desktop.GestureKeySuper
-	default:
-		return desktop.GestureKeyOther
+		return desktop.GestureKeySuper, "Super"
+	case 0x1B:
+		return desktop.GestureKeyOther, "Escape"
+	case 0x20:
+		return desktop.GestureKey("Space"), "Space"
+	case 0x14:
+		return desktop.GestureKey("CapsLock"), "CapsLock"
+	case 0x09:
+		return desktop.GestureKeyOther, "Tab"
+	case 0x0D:
+		return desktop.GestureKeyOther, "Enter"
+	case 0x08:
+		return desktop.GestureKeyOther, "Backspace"
+	case 0x2E:
+		return desktop.GestureKeyOther, "Delete"
+	case 0x2D:
+		return desktop.GestureKeyOther, "Insert"
+	case 0x24:
+		return desktop.GestureKeyOther, "Home"
+	case 0x23:
+		return desktop.GestureKeyOther, "End"
+	case 0x21:
+		return desktop.GestureKeyOther, "PageUp"
+	case 0x22:
+		return desktop.GestureKeyOther, "PageDown"
+	case 0x25:
+		return desktop.GestureKeyOther, "Left"
+	case 0x26:
+		return desktop.GestureKeyOther, "Up"
+	case 0x27:
+		return desktop.GestureKeyOther, "Right"
+	case 0x28:
+		return desktop.GestureKeyOther, "Down"
 	}
+	if vk >= 0x70 && vk <= 0x87 { // F1..F24
+		name := fmt.Sprintf("F%d", vk-0x70+1)
+		return desktop.GestureKey(name), name
+	}
+	if vk >= 0x30 && vk <= 0x39 { // 0..9
+		name := string(rune(vk))
+		return desktop.GestureKeyOther, name
+	}
+	if vk >= 0x41 && vk <= 0x5A { // A..Z
+		name := string(rune(vk))
+		return desktop.GestureKeyOther, name
+	}
+	return desktop.GestureKeyOther, ""
 }
 
 // Start installs the WH_KEYBOARD_LL hook on a dedicated OS-locked message-loop goroutine.

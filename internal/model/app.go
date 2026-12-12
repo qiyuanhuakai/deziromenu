@@ -14,6 +14,16 @@ const (
 	AppSourceManual AppSourceKind = "manual"
 )
 
+// AppOrigin classifies where an application entry originates (v0.1.2 Windows vs WSL vs Linux vs Manual).
+type AppOrigin string
+
+const (
+	AppOriginWindows AppOrigin = "windows"
+	AppOriginWSL     AppOrigin = "wsl"
+	AppOriginLinux   AppOrigin = "linux"
+	AppOriginManual  AppOrigin = "manual"
+)
+
 // LaunchTargetKind discriminates the LaunchTarget tagged union (Spec APP-002).
 type LaunchTargetKind string
 
@@ -116,6 +126,7 @@ func (lt LaunchTarget) Clone() LaunchTarget {
 type AppEntry struct {
 	AppID             string        `json:"app_id"`
 	SourceKind        AppSourceKind `json:"source_kind"`
+	Origin            AppOrigin     `json:"origin,omitempty"`
 	PlatformID        string        `json:"platform_id,omitempty"`
 	DisplayName       string        `json:"display_name"`
 	LaunchTarget      LaunchTarget  `json:"launch_target"`

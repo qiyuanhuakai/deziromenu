@@ -4,7 +4,7 @@ package platform
 
 import (
 	"fmt"
-	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -16,6 +16,7 @@ import (
 type windowsWatcher struct {
 	root        string
 	excludes    []string
+	excludeSubs []string // lowercased path substrings derived from simple "**/foo/bar/**" globs
 	dirHandle   windows.Handle
 	ioEvent     windows.Handle
 	stopEvent   windows.Handle
@@ -63,16 +64,25 @@ func NewWatcher(opts WatcherOptions) (Watcher, error) {
 	fsID, _ := ProbeFilesystem(root)
 	bufCap := opts.BufferSize
 	if bufCap <= 0 {
-		bufCap = 1024
+		bufCap = 4096
+	}
+	var subs []string
+	for _, g := range opts.ExcludeGlobs {
+		clean := strings.Trim(strings.ReplaceAll(g, "/", `\`), `*`)
+		clean = strings.Trim(clean, `\`)
+		if clean != "" && !strings.ContainsAny(clean, `*?`) {
+			subs = append(subs, strings.ToLower(`\`+clean))
+		}
 	}
 	w := &windowsWatcher{
-		root:      root,
-		excludes:  append([]string(nil), opts.ExcludePaths...),
-		dirHandle: h,
-		ioEvent:   ioEv,
-		stopEvent: stopEv,
-		events:    make(chan WatchEvent, bufCap),
-		caseSens:  fsID.CaseSensitive,
+		root:        root,
+		excludes:    append([]string(nil), opts.ExcludePaths...),
+		excludeSubs: subs,
+		dirHandle:   h,
+		ioEvent:     ioEv,
+		stopEvent:   stopEv,
+		events:      make(chan WatchEvent, bufCap),
+		caseSens:    fsID.CaseSensitive,
 	}
 	w.watchActive.Store(1)
 	w.wg.Add(1)
@@ -85,14 +95,14 @@ func (w *windowsWatcher) loop() {
 	defer close(w.events)
 	defer w.watchActive.Store(0)
 
-	// 64 KiB kernel notification buffer (largest reliable buffer for SMB/local volumes).
-	buf := make([]byte, 64*1024)
+	// 256 KiB kernel notification buffer for local volumes (4x headroom over 64 KiB to prevent
+	// ReadDirectoryChangesW buffer overflows during bursts); automatically falls back to 64 KiB on SMB.
+	buf := make([]byte, 256*1024)
 	const notifyFilter = windows.FILE_NOTIFY_CHANGE_FILE_NAME |
 		windows.FILE_NOTIFY_CHANGE_DIR_NAME |
 		windows.FILE_NOTIFY_CHANGE_ATTRIBUTES |
 		windows.FILE_NOTIFY_CHANGE_SIZE |
-		windows.FILE_NOTIFY_CHANGE_LAST_WRITE |
-		windows.FILE_NOTIFY_CHANGE_SECURITY
+		windows.FILE_NOTIFY_CHANGE_LAST_WRITE
 
 	handles := []windows.Handle{w.ioEvent, w.stopEvent}
 
@@ -113,6 +123,10 @@ func (w *windowsWatcher) loop() {
 			&w.ol,
 			0,
 		)
+		if err == windows.ERROR_INVALID_PARAMETER && len(buf) > 64*1024 {
+			buf = make([]byte, 64*1024)
+			continue
+		}
 		if err != nil && err != windows.ERROR_IO_PENDING {
 			if w.closed.Load() {
 				return
@@ -174,6 +188,8 @@ func (w *windowsWatcher) loop() {
 func (w *windowsWatcher) parseNotifications(data []byte) {
 	var offset uint32
 	var pendingRenameOld string
+	var lastAction uint32
+	var lastPath string
 	now := time.Now()
 
 	for int(offset)+int(unsafe.Sizeof(windows.FileNotifyInformation{})) <= len(data) {
@@ -186,7 +202,19 @@ func (w *windowsWatcher) parseNotifications(data []byte) {
 		u16Len := raw.FileNameLength / 2
 		u16 := unsafe.Slice(&raw.FileName, u16Len)
 		relName := windows.UTF16ToString(u16)
-		fullPath := filepath.Join(w.root, relName)
+		fullPath := joinWinPath(w.root, relName)
+
+		// Deduplicate consecutive identical notifications in the same kernel buffer
+		// (Windows commonly emits 2-4 back-to-back FILE_ACTION_MODIFIED events per WriteFile).
+		if raw.Action == lastAction && fullPath == lastPath && raw.Action == windows.FILE_ACTION_MODIFIED {
+			if raw.NextEntryOffset == 0 {
+				break
+			}
+			offset += raw.NextEntryOffset
+			continue
+		}
+		lastAction = raw.Action
+		lastPath = fullPath
 
 		if !w.isExcluded(fullPath) {
 			switch raw.Action {
@@ -226,6 +254,17 @@ func (w *windowsWatcher) isExcluded(p string) bool {
 	for _, ex := range w.excludes {
 		if PathUnderRoot(p, ex, w.caseSens) {
 			return true
+		}
+	}
+	if len(w.excludeSubs) > 0 {
+		lp := strings.ToLower(p)
+		for _, sub := range w.excludeSubs {
+			if idx := strings.Index(lp, sub); idx >= 0 {
+				end := idx + len(sub)
+				if end == len(lp) || lp[end] == '\\' {
+					return true
+				}
+			}
 		}
 	}
 	return false

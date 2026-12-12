@@ -83,3 +83,29 @@ func TestConfigureLaunchCmdNoConsoleFlash(t *testing.T) {
 		t.Fatalf("requires_terminal launch must not set CREATE_NO_WINDOW")
 	}
 }
+
+func TestClassifyWindowsAppOriginAndTrimWorkingSet(t *testing.T) {
+	cases := []struct {
+		name, id, entry, hint string
+		want                  model.AppOrigin
+	}{
+		{"Notepad", "Microsoft.WindowsNotepad", `shell:AppsFolder\Microsoft.WindowsNotepad`, "", model.AppOriginWindows},
+		{"Firefox (Ubuntu)", "winlnk:ubuntu/firefox.lnk", `C:\Users\u\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Ubuntu\Firefox.lnk`, "", model.AppOriginWSL},
+		{"Gedit", "winlnk:gedit.lnk", `C:\Users\u\Start Menu\Programs\gedit.lnk`, `C:\Windows\System32\wslg.exe --distro-id {1234}`, model.AppOriginWSL},
+		{"WSL App", "id", `\\wsl.localhost\Debian\usr\bin\app`, "", model.AppOriginWSL},
+	}
+	for _, tc := range cases {
+		got := ClassifyWindowsAppOrigin(tc.name, tc.id, tc.entry, tc.hint)
+		if got != tc.want {
+			t.Fatalf("ClassifyWindowsAppOrigin(%q) = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+
+	p := NewPort(desktop.PortOptions{UseMyGoRuntime: false})
+	if _, ok := p.IconCached(desktop.IconRequest{Key: "nonexistent"}); ok {
+		t.Fatalf("expected IconCached miss on empty cache")
+	}
+	if err := p.TrimWorkingSet(); err != nil {
+		t.Fatalf("TrimWorkingSet failed: %v", err)
+	}
+}

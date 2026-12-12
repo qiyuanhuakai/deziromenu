@@ -55,15 +55,15 @@ func TestMaterialToVibrancyAndLocalizedTrayMenu(t *testing.T) {
 	}
 
 	// Verify tray menu dynamically localizes across zh-CN, en, eo (never stuck on eo!)
-	sZh, lpZh, setZh, _, _, quitZh := trayMenuLabels(model.LangZhCN)
+	sZh, lpZh, setZh, _, quitZh := trayMenuLabels(model.LangZhCN)
 	if sZh != "打开搜索" || lpZh != "打开启动台" || setZh != "设置" || quitZh == "" {
 		t.Fatalf("unexpected zh-CN tray labels: %q %q %q %q", sZh, lpZh, setZh, quitZh)
 	}
-	sEn, lpEn, setEn, _, _, _ := trayMenuLabels(model.LangEn)
+	sEn, lpEn, setEn, _, _ := trayMenuLabels(model.LangEn)
 	if sEn != "Open Search" || lpEn != "Open Launchpad" || setEn != "Settings" {
 		t.Fatalf("unexpected en tray labels: %q %q %q", sEn, lpEn, setEn)
 	}
-	sEo, lpEo, _, _, _, _ := trayMenuLabels(model.LangEo)
+	sEo, lpEo, _, _, _ := trayMenuLabels(model.LangEo)
 	if sEo == sZh || lpEo == lpEn {
 		t.Fatalf("expected distinct eo tray labels, got %q %q", sEo, lpEo)
 	}

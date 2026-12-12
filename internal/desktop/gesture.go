@@ -20,9 +20,12 @@ const (
 	GestureKeyOther GestureKey = "Other"
 )
 
-// NormalizeGestureKey canonicalizes a user-configured key name (e.g. "ctrl", "Control", "LAlt") to GestureKey.
+// NormalizeGestureKey canonicalizes a user-configured key name (e.g. "ctrl", "Control", "LAlt", "Space", "F1") to GestureKey.
 func NormalizeGestureKey(raw string) GestureKey {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
+	trimmed := strings.TrimSpace(raw)
+	switch strings.ToLower(trimmed) {
+	case "":
+		return GestureKeyNone
 	case "ctrl", "control", "lctrl", "rctrl", "leftctrl", "rightctrl":
 		return GestureKeyCtrl
 	case "alt", "option", "menu", "lalt", "ralt", "leftalt", "rightalt":
@@ -31,17 +34,28 @@ func NormalizeGestureKey(raw string) GestureKey {
 		return GestureKeyShift
 	case "super", "win", "meta", "cmd", "command", "lwin", "rwin":
 		return GestureKeySuper
-	default:
+	case "other":
 		return GestureKeyOther
+	default:
+		return GestureKey(strings.ToUpper(trimmed[:1]) + trimmed[1:])
 	}
 }
 
 // KeyEvent represents a single low-level keyboard or interrupting input event fed into GestureRecognizer.
 type KeyEvent struct {
 	Key            GestureKey
+	KeyName        string // Canonical key name (e.g. "Ctrl", "Alt", "Space", "K", "Escape", "F1") for live hotkey capture
 	Down           bool
 	At             time.Time
 	NonTargetInput bool // Set true for mouse clicks or non-keyboard interrupts that must cancel gestures.
+}
+
+type captureSession struct {
+	active      bool
+	trigger     model.HotkeyTrigger
+	thresholdMs int
+	onCaptured  func(model.HotkeyBinding)
+	onCancel    func()
 }
 
 type tapPhase int
@@ -86,6 +100,7 @@ type GestureRecognizer struct {
 	mu           sync.Mutex
 	slots        map[string]*gestureSlotState
 	heldKeys     map[GestureKey]bool
+	capture      captureSession
 	nowFn        func() time.Time
 	useRealTimer bool
 }
@@ -167,6 +182,46 @@ func (g *GestureRecognizer) Reset() {
 	}
 }
 
+// StartCapture enters live hotkey recording mode, temporarily suppressing normal hotkey triggers.
+// Esc cancels capture; any key immediately completes double_tap/long_press capture;
+// modifier(s)+key (or F1..F24) completes combo capture (v0.1.2).
+func (g *GestureRecognizer) StartCapture(trigger model.HotkeyTrigger, thresholdMs int, onCaptured func(model.HotkeyBinding), onCancel func()) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if thresholdMs <= 0 {
+		if trigger == model.HotkeyTriggerLongPress {
+			thresholdMs = 450
+		} else {
+			thresholdMs = 350
+		}
+	}
+	g.capture = captureSession{
+		active:      true,
+		trigger:     trigger,
+		thresholdMs: thresholdMs,
+		onCaptured:  onCaptured,
+		onCancel:    onCancel,
+	}
+	g.heldKeys = make(map[GestureKey]bool)
+	for _, s := range g.slots {
+		poisonSlotLocked(s)
+	}
+}
+
+// StopCapture exits live hotkey recording mode without invoking callbacks.
+func (g *GestureRecognizer) StopCapture() {
+	g.mu.Lock()
+	g.capture = captureSession{}
+	g.mu.Unlock()
+}
+
+// IsCapturing reports whether live hotkey recording is currently active.
+func (g *GestureRecognizer) IsCapturing() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.capture.active
+}
+
 // ProcessEvent feeds a single key/interrupt event and returns any triggered callbacks (invoked outside lock).
 func (g *GestureRecognizer) ProcessEvent(ev KeyEvent) []string {
 	if ev.At.IsZero() {
@@ -174,6 +229,17 @@ func (g *GestureRecognizer) ProcessEvent(ev KeyEvent) []string {
 	}
 
 	g.mu.Lock()
+	if g.capture.active {
+		cbCaptured, cbCancel, binding := g.stepCaptureLocked(ev)
+		g.mu.Unlock()
+		if cbCancel != nil {
+			cbCancel()
+		} else if cbCaptured != nil {
+			cbCaptured(binding)
+		}
+		return nil
+	}
+
 	var firedCallbacks []func()
 	var firedSlots []string
 
@@ -257,6 +323,91 @@ func (g *GestureRecognizer) Tick(now time.Time) []string {
 		cb()
 	}
 	return firedSlots
+}
+
+func (g *GestureRecognizer) stepCaptureLocked(ev KeyEvent) (onCaptured func(model.HotkeyBinding), onCancel func(), binding model.HotkeyBinding) {
+	if ev.NonTargetInput {
+		return nil, nil, model.HotkeyBinding{}
+	}
+	keyName := strings.TrimSpace(ev.KeyName)
+	if keyName == "" && ev.Key != GestureKeyNone && ev.Key != GestureKeyOther {
+		keyName = string(ev.Key)
+	}
+
+	// Track modifier state for combo capture.
+	if ev.Key == GestureKeyCtrl || ev.Key == GestureKeyAlt || ev.Key == GestureKeyShift || ev.Key == GestureKeySuper {
+		if ev.Down {
+			g.heldKeys[ev.Key] = true
+		} else {
+			delete(g.heldKeys, ev.Key)
+		}
+	}
+
+	if !ev.Down || keyName == "" {
+		return nil, nil, model.HotkeyBinding{}
+	}
+
+	if strings.EqualFold(keyName, "Escape") || strings.EqualFold(keyName, "Esc") {
+		cancel := g.capture.onCancel
+		g.capture = captureSession{}
+		return nil, cancel, model.HotkeyBinding{}
+	}
+
+	switch g.capture.trigger {
+	case model.HotkeyTriggerDoubleTap, model.HotkeyTriggerLongPress:
+		b := model.HotkeyBinding{
+			Trigger:     g.capture.trigger,
+			Key:         keyName,
+			ThresholdMs: g.capture.thresholdMs,
+		}
+		cb := g.capture.onCaptured
+		g.capture = captureSession{}
+		return cb, nil, b
+
+	case model.HotkeyTriggerCombo:
+		// Wait for a non-modifier key to complete the combo.
+		if ev.Key == GestureKeyCtrl || ev.Key == GestureKeyAlt || ev.Key == GestureKeyShift || ev.Key == GestureKeySuper {
+			return nil, nil, model.HotkeyBinding{}
+		}
+		var parts []string
+		if g.heldKeys[GestureKeyCtrl] {
+			parts = append(parts, "Ctrl")
+		}
+		if g.heldKeys[GestureKeyAlt] {
+			parts = append(parts, "Alt")
+		}
+		if g.heldKeys[GestureKeyShift] {
+			parts = append(parts, "Shift")
+		}
+		if g.heldKeys[GestureKeySuper] {
+			parts = append(parts, "Super")
+		}
+		// Require at least one modifier unless a function key (F1..F24) is pressed.
+		if len(parts) == 0 && !isFunctionKeyName(keyName) {
+			return nil, nil, model.HotkeyBinding{}
+		}
+		parts = append(parts, keyName)
+		b := model.HotkeyBinding{
+			Trigger: model.HotkeyTriggerCombo,
+			Combo:   strings.Join(parts, "+"),
+		}
+		cb := g.capture.onCaptured
+		g.capture = captureSession{}
+		return cb, nil, b
+	}
+	return nil, nil, model.HotkeyBinding{}
+}
+
+func isFunctionKeyName(name string) bool {
+	if len(name) < 2 || (name[0] != 'F' && name[0] != 'f') {
+		return false
+	}
+	for i := 1; i < len(name); i++ {
+		if name[i] < '0' || name[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func (g *GestureRecognizer) hasOtherHeldKeyLocked(exclude GestureKey) bool {

@@ -119,6 +119,9 @@ func TestConfigLoadSaveMigrationAndDowngradeProtection(t *testing.T) {
 		cfg.Appearance.Material != model.MaterialSystem ||
 		cfg.Appearance.ColorScheme != model.ColorSchemeSystem ||
 		cfg.Appearance.Language != model.LangSystem ||
+		cfg.Appearance.Opacity != 0.92 ||
+		cfg.Appearance.LaunchpadIconSize != 40 ||
+		cfg.LowMemory.Enabled ||
 		!cfg.AutoUpdate.Enabled {
 		t.Fatalf("unexpected default config: %+v err=%v", cfg, err)
 	}

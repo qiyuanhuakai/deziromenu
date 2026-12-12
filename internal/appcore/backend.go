@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
 	"time"
 
@@ -74,16 +75,9 @@ func (c *Core) handleBackendDisconnectedLocked(err error) {
 		c.subCancel()
 		c.subCancel = nil
 	}
-	reason := "索引引擎连接已断开，应用启动台仍可正常使用"
-	if err != nil {
-		reason = fmt.Sprintf("索引引擎不可用 (%s)，应用启动台仍可正常使用", err.Error())
-	}
-	c.vm.Banner = &BannerMessage{
-		Severity: "warning",
-		Code:     model.ErrBackendUnavailable,
-		Title:    "索引引擎未连接",
-		Message:  reason,
-	}
+	// Spec v0.1.2: Do NOT spam top-of-window banners on startup/transient disconnect;
+	// keep status visible inside Settings & Diagnostics while app launchpad remains 100% usable.
+	c.vm.Banner = nil
 
 	// Bounded exponential backoff reconnect (1s -> 2s -> 4s -> 8s -> max 30s, Spec §13.4).
 	if c.opts.DisableReconnectLoop || c.engine == nil {
@@ -170,6 +164,57 @@ func (c *Core) handleBackendSourcesLoadedLocked(ev internalEvent) {
 	c.refreshSourceModeViewsLocked()
 	c.refreshContentCoverageSummaryLocked()
 	c.refreshStatusBannerLocked()
+	c.maybeSeedDefaultSourceLocked()
+}
+
+// maybeSeedDefaultSourceLocked automatically seeds C:\ on Windows (or $HOME on Linux) as a
+// filename-only source on first startup when no sources exist yet (v0.1.2).
+// Marks DefaultsSeeded=true so explicitly removing all sources later never re-seeds them.
+func (c *Core) maybeSeedDefaultSourceLocked() {
+	if c.config.Indexing.DefaultsSeeded || len(c.vm.Sources) > 0 || c.engine == nil || !c.vm.BackendConnected {
+		return
+	}
+	defaultRoot := defaultSystemSearchRoot()
+	if defaultRoot == "" {
+		return
+	}
+	c.config.Indexing.DefaultsSeeded = true
+	c.vm.Config = c.config
+	c.persistConfigLocked()
+
+	cp := model.DefaultContentPolicy()
+	cp.Enabled = false // Filename-only by default (never silently index full-disk content!)
+	params := protocol.SourcesAddParams{
+		NativeRoot:    defaultRoot,
+		DisplayName:   defaultRoot,
+		Mode:          model.SourceModeAuto,
+		NamePolicy:    model.NamePolicy{Enabled: true},
+		ContentPolicy: cp,
+	}
+	ctx := c.loopCtx
+	go func() {
+		rCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if _, err := c.engine.SourcesAdd(rCtx, params); err == nil {
+			c.spawnSourcesRefresh()
+		}
+	}()
+}
+
+func defaultSystemSearchRoot() string {
+	if runtime.GOOS == "windows" {
+		if info, err := os.Stat(`C:\`); err == nil && info.IsDir() {
+			return `C:\`
+		}
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			return home
+		}
+		return ""
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return home
+	}
+	return ""
 }
 
 func (c *Core) handleProtocolEventLocked(f *protocol.Frame) {
@@ -225,20 +270,23 @@ func (c *Core) upsertIndexStatusLocked(st model.IndexStatus) {
 	c.vm.IndexStatuses = append(c.vm.IndexStatuses, st)
 }
 
+// refreshStatusBannerLocked surfaces ONLY genuine critical actionable errors in the top banner (v0.1.2).
+// Routine states (scanning, rebuilding, catching up, offline, degraded, external daemon, NTFS helper absent)
+// are shown cleanly inside Settings & Diagnostics without cluttering the main window.
 func (c *Core) refreshStatusBannerLocked() {
 	if !c.vm.BackendConnected && c.engine != nil {
+		c.vm.Banner = nil
 		return
 	}
-	// Priority: Corrupt > PermissionDenied > Error > Degraded > Offline > Scanning/Rebuilding > External Daemon notice.
 	for _, st := range c.vm.IndexStatuses {
 		switch st.State {
 		case model.SourceStateCorrupt:
 			c.vm.Banner = &BannerMessage{
 				Severity:    "error",
 				Code:        model.ErrIndexCorrupt,
-				Title:       "索引校验失败",
+				Title:       i18n.T(c.vm.ActiveLocale, "settings.indexing.rebuild"),
 				Message:     st.Reason,
-				ActionLabel: "重建索引",
+				ActionLabel: i18n.T(c.vm.ActiveLocale, "settings.indexing.rebuild"),
 				SourceID:    st.SourceID,
 			}
 			return
@@ -246,9 +294,9 @@ func (c *Core) refreshStatusBannerLocked() {
 			c.vm.Banner = &BannerMessage{
 				Severity:    "error",
 				Code:        model.ErrPermissionDenied,
-				Title:       "无权访问索引位置",
+				Title:       i18n.T(c.vm.ActiveLocale, "error.permission_denied"),
 				Message:     st.Reason,
-				ActionLabel: "重试",
+				ActionLabel: i18n.T(c.vm.ActiveLocale, "action.retry_source"),
 				ActionKind:  model.ActionRetrySource,
 				SourceID:    st.SourceID,
 			}
@@ -257,48 +305,12 @@ func (c *Core) refreshStatusBannerLocked() {
 			c.vm.Banner = &BannerMessage{
 				Severity: "error",
 				Code:     st.ErrorCode,
-				Title:    "索引异常",
+				Title:    i18n.T(c.vm.ActiveLocale, "settings.indexing.sources"),
 				Message:  st.Reason,
 				SourceID: st.SourceID,
 			}
 			return
-		case model.SourceStateDegraded:
-			c.vm.Banner = &BannerMessage{
-				Severity: "warning",
-				Title:    "文件监听已降级",
-				Message:  st.Reason,
-				SourceID: st.SourceID,
-			}
-			return
-		case model.SourceStateOffline:
-			c.vm.Banner = &BannerMessage{
-				Severity:    "warning",
-				Code:        model.ErrSourceOffline,
-				Title:       "部分搜索位置离线",
-				Message:     "离线位置仍保留旧索引结果，连接后自动恢复同步",
-				ActionLabel: "重试连接",
-				ActionKind:  model.ActionRetrySource,
-				SourceID:    st.SourceID,
-			}
-			return
-		case model.SourceStateScanning, model.SourceStateRebuilding, model.SourceStateCatchingUp:
-			c.vm.Banner = &BannerMessage{
-				Severity: "info",
-				Code:     model.ErrIndexBuilding,
-				Title:    "正在构建/更新索引",
-				Message:  fmt.Sprintf("已扫描 %d，已索引 %d，待提取正文 %d（已发布分片可立即搜索）", st.Counts.Scanned, st.Counts.Indexed, st.Counts.PendingExtract),
-				SourceID: st.SourceID,
-			}
-			return
 		}
-	}
-	if c.vm.BackendConnected && c.vm.BackendOwnerMode == model.OwnerModeDaemon {
-		c.vm.Banner = &BannerMessage{
-			Severity: "info",
-			Title:    "已连接到独立后台索引服务",
-			Message:  "关闭主窗口或退出 GUI 时，独立 daemon 将继续运行；可在设置或诊断页显式停止",
-		}
-		return
 	}
 	c.vm.Banner = nil
 }
@@ -694,6 +706,152 @@ func (c *Core) handleSetMaterialLocked(mat model.ThemeMaterial) error {
 	return nil
 }
 
+func (c *Core) handleSetOpacityLocked(opacity float64) error {
+	if opacity < 0.20 {
+		opacity = 0.20
+	}
+	if opacity > 1.00 {
+		opacity = 1.00
+	}
+	c.config.Appearance.Opacity = opacity
+	c.vm.Config = c.config
+	c.vm.Opacity = opacity
+	c.persistConfigLocked()
+	return nil
+}
+
+func (c *Core) handleSetLaunchpadIconSizeLocked(size int) error {
+	if size < 28 {
+		size = 28
+	}
+	if size > 64 {
+		size = 64
+	}
+	c.config.Appearance.LaunchpadIconSize = size
+	c.vm.Config = c.config
+	c.vm.LaunchpadIconSize = size
+	c.persistConfigLocked()
+	c.spawnPrewarmAppIconsLocked()
+	return nil
+}
+
+func (c *Core) handleSetLowMemoryConfigLocked(lm *model.LowMemoryConfig) error {
+	if lm == nil {
+		return nil
+	}
+	c.config.LowMemory = *lm
+	c.vm.Config = c.config
+	c.vm.LowMemory = *lm
+	c.persistConfigLocked()
+	return nil
+}
+
+func (c *Core) handleStartHotkeyCaptureLocked(surface model.SurfaceMode, trigger model.HotkeyTrigger) error {
+	if !surface.IsValid() {
+		surface = model.SurfaceSearch
+	}
+	var currentBinding model.HotkeyBinding
+	if surface == model.SurfaceLaunchpad {
+		currentBinding = c.vm.LaunchpadHotkey
+	} else {
+		currentBinding = c.vm.SearchHotkey
+	}
+	if !trigger.IsValid() {
+		trigger = currentBinding.Trigger
+	}
+	threshold := currentBinding.ThresholdMs
+	if threshold <= 0 {
+		if trigger == model.HotkeyTriggerLongPress {
+			threshold = 450
+		} else {
+			threshold = 350
+		}
+	}
+
+	c.vm.RecordingHotkeySurface = surface
+	c.vm.RecordingHotkeyTrigger = trigger
+	err := c.desktop.StartHotkeyCapture(trigger, threshold, func(b model.HotkeyBinding) {
+		cp := b
+		c.emitInternal(internalEvent{
+			kind:            evHotkeyCaptured,
+			hotkeySurface:   surface,
+			capturedBinding: &cp,
+		})
+	}, func() {
+		c.emitInternal(internalEvent{kind: evHotkeyCaptureCancelled})
+	})
+	if err != nil {
+		c.vm.RecordingHotkeySurface = ""
+		c.vm.RecordingHotkeyTrigger = ""
+		c.setErrorToastLocked(err)
+		return err
+	}
+	return nil
+}
+
+func (c *Core) handleLaunchNTFSHelperElevatedLocked(helperPath string) error {
+	if err := c.desktop.LaunchNTFSHelperElevated(helperPath); err != nil {
+		c.setErrorToastLocked(err)
+		return err
+	}
+	c.setToastLocked("success", i18n.T(c.vm.ActiveLocale, "toast.ntfs_helper_launched"))
+	return nil
+}
+
+func (c *Core) handleExportDiagnosticsJSONLocked(exportPath string) error {
+	outPath := exportPath
+	defaultName := fmt.Sprintf("deziromenu-diagnostics-%s.json", c.opts.Now().Format("20060102-150405"))
+	if outPath == "" {
+		if chosen, err := c.desktop.SaveFile(i18n.T(c.vm.ActiveLocale, "settings.data.export_diagnostics"), defaultName); err == nil {
+			if chosen == "" {
+				return nil // User cancelled native Save dialog.
+			}
+			outPath = chosen
+		} else if c.opts.Paths.StateDir != "" {
+			outPath = filepath.Join(c.opts.Paths.StateDir, defaultName)
+		} else {
+			outPath = filepath.Join(os.TempDir(), defaultName)
+		}
+	}
+
+	deskCap := c.desktop.Capabilities(c.loopCtx)
+	summary := model.DiagnosticsSummary{
+		Version:   model.CurrentVersionInfo(),
+		OwnerMode: c.vm.BackendOwnerMode,
+		UptimeSec: int64(c.opts.Now().Sub(c.startedAt).Seconds()),
+		Capabilities: model.Capability{
+			Desktop: &deskCap,
+			Engine:  c.vm.Capabilities.Engine,
+		},
+		Sources:           append([]model.IndexStatus(nil), c.vm.IndexStatuses...),
+		RecentErrorCounts: c.recentErrors,
+		Sanitized:         true,
+	}
+	if c.vm.Diagnostics != nil {
+		summary = *c.vm.Diagnostics
+		summary.Capabilities.Desktop = &deskCap
+	}
+	summary.Memory.IconCacheBytes = c.desktop.IconCacheStats().UsedBytes
+	home, _ := os.UserHomeDir()
+	user := os.Getenv("USERNAME")
+	if user == "" {
+		user = os.Getenv("USER")
+	}
+	summary = persistence.SanitizeDiagnostics(summary, home, user)
+	raw, err := json.MarshalIndent(summary, "", "  ")
+	if err != nil {
+		c.setErrorToastLocked(err)
+		return err
+	}
+	if err := persistence.WriteFileAtomic(outPath, raw, 0o600); err != nil {
+		c.setErrorToastLocked(err)
+		return err
+	}
+	c.vm.SanitizedDiagnosticsText = string(raw)
+	c.setToastLocked("success", i18n.Tf(c.vm.ActiveLocale, "toast.diagnostics_exported", outPath))
+	return nil
+}
+
 func (c *Core) handleSetThemeLocked(scheme model.ColorScheme) error {
 	if !scheme.IsValid() {
 		err := model.NewError(model.ErrInvalidQuery, fmt.Sprintf("invalid color scheme %q", scheme))
@@ -734,6 +892,9 @@ func (c *Core) syncAppearanceViewLocked() {
 	prevLocale := c.vm.ActiveLocale
 	c.vm.Material = c.config.Appearance.Material
 	c.vm.ResolvedMaterial = resolveThemeMaterial(c.config.Appearance.Material, c.vm.Capabilities.Desktop)
+	c.vm.Opacity = c.config.Appearance.Opacity
+	c.vm.LaunchpadIconSize = c.config.Appearance.LaunchpadIconSize
+	c.vm.LowMemory = c.config.LowMemory
 	c.vm.ColorScheme = c.config.Appearance.ColorScheme
 	c.vm.ResolvedTheme = resolveColorScheme(c.config.Appearance.ColorScheme, c.desktop.SystemTheme(c.loopCtx))
 	c.vm.Language = c.config.Appearance.Language

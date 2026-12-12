@@ -139,24 +139,31 @@ type ViewModel struct {
 	NTFSHelper       *model.NTFSHelperInfo   `json:"ntfs_helper,omitempty"`
 	SuggestedRoots   []desktop.SuggestedRoot `json:"suggested_roots,omitempty"`
 
-	// Settings (4 groups), Appearance (v0.1.1 Follow-System + 4 materials + light/dark + i18n), Dual Hotkeys, Auto-Update
-	Config                persistence.Config     `json:"config"`
-	Material              model.ThemeMaterial    `json:"material"`
-	ResolvedMaterial      model.ThemeMaterial    `json:"resolved_material"` // concrete "flat", "liquid_glass", "mica", or "acrylic"
-	ColorScheme           model.ColorScheme      `json:"color_scheme"`
-	ResolvedTheme         string                 `json:"resolved_theme"` // "light" or "dark"
-	Language              model.Language         `json:"language"`
-	ActiveLocale          model.Language         `json:"active_locale"` // concrete "zh-CN", "en", or "eo"
-	Incognito             bool                   `json:"incognito"`
-	AutostartEnabled      bool                   `json:"autostart_enabled"`
-	HotkeyStatus          desktop.HotkeyStatus   `json:"hotkey_status"`
-	SearchHotkey          model.HotkeyBinding    `json:"search_hotkey"`
-	SearchHotkeyStatus    desktop.HotkeyStatus   `json:"search_hotkey_status"`
-	LaunchpadHotkey       model.HotkeyBinding    `json:"launchpad_hotkey"`
-	LaunchpadHotkeyStatus desktop.HotkeyStatus   `json:"launchpad_hotkey_status"`
-	AutoUpdate            model.AutoUpdateConfig `json:"auto_update"`
-	UpdateStatus          model.UpdateStatus     `json:"update_status"`
-	Capabilities          model.Capability       `json:"capabilities"`
+	// Settings (4 groups), Appearance (v0.1.2 Follow-System + Opacity + IconSize + LowMemory + i18n), Dual Hotkeys, Auto-Update
+	Config                 persistence.Config     `json:"config"`
+	Material               model.ThemeMaterial    `json:"material"`
+	ResolvedMaterial       model.ThemeMaterial    `json:"resolved_material"` // concrete "flat", "liquid_glass", "mica", or "acrylic"
+	Opacity                float64                `json:"opacity"`           // [0.20, 1.00]
+	LaunchpadIconSize      int                    `json:"launchpad_icon_size"`
+	WindowPinned           bool                   `json:"window_pinned"`
+	LowMemory              model.LowMemoryConfig  `json:"low_memory"`
+	ColorScheme            model.ColorScheme      `json:"color_scheme"`
+	ResolvedTheme          string                 `json:"resolved_theme"` // "light" or "dark"
+	Language               model.Language         `json:"language"`
+	ActiveLocale           model.Language         `json:"active_locale"` // concrete "zh-CN", "en", or "eo"
+	Incognito              bool                   `json:"incognito"`
+	AutostartEnabled       bool                   `json:"autostart_enabled"`
+	HotkeyStatus           desktop.HotkeyStatus   `json:"hotkey_status"`
+	SearchHotkey           model.HotkeyBinding    `json:"search_hotkey"`
+	SearchHotkeyStatus     desktop.HotkeyStatus   `json:"search_hotkey_status"`
+	LaunchpadHotkey        model.HotkeyBinding    `json:"launchpad_hotkey"`
+	LaunchpadHotkeyStatus  desktop.HotkeyStatus   `json:"launchpad_hotkey_status"`
+	RecordingHotkeySurface model.SurfaceMode      `json:"recording_hotkey_surface,omitempty"`
+	RecordingHotkeyTrigger model.HotkeyTrigger    `json:"recording_hotkey_trigger,omitempty"`
+	IconsReadySeq          uint64                 `json:"icons_ready_seq"`
+	AutoUpdate             model.AutoUpdateConfig `json:"auto_update"`
+	UpdateStatus           model.UpdateStatus     `json:"update_status"`
+	Capabilities           model.Capability       `json:"capabilities"`
 
 	// Diagnostics
 	Diagnostics              *model.DiagnosticsSummary `json:"diagnostics,omitempty"`
@@ -184,12 +191,13 @@ const (
 	ActionCloseModal   ActionType = "close_modal"
 	ActionDismissToast ActionType = "dismiss_toast"
 
-	// Launchpad Surface Actions (v0.1.0)
-	ActionLaunchpadSetPage     ActionType = "launchpad_set_page"
-	ActionLaunchpadSetPageSize ActionType = "launchpad_set_page_size"
-	ActionLaunchpadFilter      ActionType = "launchpad_filter"
-	ActionLaunchpadSetCategory ActionType = "launchpad_set_category"
-	ActionLaunchpadReorderApp  ActionType = "launchpad_reorder_app"
+	// Launchpad Surface Actions (v0.1.2)
+	ActionLaunchpadSetPage         ActionType = "launchpad_set_page"
+	ActionLaunchpadSetPageSize     ActionType = "launchpad_set_page_size"
+	ActionLaunchpadFilter          ActionType = "launchpad_filter"
+	ActionLaunchpadSetCategory     ActionType = "launchpad_set_category"
+	ActionLaunchpadSetOriginFilter ActionType = "launchpad_set_origin_filter"
+	ActionLaunchpadReorderApp      ActionType = "launchpad_reorder_app"
 
 	// Query, Scope, Filter, Selection, Pagination
 	ActionSetQuery                ActionType = "set_query"
@@ -217,9 +225,12 @@ const (
 	ActionDeleteManualApp   ActionType = "delete_manual_app"
 	ActionHideApp           ActionType = "hide_app"
 	ActionRestoreApp        ActionType = "restore_app"
+	ActionBatchHideApps     ActionType = "batch_hide_apps"
+	ActionBatchRestoreApps  ActionType = "batch_restore_apps"
 	ActionSetAppPin         ActionType = "set_app_pin"
 	ActionReorderApp        ActionType = "reorder_app"
 	ActionSetAppAlias       ActionType = "set_app_alias"
+	ActionSetAppAliases     ActionType = "set_app_aliases"
 	ActionSetAppCategory    ActionType = "set_app_category"
 	ActionAddCategory       ActionType = "add_category"
 	ActionRenameCategory    ActionType = "rename_category"
@@ -238,14 +249,24 @@ const (
 	ActionClearContentIndex  ActionType = "clear_content_index"
 	ActionSetDefaultIndexMode ActionType = "set_default_index_mode"
 
-	// Settings (4 groups), Materials, i18n, Gesture Hotkeys, Auto-Update, History, Import/Export, Diagnostics
+	// Settings (4 groups), Materials, Opacity, LowMemory, i18n, Live Hotkey Capture, Auto-Update, History, Export
 	ActionUpdateAppearance         ActionType = "update_appearance"
 	ActionSetMaterial              ActionType = "set_material"
+	ActionSetOpacity               ActionType = "set_opacity"
+	ActionSetLaunchpadIconSize     ActionType = "set_launchpad_icon_size"
+	ActionToggleWindowPin          ActionType = "toggle_window_pin"
+	ActionSetWindowPin             ActionType = "set_window_pin"
+	ActionSetLowMemoryConfig       ActionType = "set_low_memory_config"
 	ActionSetTheme                 ActionType = "set_theme"
 	ActionSetLanguage              ActionType = "set_language"
 	ActionUpdateHotkey             ActionType = "update_hotkey"
 	ActionSetSurfaceHotkey         ActionType = "set_surface_hotkey"
+	ActionStartHotkeyCapture       ActionType = "start_hotkey_capture"
+	ActionCancelHotkeyCapture      ActionType = "cancel_hotkey_capture"
+	ActionCompleteHotkeyCapture    ActionType = "complete_hotkey_capture"
 	ActionCopySurfaceHotkeyCommand ActionType = "copy_surface_hotkey_command"
+	ActionLaunchNTFSHelperElevated ActionType = "launch_ntfs_helper_elevated"
+	ActionExportDiagnosticsJSON    ActionType = "export_diagnostics_json"
 	ActionSetAutostart             ActionType = "set_autostart"
 	ActionCheckUpdates             ActionType = "check_updates"
 	ActionInstallUpdate            ActionType = "install_update"
@@ -313,14 +334,16 @@ type Action struct {
 	ItemAction model.ActionKind
 
 	// App Catalog
-	AppID      string
-	ManualApp  *ManualAppInput
-	CategoryID string
-	Name       string
-	Pinned     bool
-	Order      int
-	Alias      string
-	Aliases    []string
+	AppID        string
+	AppIDs       []string
+	ManualApp    *ManualAppInput
+	CategoryID   string
+	OriginFilter model.AppOrigin
+	Name         string
+	Pinned       bool
+	Order        int
+	Alias        string
+	Aliases      []string
 
 	// Onboarding & Sources / Content
 	Onboarding        *OnboardingInput
@@ -334,13 +357,18 @@ type Action struct {
 	ContentDiskBudget *int64
 	MaxExtractWorkers *int
 
-	// Settings / Appearance / Gesture Hotkeys / Auto-Update / History / Import-Export
+	// Settings / Appearance / Gesture Hotkeys / Low-Memory / Auto-Update / History / Import-Export
 	Appearance         *persistence.AppearanceConfig
 	Material           model.ThemeMaterial
+	Opacity            float64
+	IconSize           int
+	LowMemory          *model.LowMemoryConfig
 	ColorScheme        model.ColorScheme
 	Language           model.Language
 	Hotkey             string
 	HotkeyBinding      *model.HotkeyBinding
+	HotkeyTrigger      model.HotkeyTrigger
+	HelperPath         string
 	Enabled            bool
 	CheckIntervalHours int
 	ManualCheck        bool

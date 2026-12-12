@@ -149,3 +149,56 @@ func TestGestureRecognizerLongPress(t *testing.T) {
 		t.Fatalf("intervening key must cancel long-press, got %d", hits.Load())
 	}
 }
+
+func TestGestureRecognizerLiveHotkeyCapture(t *testing.T) {
+	base := time.Date(2026, 12, 12, 14, 0, 0, 0, time.UTC)
+	rec := NewGestureRecognizer(func() time.Time { return base }, false)
+
+	var normalFired atomic.Int32
+	rec.SetSlot("search", model.DefaultSearchHotkey(), func() { normalFired.Add(1) })
+
+	// 1. Capture double_tap standalone Ctrl (normal hotkey MUST be suppressed while capturing).
+	var gotBinding model.HotkeyBinding
+	var captured atomic.Bool
+	rec.StartCapture(model.HotkeyTriggerDoubleTap, 350, func(b model.HotkeyBinding) {
+		gotBinding = b
+		captured.Store(true)
+	}, nil)
+	if !rec.IsCapturing() {
+		t.Fatalf("expected IsCapturing() == true")
+	}
+	rec.ProcessEvent(KeyEvent{Key: GestureKeyCtrl, KeyName: "Ctrl", Down: true, At: base})
+	if !captured.Load() || gotBinding.Trigger != model.HotkeyTriggerDoubleTap || gotBinding.Key != "Ctrl" {
+		t.Fatalf("expected captured double_tap Ctrl, got %+v captured=%v", gotBinding, captured.Load())
+	}
+	if rec.IsCapturing() || normalFired.Load() != 0 {
+		t.Fatalf("expected capture finished and normal hotkey suppressed")
+	}
+
+	// 2. Capture combo Alt+Space.
+	captured.Store(false)
+	rec.StartCapture(model.HotkeyTriggerCombo, 0, func(b model.HotkeyBinding) {
+		gotBinding = b
+		captured.Store(true)
+	}, nil)
+	rec.ProcessEvent(KeyEvent{Key: GestureKeyAlt, KeyName: "Alt", Down: true, At: base.Add(time.Second)})
+	if captured.Load() {
+		t.Fatalf("combo capture must wait for non-modifier key")
+	}
+	rec.ProcessEvent(KeyEvent{Key: GestureKey("Space"), KeyName: "Space", Down: true, At: base.Add(time.Second + 50*time.Millisecond)})
+	if !captured.Load() || gotBinding.Trigger != model.HotkeyTriggerCombo || gotBinding.Combo != "Alt+Space" {
+		t.Fatalf("expected combo Alt+Space, got %+v captured=%v", gotBinding, captured.Load())
+	}
+
+	// 3. Escape cancels capture cleanly.
+	var cancelled atomic.Bool
+	rec.StartCapture(model.HotkeyTriggerLongPress, 450, func(model.HotkeyBinding) {
+		t.Errorf("must not capture on Escape")
+	}, func() {
+		cancelled.Store(true)
+	})
+	rec.ProcessEvent(KeyEvent{Key: GestureKeyOther, KeyName: "Escape", Down: true, At: base.Add(2 * time.Second)})
+	if !cancelled.Load() || rec.IsCapturing() {
+		t.Fatalf("expected Escape to cancel capture cleanly")
+	}
+}

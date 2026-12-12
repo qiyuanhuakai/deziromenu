@@ -36,6 +36,7 @@ const (
 	MethodContentConfigure   = "content.configure"
 	MethodContentClear       = "content.clear"
 	MethodDiagnosticsSummary = "diagnostics.summary"
+	MethodMemoryTrim         = "memory.trim"
 	MethodDaemonStop         = "daemon.stop"
 	MethodSubscribe          = "subscribe"
 	MethodUnsubscribe        = "unsubscribe"

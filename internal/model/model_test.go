@@ -127,8 +127,17 @@ func TestDefaultsAndAppError(t *testing.T) {
 	}
 
 	ver := model.CurrentVersionInfo()
-	if ver.AppVersion != "0.1.1" || ver.IndexFormatVersion != 2 {
-		t.Fatalf("expected AppVersion 0.1.1 & IndexFormatVersion 2, got %+v", ver)
+	if ver.AppVersion != "0.1.2" || ver.IndexFormatVersion != 2 {
+		t.Fatalf("expected AppVersion 0.1.2 & IndexFormatVersion 2, got %+v", ver)
+	}
+	if got := model.DefaultSearchHotkey().DisplayLabel(model.LangZhCN); got != "双击 Ctrl" {
+		t.Fatalf("unexpected zh-CN keycap label: %q", got)
+	}
+	if got := (model.HotkeyBinding{Trigger: model.HotkeyTriggerLongPress, Key: "Alt", ThresholdMs: 450}).DisplayLabel(model.LangEn); got != "Hold Alt" {
+		t.Fatalf("unexpected en long-press keycap label: %q", got)
+	}
+	if got := (model.HotkeyBinding{Trigger: model.HotkeyTriggerLongPress, Key: "Alt", ThresholdMs: 450}).DisplayLabel(model.LangEo); got != "Tenu Alt" {
+		t.Fatalf("unexpected eo long-press keycap label: %q", got)
 	}
 
 	// Verify v0.1.1 appearance (including MaterialSystem), surface, hotkey, and updater contracts.

@@ -1,4 +1,4 @@
-# DeziroMenu Makefile (v0.1.1 multi-arch: Windows amd64/arm64, Linux amd64/arm64; no portable release)
+# DeziroMenu Makefile (v0.1.2 multi-arch: Windows amd64/arm64, Linux amd64/arm64; no portable release)
 # Native UI builds MUST use -tags mygo_nowebview (zero WebView2 / WebKitGTK).
 # Windows GUI builds MUST include -H=windowsgui so launching deziromenu.exe never flashes a console window.
 

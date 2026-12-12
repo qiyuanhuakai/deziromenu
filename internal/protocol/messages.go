@@ -207,6 +207,27 @@ type DiagnosticsSummaryResult struct {
 	Summary model.DiagnosticsSummary `json:"summary"`
 }
 
+// MemorySnapshot captures process memory metrics before/after a memory.trim call (v0.1.2).
+type MemorySnapshot struct {
+	PrivateBytes    uint64 `json:"private_bytes,omitempty"`
+	WorkingSetBytes uint64 `json:"working_set_bytes,omitempty"`
+	GoHeapBytes     uint64 `json:"go_heap_bytes"`
+}
+
+// MemoryTrimParams requests releasing idle caches and OS working set memory in deziromenud (v0.1.2).
+type MemoryTrimParams struct {
+	ClearCaches    bool `json:"clear_caches,omitempty"`
+	TrimWorkingSet bool `json:"trim_working_set,omitempty"`
+}
+
+// MemoryTrimResult reports memory statistics before and after trimming.
+type MemoryTrimResult struct {
+	Before            MemorySnapshot `json:"before"`
+	After             MemorySnapshot `json:"after"`
+	CachesCleared     int            `json:"caches_cleared"`
+	WorkingSetTrimmed bool           `json:"working_set_trimmed"`
+}
+
 // DaemonStopParams requests graceful shutdown (owner-authorized only, Spec §13.3).
 type DaemonStopParams struct {
 	Reason string `json:"reason,omitempty"`

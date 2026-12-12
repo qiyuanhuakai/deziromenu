@@ -63,6 +63,7 @@ func NewAppCatalog(st persistence.AppsState) *AppCatalog {
 		cp := m
 		cp.LaunchTarget = m.LaunchTarget.Clone()
 		cp.SourceKind = model.AppSourceManual
+		cp.Origin = model.AppOriginManual
 		if cp.AppID == "" {
 			cp.AppID = "manual:" + uuid.NewString()
 		}
@@ -104,6 +105,13 @@ func (c *AppCatalog) MergeDiscovered(discovered []model.AppEntry) {
 	for _, raw := range discovered {
 		ent := raw
 		ent.SourceKind = model.AppSourceSystem
+		if ent.Origin == "" {
+			if runtime.GOOS == "windows" {
+				ent.Origin = model.AppOriginWindows
+			} else {
+				ent.Origin = model.AppOriginLinux
+			}
+		}
 		ent.LaunchTarget = raw.LaunchTarget.Clone()
 		if ent.AppID == "" {
 			ent.AppID = "sys:" + ent.PlatformID
@@ -229,6 +237,7 @@ func (c *AppCatalog) AddManualApp(in ManualAppInput) (string, bool, error) {
 	ent := model.AppEntry{
 		AppID:             newID,
 		SourceKind:        model.AppSourceManual,
+		Origin:            model.AppOriginManual,
 		DisplayName:       displayName,
 		LaunchTarget:      in.LaunchTarget.Clone(),
 		OriginSystemAppID: in.OriginSystemID,
@@ -331,6 +340,61 @@ func (c *AppCatalog) RestoreApp(appID string) error {
 	return nil
 }
 
+// BatchHideApps marks multiple apps hidden in one atomic mutation (v0.1.2 Launchpad multi-select).
+func (c *AppCatalog) BatchHideApps(appIDs []string) int {
+	now := time.Now().UTC()
+	count := 0
+	for _, appID := range appIDs {
+		if !c.exists(appID) {
+			continue
+		}
+		ov := c.overrides[appID]
+		if ov.Hidden {
+			continue
+		}
+		ov.AppID = appID
+		ov.Hidden = true
+		ov.UpdatedAt = now
+		c.overrides[appID] = ov
+		count++
+	}
+	if count > 0 {
+		c.dirtyIndex = true
+	}
+	return count
+}
+
+// BatchRestoreApps clears hidden flags for multiple apps (or all hidden apps if appIDs is empty, v0.1.2).
+func (c *AppCatalog) BatchRestoreApps(appIDs []string) int {
+	now := time.Now().UTC()
+	count := 0
+	if len(appIDs) == 0 {
+		for id, ov := range c.overrides {
+			if ov.Hidden {
+				ov.Hidden = false
+				ov.UpdatedAt = now
+				c.overrides[id] = ov
+				count++
+			}
+		}
+	} else {
+		for _, id := range appIDs {
+			ov, ok := c.overrides[id]
+			if !ok || !ov.Hidden {
+				continue
+			}
+			ov.Hidden = false
+			ov.UpdatedAt = now
+			c.overrides[id] = ov
+			count++
+		}
+	}
+	if count > 0 {
+		c.dirtyIndex = true
+	}
+	return count
+}
+
 // SetPinned pins or unpins an app entry (Spec APP-002/004).
 func (c *AppCatalog) SetPinned(appID string, pinned bool) error {
 	if !c.exists(appID) {
@@ -359,15 +423,35 @@ func (c *AppCatalog) SetOrder(appID string, order int) error {
 	return nil
 }
 
-// SetAlias updates the user alias(es) for an app entry.
+// SetAlias updates the user alias(es) for an app entry, keeping Alias and Aliases synchronized (v0.1.2).
 func (c *AppCatalog) SetAlias(appID string, alias string, aliases []string) error {
 	if !c.exists(appID) {
 		return model.NewError(model.ErrNotFound, fmt.Sprintf("app %q not found", appID))
 	}
+	seen := make(map[string]struct{})
+	var cleanList []string
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return
+		}
+		if _, dup := seen[s]; !dup {
+			seen[s] = struct{}{}
+			cleanList = append(cleanList, s)
+		}
+	}
+	add(alias)
+	for _, a := range aliases {
+		add(a)
+	}
 	ov := c.overrides[appID]
 	ov.AppID = appID
-	ov.Alias = strings.TrimSpace(alias)
-	ov.Aliases = append([]string(nil), aliases...)
+	ov.Aliases = cleanList
+	if len(cleanList) > 0 {
+		ov.Alias = cleanList[0]
+	} else {
+		ov.Alias = ""
+	}
 	ov.UpdatedAt = time.Now().UTC()
 	c.overrides[appID] = ov
 	c.dirtyIndex = true

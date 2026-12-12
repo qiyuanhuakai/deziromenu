@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"syscall"
@@ -34,6 +35,8 @@ const (
 var (
 	user32               = windows.NewLazySystemDLL("user32.dll")
 	kernel32             = windows.NewLazySystemDLL("kernel32.dll")
+	comdlg32             = windows.NewLazySystemDLL("comdlg32.dll")
+	psapi                = windows.NewLazySystemDLL("psapi.dll")
 	procOpenClipboard    = user32.NewProc("OpenClipboard")
 	procCloseClipboard   = user32.NewProc("CloseClipboard")
 	procEmptyClipboard   = user32.NewProc("EmptyClipboard")
@@ -42,6 +45,10 @@ var (
 	procGlobalLock       = kernel32.NewProc("GlobalLock")
 	procGlobalUnlock     = kernel32.NewProc("GlobalUnlock")
 	procRtlMoveMemory    = kernel32.NewProc("RtlMoveMemory")
+	procSetWorkingSet    = kernel32.NewProc("SetProcessWorkingSetSize")
+	procEmptyWorkingSet  = psapi.NewProc("EmptyWorkingSet")
+	procGetOpenFileNameW = comdlg32.NewProc("GetOpenFileNameW")
+	procGetSaveFileNameW = comdlg32.NewProc("GetSaveFileNameW")
 )
 
 // Port implements desktop.DesktopPort on Windows 11 x64/arm64 (Spec §2, §4, §8, §9, §17.2, v0.1.0 gestures).
@@ -137,6 +144,7 @@ func (p *Port) DiscoverApps(ctx context.Context) ([]model.AppEntry, error) {
 				entries = append(entries, model.AppEntry{
 					AppID:       "win:" + id,
 					SourceKind:  model.AppSourceSystem,
+					Origin:      ClassifyWindowsAppOrigin(name, id, entryPath, ""),
 					PlatformID:  id,
 					DisplayName: name,
 					LaunchTarget: model.LaunchTarget{
@@ -197,6 +205,7 @@ func (p *Port) DiscoverApps(ctx context.Context) ([]model.AppEntry, error) {
 			entries = append(entries, model.AppEntry{
 				AppID:       appID,
 				SourceKind:  model.AppSourceSystem,
+				Origin:      ClassifyWindowsAppOrigin(base, appID, path, sniffLnkTargetHint(path)),
 				PlatformID:  path,
 				DisplayName: base,
 				LaunchTarget: model.LaunchTarget{
@@ -444,6 +453,11 @@ func (p *Port) GetIcon(ctx context.Context, req desktop.IconRequest) (desktop.Ic
 	return data, nil
 }
 
+// IconCached performs a pure O(1) non-blocking icon cache lookup (v0.1.2).
+func (p *Port) IconCached(req desktop.IconRequest) (desktop.IconData, bool) {
+	return p.iconCache.Get(desktop.CacheKey(req))
+}
+
 // IconCacheStats returns live icon cache statistics.
 func (p *Port) IconCacheStats() desktop.IconCacheStats {
 	return p.iconCache.Stats()
@@ -666,6 +680,115 @@ func (p *Port) CustomShortcutCommandFor(surface model.SurfaceMode) string {
 	return desktop.CustomShortcutCommandForSurface(surface)
 }
 
+// StartHotkeyCapture starts REAL live global hotkey recording via WH_KEYBOARD_LL on Windows (v0.1.2).
+func (p *Port) StartHotkeyCapture(trigger model.HotkeyTrigger, thresholdMs int, onCaptured func(model.HotkeyBinding), onCancel func()) error {
+	if !trigger.IsValid() {
+		return fmt.Errorf("invalid hotkey trigger %q", trigger)
+	}
+	stopHookIfUnused := func() {
+		if !p.gestureRecognizer.HasActiveSlots() && p.keyboardHook != nil {
+			p.keyboardHook.Stop()
+		}
+	}
+	wrappedCaptured := func(b model.HotkeyBinding) {
+		go func() {
+			stopHookIfUnused()
+			if onCaptured != nil {
+				onCaptured(b)
+			}
+		}()
+	}
+	wrappedCancel := func() {
+		go func() {
+			stopHookIfUnused()
+			if onCancel != nil {
+				onCancel()
+			}
+		}()
+	}
+	p.gestureRecognizer.StartCapture(trigger, thresholdMs, wrappedCaptured, wrappedCancel)
+	if p.opts.UseMyGoRuntime && p.keyboardHook != nil {
+		if err := p.keyboardHook.Start(); err != nil {
+			p.gestureRecognizer.StopCapture()
+			return err
+		}
+	}
+	return nil
+}
+
+// StopHotkeyCapture cancels any active live hotkey capture session.
+func (p *Port) StopHotkeyCapture() {
+	if p.gestureRecognizer != nil {
+		p.gestureRecognizer.StopCapture()
+		if !p.gestureRecognizer.HasActiveSlots() && p.keyboardHook != nil {
+			p.keyboardHook.Stop()
+		}
+	}
+}
+
+// PickFile opens a native Windows Open File dialog via comdlg32.dll GetOpenFileNameW (zero console flash, v0.1.2).
+func (p *Port) PickFile(title string, filters []string) (string, error) {
+	return openWindowsFileDialog(false, title, "", filters)
+}
+
+// SaveFile opens a native Windows Save File dialog via comdlg32.dll GetSaveFileNameW (zero console flash, v0.1.2).
+func (p *Port) SaveFile(title, defaultName string) (string, error) {
+	return openWindowsFileDialog(true, title, defaultName, []string{"JSON (*.json)|*.json", "All Files (*.*)|*.*"})
+}
+
+// LaunchNTFSHelperElevated launches deziromenu-ntfs-helper.exe with UAC elevation ("runas", v0.1.2).
+func (p *Port) LaunchNTFSHelperElevated(helperPath string) error {
+	path := strings.TrimSpace(helperPath)
+	if path == "" {
+		exe, err := os.Executable()
+		if err != nil {
+			return model.NewError(model.ErrTargetMissing, fmt.Sprintf("resolve executable dir: %v", err))
+		}
+		path = filepath.Join(filepath.Dir(exe), "deziromenu-ntfs-helper.exe")
+	}
+	if _, err := os.Stat(path); err != nil {
+		return model.NewError(model.ErrTargetMissing, fmt.Sprintf("deziromenu-ntfs-helper.exe not found at %s", path))
+	}
+	verb, err := windows.UTF16PtrFromString("runas")
+	if err != nil {
+		return err
+	}
+	file, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return err
+	}
+	params, err := windows.UTF16PtrFromString("serve --foreground")
+	if err != nil {
+		return err
+	}
+	dir, err := windows.UTF16PtrFromString(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	if err := windows.ShellExecute(0, verb, file, params, dir, windows.SW_HIDE); err != nil {
+		return model.NewError(model.ErrLaunchFailed, fmt.Sprintf("elevated NTFS helper launch failed: %v", err))
+	}
+	return nil
+}
+
+// TrimWorkingSet trims the current GUI process working set via SetProcessWorkingSetSize(-1, -1) (v0.1.2).
+func (p *Port) TrimWorkingSet() error {
+	debug.FreeOSMemory()
+	hProc := windows.CurrentProcess()
+	allOnes := ^uintptr(0)
+	r, _, err := procSetWorkingSet.Call(uintptr(hProc), allOnes, allOnes)
+	if r == 0 {
+		r2, _, err2 := procEmptyWorkingSet.Call(uintptr(hProc))
+		if r2 == 0 {
+			if err != nil {
+				return err
+			}
+			return err2
+		}
+	}
+	return nil
+}
+
 // Close cleanly stops any running WH_KEYBOARD_LL background hook thread.
 func (p *Port) Close() error {
 	if p.gestureRecognizer != nil {
@@ -808,6 +931,150 @@ func configureLaunchCmd(cmd *exec.Cmd, requiresTerminal bool) {
 	} else {
 		cmd.SysProcAttr.CreationFlags |= windows.CREATE_NO_WINDOW
 	}
+}
+
+// ClassifyWindowsAppOrigin distinguishes native Windows applications from WSLg / WSL entries (v0.1.2).
+func ClassifyWindowsAppOrigin(displayName, platformID, entryPath, targetHint string) model.AppOrigin {
+	combined := strings.ToLower(displayName + " " + platformID + " " + entryPath + " " + targetHint)
+	if strings.Contains(combined, "wslg.exe") ||
+		strings.Contains(combined, "wsl.exe") ||
+		strings.Contains(combined, `\\wsl$`) ||
+		strings.Contains(combined, `\\wsl.localhost`) ||
+		strings.Contains(combined, "--distro-id") ||
+		strings.Contains(combined, "msrdc.exe") && strings.Contains(combined, "wsl") {
+		return model.AppOriginWSL
+	}
+	lowEntry := strings.ToLower(filepath.ToSlash(entryPath))
+	if strings.Contains(lowEntry, "/start menu/programs/") {
+		wslDistroFolders := []string{
+			"/programs/ubuntu",
+			"/programs/debian",
+			"/programs/arch",
+			"/programs/fedora",
+			"/programs/opensuse",
+			"/programs/kali",
+			"/programs/alpine",
+			"/programs/wsl",
+		}
+		for _, marker := range wslDistroFolders {
+			if strings.Contains(lowEntry, marker) {
+				return model.AppOriginWSL
+			}
+		}
+	}
+	return model.AppOriginWindows
+}
+
+// sniffLnkTargetHint performs a bounded read (4 KiB) of a .lnk shortcut to detect WSLg targets without shell COM calls.
+func sniffLnkTargetHint(lnkPath string) string {
+	f, err := os.Open(lnkPath)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	buf := make([]byte, 4096)
+	n, _ := f.Read(buf)
+	if n <= 0 {
+		return ""
+	}
+	raw := buf[:n]
+	// Extract both ASCII and UTF-16LE printable characters into a lowercase search buffer.
+	var sb strings.Builder
+	sb.Grow(n)
+	for _, b := range raw {
+		if b >= 0x20 && b <= 0x7E {
+			sb.WriteByte(b)
+		}
+	}
+	return sb.String()
+}
+
+type openFileNameW struct {
+	lStructSize       uint32
+	hwndOwner         uintptr
+	hInstance         uintptr
+	lpstrFilter       *uint16
+	lpstrCustomFilter *uint16
+	nMaxCustFilter    uint32
+	nFilterIndex      uint32
+	lpstrFile         *uint16
+	nMaxFile          uint32
+	lpstrFileTitle    *uint16
+	nMaxFileTitle     uint32
+	lpstrInitialDir   *uint16
+	lpstrTitle        *uint16
+	flags             uint32
+	nFileOffset       uint16
+	nFileExtension    uint16
+	lpstrDefExt       *uint16
+	lCustData         uintptr
+	lpfnHook          uintptr
+	lpTemplateName    *uint16
+	pvReserved        unsafe.Pointer
+	dwReserved        uint32
+	flagsEx           uint32
+}
+
+func openWindowsFileDialog(save bool, title, defaultName string, filters []string) (string, error) {
+	const (
+		ofnPathMustExist  = 0x00000800
+		ofnFileMustExist  = 0x00001000
+		ofnOverwritePrompt = 0x00000002
+		ofnNoChangeDir    = 0x00000008
+	)
+
+	fileBuf := make([]uint16, 4096)
+	if defaultName != "" {
+		if u, err := windows.UTF16FromString(defaultName); err == nil {
+			copy(fileBuf, u)
+		}
+	}
+
+	var titlePtr *uint16
+	if title != "" {
+		titlePtr, _ = windows.UTF16PtrFromString(title)
+	}
+
+	var filterUTF16 []uint16
+	if len(filters) == 0 {
+		filters = []string{"Applications (*.exe;*.lnk;*.bat;*.cmd)|*.exe;*.lnk;*.bat;*.cmd", "All Files (*.*)|*.*"}
+	}
+	for _, f := range filters {
+		parts := strings.SplitN(f, "|", 2)
+		label := parts[0]
+		pat := "*.*"
+		if len(parts) == 2 {
+			pat = parts[1]
+		}
+		if u1, err := windows.UTF16FromString(label); err == nil {
+			filterUTF16 = append(filterUTF16, u1...)
+		}
+		if u2, err := windows.UTF16FromString(pat); err == nil {
+			filterUTF16 = append(filterUTF16, u2...)
+		}
+	}
+	filterUTF16 = append(filterUTF16, 0)
+
+	ofn := openFileNameW{
+		lStructSize: uint32(unsafe.Sizeof(openFileNameW{})),
+		lpstrFilter: &filterUTF16[0],
+		lpstrFile:   &fileBuf[0],
+		nMaxFile:    uint32(len(fileBuf)),
+		lpstrTitle:  titlePtr,
+		flags:       ofnNoChangeDir,
+	}
+	var ret uintptr
+	if save {
+		ofn.flags |= ofnOverwritePrompt
+		ret, _, _ = procGetSaveFileNameW.Call(uintptr(unsafe.Pointer(&ofn)))
+	} else {
+		ofn.flags |= ofnPathMustExist | ofnFileMustExist
+		ret, _, _ = procGetOpenFileNameW.Call(uintptr(unsafe.Pointer(&ofn)))
+	}
+	if ret == 0 {
+		return "", nil // User cancelled dialog.
+	}
+	return windows.UTF16ToString(fileBuf), nil
 }
 
 func startMenuDirs() []string {

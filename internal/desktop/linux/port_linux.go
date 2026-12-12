@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 
@@ -175,6 +176,7 @@ func (p *Port) DiscoverApps(ctx context.Context) ([]model.AppEntry, error) {
 				ent := model.AppEntry{
 					AppID:       "xdg:" + id,
 					SourceKind:  model.AppSourceSystem,
+					Origin:      model.AppOriginLinux,
 					PlatformID:  id,
 					DisplayName: strings.TrimSpace(app.Name),
 					LaunchTarget: model.LaunchTarget{
@@ -462,6 +464,11 @@ func (p *Port) GetIcon(ctx context.Context, req desktop.IconRequest) (desktop.Ic
 	return data, nil
 }
 
+// IconCached performs a pure O(1) non-blocking icon cache lookup (v0.1.2).
+func (p *Port) IconCached(req desktop.IconRequest) (desktop.IconData, bool) {
+	return p.iconCache.Get(desktop.CacheKey(req))
+}
+
 // IconCacheStats returns live icon cache statistics.
 func (p *Port) IconCacheStats() desktop.IconCacheStats {
 	return p.iconCache.Stats()
@@ -715,6 +722,72 @@ func (p *Port) CustomShortcutCommand() string {
 // CustomShortcutCommandFor returns "deziromenu --search" or "deziromenu --launchpad".
 func (p *Port) CustomShortcutCommandFor(surface model.SurfaceMode) string {
 	return desktop.CustomShortcutCommandForSurface(surface)
+}
+
+// StartHotkeyCapture marks capture state on Linux (global raw hooks are compositor-restricted; UI in-window
+// keydown capture completes via ActionCompleteHotkeyCapture cleanly).
+func (p *Port) StartHotkeyCapture(_ model.HotkeyTrigger, _ int, _ func(model.HotkeyBinding), _ func()) error {
+	return nil
+}
+
+// StopHotkeyCapture ends any active capture session on Linux.
+func (p *Port) StopHotkeyCapture() {}
+
+// PickFile opens a native Linux file dialog using zenity or kdialog when available (v0.1.2).
+func (p *Port) PickFile(title string, _ []string) (string, error) {
+	if zenity, err := exec.LookPath("zenity"); err == nil {
+		out, err := exec.Command(zenity, "--file-selection", "--title="+title).Output()
+		if err != nil {
+			return "", nil
+		}
+		return strings.TrimSpace(string(out)), nil
+	}
+	if kdialog, err := exec.LookPath("kdialog"); err == nil {
+		out, err := exec.Command(kdialog, "--getopenfilename", ".", "--title", title).Output()
+		if err != nil {
+			return "", nil
+		}
+		return strings.TrimSpace(string(out)), nil
+	}
+	return "", model.NewError(model.ErrActionUnsupported, "no native file dialog helper found (install zenity or kdialog)")
+}
+
+// SaveFile opens a native Linux save-file dialog using zenity or kdialog when available (v0.1.2).
+func (p *Port) SaveFile(title, defaultName string) (string, error) {
+	if zenity, err := exec.LookPath("zenity"); err == nil {
+		args := []string{"--file-selection", "--save", "--confirm-overwrite", "--title=" + title}
+		if defaultName != "" {
+			args = append(args, "--filename="+defaultName)
+		}
+		out, err := exec.Command(zenity, args...).Output()
+		if err != nil {
+			return "", nil
+		}
+		return strings.TrimSpace(string(out)), nil
+	}
+	if kdialog, err := exec.LookPath("kdialog"); err == nil {
+		start := defaultName
+		if start == "" {
+			start = "."
+		}
+		out, err := exec.Command(kdialog, "--getsavefilename", start, "--title", title).Output()
+		if err != nil {
+			return "", nil
+		}
+		return strings.TrimSpace(string(out)), nil
+	}
+	return "", model.NewError(model.ErrActionUnsupported, "no native save dialog helper found (install zenity or kdialog)")
+}
+
+// LaunchNTFSHelperElevated is Windows-only and returns ErrActionUnsupported on Linux.
+func (p *Port) LaunchNTFSHelperElevated(_ string) error {
+	return model.NewError(model.ErrActionUnsupported, "NTFS privileged helper is only available on Windows")
+}
+
+// TrimWorkingSet releases free Go heap pages back to the OS on Linux.
+func (p *Port) TrimWorkingSet() error {
+	debug.FreeOSMemory()
+	return nil
 }
 
 // Close releases Linux DesktopPort resources cleanly.

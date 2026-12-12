@@ -405,3 +405,84 @@ func TestOfflineDeepChangeReconciliationOnRestart(t *testing.T) {
 		t.Fatalf("expected old renamed file to be pruned, got %d items", len(bOld.Items))
 	}
 }
+
+func TestEngineTrimMemoryClearsCachesAndPreservesDirtyEntries(t *testing.T) {
+	base := t.TempDir()
+	root := t.TempDir()
+	_ = os.WriteFile(filepath.Join(root, "alpha_report_2026.txt"), []byte("low memory trim verification"), 0o600)
+
+	eng, err := Open(Options{
+		StateDir:        filepath.Join(base, "state"),
+		IndexDir:        filepath.Join(base, "index"),
+		DisableWatchers: true,
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer eng.Close()
+
+	_, err = eng.AddSource(protocol.SourcesAddParams{
+		NativeRoot: root,
+		NamePolicy: model.NamePolicy{Enabled: true},
+	})
+	if err != nil {
+		t.Fatalf("AddSource: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := eng.WaitIdle(ctx); err != nil {
+		t.Fatalf("WaitIdle: %v", err)
+	}
+
+	// Populate filename query cache and snippet cache.
+	ast, _ := query.Parse("alpha_report")
+	b1 := eng.Search(ctx, model.SearchRequest{RequestID: "q1", Scope: model.ScopeFiles, Query: ast, Limit: 10})
+	if len(b1.Items) != 1 {
+		t.Fatalf("expected 1 search result before trim, got %d", len(b1.Items))
+	}
+	eng.snippetCache.Put("snip:1", []model.Snippet{{Text: "cached snippet"}}, 64)
+	if eng.nameQueryCache.Len() == 0 && eng.snippetCache.Len() == 0 {
+		t.Fatalf("expected non-empty caches prior to TrimMemory")
+	}
+
+	res, err := eng.TrimMemory(ctx)
+	if err != nil {
+		t.Fatalf("TrimMemory: %v", err)
+	}
+	if res.CachesCleared < 1 {
+		t.Fatalf("expected CachesCleared >= 1, got %+v", res)
+	}
+	if !res.WorkingSetTrimmed {
+		t.Fatalf("expected WorkingSetTrimmed == true, got %+v", res)
+	}
+	if res.Before.GoHeapBytes == 0 || res.After.GoHeapBytes == 0 {
+		t.Fatalf("expected non-zero GoHeapBytes before/after, got %+v", res)
+	}
+	if eng.nameQueryCache.Len() != 0 || eng.snippetCache.Len() != 0 {
+		t.Fatalf("expected caches cleared after TrimMemory, got name=%d snippet=%d", eng.nameQueryCache.Len(), eng.snippetCache.Len())
+	}
+
+	// Search must continue working cleanly after cache clear + GC + working-set trim.
+	b2 := eng.Search(ctx, model.SearchRequest{RequestID: "q2", Scope: model.ScopeFiles, Query: ast, Limit: 10})
+	if len(b2.Items) != 1 {
+		t.Fatalf("expected 1 search result after trim, got %d", len(b2.Items))
+	}
+
+	// Ensure TrimMemory NEVER drops uncommitted dirty entries when entriesDirtySeq != publishedEntriesSeq.
+	eng.mu.Lock()
+	eng.entries = map[string]*IndexedEntry{"dirty-test-id": {Name: "dirty.txt"}}
+	eng.entriesDirtySeq++
+	eng.mu.Unlock()
+
+	if _, err := eng.TrimMemory(ctx); err != nil {
+		t.Fatalf("TrimMemory with dirty entries: %v", err)
+	}
+	eng.mu.Lock()
+	_, stillPresent := eng.entries["dirty-test-id"]
+	eng.entries = nil
+	eng.publishedEntriesSeq = eng.entriesDirtySeq
+	eng.mu.Unlock()
+	if !stillPresent {
+		t.Fatalf("TrimMemory dropped uncommitted dirty entries!")
+	}
+}

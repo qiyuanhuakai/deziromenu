@@ -12,15 +12,21 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 )
 
-// DefaultLatestReleaseURL targets the official DeziroMenu GitHub Releases API.
+// DefaultWebRepoURL is the rate-limit-free GitHub web repository URL used as the primary update check source.
+const DefaultWebRepoURL = "https://github.com/qiyuanhuakai/deziromenu"
+
+// DefaultLatestReleaseURL targets the GitHub Releases API (used only for best-effort release-note enrichment).
 const DefaultLatestReleaseURL = "https://api.github.com/repos/qiyuanhuakai/deziromenu/releases/latest"
 
 // LinuxDistroFamily identifies the preferred Linux installer format.
@@ -33,14 +39,14 @@ const (
 	DistroOther  LinuxDistroFamily = "other"
 )
 
-// GitHubAsset represents one downloadable release asset from the GitHub API.
+// GitHubAsset represents one downloadable release asset from the GitHub API or SHA256SUMS.txt.
 type GitHubAsset struct {
 	Name               string `json:"name"`
 	Size               int64  `json:"size"`
 	BrowserDownloadURL string `json:"browser_download_url"`
 }
 
-// GitHubRelease represents the subset of GitHub Releases API payload used by Updater.
+// GitHubRelease represents the subset of GitHub Releases payload used by Updater.
 type GitHubRelease struct {
 	TagName     string        `json:"tag_name"`
 	Name        string        `json:"name"`
@@ -54,6 +60,10 @@ type GitHubRelease struct {
 
 // Options configures the auto-updater client (injectable for deterministic testing).
 type Options struct {
+	// WebRepoURL is the rate-limit-free GitHub repo base URL (default: https://github.com/qiyuanhuakai/deziromenu).
+	// Primary check uses GET <WebRepoURL>/releases/latest redirect + <WebRepoURL>/releases/download/<tag>/SHA256SUMS.txt.
+	WebRepoURL string
+	// EndpointURL is the GitHub API releases/latest URL (used for best-effort enrichment or when WebRepoURL is unset with a custom EndpointURL).
 	EndpointURL    string
 	CurrentVersion string
 	OS             string
@@ -61,29 +71,58 @@ type Options struct {
 	LinuxDistro    LinuxDistroFamily
 	HTTPClient     *http.Client
 	UserAgent      string
+	GitHubToken    string
 }
 
-// Client checks GitHub Releases, downloads platform installers, verifies SHA-256,
-// and executes Spec §17.1 safe upgrade hooks.
+// Client checks GitHub Releases without hitting unauthenticated API 403 rate limits,
+// downloads platform installers, verifies SHA-256, and executes Spec §17.1 safe upgrade hooks.
 type Client struct {
+	webRepoURL     string
 	endpoint       string
+	useWebPrimary  bool
 	currentVersion string
 	goos           string
 	goarch         string
 	linuxDistro    LinuxDistroFamily
 	httpClient     *http.Client
 	userAgent      string
+	githubToken    string
+
+	mu            sync.Mutex
+	cachedETag    string
+	cachedAPIRel  *GitHubRelease
+}
+
+// NormalizeVersion strips any number of leading "v"/"V" prefixes so versions never render as "vv0.1.2".
+func NormalizeVersion(raw string) string {
+	s := strings.TrimSpace(raw)
+	for strings.HasPrefix(s, "v") || strings.HasPrefix(s, "V") {
+		s = s[1:]
+	}
+	return s
 }
 
 // New creates a new updater Client.
 func New(opts Options) *Client {
+	webRepo := strings.TrimRight(strings.TrimSpace(opts.WebRepoURL), "/")
 	ep := strings.TrimSpace(opts.EndpointURL)
+
+	// Use rate-limit-free GitHub web redirect + SHA256SUMS.txt whenever WebRepoURL is provided
+	// OR when using default production endpoints (neither custom EndpointURL nor WebRepoURL).
+	useWeb := false
+	if webRepo != "" {
+		useWeb = true
+	} else if ep == "" || ep == DefaultLatestReleaseURL {
+		webRepo = DefaultWebRepoURL
+		useWeb = true
+	}
 	if ep == "" {
 		ep = DefaultLatestReleaseURL
 	}
-	cur := strings.TrimSpace(opts.CurrentVersion)
+
+	cur := NormalizeVersion(opts.CurrentVersion)
 	if cur == "" {
-		cur = model.AppVersion
+		cur = NormalizeVersion(model.AppVersion)
 	}
 	goos := opts.OS
 	if goos == "" {
@@ -105,14 +144,21 @@ func New(opts Options) *Client {
 	if ua == "" {
 		ua = fmt.Sprintf("DeziroMenu/%s (%s; %s)", cur, goos, goarch)
 	}
+	tok := strings.TrimSpace(opts.GitHubToken)
+	if tok == "" {
+		tok = strings.TrimSpace(os.Getenv("GITHUB_TOKEN"))
+	}
 	return &Client{
+		webRepoURL:     webRepo,
 		endpoint:       ep,
+		useWebPrimary:  useWeb,
 		currentVersion: cur,
 		goos:           goos,
 		goarch:         goarch,
 		linuxDistro:    distro,
 		httpClient:     hc,
 		userAgent:      ua,
+		githubToken:    tok,
 	}
 }
 
@@ -153,32 +199,63 @@ func ParseLinuxDistro(content string) LinuxDistroFamily {
 
 // Check queries GitHub Releases and returns (*model.UpdateInfo, true, nil) when a newer
 // non-skipped version is available, or (nil, false, nil) when already up to date.
+//
+// In default/web mode, Check uses the rate-limit-free GitHub web redirect
+// (`/releases/latest` -> `/releases/tag/<tag>`) plus `/releases/download/<tag>/SHA256SUMS.txt`,
+// and only queries `api.github.com` as best-effort enrichment (silently ignoring HTTP 403/429).
 func (c *Client) Check(ctx context.Context, skippedVersion string) (*model.UpdateInfo, bool, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.endpoint, nil)
-	if err != nil {
-		return nil, false, err
-	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", c.userAgent)
+	var (
+		rel  GitHubRelease
+		sums map[string]string
+		err  error
+	)
 
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, false, fmt.Errorf("updater check request failed: %w", err)
+	if c.useWebPrimary {
+		rel, sums, err = c.checkViaWebRedirect(ctx)
+		if err != nil {
+			// Fallback to GitHub API only if web redirect itself failed (e.g. corporate mirror).
+			apiRel, apiErr := c.fetchAPIRelease(ctx)
+			if apiErr != nil {
+				return nil, false, err
+			}
+			rel = apiRel
+		} else {
+			// Best-effort enrichment for release notes / published_at / asset sizes; silently ignore 403/429/errors!
+			if apiRel, apiErr := c.fetchAPIRelease(ctx); apiErr == nil && NormalizeVersion(apiRel.TagName) == NormalizeVersion(rel.TagName) {
+				if apiRel.Body != "" {
+					rel.Body = apiRel.Body
+				}
+				if !apiRel.PublishedAt.IsZero() {
+					rel.PublishedAt = apiRel.PublishedAt
+				}
+				if apiRel.HTMLURL != "" {
+					rel.HTMLURL = apiRel.HTMLURL
+				}
+				if len(apiRel.Assets) > 0 {
+					sizeByName := make(map[string]int64, len(apiRel.Assets))
+					for _, a := range apiRel.Assets {
+						sizeByName[a.Name] = a.Size
+					}
+					for i := range rel.Assets {
+						if sz, ok := sizeByName[rel.Assets[i].Name]; ok && sz > 0 {
+							rel.Assets[i].Size = sz
+						}
+					}
+				}
+			}
+		}
+	} else {
+		rel, err = c.fetchAPIRelease(ctx)
+		if err != nil {
+			return nil, false, err
+		}
 	}
-	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
-		return nil, false, fmt.Errorf("updater check HTTP %d", resp.StatusCode)
-	}
-	var rel GitHubRelease
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&rel); err != nil {
-		return nil, false, fmt.Errorf("decode github release: %w", err)
-	}
 	if rel.Draft {
 		return nil, false, nil
 	}
 
-	latestVer := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(rel.TagName), "v"), "V")
+	latestVer := NormalizeVersion(rel.TagName)
 	cmp, err := CompareSemver(c.currentVersion, latestVer)
 	if err != nil {
 		return nil, false, err
@@ -187,23 +264,184 @@ func (c *Client) Check(ctx context.Context, skippedVersion string) (*model.Updat
 		return nil, false, nil
 	}
 	if skippedVersion != "" {
-		skipClean := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(skippedVersion), "v"), "V")
-		if skipClean == latestVer {
+		if NormalizeVersion(skippedVersion) == latestVer {
 			return nil, false, nil
 		}
 	}
 
 	info := SelectInstallerAsset(rel, c.goos, c.goarch, c.linuxDistro)
 	info.Version = latestVer
+	if info.AssetName != "" && info.ExpectedSHA256 == "" && sums != nil {
+		if h, ok := sums[info.AssetName]; ok {
+			info.ExpectedSHA256 = h
+		}
+	}
 	return &info, true, nil
 }
 
+// checkViaWebRedirect resolves the latest release tag via GitHub's rate-limit-free HTTP redirect
+// and constructs the asset list directly from the release's SHA256SUMS.txt.
+func (c *Client) checkViaWebRedirect(ctx context.Context) (GitHubRelease, map[string]string, error) {
+	latestURL := c.webRepoURL + "/releases/latest"
+
+	// Create a shallow copy of httpClient with a redirect inspector so we never mutate caller's client.
+	probeClient := *c.httpClient
+	var redirectedTag string
+	var finalTagURL string
+	probeClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if tag := extractTagFromPath(req.URL.Path); tag != "" {
+			redirectedTag = tag
+			finalTagURL = req.URL.String()
+			return http.ErrUseLastResponse // Stop immediately once we have the tag!
+		}
+		if len(via) >= 5 {
+			return errors.New("too many redirects resolving latest release")
+		}
+		return nil
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, latestURL, nil)
+	if err != nil {
+		return GitHubRelease{}, nil, err
+	}
+	req.Header.Set("User-Agent", c.userAgent)
+
+	resp, err := probeClient.Do(req)
+	if err != nil {
+		return GitHubRelease{}, nil, fmt.Errorf("updater web redirect check failed: %w", err)
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	_ = resp.Body.Close()
+
+	if redirectedTag == "" {
+		if loc := resp.Header.Get("Location"); loc != "" {
+			if tag := extractTagFromPath(loc); tag != "" {
+				redirectedTag = tag
+				finalTagURL = loc
+			}
+		}
+	}
+	if redirectedTag == "" && resp.Request != nil && resp.Request.URL != nil {
+		if tag := extractTagFromPath(resp.Request.URL.Path); tag != "" {
+			redirectedTag = tag
+			finalTagURL = resp.Request.URL.String()
+		}
+	}
+	if redirectedTag == "" {
+		return GitHubRelease{}, nil, fmt.Errorf("updater: could not resolve latest release tag from %s (HTTP %d)", latestURL, resp.StatusCode)
+	}
+
+	if finalTagURL == "" || !strings.HasPrefix(finalTagURL, "http") {
+		finalTagURL = fmt.Sprintf("%s/releases/tag/%s", c.webRepoURL, redirectedTag)
+	}
+
+	dlBase := fmt.Sprintf("%s/releases/download/%s", c.webRepoURL, redirectedTag)
+	checksumURL := dlBase + "/SHA256SUMS.txt"
+
+	// Fetch SHA256SUMS.txt directly from github.com (no API rate limit!).
+	sums, err := c.fetchAllSHA256Sums(ctx, checksumURL)
+	if err != nil {
+		return GitHubRelease{}, nil, fmt.Errorf("updater: failed to read release checksums for %s: %w", redirectedTag, err)
+	}
+
+	// Deterministic asset ordering from SHA256SUMS.txt.
+	names := make([]string, 0, len(sums))
+	for name := range sums {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	assets := make([]GitHubAsset, 0, len(names)+1)
+	for _, name := range names {
+		assets = append(assets, GitHubAsset{
+			Name:               name,
+			BrowserDownloadURL: dlBase + "/" + name,
+		})
+	}
+	assets = append(assets, GitHubAsset{
+		Name:               "SHA256SUMS.txt",
+		BrowserDownloadURL: checksumURL,
+	})
+
+	rel := GitHubRelease{
+		TagName: redirectedTag,
+		Name:    "DeziroMenu " + redirectedTag,
+		HTMLURL: finalTagURL,
+		Assets:  assets,
+	}
+	return rel, sums, nil
+}
+
+func extractTagFromPath(rawPath string) string {
+	const marker = "/releases/tag/"
+	idx := strings.Index(rawPath, marker)
+	if idx < 0 {
+		return ""
+	}
+	rest := rawPath[idx+len(marker):]
+	if q := strings.IndexAny(rest, "?#"); q >= 0 {
+		rest = rest[:q]
+	}
+	rest = strings.Trim(rest, "/")
+	if rest == "" {
+		return ""
+	}
+	return path.Clean(rest)
+}
+
+func (c *Client) fetchAPIRelease(ctx context.Context) (GitHubRelease, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.endpoint, nil)
+	if err != nil {
+		return GitHubRelease{}, err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", c.userAgent)
+	if c.githubToken != "" {
+		req.Header.Set("Authorization", "Bearer "+c.githubToken)
+	}
+
+	c.mu.Lock()
+	etag := c.cachedETag
+	cached := c.cachedAPIRel
+	c.mu.Unlock()
+	if etag != "" && cached != nil {
+		req.Header.Set("If-None-Match", etag)
+	}
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return GitHubRelease{}, fmt.Errorf("updater check request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusNotModified && cached != nil {
+		return *cached, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return GitHubRelease{}, fmt.Errorf("updater check HTTP %d", resp.StatusCode)
+	}
+
+	var rel GitHubRelease
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&rel); err != nil {
+		return GitHubRelease{}, fmt.Errorf("decode github release: %w", err)
+	}
+
+	if newETag := resp.Header.Get("ETag"); newETag != "" {
+		cp := rel
+		c.mu.Lock()
+		c.cachedETag = newETag
+		c.cachedAPIRel = &cp
+		c.mu.Unlock()
+	}
+	return rel, nil
+}
+
 // SelectInstallerAsset picks the matching non-portable installer package for (goos, goarch, distro).
-// Portable ZIP archives are NEVER selected (v0.1.0 policy).
+// Portable ZIP archives are NEVER selected (v0.1.0+ policy).
 func SelectInstallerAsset(rel GitHubRelease, goos, goarch string, distro LinuxDistroFamily) model.UpdateInfo {
 	info := model.UpdateInfo{
 		TagName:      rel.TagName,
-		Version:      strings.TrimPrefix(strings.TrimPrefix(rel.TagName, "v"), "V"),
+		Version:      NormalizeVersion(rel.TagName),
 		ReleaseURL:   rel.HTMLURL,
 		PublishedAt:  rel.PublishedAt,
 		ReleaseNotes: rel.Body,
@@ -320,30 +558,37 @@ func ParseSHA256Sums(content string) map[string]string {
 	return out
 }
 
-// FetchExpectedSHA256 downloads SHA256SUMS.txt and extracts the expected hash for assetName.
-func (c *Client) FetchExpectedSHA256(ctx context.Context, checksumURL, assetName string) (string, error) {
+func (c *Client) fetchAllSHA256Sums(ctx context.Context, checksumURL string) (map[string]string, error) {
 	if checksumURL == "" {
-		return "", errors.New("updater: release missing SHA256SUMS.txt")
+		return nil, errors.New("updater: release missing SHA256SUMS.txt")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, checksumURL, nil)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	req.Header.Set("User-Agent", c.userAgent)
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("fetch checksums: %w", err)
+		return nil, fmt.Errorf("fetch checksums: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("fetch checksums HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf("fetch checksums HTTP %d", resp.StatusCode)
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
 	if err != nil {
+		return nil, err
+	}
+	return ParseSHA256Sums(string(raw)), nil
+}
+
+// FetchExpectedSHA256 downloads SHA256SUMS.txt and extracts the expected hash for assetName.
+func (c *Client) FetchExpectedSHA256(ctx context.Context, checksumURL, assetName string) (string, error) {
+	sums, err := c.fetchAllSHA256Sums(ctx, checksumURL)
+	if err != nil {
 		return "", err
 	}
-	sums := ParseSHA256Sums(string(raw))
 	want, ok := sums[assetName]
 	if !ok {
 		return "", fmt.Errorf("updater: %q not listed in SHA256SUMS.txt", assetName)
@@ -373,7 +618,6 @@ func (c *Client) DownloadAndVerify(ctx context.Context, info *model.UpdateInfo, 
 	if err := os.MkdirAll(destDir, 0o700); err != nil {
 		return "", fmt.Errorf("create update dir: %w", err)
 	}
-	// Sanitize filename to prevent path traversal from remote metadata.
 	safeName := filepath.Base(info.AssetName)
 	targetPath := filepath.Join(destDir, safeName)
 	tmpPath := targetPath + ".download"
@@ -471,9 +715,9 @@ func (c *Client) DownloadAndVerify(ctx context.Context, info *model.UpdateInfo, 
 }
 
 // UpgradeHooks enforces Spec §17.1 safe upgrade ordering:
-// 1. Commit checkpoints and stop new writes
-// 2. Stop running engine cleanly
-// 3. Re-verify installer SHA-256 on disk
+// 1. Re-verify installer SHA-256 on disk
+// 2. Commit checkpoints and stop new writes
+// 3. Stop running engine cleanly
 // 4. Launch verified installer binary/package
 type UpgradeHooks struct {
 	CommitCheckpoint func(ctx context.Context) error
@@ -531,7 +775,6 @@ func defaultLaunchInstaller(installerPath string) error {
 			cmd = exec.Command(installerPath)
 		}
 	default:
-		// On Linux, open with system package handler via xdg-open (never shell-interpolated).
 		cmd = exec.Command("xdg-open", installerPath)
 	}
 	return cmd.Start()

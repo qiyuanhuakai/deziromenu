@@ -225,17 +225,11 @@ func matchesAnyGlob(nativePath, root string, globs []string, caseSensitive bool)
 
 // globMatch supports '*' (single segment), '?' (single char), and '**' (zero or more segments).
 func globMatch(pattern, target string) bool {
-	// Fast path for common "**/dir/**" or "**/dir" patterns.
+	// Fast path for common "**/dir/**" or "**/a/b/c/**" patterns (single or multi-segment).
 	if strings.HasPrefix(pattern, "**/") && strings.HasSuffix(pattern, "/**") {
 		mid := strings.TrimSuffix(strings.TrimPrefix(pattern, "**/"), "/**")
 		if mid != "" && !strings.ContainsAny(mid, "*?") {
-			segs := strings.Split(target, "/")
-			for _, seg := range segs {
-				if seg == mid {
-					return true
-				}
-			}
-			return false
+			return strings.Contains("/"+target+"/", "/"+mid+"/")
 		}
 	}
 	if !strings.Contains(pattern, "**") {

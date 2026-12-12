@@ -128,6 +128,25 @@ func TestIPCServerClientEndToEnd(t *testing.T) {
 		t.Fatalf("DiagnosticsSummary unexpected: err=%v diag=%+v", err, diag)
 	}
 
+	// 4b. Low-Memory Mode memory.trim RPC clears caches and reports before/after memory snapshots.
+	trimRes, err := cli.TrimMemory(ctx)
+	if err != nil {
+		t.Fatalf("TrimMemory RPC failed: %v", err)
+	}
+	if !trimRes.WorkingSetTrimmed || trimRes.Before.GoHeapBytes == 0 || trimRes.After.GoHeapBytes == 0 {
+		t.Fatalf("unexpected TrimMemory result: %+v", trimRes)
+	}
+	// Verify search continues working cleanly after memory.trim.
+	fileBatchAfterTrim, err := cli.Search(ctx, protocol.SearchParams{
+		QuerySequence: 3,
+		Scope:         model.ScopeFiles,
+		Query:         ast,
+		Limit:         10,
+	})
+	if err != nil || len(fileBatchAfterTrim.Items) != 1 {
+		t.Fatalf("IPC file Search after TrimMemory failed: err=%v batch=%+v", err, fileBatchAfterTrim)
+	}
+
 	if eventCount.Load() == 0 {
 		t.Fatalf("expected at least one subscription event")
 	}

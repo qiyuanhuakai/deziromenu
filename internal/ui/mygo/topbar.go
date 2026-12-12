@@ -9,10 +9,10 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 )
 
-// renderDezirclipTopBar renders the custom frameless top bar inspired by dezirclip:
-// brand icon + unified Search/Launchpad segmented tabs (or Back + view title) + draggable region +
-// sleek custom vector icon buttons (Theme toggle, Diagnostics, Settings, Minimize, Close).
-// Uses zero nested cards — just a clean 44px bar with a 1px hairline bottom separator.
+// renderDezirclipTopBar renders the sleek custom frameless top bar (v0.1.2):
+// App Icon + unified Search|Launchpad tabs (or Back + title) + DragWindow() spacer +
+// authentic deziro-ui uikit.IconButton controls: Pin/Unpin, Settings, Minimize, Close.
+// (Light/Dark toggle & Diagnostics buttons removed per user feedback; Diagnostics JSON export lives in Settings.)
 func (l *LauncherUI) renderDezirclipTopBar(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
 	palette := c.Theme()
 
@@ -29,7 +29,7 @@ func (l *LauncherUI) renderDezirclipTopBar(c *ui.Context, uk uikit.Kit, mat Mate
 			style.BorderColor(sem.Divider),
 			style.Shrink(0),
 		).Children(func() {
-		// Left cluster: Brand + Unified Tabs (on Launcher) OR Back + Title (on Settings/Diagnostics/Onboarding)
+		// Left cluster: Brand + Unified Tabs (on Launcher) OR Back + Title (on Settings/Onboarding)
 		if vm.ActiveView == appcore.ViewLauncher {
 			if l.logoBitmap != nil {
 				ui.Image(l.logoBitmap).Style(style.Width(22), style.Height(22), style.Shrink(0))
@@ -74,7 +74,7 @@ func (l *LauncherUI) renderDezirclipTopBar(c *ui.Context, uk uikit.Kit, mat Mate
 			})
 		} else {
 			if vm.ActiveView != appcore.ViewOnboarding {
-				renderIconBtn("topbar-back", svgBack, loc.T("nav.back"), 28, palette, sem, false, false, false, func() {
+				uk.IconButton(c, "back", loc.T("nav.back"), false, false).Key("topbar-back").OnClick(func() {
 					l.core.Dispatch(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewLauncher})
 				})
 			}
@@ -109,31 +109,26 @@ func (l *LauncherUI) renderDezirclipTopBar(c *ui.Context, uk uikit.Kit, mat Mate
 				style.Cursor(style.CursorGrab),
 			)
 
-		// Right cluster: Sleek custom vector icon buttons + window controls
+		// Right cluster: Pin/Unpin window + Settings + Minimize + Close (NO Light/Dark toggle, NO Diagnostics!)
 		ui.Row().Key("topbar-actions").Style(style.Align(style.Center), style.Gap(4), style.Shrink(0)).Children(func() {
-			// Quick Light/Dark Toggle Icon Button
-			nextScheme := model.ColorSchemeDark
-			themeIcon := svgMoon
-			if mat.Dark {
-				nextScheme = model.ColorSchemeLight
-				themeIcon = svgSun
+			// Window Pin / Unpin (stays Always-On-Top & disables click-outside hide while pinned!)
+			pinIcon := "pin"
+			pinLabel := loc.T("window.pin")
+			if vm.WindowPinned {
+				pinIcon = "unpin"
+				pinLabel = loc.T("window.unpin")
 			}
-			renderIconBtn("topbar-theme", themeIcon, loc.T("window.theme_toggle"), 28, palette, sem, false, false, false, func() {
-				l.core.Dispatch(appcore.Action{
-					Type:        appcore.ActionSetTheme,
-					ColorScheme: nextScheme,
-				})
+			uk.IconButton(c, pinIcon, pinLabel, vm.WindowPinned, false).Key("topbar-pin").OnClick(func() {
+				l.core.Dispatch(appcore.Action{Type: appcore.ActionToggleWindowPin})
 			})
 
-			// Diagnostics Icon Button
-			renderIconBtn("topbar-diag", svgDiagnostics, loc.T("nav.diagnostics"), 28, palette, sem, vm.ActiveView == appcore.ViewDiagnostics, false, false, func() {
-				l.core.Dispatch(appcore.Action{Type: appcore.ActionRefreshDiagnostics})
-				l.core.Dispatch(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewDiagnostics})
-			})
-
-			// Settings Icon Button
-			renderIconBtn("topbar-settings", svgSettings, loc.T("nav.settings"), 28, palette, sem, vm.ActiveView == appcore.ViewSettings, false, false, func() {
-				l.core.Dispatch(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewSettings})
+			// Settings Icon Button (authentic deziro-ui uikit.IconButton)
+			uk.IconButton(c, "settings", loc.T("nav.settings"), vm.ActiveView == appcore.ViewSettings, false).Key("topbar-settings").OnClick(func() {
+				if vm.ActiveView == appcore.ViewSettings {
+					l.core.Dispatch(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewLauncher})
+				} else {
+					l.core.Dispatch(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewSettings})
+				}
 			})
 
 			// Subtle 1px vertical hairline before window controls
@@ -154,14 +149,14 @@ func (l *LauncherUI) renderDezirclipTopBar(c *ui.Context, uk uikit.Kit, mat Mate
 				}
 			})
 
-			// Close / Hide Panel Window Button
-			renderIconBtn("topbar-close", svgClose, loc.T("window.close"), 28, palette, sem, false, true, false, func() {
+			// Close / Hide Panel Window Button (authentic deziro-ui uikit.IconButton)
+			uk.IconButton(c, "hide", loc.T("window.close"), false, false).Key("topbar-close").OnClick(func() {
 				if l.hooks.OnHidePanel != nil {
 					l.hooks.OnHidePanel()
 				}
 			})
 		})
-		_ = uk
+		_ = mat
 	})
 }
 

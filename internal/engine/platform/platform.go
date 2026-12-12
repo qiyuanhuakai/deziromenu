@@ -182,8 +182,83 @@ type WatchEvent struct {
 type WatcherOptions struct {
 	Root             string
 	ExcludePaths     []string
+	ExcludeGlobs     []string
 	CrossMountPoints bool
 	BufferSize       int
+}
+
+// ErrSkipDir can be returned by a WalkDirectory callback to skip descending into a directory.
+var ErrSkipDir = filepath.SkipDir
+
+// WalkEntry holds fast batched filesystem metadata obtained during directory enumeration
+// without opening per-file handles (v0.1.2 low-CPU/low-RAM directory walk).
+type WalkEntry struct {
+	Path               string
+	ParentPath         string
+	Name               string
+	SizeBytes          int64
+	SizeKnown          bool
+	ModTimeUnixNano    int64
+	ChangeTimeUnixNano int64
+	IsDir              bool
+	IsSymlink          bool
+	IsOffline          bool
+	DeviceID           uint64
+	ObjectID           uint64
+	IdentityStable     bool
+}
+
+// WalkOptions controls fast batched directory walking and cooperative background CPU pacing.
+type WalkOptions struct {
+	Root             string
+	RootDeviceID     uint64
+	CrossMountPoints bool
+	CaseSensitive    bool
+	// LowPriority lowers the walk worker OS thread priority (Windows THREAD_PRIORITY_BELOW_NORMAL).
+	LowPriority bool
+	// YieldWarmup skips pacing for small directories (< YieldWarmup entries) so unit tests & small folders stay instant.
+	YieldWarmup int
+	// YieldEvery pauses briefly every N entries after YieldWarmup to keep background CPU quiet.
+	YieldEvery int
+	// YieldSleep is the cooperative pause duration every YieldEvery entries.
+	YieldSleep time.Duration
+}
+
+// IsDriveRoot reports whether p is a Windows volume root such as "C:\".
+func IsDriveRoot(p string) bool {
+	if runtime.GOOS != "windows" {
+		return false
+	}
+	c := filepath.Clean(p)
+	if len(c) == 3 && ((c[0] >= 'A' && c[0] <= 'Z') || (c[0] >= 'a' && c[0] <= 'z')) && c[1] == ':' && (c[2] == '\\' || c[2] == '/') {
+		return true
+	}
+	return false
+}
+
+// DefaultDriveExclusions returns sensible, user-editable volatile OS/cache exclusions when indexing
+// a whole Windows drive root (e.g. C:\), preventing WinSxS/Temp/Prefetch/RecycleBin CPU & watcher churn.
+func DefaultDriveExclusions(root string) (excludePaths []string, excludeGlobs []string) {
+	if !IsDriveRoot(root) {
+		return nil, nil
+	}
+	drive := filepath.Clean(root)
+	if !strings.HasSuffix(drive, `\`) {
+		drive += `\`
+	}
+	excludePaths = []string{
+		drive + `$Recycle.Bin`,
+		drive + `System Volume Information`,
+		drive + `Windows\WinSxS`,
+		drive + `Windows\Temp`,
+		drive + `Windows\Prefetch`,
+		drive + `Windows\SoftwareDistribution`,
+	}
+	excludeGlobs = []string{
+		"**/AppData/Local/Temp",
+		"**/AppData/Local/Temp/**",
+	}
+	return excludePaths, excludeGlobs
 }
 
 // Watcher monitors a directory tree for incremental changes.

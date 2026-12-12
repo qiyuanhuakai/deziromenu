@@ -438,6 +438,18 @@ func (c *Client) DiagnosticsSummary(ctx context.Context, includeUnsanitized bool
 	return &out.Summary, nil
 }
 
+// TrimMemory requests the local engine daemon to clear idle caches and trim its OS working set (v0.1.2).
+func (c *Client) TrimMemory(ctx context.Context) (*protocol.MemoryTrimResult, error) {
+	var out protocol.MemoryTrimResult
+	if err := c.call(ctx, protocol.MethodMemoryTrim, protocol.MemoryTrimParams{
+		ClearCaches:    true,
+		TrimWorkingSet: true,
+	}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 func (c *Client) DaemonStop(ctx context.Context, reason string) (*protocol.DaemonStopResult, error) {
 	var out protocol.DaemonStopResult
 	if err := c.call(ctx, protocol.MethodDaemonStop, protocol.DaemonStopParams{Reason: reason}, &out); err != nil {

@@ -36,23 +36,27 @@ const (
 
 // AppearancePrefs mirrors user appearance settings applied onto compiled deziro-ui presets.
 type AppearancePrefs struct {
-	Material      model.ThemeMaterial
-	ThemeMode     ThemeMode
-	Density       Density
-	FontScale     float32
-	ReducedMotion bool
-	BlurAvailable bool
+	Material          model.ThemeMaterial
+	ThemeMode         ThemeMode
+	Density           Density
+	FontScale         float32
+	Opacity           float64 // 0.20..1.00 (default 0.92) for translucent materials
+	LaunchpadIconSize int     // 28..64 (default 40)
+	ReducedMotion     bool
+	BlurAvailable     bool
 }
 
-// DefaultAppearancePrefs returns the v0.1.1 Deziro default: Follow System for everything.
+// DefaultAppearancePrefs returns the v0.1.2 Deziro default: Follow System for everything.
 func DefaultAppearancePrefs() AppearancePrefs {
 	return AppearancePrefs{
-		Material:      model.MaterialSystem,
-		ThemeMode:     ThemeFollowSystem,
-		Density:       DensityComfortable,
-		FontScale:     1.0,
-		ReducedMotion: false,
-		BlurAvailable: true,
+		Material:          model.MaterialSystem,
+		ThemeMode:         ThemeFollowSystem,
+		Density:           DensityComfortable,
+		FontScale:         1.0,
+		Opacity:           0.92,
+		LaunchpadIconSize: 40,
+		ReducedMotion:     false,
+		BlurAvailable:     true,
 	}
 }
 
@@ -200,8 +204,21 @@ func BuildDeziroKit(prefs AppearancePrefs, systemDark bool) (uikit.Kit, controls
 		tokens.Gap = 8
 	}
 
+	// Resolve surface opacity (0.20..1.00, default 0.92)
+	opacity := prefs.Opacity
+	if opacity <= 0 {
+		opacity = 0.92
+	}
+	if opacity < 0.20 {
+		opacity = 0.20
+	}
+	if opacity > 1.0 {
+		opacity = 1.0
+	}
+	opacityPct := int(opacity*100 + 0.5)
+
 	// Build authentic uikit.Kit directly from ui-presets catalog
-	uk := preset.Kit().WithInterfaceFont(deziroFontStack)
+	uk := preset.Kit().WithInterfaceFont(deziroFontStack).WithSurfaceOpacity(opacityPct)
 	if runtime.GOOS == "windows" {
 		uk = uk.WithHotkeyPlatform("windows")
 	} else {
@@ -220,7 +237,7 @@ func BuildDeziroKit(prefs AppearancePrefs, systemDark bool) (uikit.Kit, controls
 	if !loaded {
 		kit = controls.NewKit(tokens, dark)
 	}
-	kit = kit.WithInterfaceFont(deziroFontStack)
+	kit = kit.WithInterfaceFont(deziroFontStack).WithSurfaceOpacity(opacityPct)
 	if prefs.Density == DensityCompact {
 		kit = kit.WithCompactControls()
 	}
@@ -244,24 +261,24 @@ func BuildDeziroKit(prefs AppearancePrefs, systemDark bool) (uikit.Kit, controls
 			spec.RowBorder = style.RGBA(255, 255, 255, 0.09)
 			spec.RowRadius = 8
 		case model.MaterialLiquidGlass:
-			spec.CanvasBg = style.Hex("#131726")
-			spec.RowBg = style.RGBA(34, 40, 62, 0.62)
-			spec.RowHoverBg = style.RGBA(48, 56, 86, 0.78)
+			spec.CanvasBg = style.Hex("#131726").Alpha(float32(opacity))
+			spec.RowBg = style.RGBA(34, 40, 62, float32(0.62*opacity))
+			spec.RowHoverBg = style.RGBA(48, 56, 86, float32(0.78*opacity))
 			spec.RowBorder = style.RGBA(190, 215, 255, 0.16)
 			spec.GlassTint = style.RGBA(110, 145, 240, 0.10)
 			spec.UseGlass = true
 			spec.RowRadius = 11
 			spec.SurfaceElevated = style.BoxShadow{X: 0, Y: 3, Blur: 12, Color: style.RGBA(0, 0, 0, 0.24)}
 		case model.MaterialMica:
-			spec.CanvasBg = style.Hex("#1c1d23")
-			spec.RowBg = style.RGBA(40, 42, 52, 0.80)
-			spec.RowHoverBg = style.RGBA(54, 57, 70, 0.90)
+			spec.CanvasBg = style.Hex("#1c1d23").Alpha(float32(opacity))
+			spec.RowBg = style.RGBA(40, 42, 52, float32(0.80*opacity))
+			spec.RowHoverBg = style.RGBA(54, 57, 70, float32(0.90*opacity))
 			spec.RowBorder = style.RGBA(255, 255, 255, 0.08)
 			spec.RowRadius = 8
 		case model.MaterialAcrylic:
-			spec.CanvasBg = style.Hex("#171923")
-			spec.RowBg = style.RGBA(34, 38, 52, 0.70)
-			spec.RowHoverBg = style.RGBA(48, 54, 72, 0.84)
+			spec.CanvasBg = style.Hex("#171923").Alpha(float32(opacity))
+			spec.RowBg = style.RGBA(34, 38, 52, float32(0.70*opacity))
+			spec.RowHoverBg = style.RGBA(48, 54, 72, float32(0.84*opacity))
 			spec.RowBorder = style.RGBA(255, 255, 255, 0.12)
 			spec.UseFrostBlur = true
 			spec.RowRadius = 10
@@ -276,24 +293,24 @@ func BuildDeziroKit(prefs AppearancePrefs, systemDark bool) (uikit.Kit, controls
 			spec.RowBorder = style.RGBA(20, 24, 38, 0.09)
 			spec.RowRadius = 8
 		case model.MaterialLiquidGlass:
-			spec.CanvasBg = style.Hex("#eef1f8")
-			spec.RowBg = style.RGBA(255, 255, 255, 0.78)
-			spec.RowHoverBg = style.RGBA(255, 255, 255, 0.94)
+			spec.CanvasBg = style.Hex("#eef1f8").Alpha(float32(opacity))
+			spec.RowBg = style.RGBA(255, 255, 255, float32(0.78*opacity))
+			spec.RowHoverBg = style.RGBA(255, 255, 255, float32(0.94*opacity))
 			spec.RowBorder = style.RGBA(90, 108, 170, 0.16)
 			spec.GlassTint = style.RGBA(115, 130, 230, 0.08)
 			spec.UseGlass = true
 			spec.RowRadius = 11
 			spec.SurfaceElevated = style.BoxShadow{X: 0, Y: 3, Blur: 10, Color: style.RGBA(24, 32, 64, 0.08)}
 		case model.MaterialMica:
-			spec.CanvasBg = style.Hex("#f3f4f8")
-			spec.RowBg = style.RGBA(255, 255, 255, 0.88)
-			spec.RowHoverBg = style.RGBA(255, 255, 255, 0.98)
+			spec.CanvasBg = style.Hex("#f3f4f8").Alpha(float32(opacity))
+			spec.RowBg = style.RGBA(255, 255, 255, float32(0.88*opacity))
+			spec.RowHoverBg = style.RGBA(255, 255, 255, float32(0.98*opacity))
 			spec.RowBorder = style.RGBA(20, 24, 38, 0.07)
 			spec.RowRadius = 8
 		case model.MaterialAcrylic:
-			spec.CanvasBg = style.Hex("#f0f2f8")
-			spec.RowBg = style.RGBA(255, 255, 255, 0.78)
-			spec.RowHoverBg = style.RGBA(255, 255, 255, 0.92)
+			spec.CanvasBg = style.Hex("#f0f2f8").Alpha(float32(opacity))
+			spec.RowBg = style.RGBA(255, 255, 255, float32(0.78*opacity))
+			spec.RowHoverBg = style.RGBA(255, 255, 255, float32(0.92*opacity))
 			spec.RowBorder = style.RGBA(20, 24, 38, 0.10)
 			spec.UseFrostBlur = true
 			spec.RowRadius = 10

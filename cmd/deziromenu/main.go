@@ -98,7 +98,7 @@ func materialWindowBackground(mat model.ThemeMaterial) string {
 }
 
 // trayMenuLabels returns the localized labels for the system tray menu in loc.
-func trayMenuLabels(loc model.Language) (openSearch, openLaunchpad, settings, checkUpdates, diagnostics, quit string) {
+func trayMenuLabels(loc model.Language) (openSearch, openLaunchpad, settings, checkUpdates, quit string) {
 	if loc == "" || loc == model.LangSystem {
 		loc = i18n.ResolveLocale(model.LangSystem, i18n.DetectSystemLocale())
 	}
@@ -106,7 +106,6 @@ func trayMenuLabels(loc model.Language) (openSearch, openLaunchpad, settings, ch
 		i18n.T(loc, "tray.open_launchpad"),
 		i18n.T(loc, "tray.settings"),
 		i18n.T(loc, "tray.check_updates"),
-		i18n.T(loc, "nav.diagnostics"),
 		i18n.T(loc, "tray.quit")
 }
 
@@ -121,16 +120,6 @@ func main() {
 			v.AppName, version, v.AppID, v.ProtocolVersion, v.ConfigSchemaVersion, v.IndexFormatVersion,
 			v.SeekfsBaseline, v.Platform, v.Arch)
 		return
-	}
-
-	mygo.App.SetName(model.AppName)
-	mygo.App.SetVersion(version)
-
-	// Single-instance enforcement with Wayland activation token forwarding (Spec §13.4, AC-UX-06).
-	if flags.smokeCapture == "" {
-		if !mygo.App.RequestSingleInstanceLock() {
-			return
-		}
 	}
 
 	portableDir := strings.TrimSpace(flags.portableDir)
@@ -153,6 +142,23 @@ func main() {
 	}
 	if err := paths.EnsureAllDirs(); err != nil {
 		log.Fatalf("deziromenu: ensure private dirs failed: %v", err)
+	}
+
+	// Early config read BEFORE creating MyGo windows: honor LowMemory.SoftwareRendering via MYGO_GPU=0!
+	if earlyCfg, cfgErr := persistence.LoadConfig(paths.ConfigFile); cfgErr == nil {
+		if earlyCfg.LowMemory.Enabled && earlyCfg.LowMemory.SoftwareRendering {
+			_ = os.Setenv("MYGO_GPU", "0")
+		}
+	}
+
+	mygo.App.SetName(model.AppName)
+	mygo.App.SetVersion(version)
+
+	// Single-instance enforcement with Wayland activation token forwarding (Spec §13.4, AC-UX-06).
+	if flags.smokeCapture == "" {
+		if !mygo.App.RequestSingleInstanceLock() {
+			return
+		}
 	}
 
 	exePath, _ := os.Executable()
@@ -196,6 +202,7 @@ func main() {
 		tray       *mygo.Tray
 		launcherUI *mygoui.LauncherUI
 		core       *appcore.Core
+		caps       model.DesktopCapabilities
 		quitting   atomic.Bool
 		dialogOpen atomic.Bool
 	)
@@ -208,14 +215,17 @@ func main() {
 		_ = win.SetBackgroundColor(materialWindowBackground(mat))
 	}
 
+	var ensureWindow func() *mygo.Window
+
 	// Synchronous window Show/Focus helper executed directly inside native activation callbacks
 	// (hotkey, second-instance, tray) so Wayland activation tokens remain valid (AC-UX-06).
 	showPanelSync := func() {
-		if win == nil {
+		w := ensureWindow()
+		if w == nil {
 			return
 		}
-		win.Show()
-		win.Focus()
+		w.Show()
+		w.Focus()
 		if launcherUI != nil {
 			launcherUI.NotifyShown()
 		}
@@ -225,6 +235,19 @@ func main() {
 		if win == nil {
 			return
 		}
+		snap := core.Snapshot()
+		if snap.LowMemory.Enabled && snap.LowMemory.DestroyWindowOnHide && flags.smokeCapture == "" && !snap.WindowPinned {
+			// Low-Memory Mode: destroy the render window cleanly on hide to free GPU/Skia surfaces;
+			// tray icon & global hotkey hook remain alive and ensureWindow() seamlessly recreates on next Show!
+			if launcherUI != nil {
+				launcherUI.NotifyHidden()
+				launcherUI.ResetWindowBinding()
+			}
+			w := win
+			win = nil
+			w.Destroy()
+			return
+		}
 		win.Hide()
 		if launcherUI != nil {
 			launcherUI.NotifyHidden()
@@ -232,10 +255,7 @@ func main() {
 	}
 
 	togglePanelSync := func() {
-		if win == nil {
-			return
-		}
-		if win.IsVisible() {
+		if win != nil && win.IsVisible() {
 			hidePanelSync()
 		} else {
 			showPanelSync()
@@ -244,11 +264,8 @@ func main() {
 
 	// openOrToggleSurfaceSync switches tabs inside the SINGLE unified window synchronously (AC-UX-06).
 	openOrToggleSurfaceSync := func(target model.SurfaceMode) {
-		if win == nil {
-			return
-		}
 		snap := core.Snapshot()
-		if win.IsVisible() && snap.ActiveView == appcore.ViewLauncher && snap.Surface == target {
+		if win != nil && win.IsVisible() && snap.ActiveView == appcore.ViewLauncher && snap.Surface == target && !snap.WindowPinned {
 			hidePanelSync()
 			return
 		}
@@ -262,7 +279,7 @@ func main() {
 	}
 
 	buildTrayMenu := func(loc model.Language) *mygo.Menu {
-		openSearch, openLaunchpad, settings, checkUpdates, diagnostics, quit := trayMenuLabels(loc)
+		openSearch, openLaunchpad, settings, checkUpdates, quit := trayMenuLabels(loc)
 		return mygo.NewMenu([]*mygo.MenuItem{
 			{
 				Label: openSearch,
@@ -293,14 +310,6 @@ func main() {
 					launcherUI.SetSettingsTab("updates")
 					core.Dispatch(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewSettings})
 					core.Dispatch(appcore.Action{Type: appcore.ActionCheckUpdates, ManualCheck: true})
-				},
-			},
-			{
-				Label: diagnostics,
-				Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
-					showPanelSync()
-					core.Dispatch(appcore.Action{Type: appcore.ActionRefreshDiagnostics})
-					core.Dispatch(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewDiagnostics})
 				},
 			},
 			{Type: mygo.MenuItemSeparator},
@@ -394,6 +403,13 @@ func main() {
 				applyMaterialBackdrop(mat)
 			})
 		},
+		OnPinChanged: func(pinned bool) {
+			mygo.App.WhenReady(func() {
+				if win != nil {
+					win.SetAlwaysOnTop(pinned)
+				}
+			})
+		},
 		OnLanguageChanged: refreshTrayLocale,
 		OnDialogActive: func(active bool) {
 			dialogOpen.Store(active)
@@ -431,6 +447,73 @@ func main() {
 			return picked, true
 		},
 	})
+
+	ensureWindow = func() *mygo.Window {
+		if win != nil && !win.IsDestroyed() {
+			return win
+		}
+		usePanel := caps.WindowMode == model.WindowModePanel || caps.WindowMode == model.WindowModeLayerShell
+		snap := core.Snapshot()
+		initMat := snap.ResolvedMaterial
+		if !initMat.IsValid() || initMat == model.MaterialSystem {
+			initMat = mygoui.ResolveMaterial(snap.Material)
+		}
+
+		// Exact dezirclip custom frameless top-bar window options (Spec §2.2: NEVER DisableFocus!)
+		winOpts := mygo.WindowOptions{
+			Title:             model.AppName,
+			Width:             unifiedWindowWidth,
+			Height:            unifiedWindowHeight,
+			MinWidth:          760,
+			MinHeight:         540,
+			Panel:             usePanel,
+			DisableFocus:      false,
+			SkipTaskbar:       usePanel,
+			Transparent:       true,
+			TitleBarStyle:     mygo.TitleBarHidden,
+			HideWindowButtons: true,
+			CornerRadius:      14,
+			Vibrancy:          materialToVibrancy(initMat),
+			BackgroundColor:   materialWindowBackground(initMat),
+			StateKey:          "deziromenu-unified-v012",
+			Content:           launcherUI.Content(),
+		}
+		if caps.SessionType == model.SessionWayland {
+			winOpts.Frameless = true
+		}
+
+		w := mygo.NewWindow(winOpts)
+		_ = w.SetIcon(mygoui.AppIconPNG())
+		if snap.WindowPinned {
+			w.SetAlwaysOnTop(true)
+		}
+
+		// Close button hides (or destroys in Low-Memory mode) the panel instead of exiting (Spec §11.1).
+		w.OnClose(func(e *mygo.CloseEvent) {
+			if quitting.Load() {
+				return
+			}
+			e.PreventDefault()
+			hidePanelSync()
+		})
+
+		// Click-outside hide ONLY when supported and NO dialog/modal/menu/pin/recorder/IME is active (Spec §2.2).
+		w.OnBlur(func() {
+			if quitting.Load() || flags.smokeCapture != "" {
+				return
+			}
+			if !caps.ClickOutsideHideSupported {
+				return
+			}
+			if dialogOpen.Load() || launcherUI.HasActiveOverlay() {
+				return
+			}
+			hidePanelSync()
+		})
+
+		win = w
+		return win
+	}
 
 	// Forwarded second-instance arguments (--search, --launchpad, --show, --toggle, --query).
 	// CRITICAL (AC-UX-06): Show/Focus runs synchronously inside OnSecondInstance before async AppCore dispatch!
@@ -490,7 +573,7 @@ func main() {
 		}
 	})
 
-	// Keep app alive in tray when main window hides (Spec §11.1).
+	// Keep app alive in tray when main window hides or is destroyed in Low-Memory Mode (Spec §11.1).
 	mygo.App.OnWindowAllClosed(func() {
 		if quitting.Load() {
 			mygo.App.Quit()
@@ -501,64 +584,11 @@ func main() {
 	defer cancelApp()
 
 	mygo.App.WhenReady(func() {
-		caps := deskPort.Capabilities(context.Background())
-		usePanel := caps.WindowMode == model.WindowModePanel || caps.WindowMode == model.WindowModeLayerShell
-
+		caps = deskPort.Capabilities(context.Background())
 		initialSnap := core.Snapshot()
-		initMat := initialSnap.ResolvedMaterial
-		if !initMat.IsValid() || initMat == model.MaterialSystem {
-			initMat = mygoui.ResolveMaterial(initialSnap.Material)
-		}
 
-		// Exact dezirclip custom frameless top-bar window options (replacing OS native titlebar!)
-		// Spec §2.2: NEVER set DisableFocus on the search/launchpad panel!
-		winOpts := mygo.WindowOptions{
-			Title:             model.AppName,
-			Width:             unifiedWindowWidth,
-			Height:            unifiedWindowHeight,
-			MinWidth:          760,
-			MinHeight:         540,
-			Panel:             usePanel,
-			DisableFocus:      false,
-			SkipTaskbar:       usePanel,
-			Transparent:       true,
-			TitleBarStyle:     mygo.TitleBarHidden,
-			HideWindowButtons: true,
-			CornerRadius:      14,
-			Vibrancy:          materialToVibrancy(initMat),
-			BackgroundColor:   materialWindowBackground(initMat),
-			StateKey:          "deziromenu-unified-v011",
-			Content:           launcherUI.Content(),
-		}
-		if caps.SessionType == model.SessionWayland {
-			winOpts.Frameless = true
-		}
-
-		win = mygo.NewWindow(winOpts)
-		_ = win.SetIcon(mygoui.AppIconPNG())
-
-		// Close button hides the panel instead of exiting the background launcher (Spec §11.1).
-		win.OnClose(func(e *mygo.CloseEvent) {
-			if quitting.Load() {
-				return
-			}
-			e.PreventDefault()
-			hidePanelSync()
-		})
-
-		// Click-outside hide ONLY when supported by platform and NO dialog/modal/menu/IME is active (Spec §2.2).
-		win.OnBlur(func() {
-			if quitting.Load() || flags.smokeCapture != "" {
-				return
-			}
-			if !caps.ClickOutsideHideSupported {
-				return
-			}
-			if dialogOpen.Load() || launcherUI.HasActiveOverlay() {
-				return
-			}
-			hidePanelSync()
-		})
+		// Create initial unified frameless window
+		ensureWindow()
 
 		// Follow OS light/dark changes live (Spec §9.3).
 		launcherUI.SetSystemDark(mygo.Theme.IsDark())
@@ -677,52 +707,53 @@ func runSmokeCapture(outDir string, win *mygo.Window, core *appcore.Core, uiCtrl
 		log.Printf("smoke-capture saved %s (%d bytes)", target, len(pngBytes))
 	}
 
-	// Wait for initial system app discovery to populate.
+	// Wait for initial system app discovery & background icon pre-warmer to populate.
 	deadline := time.Now().Add(6 * time.Second)
 	for time.Now().Before(deadline) {
-		if len(core.Snapshot().Launchpad.PageApps) > 0 {
+		snap := core.Snapshot()
+		if len(snap.Launchpad.PageApps) > 0 && snap.IconsReadySeq > 0 {
 			break
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
 
-	// Complete onboarding while preserving pure Follow-System defaults (Material=system, ColorScheme=system, Language=system!)
+	// Complete onboarding while preserving pure Follow-System defaults!
 	_ = core.DispatchSync(appcore.Action{
 		Type:       appcore.ActionCompleteOnboarding,
 		Onboarding: &appcore.OnboardingInput{},
 	})
 
-	// 1. Unified Window on Search Tab — pure Follow-System defaults (zh-CN on Chinese Windows, Mica, custom dezirclip topbar, icon buttons!)
+	// 1. Search tab — uikit ClipboardSearch + clean Pin/Settings topbar + ZERO banner spam + clean "双击 Ctrl" footer!
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenSearch})
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetScope, Scope: model.ScopeAll})
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetQuery, Query: "a"})
-	time.Sleep(700 * time.Millisecond) // allow Windows app icons to decode
-	capture("01-unified-search-follow-system.png")
+	capture("01-search-v012-pin-topbar.png")
 
-	// 2. Open authentic deziro-ui right-click dropdown context menu on the first result row!
-	if snap := core.Snapshot(); len(snap.FlatResults) > 0 {
-		uiCtrl.OpenContextMenuFor("res:" + snap.FlatResults[0].ResultID)
-		capture("02-context-menu-dropdown.png")
-		uiCtrl.CloseAllContextMenus()
-	}
-
-	// 3. Unified Window on Launchpad Tab — fixed non-scrolling 6x4 grid (24 apps, zero vertical scrollbar!)
+	// 2. Launchpad tab — compact 40px icons + Windows/WSL/Manual filter pills + multi-select batch hide bar!
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenLaunchpad})
-	time.Sleep(900 * time.Millisecond) // allow 24 real Windows app icons to decode
-	capture("03-unified-launchpad-6x4.png")
+	uiCtrl.ToggleLaunchpadMultiSelect(true)
+	capture("02-launchpad-v012-compact-wsl-multiselect.png")
+	uiCtrl.ToggleLaunchpadMultiSelect(false)
 
-	// 4. Settings — Appearance & Language (authentic uikit SettingsRail + Select dropdowns all showing Follow-System!)
+	// 3. Settings — Appearance (Opacity slider + Launchpad Icon Size slider + all Follow-System dropdowns!)
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewSettings})
 	uiCtrl.SetSettingsTab("appearance")
-	capture("04-settings-uikit-appearance.png")
+	capture("03-settings-v012-appearance-opacity.png")
 
-	// 5. Settings — Startup & Dual Gesture Hotkeys (authentic uikit HotkeyBindingWithOptions keycap recorders + Select + Slider!)
+	// 4. Settings — Hotkeys (Clean "双击 Ctrl" / "双击 Alt" keycaps, NO "已生效" badge, NO Key dropdown!)
 	uiCtrl.SetSettingsTab("startup")
-	capture("05-settings-uikit-hotkeys.png")
+	capture("04-settings-v012-hotkeys-clean.png")
 
-	// 6. Dark Liquid Glass Search Tab (verifying non-nested Liquid Glass + custom top bar in Dark mode)
-	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetMaterial, Material: model.MaterialLiquidGlass})
-	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetTheme, ColorScheme: model.ColorSchemeDark})
-	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenSearch})
-	capture("06-unified-search-liquid-glass-dark.png")
+	// 5. Settings — Performance / Low-Memory Mode (master toggle + 4 granular switches)
+	uiCtrl.SetSettingsTab("performance")
+	capture("05-settings-v012-low-memory.png")
+
+	// 6. Settings — Updates (single "v0.1.2" — NEVER "vv0.1.2"!)
+	uiCtrl.SetSettingsTab("updates")
+	capture("06-settings-v012-updates-single-v.png")
+
+	// 7. Portable-First Add App Modal ("选择程序 (.exe / .lnk)" + collapsible "高级选项")
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenLaunchpad})
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenModal, Modal: appcore.ModalAddApp})
+	capture("07-modal-v012-portable-add.png")
 }

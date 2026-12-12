@@ -186,14 +186,21 @@ func (e *Engine) searchFilenames(
 	batch model.SearchBatch,
 ) model.SearchBatch {
 	ni := snap.NameIndex
-	if ni == nil || ni.Count() == 0 {
+	deltaSnap := e.getDeltaSnapshot(snap.Generation)
+	hasBase := ni != nil && ni.Count() > 0
+	hasDelta := deltaSnap != nil && len(deltaSnap.Upserts) > 0
+	if !hasBase && !hasDelta {
 		zero := int64(0)
 		batch.Count = model.ResultCount{Matched: &zero, Shown: 0, Kind: model.CountExact}
 		return batch
 	}
 
-	// Step 1: Narrow candidate doc IDs via mmap-backed trigram index when possible (cached in 32 MiB LRU).
-	candidates, usedIndex := e.narrowNameCandidates(req, snap)
+	// Step 1: Narrow base candidate doc IDs via mmap-backed trigram index when possible (cached in 32 MiB LRU).
+	var candidates []uint32
+	var usedIndex bool
+	if hasBase {
+		candidates, usedIndex = e.narrowNameCandidates(req, snap)
+	}
 	pq := prepareQueryAST(req.Query)
 	filters := req.Query.Filters
 	hasFilters := !filters.IsEmpty()
@@ -203,6 +210,9 @@ func (e *Engine) searchFilenames(
 	var matches []scoredDoc
 
 	evalDoc := func(docID uint32) {
+		if deltaSnap != nil && deltaSnap.IsMasked(docID) {
+			return
+		}
 		nameView := ni.NameView(docID)
 		isDir := ni.IsDir(docID)
 
@@ -229,22 +239,45 @@ func (e *Engine) searchFilenames(
 		matches = append(matches, scoredDoc{docID: docID, score: score})
 	}
 
-	totalDocs := ni.Count()
-	if usedIndex {
-		for i, docID := range candidates {
-			if i&1023 == 0 && ctx.Err() != nil {
-				return finishInterruptedBatch(ctx, batch)
+	if hasBase {
+		totalDocs := ni.Count()
+		if usedIndex {
+			for i, docID := range candidates {
+				if i&1023 == 0 && ctx.Err() != nil {
+					return finishInterruptedBatch(ctx, batch)
+				}
+				if int(docID) < totalDocs {
+					evalDoc(docID)
+				}
 			}
-			if int(docID) < totalDocs {
-				evalDoc(docID)
+		} else {
+			for i := 0; i < totalDocs; i++ {
+				if i&1023 == 0 && ctx.Err() != nil {
+					return finishInterruptedBatch(ctx, batch)
+				}
+				evalDoc(uint32(i))
 			}
 		}
-	} else {
-		for i := 0; i < totalDocs; i++ {
-			if i&1023 == 0 && ctx.Err() != nil {
+	}
+
+	// Step 1b: Evaluate lightweight live delta overlay entries (< 4096 items; zero full-shard rebuild).
+	if hasDelta {
+		for idx, ent := range deltaSnap.Upserts {
+			if idx&255 == 0 && ctx.Err() != nil {
 				return finishInterruptedBatch(ctx, batch)
 			}
-			evalDoc(uint32(i))
+			if hasFilters && !matchesFiltersIndexedEntry(ent, filters) {
+				continue
+			}
+			var pathView string
+			if req.IncludePathMatch {
+				pathView = ent.FileRef.CurrentNativePath
+			}
+			ok, score := matchFilenameZeroAlloc(ent.Name, pathView, pq, req.IncludePathMatch, req.EnableFuzzy)
+			if !ok {
+				continue
+			}
+			matches = append(matches, scoredDoc{docID: deltaDocFlag | uint32(idx), score: score})
 		}
 	}
 
@@ -264,8 +297,8 @@ func (e *Engine) searchFilenames(
 		return batch
 	}
 
-	// Sort with deterministic tie-breaker on docID (DZN2 entries are pre-sorted by NativePath; Spec QRY-004).
-	sortScoredDocs(ni, matches, req.Sort)
+	// Sort with deterministic tie-breaker (DZN2 entries are pre-sorted by NativePath; Spec QRY-004).
+	sortScoredDocs(ni, deltaSnap, matches, req.Sort)
 
 	totalMatched := int64(len(matches))
 	if offset >= len(matches) {
@@ -283,7 +316,12 @@ func (e *Engine) searchFilenames(
 	items := make([]model.SearchItem, 0, len(page))
 	matScratch := make([]byte, 0, 512)
 	for _, m := range page {
-		ent := ni.MaterializeEntry(m.docID, matScratch)
+		var ent IndexedEntry
+		if m.docID&deltaDocFlag != 0 && deltaSnap != nil {
+			ent = *deltaSnap.Upserts[m.docID&^deltaDocFlag]
+		} else {
+			ent = ni.MaterializeEntry(m.docID, matScratch)
+		}
 		_, score, field, nameHL, pathHL := matchFilenameAST(ent, req.Query, req.IncludePathMatch, req.EnableFuzzy)
 		if score == 0 {
 			score = float64(m.score)
@@ -504,48 +542,104 @@ func matchFilenameZeroAlloc(nameView, pathView string, pq preparedQueryAST, incl
 	return true, score
 }
 
-func sortScoredDocs(ni *MappedNameIndex, items []scoredDoc, order model.SortOrder) {
+func matchesFiltersIndexedEntry(ent *IndexedEntry, f model.QueryFilters) bool {
+	if ent == nil {
+		return false
+	}
+	var sizePtr *int64
+	if !ent.FileRef.IsDir && ent.FileRef.FileVersion.SizeKnown {
+		sz := ent.FileRef.FileVersion.SizeBytes
+		sizePtr = &sz
+	}
+	var modPtr *time.Time
+	if ent.FileRef.FileVersion.ModTimeUnixNano > 0 {
+		mt := time.Unix(0, ent.FileRef.FileVersion.ModTimeUnixNano)
+		modPtr = &mt
+	}
+	fc := query.FilterCandidate{
+		Name:          ent.Name,
+		NativePath:    ent.FileRef.CurrentNativePath,
+		IsDir:         ent.FileRef.IsDir,
+		SizeBytes:     sizePtr,
+		ModTime:       modPtr,
+		CaseSensitive: ent.CaseSensitive,
+	}
+	return query.MatchesFilters(fc, f)
+}
+
+func sortScoredDocs(ni *MappedNameIndex, delta *DeltaSnapshot, items []scoredDoc, order model.SortOrder) {
+	hasDelta := delta != nil && len(delta.Upserts) > 0
+	getName := func(docID uint32) string {
+		if hasDelta && docID&deltaDocFlag != 0 {
+			return delta.Upserts[docID&^deltaDocFlag].Name
+		}
+		return ni.NameView(docID)
+	}
+	getModTime := func(docID uint32) int64 {
+		if hasDelta && docID&deltaDocFlag != 0 {
+			return delta.Upserts[docID&^deltaDocFlag].FileRef.FileVersion.ModTimeUnixNano
+		}
+		return ni.ModTimeUnixNano(docID)
+	}
+	getSizeKnown := func(docID uint32) bool {
+		if hasDelta && docID&deltaDocFlag != 0 {
+			ent := delta.Upserts[docID&^deltaDocFlag]
+			return !ent.FileRef.IsDir && ent.FileRef.FileVersion.SizeKnown
+		}
+		return !ni.IsDir(docID) && ni.SizeKnown(docID)
+	}
+	getSize := func(docID uint32) int64 {
+		if hasDelta && docID&deltaDocFlag != 0 {
+			return delta.Upserts[docID&^deltaDocFlag].FileRef.FileVersion.SizeBytes
+		}
+		return ni.SizeBytes(docID)
+	}
+	getNameLen := func(docID uint32) int {
+		if hasDelta && docID&deltaDocFlag != 0 {
+			return len(delta.Upserts[docID&^deltaDocFlag].Name)
+		}
+		return len(ni.NameBytes(docID))
+	}
+
 	sort.Slice(items, func(i, j int) bool {
 		a, b := items[i], items[j]
 		switch order {
 		case model.SortNameAsc:
-			if c := compareFoldZeroAlloc(ni.NameView(a.docID), ni.NameView(b.docID)); c != 0 {
+			if c := compareFoldZeroAlloc(getName(a.docID), getName(b.docID)); c != 0 {
 				return c < 0
 			}
 		case model.SortNameDesc:
-			if c := compareFoldZeroAlloc(ni.NameView(a.docID), ni.NameView(b.docID)); c != 0 {
+			if c := compareFoldZeroAlloc(getName(a.docID), getName(b.docID)); c != 0 {
 				return c > 0
 			}
 		case model.SortModifiedDesc:
-			am, bm := ni.ModTimeUnixNano(a.docID), ni.ModTimeUnixNano(b.docID)
+			am, bm := getModTime(a.docID), getModTime(b.docID)
 			if am != bm {
 				return am > bm
 			}
 		case model.SortModifiedAsc:
-			am, bm := ni.ModTimeUnixNano(a.docID), ni.ModTimeUnixNano(b.docID)
+			am, bm := getModTime(a.docID), getModTime(b.docID)
 			if am != bm {
 				return am < bm
 			}
 		case model.SortSizeDesc:
-			aKnown := !ni.IsDir(a.docID) && ni.SizeKnown(a.docID)
-			bKnown := !ni.IsDir(b.docID) && ni.SizeKnown(b.docID)
+			aKnown, bKnown := getSizeKnown(a.docID), getSizeKnown(b.docID)
 			if aKnown != bKnown {
 				return aKnown
 			}
 			if aKnown {
-				as, bs := ni.SizeBytes(a.docID), ni.SizeBytes(b.docID)
+				as, bs := getSize(a.docID), getSize(b.docID)
 				if as != bs {
 					return as > bs
 				}
 			}
 		case model.SortSizeAsc:
-			aKnown := !ni.IsDir(a.docID) && ni.SizeKnown(a.docID)
-			bKnown := !ni.IsDir(b.docID) && ni.SizeKnown(b.docID)
+			aKnown, bKnown := getSizeKnown(a.docID), getSizeKnown(b.docID)
 			if aKnown != bKnown {
 				return aKnown
 			}
 			if aKnown {
-				as, bs := ni.SizeBytes(a.docID), ni.SizeBytes(b.docID)
+				as, bs := getSize(a.docID), getSize(b.docID)
 				if as != bs {
 					return as < bs
 				}
@@ -554,12 +648,12 @@ func sortScoredDocs(ni *MappedNameIndex, items []scoredDoc, order model.SortOrde
 			if a.score != b.score {
 				return a.score > b.score
 			}
-			al, bl := len(ni.NameBytes(a.docID)), len(ni.NameBytes(b.docID))
+			al, bl := getNameLen(a.docID), getNameLen(b.docID)
 			if al != bl {
 				return al < bl
 			}
 		}
-		// Stable deterministic tie-breaker (DZN2 docIDs are sorted by NativePath).
+		// Stable deterministic tie-breaker (DZN2 docIDs and delta Upserts are both sorted by NativePath).
 		return a.docID < b.docID
 	})
 }

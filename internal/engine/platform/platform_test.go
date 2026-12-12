@@ -306,3 +306,13 @@ func TestPrivateIPCRapidAndLargePayloads(t *testing.T) {
 		t.Fatalf("server error: %v", err)
 	}
 }
+
+func TestTrimProcessWorkingSet(t *testing.T) {
+	if err := TrimProcessWorkingSet(); err != nil {
+		t.Fatalf("TrimProcessWorkingSet() returned error: %v", err)
+	}
+	stats := ProcessMemoryStats()
+	if runtime.GOOS == "windows" && stats.WorkingSetBytes == 0 {
+		t.Fatalf("expected non-zero WorkingSetBytes after TrimProcessWorkingSet")
+	}
+}

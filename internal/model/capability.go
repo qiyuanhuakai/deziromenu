@@ -226,6 +226,7 @@ type ResourceUsage struct {
 
 // DiagnosticsSummary is the sanitized diagnostic payload returned by diagnostics.summary (Spec §17.3).
 type DiagnosticsSummary struct {
+	Processes         []ProcessUsage    `json:"processes,omitempty"`
 	Version           VersionInfo       `json:"version"`
 	InstanceID        string            `json:"instance_id"`
 	OwnerMode         OwnerMode         `json:"owner_mode"`
@@ -235,4 +236,14 @@ type DiagnosticsSummary struct {
 	Memory            ResourceUsage     `json:"memory"`
 	RecentErrorCounts map[ErrorCode]int `json:"recent_error_counts,omitempty"`
 	Sanitized         bool              `json:"sanitized"`
+}
+
+// ProcessUsage is collected only on an explicit diagnostic request. CPUTimeMS
+// is cumulative CPU time, measured across all threads since process startup.
+type ProcessUsage struct {
+	Role            string `json:"role"`
+	PID             int    `json:"pid"`
+	WorkingSetBytes uint64 `json:"working_set_bytes"`
+	PrivateBytes    uint64 `json:"private_bytes"`
+	CPUTimeMS       uint64 `json:"cpu_time_ms"`
 }

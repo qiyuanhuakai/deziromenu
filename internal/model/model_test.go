@@ -127,8 +127,8 @@ func TestDefaultsAndAppError(t *testing.T) {
 	}
 
 	ver := model.CurrentVersionInfo()
-	if ver.AppVersion != "0.1.6" || ver.IndexFormatVersion != 2 {
-		t.Fatalf("expected AppVersion 0.1.6 & IndexFormatVersion 2, got %+v", ver)
+	if ver.AppVersion != "0.1.7" || ver.IndexFormatVersion != 2 {
+		t.Fatalf("expected AppVersion 0.1.7 & IndexFormatVersion 2, got %+v", ver)
 	}
 	if got := model.DefaultSearchHotkey().DisplayLabel(model.LangZhCN); got != "双击 Ctrl" {
 		t.Fatalf("unexpected zh-CN keycap label: %q", got)
@@ -252,5 +252,16 @@ func TestDefaultsAndAppError(t *testing.T) {
 	}
 	if _, ok := norm["unknown_id"]; ok {
 		t.Fatalf("unknown shortcut id should be stripped")
+	}
+}
+
+func TestVersionIdentifiesActualEngine(t *testing.T) {
+	v := model.CurrentVersionInfo()
+	if v.Platform == "windows" {
+		if v.Backend != "seekfs" || v.BackendLabel() != "seekfs v1.12.1" {
+			t.Fatal(v.BackendLabel())
+		}
+	} else if v.Platform == "linux" && v.BackendLabel() != "DZN2" {
+		t.Fatal(v.BackendLabel())
 	}
 }

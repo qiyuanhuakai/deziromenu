@@ -3,75 +3,18 @@ package core_test
 import (
 	"context"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/qiyuanhuakai/deziromenu/internal/engine/core"
-	"github.com/qiyuanhuakai/deziromenu/internal/engine/ntfshelper"
 	"github.com/qiyuanhuakai/deziromenu/internal/extractor"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 	"github.com/qiyuanhuakai/deziromenu/internal/protocol"
 	"github.com/qiyuanhuakai/deziromenu/internal/query"
 )
-
-type restartTrackingNTFSBackend struct {
-	mu               sync.Mutex
-	enumRecords      []ntfshelper.MetadataRecord
-	journalRes       ntfshelper.ReadJournalResult
-	enumCalls        atomic.Int32
-	readJournalCalls atomic.Int32
-	lastStartUSN     atomic.Int64
-	lastJournalID    atomic.Uint64
-}
-
-func (b *restartTrackingNTFSBackend) IsElevated() bool { return true }
-
-func (b *restartTrackingNTFSBackend) EnumRoot(
-	ctx context.Context,
-	volume, rootPath string,
-	excludePaths []string,
-	batchSize int,
-	caller ntfshelper.CallerSession,
-	cache *ntfshelper.BoundedFRNCache,
-	emit func(ntfshelper.EnumRootBatch) error,
-) error {
-	b.enumCalls.Add(1)
-	b.mu.Lock()
-	recs := append([]ntfshelper.MetadataRecord(nil), b.enumRecords...)
-	b.mu.Unlock()
-	return emit(ntfshelper.EnumRootBatch{
-		Records: recs,
-		Checkpoint: &ntfshelper.JournalCheckpoint{
-			Volume:    volume,
-			JournalID: 4242,
-			NextUSN:   8000,
-		},
-		Done: true,
-	})
-}
-
-func (b *restartTrackingNTFSBackend) ReadJournal(
-	ctx context.Context,
-	volume, rootPath string,
-	journalID uint64,
-	startUSN int64,
-	maxRecords int,
-	caller ntfshelper.CallerSession,
-	cache *ntfshelper.BoundedFRNCache,
-) (ntfshelper.ReadJournalResult, error) {
-	b.readJournalCalls.Add(1)
-	b.lastJournalID.Store(journalID)
-	b.lastStartUSN.Store(startUSN)
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.journalRes, nil
-}
 
 // TestV016_DiskCacheStartupZeroFullRescan proves that restarting Engine with a valid cached
 // DZN2 shard immediately serves SourceStateReady (Stage="ready") with ZERO full rescan or shard rewrite.
@@ -144,133 +87,6 @@ func TestV016_DiskCacheStartupZeroFullRescan(t *testing.T) {
 	}
 	if pubs := eng2.ShardPublishCount(); pubs != 0 {
 		t.Fatalf("expected ZERO full shard publishes on cached restart, got %d", pubs)
-	}
-}
-
-// TestV016_NTFSRestartReplaysPersistedCheckpointViaReadJournal proves that NTFS sources persist
-// their USN JournalCheckpoint across restarts and replay incremental ReadJournal instead of EnumRoot.
-func TestV016_NTFSRestartReplaysPersistedCheckpointViaReadJournal(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("Windows NTFS FSType/volume acceleration test")
-	}
-
-	base := t.TempDir()
-	stateDir := filepath.Join(base, "state")
-	indexDir := filepath.Join(base, "index")
-	root := filepath.Join(base, "ntfs_root")
-	_ = os.MkdirAll(root, 0o700)
-	_ = os.WriteFile(filepath.Join(root, "initial_mft.txt"), []byte("hi"), 0o600)
-
-	ln := newTestMemListener()
-	defer ln.Close()
-
-	backend := &restartTrackingNTFSBackend{
-		enumRecords: []ntfshelper.MetadataRecord{
-			{
-				FRN:             1001,
-				NativePath:      filepath.Join(root, "initial_mft.txt"),
-				Name:            "initial_mft.txt",
-				SizeBytes:       2,
-				SizeKnown:       true,
-				ModTimeUnixNano: time.Now().UnixNano(),
-			},
-		},
-	}
-
-	srv, err := ntfshelper.NewHelperServer(ntfshelper.ServerOptions{
-		Listener: ln,
-		Backend:  backend,
-		FallbackAuthorizer: func(net.Conn) (ntfshelper.CallerSession, error) {
-			return allowAllCaller{}, nil
-		},
-	})
-	if err != nil {
-		t.Fatalf("NewHelperServer: %v", err)
-	}
-	srvCtx, srvCancel := context.WithCancel(context.Background())
-	defer srvCancel()
-	go func() { _ = srv.Serve(srvCtx) }()
-
-	eng1, err := core.Open(core.Options{
-		StateDir:         stateDir,
-		IndexDir:         indexDir,
-		NTFSHelperClient: ntfshelper.NewHelperClientWithDialer(ln.Dial),
-		DisableWatchers:  true,
-	})
-	if err != nil {
-		t.Fatalf("Open(1): %v", err)
-	}
-	_, err = eng1.AddSource(protocol.SourcesAddParams{
-		NativeRoot: root,
-		Mode:       model.SourceModeNTFSAccelerated,
-		NamePolicy: model.NamePolicy{Enabled: true},
-	})
-	if err != nil {
-		t.Fatalf("AddSource: %v", err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := eng1.WaitIdle(ctx); err != nil {
-		t.Fatalf("WaitIdle(1): %v", err)
-	}
-	if backend.enumCalls.Load() != 1 {
-		t.Fatalf("expected 1 initial EnumRoot call, got %d", backend.enumCalls.Load())
-	}
-	if err := eng1.Close(); err != nil {
-		t.Fatalf("Close(1): %v", err)
-	}
-
-	// Stage one offline USN delta record to be replayed via ReadJournal on restart (ZERO EnumRoot!).
-	backend.mu.Lock()
-	backend.journalRes = ntfshelper.ReadJournalResult{
-		Records: []ntfshelper.MetadataRecord{
-			{
-				FRN:             1002,
-				NativePath:      filepath.Join(root, "offline_usn_created.txt"),
-				Name:            "offline_usn_created.txt",
-				SizeBytes:       12,
-				SizeKnown:       true,
-				ModTimeUnixNano: time.Now().UnixNano(),
-				ChangeKind:      ntfshelper.ChangeCreated,
-			},
-		},
-		Checkpoint: ntfshelper.JournalCheckpoint{
-			Volume:    "C:",
-			JournalID: 4242,
-			NextUSN:   8050,
-		},
-	}
-	backend.mu.Unlock()
-
-	eng2, err := core.Open(core.Options{
-		StateDir:         stateDir,
-		IndexDir:         indexDir,
-		NTFSHelperClient: ntfshelper.NewHelperClientWithDialer(ln.Dial),
-		DisableWatchers:  true,
-	})
-	if err != nil {
-		t.Fatalf("Open(2): %v", err)
-	}
-	defer eng2.Close()
-	if err := eng2.WaitIdle(ctx); err != nil {
-		t.Fatalf("WaitIdle(2): %v", err)
-	}
-
-	if backend.enumCalls.Load() != 1 {
-		t.Fatalf("expected ZERO EnumRoot calls on NTFS cached restart, got total %d", backend.enumCalls.Load())
-	}
-	if backend.readJournalCalls.Load() != 1 || backend.lastJournalID.Load() != 4242 || backend.lastStartUSN.Load() != 8000 {
-		t.Fatalf("expected 1 incremental ReadJournal(4242, 8000) call on restart, got calls=%d jid=%d usn=%d",
-			backend.readJournalCalls.Load(), backend.lastJournalID.Load(), backend.lastStartUSN.Load())
-	}
-
-	astOld, _ := query.Parse("initial_mft")
-	if b := eng2.Search(ctx, model.SearchRequest{RequestID: "n1", Scope: model.ScopeFiles, Query: astOld, Limit: 5}); len(b.Items) != 1 {
-		t.Fatalf("expected cached initial_mft.txt found, got %d", len(b.Items))
-	}
-	astNew, _ := query.Parse("offline_usn_created")
-	if b := eng2.Search(ctx, model.SearchRequest{RequestID: "n2", Scope: model.ScopeFiles, Query: astNew, Limit: 5}); len(b.Items) != 1 {
-		t.Fatalf("expected USN-replayed offline_usn_created.txt found, got %d", len(b.Items))
 	}
 }
 

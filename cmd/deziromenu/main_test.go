@@ -122,7 +122,7 @@ func TestDaemonSupervisorJobObject(t *testing.T) {
 func TestUpgradeHooksSingleStopAndOfflineTolerance(t *testing.T) {
 	var quitting atomic.Bool
 	stopCalls := 0
-	siblingCalls := 0
+	shutdownCalls := 0
 	sup := newDaemonSupervisor()
 
 	hooks := buildUpgradeHooks(
@@ -136,7 +136,7 @@ func TestUpgradeHooksSingleStopAndOfflineTolerance(t *testing.T) {
 		},
 		sup,
 		func(ctx context.Context) error {
-			siblingCalls++
+			shutdownCalls++
 			return nil
 		},
 	)
@@ -159,7 +159,34 @@ func TestUpgradeHooksSingleStopAndOfflineTolerance(t *testing.T) {
 	if err := hooks.StopAllHelpers(context.Background()); err != nil {
 		t.Fatalf("StopAllHelpers failed: %v", err)
 	}
-	if siblingCalls != 1 {
-		t.Fatalf("expected StopAllHelpers to invoke sibling killer once, got %d", siblingCalls)
+	if shutdownCalls != 1 {
+		t.Fatalf("expected StopAllHelpers to invoke shutdown hook once, got %d", shutdownCalls)
+	}
+}
+
+func TestLoginLaunchAndPanelPosition(t *testing.T) {
+	for _, args := range [][]string{{"--background"}, {"--background", "--show"}, {"--search", "--background"}, {"--background", "--launchpad"}} {
+		f, err := parseFlags(args)
+		if err != nil || f.background != (len(args) == 1) {
+			t.Fatalf("parse login invocation %v: %+v %v", args, f, err)
+		}
+	}
+	tb := desktop.TaskbarInfo{Edge: "bottom", Scale: 1.5, WorkW: 3000, WorkH: 1500}
+	for pos, want := range map[string]int{"right": 1188, "left": 12, "center": 600, "at:720": 1040} {
+		x, _, _, _ := computeTaskbarAnchor(tb, pos, 800, 600)
+		if x != want {
+			t.Fatalf("%s anchor=%d want %d", pos, x, want)
+		}
+	}
+}
+
+func TestPrivilegedServiceSurvivesQuitByDefault(t *testing.T) {
+	if shouldStopSession(cliFlags{}, false) || !shouldStopSession(cliFlags{}, true) {
+		t.Fatal("stop option ignored")
+	}
+	for _, f := range []cliFlags{{noDaemon: true}, {ipcOverride: "external"}, {smokeCapture: "capture"}} {
+		if shouldStopSession(f, true) {
+			t.Fatal("unrelated instance would stop private service")
+		}
 	}
 }

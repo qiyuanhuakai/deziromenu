@@ -5,6 +5,12 @@ on:
     branches: [main]
     tags: ['v*']
   pull_request:
+  workflow_dispatch:
+    inputs:
+      sign_windows:
+        description: Sign with Microsoft Artifact Signing (requires the windows-signing environment)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -46,30 +52,17 @@ jobs:
       - name: Run full -race test suite + i18n AST audit + historical REG regressions
         run: go test -race -count=1 -tags mygo_nowebview ./internal/... ./cmd/... ./tests/integration/...
 
-      - name: Cross-compile all 10 Windows binaries (amd64 & arm64) and verify PE icons & GUI subsystem
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $out = Join-Path $env:RUNNER_TEMP "deziromenu-win-ci"
-          New-Item -ItemType Directory -Force -Path "$out\amd64","$out\arm64" | Out-Null
+      - name: Stage Windows amd64 and arm64 applications and check architecture and PE resources with verify_winres.go
+        run: .\packaging\windows\build-installer.ps1 -StageOnly
 
-          $env:CGO_ENABLED = "0"
-          $env:GOOS = "windows"
-          $ldGui = "-s -w -H=windowsgui"
-          $ldCli = "-s -w"
-
-          foreach ($arch in @("amd64", "arm64")) {
-            $env:GOARCH = $arch
-            $dir = Join-Path $out $arch
-            go build -tags mygo_nowebview -trimpath -ldflags $ldGui -o "$dir\deziromenu.exe" ./cmd/deziromenu
-            go build -trimpath -ldflags $ldCli -o "$dir\deziromenud.exe" ./cmd/deziromenud
-            go build -trimpath -ldflags $ldCli -o "$dir\deziromenuctl.exe" ./cmd/deziromenuctl
-            go build -trimpath -ldflags $ldCli -o "$dir\deziromenu-extractor.exe" ./cmd/deziromenu-extractor
-            go build -trimpath -ldflags $ldCli -o "$dir\deziromenu-ntfs-helper.exe" ./cmd/deziromenu-ntfs-helper
-          }
-
-          $env:GOARCH = "amd64"
-          $exes = Get-ChildItem "$out\amd64","$out\arm64" -Filter "*.exe" | ForEach-Object { $_.FullName }
-          go run ./scripts/verify_winres.go @exes
+      - name: Upload staging files for packaging
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-stage
+          path: dist/win-stage-*/
+          if-no-files-found: error
+          retention-days: 1
 
   linux-ci:
     name: Linux Ubuntu 24.04 (GTK4, Race, Regressions, Multi-Arch .deb)
@@ -113,3 +106,174 @@ jobs:
             dpkg-deb --info "${deb}"
             dpkg-deb --contents "${deb}"
           done
+
+      - name: Build RPMs and stage Arch packaging files
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y -qq --no-install-recommends rpm
+          for arch in amd64 arm64; do
+            ARCH="$arch" bash ./packaging/linux/build-rpm.sh
+          done
+          for pkg in dist/*.rpm; do
+            rpm -qp --queryformat '%{NAME} %{VERSION} %{ARCH}\n' "$pkg"
+            rpm -qpl "$pkg"
+          done
+          cp packaging/linux/aur/PKGBUILD dist/PKGBUILD
+          cp packaging/linux/aur/.SRCINFO dist/default.SRCINFO
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            digest=$(curl -fsSL --retry 3 "https://github.com/$GITHUB_REPOSITORY/archive/refs/tags/$GITHUB_REF_NAME.tar.gz" | sha256sum | cut -d ' ' -f1)
+            sed -i "s/SKIP/$digest/g" dist/PKGBUILD dist/default.SRCINFO
+          fi
+
+      - name: Upload Linux packages for attestation
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-stage
+          path: |
+            dist/deziromenu_*.deb
+            dist/deziromenu-*.rpm
+            dist/PKGBUILD
+            dist/default.SRCINFO
+          if-no-files-found: error
+          retention-days: 1
+
+  installers:
+    name: Package and attest installers
+    needs: [windows-ci, linux-ci]
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    environment: ${{ inputs.sign_windows && 'windows-signing' || 'github-provenance' }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    env:
+      SIGN_WINDOWS: ${{ github.event_name == 'workflow_dispatch' && inputs.sign_windows }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-stage
+          path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-stage
+          path: dist
+
+      - name: Check tag and staged packages
+        run: |
+          $version = (Get-Item dist\win-stage-amd64\deziromenu.exe).VersionInfo.ProductVersion
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and "v$version" -ne $env:GITHUB_REF_NAME) { throw 'Tag must match application version' }
+          foreach ($arch in 'amd64','arm64') {
+            if (-not (Test-Path -LiteralPath "dist\deziromenu_${version}_$arch.deb")) { throw "Missing Linux $arch" }
+          }
+          if (-not (Get-Command makensis.exe -ErrorAction SilentlyContinue) -and
+              -not (Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) {
+            choco install nsis --no-progress --yes
+            if ($LASTEXITCODE) { throw 'Could not install NSIS' }
+          }
+          if ($env:SIGN_WINDOWS -ne 'true') {
+            Write-Host 'GitHub Actions signed provenance. No Windows Authenticode publisher signature.'
+          }
+
+      - name: Authenticate with Azure via OIDC
+        if: env.SIGN_WINDOWS == 'true'
+        uses: azure/login@v3
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Sign the applications inside both installers
+        if: env.SIGN_WINDOWS == 'true'
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: ${{ vars.AZURE_SIGN_ENDPOINT }}
+          signing-account-name: ${{ vars.AZURE_SIGN_ACCOUNT }}
+          certificate-profile-name: ${{ vars.AZURE_SIGN_PROFILE }}
+          files: |
+            ${{ github.workspace }}\dist\win-stage-amd64\deziromenu.exe
+            ${{ github.workspace }}\dist\win-stage-amd64\deziromenud.exe
+            ${{ github.workspace }}\dist\win-stage-amd64\deziromenuctl.exe
+            ${{ github.workspace }}\dist\win-stage-amd64\seekfs.exe
+            ${{ github.workspace }}\dist\win-stage-arm64\deziromenu.exe
+            ${{ github.workspace }}\dist\win-stage-arm64\deziromenud.exe
+            ${{ github.workspace }}\dist\win-stage-arm64\deziromenuctl.exe
+            ${{ github.workspace }}\dist\win-stage-arm64\seekfs.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Verify staged applications and package both installers
+        run: .\packaging\windows\build-installer.ps1 -PackageOnly -RequireSigned:($env:SIGN_WINDOWS -eq 'true')
+
+      - name: Sign final installers
+        if: env.SIGN_WINDOWS == 'true'
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: ${{ vars.AZURE_SIGN_ENDPOINT }}
+          signing-account-name: ${{ vars.AZURE_SIGN_ACCOUNT }}
+          certificate-profile-name: ${{ vars.AZURE_SIGN_PROFILE }}
+          files-folder: ${{ github.workspace }}\dist
+          files-folder-filter: exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Verify final signatures and compute distribution checksums
+        run: |
+          $setup = @(Get-ChildItem 'dist\*-setup.exe')
+          $deb = @(Get-ChildItem 'dist\*.deb')
+          $rpm = @(Get-ChildItem 'dist\*.rpm')
+          $archFiles = @(Get-Item 'dist\PKGBUILD','dist\default.SRCINFO')
+          if ($setup.Count -ne 2 -or $deb.Count -ne 2 -or $rpm.Count -ne 2 -or $archFiles.Count -ne 2) {
+            throw 'Expected six installers and two Arch packaging files'
+          }
+          if ($env:SIGN_WINDOWS -eq 'true') { .\scripts\sign-windows.ps1 -VerifyOnly -Paths $setup.FullName }
+          $lines = $setup + $deb + $rpm + $archFiles | Sort-Object Name | ForEach-Object {
+            "$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)"
+          }
+          [IO.File]::WriteAllText((Join-Path $PWD 'dist\SHA256SUMS.txt'), ($lines -join "`n") + "`n", [Text.Encoding]::ASCII)
+
+      - name: Sign the final release files and checksum manifest with GitHub Actions
+        id: provenance
+        uses: actions/attest@v4
+        with:
+          subject-path: |
+            dist/*-setup.exe
+            dist/*.deb
+            dist/*.rpm
+            dist/PKGBUILD
+            dist/default.SRCINFO
+            dist/SHA256SUMS.txt
+
+      - name: Include the signed Sigstore bundle
+        env:
+          BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+        run: |
+          $version = (Get-Item dist\win-stage-amd64\deziromenu.exe).VersionInfo.ProductVersion
+          Copy-Item -LiteralPath $env:BUNDLE -Destination "dist\deziromenu-$version.sigstore.json"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: signed-release
+          path: |
+            dist/*-setup.exe
+            dist/*.deb
+            dist/*.rpm
+            dist/PKGBUILD
+            dist/default.SRCINFO
+            dist/SHA256SUMS.txt
+            dist/*.sigstore.json
+          if-no-files-found: error

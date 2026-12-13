@@ -1,0 +1,554 @@
+package seekfs
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/qiyuanhuakai/deziromenu/internal/model"
+	"github.com/qiyuanhuakai/deziromenu/internal/persistence"
+	"github.com/qiyuanhuakai/deziromenu/internal/protocol"
+)
+
+func eventually(t *testing.T, what string, fn func() bool) {
+	t.Helper()
+	until := time.Now().Add(15 * time.Second)
+	for time.Now().Before(until) {
+		if fn() {
+			return
+		}
+		time.Sleep(125 * time.Millisecond)
+	}
+	t.Fatalf("timeout: %s", what)
+}
+func tempPaths(t *testing.T, base string) persistence.Paths {
+	t.Helper()
+	p, err := persistence.ResolvePaths(persistence.PathOptions{PortableDir: base})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.EnsureAllDirs(); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+func buildService(t *testing.T) string {
+	t.Helper()
+	exe := filepath.Join(t.TempDir(), "seekfs.exe")
+	cmd := exec.Command("go", "run", "./scripts/build_seekfs.go", "-check-service", "-out", exe)
+	cmd.Dir = filepath.Join("..", "..", "..")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("seekfs build: %v\n%s", err, out)
+	}
+	return exe
+}
+func writeDoc(t *testing.T, name, text string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(name), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(name, []byte(text), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRealSeekFSWalkService(t *testing.T) {
+	exe := buildService(t)
+	t.Run("independent content policies", func(t *testing.T) { checkSeparatePolicies(t, exe) })
+	t.Run("names only offline updates", func(t *testing.T) { checkNameCacheRestart(t, exe) })
+	t.Run("repair damaged database", func(t *testing.T) { checkCacheRecovery(t, exe) })
+	t.Run("empty service and control", func(t *testing.T) { checkPrivateService(t, exe) })
+	root := t.TempDir()
+	// Put all service databases and its log under the watched tree, exactly
+	// the case that used to cause an endless series of self-induced scans.
+	paths := tempPaths(t, filepath.Join(root, "appdata"))
+	documents := filepath.Join(root, "documents")
+	for i := 0; i < 140; i++ {
+		writeDoc(t, filepath.Join(documents, fmt.Sprintf("report_%03d.txt", i)), "alpha seekneedle beta")
+	}
+	writeDoc(t, filepath.Join(root, "elsewhere", ".git", "HEAD"), "ref: refs/heads/main")
+	writeDoc(t, filepath.Join(root, "elsewhere", "unselected.txt"), "outsidecontent seekneedle")
+	writeDoc(t, filepath.Join(documents, "node_modules", "blocked.txt"), "privatecontent seekneedle")
+	writeDoc(t, filepath.Join(documents, "样本 甲.md"), "special document")
+	latest := filepath.Join(documents, "report_059.txt")
+	newTime := time.Now().Add(time.Hour)
+	if err := os.Chtimes(latest, newTime, newTime); err != nil {
+		t.Fatal(err)
+	}
+	e, err := openWithService(paths, "test", model.OwnerModeDaemon, "", exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if e != nil {
+			_ = e.Close()
+		}
+	}()
+	defer func() {
+		if t.Failed() && e != nil {
+			t.Logf("status: %+v", e.IndexStatus(""))
+		}
+	}()
+	cp := model.DefaultContentPolicy()
+	cp.Enabled = true
+	cp.IncludePaths = []string{documents}
+	added, err := e.AddSource(protocol.SourcesAddParams{NativeRoot: root, Mode: model.SourceModeDirectoryWalk, NamePolicy: model.NamePolicy{Enabled: true}, ContentPolicy: cp})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := added.Source.SourceID
+	search := func(query string, scope model.SearchScope, limit int, cursor string) model.SearchBatch {
+		return e.Search(context.Background(), model.SearchRequest{Scope: scope, Limit: limit, RawQuery: query, Cursor: cursor})
+	}
+	var first model.SearchBatch
+	eventually(t, "filename search", func() bool {
+		first = search("report_ ext:txt", model.ScopeFiles, 23, "")
+		return len(first.Items) == 23
+	})
+	diag := e.DiagnosticsSummary(false)
+	if len(diag.Processes) != 2 || diag.Processes[0].Role != "deziromenud" || diag.Processes[1].Role != "seekfs.walk" || diag.Processes[1].WorkingSetBytes == 0 || diag.Processes[1].PrivateBytes == 0 || diag.Processes[1].PID == os.Getpid() {
+		t.Fatalf("missing actual seekfs memory: %+v", diag.Processes)
+	}
+	home := e.Search(context.Background(), model.SearchRequest{
+		Scope: model.ScopeFiles, Limit: 12, Sort: model.SortModifiedDesc,
+		Query: model.QueryAST{Filters: model.QueryFilters{InPaths: []string{documents}, Kinds: []model.EntryKindFilter{model.EntryKindFile}}},
+	})
+	if len(home.Items) != 12 || !strings.EqualFold(home.Items[0].NativePath, latest) {
+		t.Errorf("recently modified order incorrect, count=%d coverage=%+v error=%v", len(home.Items), home.Coverage, home.Error)
+	}
+	seen := map[string]bool{}
+	for b := first; ; b = search("report_ ext:txt", model.ScopeFiles, 23, b.NextCursor) {
+		if b.Error != nil {
+			t.Fatalf("pagination: %v", b.Error)
+		}
+		for _, it := range b.Items {
+			if seen[it.NativePath] {
+				t.Fatalf("duplicate result %s", it.NativePath)
+			}
+			seen[it.NativePath] = true
+		}
+		if b.NextCursor == "" {
+			break
+		}
+	}
+	if len(seen) != 140 {
+		t.Fatalf("%d reports returned, first coverage=%+v", len(seen), first.Coverage)
+	}
+	for _, q := range []string{"report_ kind:file", "report_ size:>1", "\"样本 甲\"", "report_000 OR unselected"} {
+		b := search(q, model.ScopeFiles, 5, "")
+		if len(b.Items) == 0 {
+			t.Errorf("%s: %+v", q, b)
+		}
+	}
+	if b := search("report_ ext:md", model.ScopeFiles, 5, ""); len(b.Items) != 0 {
+		t.Errorf("extensions: %+v", b)
+	}
+	eventually(t, "content search", func() bool { return len(search("seekneedle", model.ScopeContent, 5, "").Items) == 5 })
+	for _, q := range []string{"outsidecontent", "privatecontent"} {
+		if b := search(q, model.ScopeContent, 1, ""); len(b.Items) != 0 {
+			t.Errorf("scope leak: %+v", b.Items)
+		}
+	}
+	db := seekDB(e.dir, root)
+	stat, err := os.Stat(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 5; i++ {
+		writeDoc(t, filepath.Join(paths.ConfigDir, fmt.Sprintf("protected_%d", i)), "private")
+	}
+	time.Sleep(2800 * time.Millisecond)
+	if after, err := os.Stat(db); err != nil || !after.ModTime().Equal(stat.ModTime()) {
+		t.Fatalf("index refreshed itself: %v", err)
+	}
+	writeDoc(t, filepath.Join(documents, "newfilewatch.txt"), "freshcontent")
+	eventually(t, "watcher notices new file", func() bool { return len(search("newfilewatch", model.ScopeFiles, 1, "").Items) == 1 })
+	ctx, done := context.WithCancel(context.Background())
+	done()
+	if got := e.Search(ctx, model.SearchRequest{RawQuery: "report", Scope: model.ScopeFiles}); got.Completion != model.CompletionCancelled {
+		t.Errorf("cancellation: %+v", got)
+	}
+	e.PauseIndex(id)
+	if len(search("report", model.ScopeFiles, 10, "").Items) != 0 {
+		t.Fatal("paused root still searchable")
+	}
+	if b := search("report_ ext:txt", model.ScopeFiles, 23, first.NextCursor); b.Error == nil || b.Error.Code != model.ErrCursorExpired {
+		t.Errorf("old cursor accepted after pause: %+v", b)
+	}
+	e.ResumeIndex(id)
+	eventually(t, "resumed", func() bool { return len(search("newfilewatch", model.ScopeFiles, 1, "").Items) == 1 })
+	if _, err = e.ClearContent(id); err != nil {
+		t.Fatal(err)
+	}
+	if b := search("seekneedle", model.ScopeContent, 1, ""); len(b.Items) != 0 || b.Error == nil || b.Error.Code != model.ErrContentNotConfigured {
+		t.Fatal("content still enabled")
+	}
+	eventually(t, "sidecar cleared, names retained", func() bool {
+		_, err := os.Stat(strings.TrimSuffix(db, ".gsi") + ".gsx")
+		return os.IsNotExist(err) && len(search("newfilewatch", model.ScopeFiles, 1, "").Items) == 1
+	})
+	if _, err = e.ConfigureContent(protocol.ContentConfigureParams{SourceID: id, ContentPolicy: &cp}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "content is searchable after re-enable", func() bool {
+		return len(search("seekneedle", model.ScopeContent, 1, "").Items) == 1
+	})
+	if err := e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(documents, "newfilewatch.txt")); err != nil {
+		t.Fatal(err)
+	}
+	writeDoc(t, filepath.Join(documents, "addedoffline.txt"), "offlinecontent")
+	e, err = openWithService(paths, "restart", model.OwnerModeDaemon, "", exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "discover offline addition and deletion", func() bool {
+		return len(search("addedoffline", model.ScopeFiles, 1, "").Items) == 1 &&
+			len(search("newfilewatch", model.ScopeFiles, 1, "").Items) == 0
+	})
+	eventually(t, "offline content search", func() bool {
+		return len(search("offlinecontent", model.ScopeContent, 1, "").Items) == 1
+	})
+	if _, err = e.RemoveSource(id); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "private db removed", func() bool { _, err := os.Stat(db); return os.IsNotExist(err) })
+	if len(search("report", model.ScopeFiles, 1, "").Items) > 0 {
+		t.Fatal("removed location searchable")
+	}
+}
+
+func TestLegacySettingsMigration(t *testing.T) {
+	p := tempPaths(t, t.TempDir())
+	legacy := configuration{Sources: []model.Source{{SourceID: "old", Mode: model.SourceModeNTFSAccelerated, NativeRoot: filepath.VolumeName(p.EngineStateDir) + "\\", ContentPolicy: model.ContentPolicy{Enabled: true}}}}
+	data, _ := json.Marshal(struct {
+		configuration
+		Runtimes map[string]map[string]bool `json:"source_runtimes"`
+	}{legacy, map[string]map[string]bool{"old": {"paused": true}}})
+	path := filepath.Join(p.EngineStateDir, "engine_state.json")
+	writeDoc(t, path, string(data))
+	e, err := openWithService(p, "test", model.OwnerModeDaemon, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	s := e.ListSources().Sources[0]
+	if e.IndexStatus(s.SourceID).Statuses[0].State != model.SourceStatePaused {
+		t.Fatal("migration resumed a paused volume")
+	}
+	if s.ContentPolicy.Enabled || !s.PendingRepair || s.Mode != model.SourceModeNTFSAccelerated {
+		t.Fatalf("migration: %+v", s)
+	}
+	if old, _ := os.ReadFile(path); string(old) != string(data) {
+		t.Fatal("overwrote legacy index state")
+	}
+	if _, err = e.ConfigureContent(protocol.ContentConfigureParams{SourceID: s.SourceID, ContentPolicy: &model.ContentPolicy{Enabled: true}}); err == nil {
+		t.Fatal("drive-wide document extraction allowed")
+	}
+}
+func TestOnlyDriveLettersCanBeSentToSupervisor(t *testing.T) {
+	for _, v := range []string{"x:", "Z:/", "X:;C:", "C:\\docs", "\\\\host\\path", "A:&& echo x", "0:"} {
+		if validVolume(v) {
+			t.Errorf("accepted %q", v)
+		}
+	}
+	for _, v := range []string{"A:", "C:", "Z:"} {
+		if !validVolume(v) {
+			t.Errorf("rejected %q", v)
+		}
+	}
+	if validPipe("\\\\server\\pipe\\external") {
+		t.Fatal("non-local named pipe accepted")
+	}
+	if got := compactRoots([]string{"C:\\foo", "C:\\foo\\bar", "c:\\FOO", "C:\\foobar"}); !slices.Equal(got, []string{"C:\\foo", "C:\\foobar"}) {
+		t.Errorf("roots: %+v", got)
+	}
+}
+func TestCancelBlockedServiceCall(t *testing.T) {
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	ctx, done := context.WithCancel(context.Background())
+	defer done()
+	go func() { var r request; _ = json.NewDecoder(b).Decode(&r); done() }()
+	stopped := make(chan error, 1)
+	go func() { stopped <- exchangeJSON(ctx, a, request{Command: "search"}, &response{}) }()
+	select {
+	case err := <-stopped:
+		if err != context.Canceled {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("blocked seekfs call ignored cancellation")
+	}
+}
+
+// Use the same initially empty service as the privileged launcher, without
+// elevating or enabling a drive. The control protocol has no file operations.
+func checkPrivateService(t *testing.T, exe string) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	dir := t.TempDir()
+	t.Setenv("SEEKFS_CONTENT_SEARCH", "1")
+	t.Setenv("SEEKFS_CONTENT_SCOPE", "auto")
+	image, err := stageSessionImage(exe, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := &volumeSession{ctx: ctx}
+	if err := session.launch(serviceOptions{exe: image, dir: dir}); err != nil {
+		t.Fatal(err)
+	}
+	defer session.stop()
+	p := session.p
+	eventually(t, "empty service is ready", func() bool {
+		i, err := p.info(ctx)
+		return err == nil && !i.Loading && len(i.DBs) == 0 && (i.Content == nil || i.Content.Docs == 0)
+	})
+	state, err := p.call(ctx, request{Command: "settings-get"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := state.Settings.Content; c.Enabled || c.Git || c.Mode != "off" {
+		t.Fatalf("private service enabled content discovery: %+v", c)
+	}
+	for _, v := range state.Settings.Volumes {
+		if v.Indexed {
+			t.Fatalf("unexpected startup volume %v", v)
+		}
+	}
+	call := func(action string) (sessionReply, bool) {
+		a, b := net.Pipe()
+		defer a.Close()
+		done := make(chan bool, 1)
+		go func() { done <- serveControl(a, session) }()
+		var r sessionReply
+		err := exchangeJSON(ctx, b, sessionRequest{Action: action}, &r)
+		b.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r, <-done
+	}
+	if r, stop := call("status"); stop || r.Error != "" || r.PID != p.pid || r.Pipe != p.pipe {
+		t.Fatal("bad status reply")
+	}
+	if r, stop := call("sync"); stop || r.Error != "" || r.PID != p.pid || r.Pipe != p.pipe {
+		t.Fatal("unchanged session recycled seekfs")
+	}
+	if r, stop := call("search"); stop || r.Error == "" {
+		t.Fatal("unexpected elevated search")
+	}
+	if r, stop := call("stop"); !stop || r.Error != "" {
+		t.Fatal("stop failed")
+	}
+	select {
+	case <-p.done:
+	default:
+		t.Fatal("seekfs still running")
+	}
+}
+
+func checkNameCacheRestart(t *testing.T, exe string) {
+	root := t.TempDir()
+	paths := tempPaths(t, t.TempDir())
+	old := filepath.Join(root, "sub", "oldname.txt")
+	writeDoc(t, old, "old version")
+	open := func() *Engine {
+		e, err := openWithService(paths, "restart", model.OwnerModeDaemon, "", exe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	e := open()
+	defer func() { _ = e.Close() }()
+	if _, err := e.AddSource(protocol.SourcesAddParams{NativeRoot: root, Mode: model.SourceModeDirectoryWalk, NamePolicy: model.NamePolicy{Enabled: true}}); err != nil {
+		t.Fatal(err)
+	}
+	found := func(s string) bool {
+		return len(e.Search(t.Context(), model.SearchRequest{RawQuery: s, Scope: model.ScopeFiles, Limit: 5}).Items) > 0
+	}
+	eventually(t, "created initial names", func() bool { return found("oldname") })
+	_ = e.Close()
+	db := seekDB(e.dir, root)
+	before, err := os.Stat(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e = open()
+	eventually(t, "cached names", func() bool { return found("oldname") })
+	time.Sleep(1400 * time.Millisecond)
+	_ = e.Close()
+	if after, err := os.Stat(db); err != nil || !before.ModTime().Equal(after.ModTime()) {
+		t.Fatal("unchanged tree rewritten on startup")
+	}
+	if err := os.Rename(old, filepath.Join(root, "sub", "newname.txt")); err != nil {
+		t.Fatal(err)
+	}
+	e = open()
+	eventually(t, "names-only after offline rename", func() bool { return found("newname") && !found("oldname") })
+}
+
+func checkCacheRecovery(t *testing.T, exe string) {
+	paths := tempPaths(t, t.TempDir())
+	healthy, damaged := t.TempDir(), t.TempDir()
+	writeDoc(t, filepath.Join(healthy, "recovered_1.txt"), "good")
+	writeDoc(t, filepath.Join(damaged, "recovered_2.txt"), "damaged")
+	open := func() *Engine {
+		e, err := openWithService(paths, "recovery", model.OwnerModeDaemon, "", exe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	e := open()
+	defer func() { _ = e.Close() }()
+	for _, dir := range []string{healthy, damaged} {
+		if _, err := e.AddSource(protocol.SourcesAddParams{NativeRoot: dir, Mode: model.SourceModeDirectoryWalk, NamePolicy: model.NamePolicy{Enabled: true}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	found := func() bool {
+		return len(e.Search(t.Context(), model.SearchRequest{RawQuery: "recovered_", Scope: model.ScopeFiles, Limit: 5}).Items) == 2
+	}
+	eventually(t, "both databases loaded", found)
+	_ = e.Close()
+	before, err := os.Stat(seekDB(e.dir, healthy))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeDoc(t, seekDB(e.dir, damaged), "truncated file")
+	e = open()
+	eventually(t, "repair a single bad database", found)
+	_ = e.Close()
+	if after, err := os.Stat(seekDB(e.dir, healthy)); err != nil || !before.ModTime().Equal(after.ModTime()) {
+		t.Fatal("healthy database rebuilt during recovery")
+	}
+}
+
+func TestStartupElevationPolicy(t *testing.T) {
+	declined := errors.New("UAC declined")
+	for _, tt := range []struct {
+		name           string
+		alreadyRunning bool
+		elevateErr     error
+		wantRequests   int
+	}{
+		{"live or loading session", true, nil, 0},
+		{"missing", false, nil, 1},
+		{"declined", false, declined, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			attempts := 0
+			err := ensureSession(func(ctx context.Context) bool {
+				if ctx.Err() != nil {
+					t.Fatalf("expired probe context: %v", ctx.Err())
+				}
+				return tt.alreadyRunning || attempts > 0 && tt.elevateErr == nil
+			}, func() error { attempts++; return tt.elevateErr })
+			if attempts != tt.wantRequests || !errors.Is(err, tt.elevateErr) {
+				t.Fatalf("attempts=%d, err=%v", attempts, err)
+			}
+		})
+	}
+}
+
+func TestPrivateVolumesAreValidatedAndDeduplicated(t *testing.T) {
+	o := serviceOptions{dir: t.TempDir()}
+	fixed := func(v string) bool { return v == "C:" || v == "F:" }
+	for _, req := range []sessionRequest{
+		{Volumes: []string{"F:/path"}}, {Volumes: []string{"f:"}}, {Volumes: []string{"X:"}}, {Volumes: []string{"C:"}, Rebuild: []string{"F:"}},
+	} {
+		if _, err := volumeOptions(o, req, fixed); err == nil {
+			t.Fatalf("invalid request: %v", req)
+		}
+	}
+	a, err := volumeOptions(o, sessionRequest{Volumes: []string{"F:", "C:", "C:"}, Rebuild: []string{"F:", "F:"}}, fixed)
+	if err != nil || !slices.Equal(a.volumes, []string{"C:", "F:"}) || !slices.Equal(a.rebuild, []string{"F:"}) || !slices.Equal(a.dbs, []string{filepath.Join(o.dir, "indexes", "seekfs_c.gsi"), filepath.Join(o.dir, "indexes", "seekfs_f.gsi")}) {
+		t.Fatal(a, err)
+	}
+	paused, err := volumeOptions(a, sessionRequest{}, fixed)
+	if err != nil || len(paused.dbs) != 0 || len(paused.rebuild) != 0 || len(paused.volumes) != 0 {
+		t.Fatal("paused volume would reactivate")
+	}
+	b, err := volumeOptions(paused, sessionRequest{Volumes: []string{"C:", "F:"}}, fixed)
+	if err != nil || len(b.rebuild) != 0 || !slices.Equal(a.dbs, b.dbs) {
+		t.Fatal("resume does not reuse DB")
+	}
+}
+
+func checkSeparatePolicies(t *testing.T, exe string) {
+	root := t.TempDir()
+	plain, web := filepath.Join(root, "plain"), filepath.Join(root, "web")
+	writeDoc(t, filepath.Join(plain, "story.txt"), "ordinarydoc")
+	writeDoc(t, filepath.Join(plain, "page.html"), "<html><body>blockedhtml</body></html>")
+	writeDoc(t, filepath.Join(web, "story.txt"), "blockedplain")
+	writeDoc(t, filepath.Join(web, "page.html"), "<html><body>ordinaryhtml</body></html>")
+	writeDoc(t, filepath.Join(web, "private.html"), "<html><body>restrictedword</body></html>")
+	e, err := openWithService(tempPaths(t, t.TempDir()), "test", model.OwnerModeDaemon, "", exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	add := func(dir, group string, skip ...string) model.Source {
+		t.Helper()
+		cp := model.DefaultContentPolicy()
+		cp.Enabled = true
+		cp.FormatGroups = []string{group}
+		cp.ExcludeGlobs = skip
+		a, err := e.AddSource(protocol.SourcesAddParams{NativeRoot: dir, Mode: model.SourceModeDirectoryWalk, ContentPolicy: cp})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a.Source
+	}
+	first := add(plain, "text", "**/private.html")
+	second := add(web, "html", "**/private.html")
+	search := func(q string) int {
+		return len(e.Search(t.Context(), model.SearchRequest{Scope: model.ScopeContent, Limit: 5, RawQuery: q}).Items)
+	}
+	eventually(t, "simultaneous text and HTML", func() bool { return search("ordinarydoc") == 1 && search("ordinaryhtml") == 1 })
+	e.mu.RLock()
+	ep := e.routes[0].ep
+	e.mu.RUnlock()
+	for _, q := range []string{"blockedplain", "blockedhtml", "restrictedword"} {
+		raw, err := ep.call(t.Context(), request{Command: "search", Query: "content:" + q, Limit: 5})
+		if err != nil || !raw.OK || len(raw.Rows)+len(raw.Results) > 0 {
+			t.Errorf("unexpected raw service hit for %q: %v, rows %v, message %s", q, err, raw.Rows, raw.Message)
+		}
+		if search(q) != 0 {
+			t.Errorf("format or exclusion crossed a folder boundary: %s", q)
+		}
+	}
+	if b := e.Search(t.Context(), model.SearchRequest{Scope: model.ScopeFiles, Limit: 5, RawQuery: "story"}); len(b.Items) != 0 {
+		t.Error("content-only results disclosed as filenames")
+	}
+	// The untouched source still excludes private.html. Its rule must not
+	// suppress a file with that name below the second source.
+	cp := second.ContentPolicy
+	cp.ExcludeGlobs = nil
+	if _, err := e.ConfigureContent(protocol.ContentConfigureParams{SourceID: second.SourceID, ContentPolicy: &cp}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "per-source exclusion removed", func() bool { return search("restrictedword") == 1 })
+	cp = first.ContentPolicy
+	cp.FormatGroups = []string{"html"}
+	if _, err := e.ConfigureContent(protocol.ContentConfigureParams{SourceID: first.SourceID, ContentPolicy: &cp}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "changed policy", func() bool {
+		return search("blockedhtml") == 1 && search("ordinarydoc") == 0 && search("ordinaryhtml") == 1
+	})
+}

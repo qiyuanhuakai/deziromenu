@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"runtime"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -21,6 +20,8 @@ import (
 
 // CoreOptions configures AppCore construction and dependency injection.
 type CoreOptions struct {
+	StartHidden               bool
+	DisableSystemRecents      bool
 	Paths                     persistence.Paths
 	Desktop                   desktop.DesktopPort
 	Engine                    EngineClient
@@ -29,6 +30,7 @@ type CoreOptions struct {
 	StopAllHelpers            func(context.Context) error
 	OnQuitForUpgrade          func()
 	OnHidePanel               func()
+	OnPanelIdle               func()
 	OnLocaleChanged           func(model.Language)
 	OnHotkeyActivate          func()
 	OnSearchHotkeyActivate    func()
@@ -50,6 +52,8 @@ type internalEventKind int
 const (
 	evAppsDiscovered internalEventKind = iota + 1
 	evSearchBatch
+	evRecentFiles
+	evRecentModified
 	evActionCompleted
 	evBackendConnected
 	evBackendDisconnected
@@ -66,16 +70,19 @@ const (
 	evHotkeyCaptured
 	evHotkeyCaptureCancelled
 	evIconsPrewarmed
-	evNTFSHelperOnline
+	evNTFSLaunchFinished
 	evResubscribe
 	evToast
 )
 
 type internalEvent struct {
-	kind internalEventKind
+	modified []model.SearchItem
+	kind     internalEventKind
 
 	// App discovery
 	discoveredApps []model.AppEntry
+	recents        []desktop.RecentFile
+	recentSequence uint64
 
 	// Search batch
 	querySeq   uint64
@@ -86,24 +93,25 @@ type internalEvent struct {
 	batch      *model.SearchBatch
 
 	// Action completion
-	itemAction       model.ActionKind
-	actedItem        *model.SearchItem
-	actedRawQuery    string
-	actedScope       model.SearchScope
-	actedFilters     model.QueryFilters
+	itemAction        model.ActionKind
+	actedItem         *model.SearchItem
+	actedRawQuery     string
+	actedScope        model.SearchScope
+	actedFilters      model.QueryFilters
 	actedHistoryEpoch uint64
-	hidePanel        bool
-	toastMsg         string
-	toastSeverity    string
-	appUnavailableID string
-	unavailableMsg   string
+	hidePanel         bool
+	toastMsg          string
+	toastSeverity     string
+	appUnavailableID  string
+	unavailableMsg    string
 
 	// Backend state
-	hello         *protocol.HelloResult
-	sourcesRes    *protocol.SourcesListResult
-	statusesRes   *protocol.IndexStatusResult
-	protocolFrame *protocol.Frame
-	diagnostics   *model.DiagnosticsSummary
+	hello           *protocol.HelloResult
+	sourceRequestID uint64
+	sourcesRes      *protocol.SourcesListResult
+	statusesRes     *protocol.IndexStatusResult
+	protocolFrame   *protocol.Frame
+	diagnostics     *model.DiagnosticsSummary
 
 	// Platform state
 	autostart       bool
@@ -135,13 +143,21 @@ type subscriber struct {
 // Core is the UI-agnostic single-writer business state machine for DeziroMenu (Spec §11.2-11.3).
 // It MUST NOT import MyGo or deziro-ui packages and is 100% headlessly testable.
 type Core struct {
-	opts    CoreOptions
-	desktop desktop.DesktopPort
-	engine  EngineClient
-	updater *updater.Client
-	catalog *AppCatalog
-	history *persistence.HistoryStore
-	config  persistence.Config
+	indexWriteDone <-chan struct{}
+	modifiedReadAt time.Time
+	modifiedFiles  []model.SearchItem
+	opts           CoreOptions
+	desktop        desktop.DesktopPort
+	engine         EngineClient
+	updater        *updater.Client
+	catalog        *AppCatalog
+	history        *persistence.HistoryStore
+	recentCancel   context.CancelFunc
+	systemRecent   []desktop.RecentFile
+	recentReadAt   time.Time
+	recentSequence uint64
+	recentAfter    int64
+	config         persistence.Config
 
 	// Single-writer event loop channels
 	actionCh chan actionEnvelope
@@ -164,10 +180,14 @@ type Core struct {
 	activeRequestID     string
 	backendInstanceID   string
 	lastEventSeq        uint64
+	sourceRefreshID     atomic.Uint64
 	subCancel           context.CancelFunc
 	reconnectAttempt    int
 	reconnectTimer      *time.Timer
 	ntfsPollCancel      context.CancelFunc
+	iconWarmCancel      context.CancelFunc
+	deferredDiscovery   bool
+	panelHidden         bool
 	scanPollCancel      context.CancelFunc
 	idleGCTimer         *time.Timer
 	recentErrors        map[model.ErrorCode]int
@@ -176,6 +196,7 @@ type Core struct {
 	launchpadFiltered   []AppItemView
 	launchpadFolders    []LaunchpadFolderView
 	launchpadGridItems  []LaunchpadGridItem
+	launchpadPages      []launchpadPage
 	launchpadCacheDirty bool
 
 	// Lock-free published snapshot & subscriber registry
@@ -256,6 +277,8 @@ func New(opts CoreOptions) (*Core, error) {
 		doneCh:                    make(chan struct{}),
 		recentErrors:              make(map[model.ErrorCode]int),
 		startedAt:                 opts.Now(),
+		panelHidden:               opts.StartHidden,
+		deferredDiscovery:         opts.StartHidden,
 		launchpadCacheDirty:       true,
 		subscribers:               make(map[uint64]*subscriber),
 		onHidePanel:               opts.OnHidePanel,
@@ -303,7 +326,7 @@ func New(opts CoreOptions) (*Core, error) {
 		FontFamily:             cfg.Appearance.FontFamily,
 		AvailableFonts:         opts.Desktop.ListSystemFonts(),
 		TaskbarResident:        cfg.Startup.TaskbarResident,
-		TaskbarPosition:        normalizeTaskbarPosition(cfg.Startup.TaskbarPosition),
+		TaskbarPosition:        model.NormalizeTaskbarPosition(cfg.Startup.TaskbarPosition),
 		LowMemory:              cfg.LowMemory,
 		ColorScheme:            cfg.Appearance.ColorScheme,
 		ResolvedTheme:          resolvedTheme,
@@ -315,7 +338,7 @@ func New(opts CoreOptions) (*Core, error) {
 		LaunchpadHotkey:        cfg.Startup.LaunchpadHotkey,
 		LaunchpadHotkeyStatus:  launchpadHKSt,
 		ActionShortcuts:        model.NormalizeActionShortcuts(cfg.Startup.ActionShortcuts),
-		AutoUpdate:            cfg.AutoUpdate,
+		AutoUpdate:             cfg.AutoUpdate,
 		UpdateStatus: model.UpdateStatus{
 			State:          model.UpdateStateIdle,
 			CurrentVersion: model.AppVersion,
@@ -342,7 +365,9 @@ func (c *Core) Start(ctx context.Context) {
 		go c.run()
 
 		// Kick off non-blocking startup tasks (apps, autostart status, engine handshake).
-		c.spawnAppDiscovery()
+		if !c.opts.StartHidden {
+			c.spawnAppDiscovery()
+		}
 		c.spawnAutostartProbe()
 		if c.engine != nil {
 			c.spawnBackendHandshake()
@@ -524,6 +549,12 @@ func (c *Core) run() {
 	defer close(c.doneCh)
 	defer c.cleanupTimersLocked()
 
+	// A login launch starts hidden. There is no initial hide event to
+	// schedule cleanup, and the first summon cancels this same timer.
+	if c.panelHidden {
+		c.scheduleIdleGCLocked()
+	}
+
 	for {
 		select {
 		case <-c.stopCh:
@@ -545,6 +576,10 @@ func (c *Core) run() {
 }
 
 func (c *Core) cleanupTimersLocked() {
+	c.resetRecentsLocked()
+	if c.iconWarmCancel != nil {
+		c.iconWarmCancel()
+	}
 	if c.toastTimer != nil {
 		c.toastTimer.Stop()
 		c.toastTimer = nil
@@ -615,17 +650,49 @@ func (c *Core) publishLocked(structural bool) {
 }
 
 func (c *Core) handleActionLocked(a Action) error {
+	if c.deferredDiscovery && (a.Type == ActionPanelShown || a.Type == ActionOpenSearch || a.Type == ActionOpenLaunchpad || a.Type == ActionRefreshApps) {
+		c.deferredDiscovery = false
+		if a.Type != ActionRefreshApps {
+			c.spawnAppDiscovery()
+		}
+	}
 	switch a.Type {
 	case ActionPanelShown:
+		resume := c.panelHidden
+		c.panelHidden = false
+		c.syncScanProgressPollerLocked()
+		if c.vm.Surface == model.SurfaceSearch {
+			if c.vm.IsEmptyInput {
+				c.showRecentFilesLocked()
+				c.loadRecentFilesLocked()
+			} else if resume {
+				c.recomputeQueryLocked()
+			}
+		}
 		c.cancelIdleGCLocked()
 		c.vm.PanelVisible = true
+		c.checkModifiedLocked()
 		c.vm.ResolvedTheme = resolveColorScheme(c.config.Appearance.ColorScheme, c.desktop.SystemTheme(c.loopCtx))
 		c.spawnCapabilitiesProbe()
 		return nil
 
 	case ActionPanelHidden:
+		if c.panelHidden {
+			return nil
+		}
+		c.panelHidden = true
+		c.syncScanProgressPollerLocked()
+		if c.recentCancel != nil {
+			c.resetRecentsLocked()
+		}
+		if c.iconWarmCancel != nil {
+			c.iconWarmCancel()
+			c.iconWarmCancel = nil
+		}
 		c.vm.PanelVisible = false
 		c.cancelInFlightSearchLocked()
+		c.querySeq++ // fence an already fired debounce or late service reply
+		c.vm.QuerySequence = c.querySeq
 		if c.vm.IsEmptyInput {
 			c.rawFileResults = nil
 			c.vm.FileResults = nil
@@ -634,19 +701,41 @@ func (c *Core) handleActionLocked(a Action) error {
 		}
 		c.desktop.ReleaseHiddenCaches()
 		c.triggerLowMemoryOnHideLocked()
-		c.scheduleIdleGCLocked()
+		if !c.config.LowMemory.TrimWorkingSetOnHide {
+			c.scheduleIdleGCLocked()
+		}
 		return nil
 
 	case ActionOpenSearch:
+		refresh := c.panelHidden || c.vm.Surface != model.SurfaceSearch
+		c.panelHidden = false
+		c.syncScanProgressPollerLocked()
 		c.cancelIdleGCLocked()
 		c.vm.Surface = model.SurfaceSearch
+		if c.vm.IsEmptyInput {
+			c.showRecentFilesLocked()
+			c.loadRecentFilesLocked()
+		} else if refresh {
+			c.recomputeQueryLocked()
+		}
 		c.vm.ActiveView = ViewLauncher
 		c.vm.PanelVisible = true
+		c.checkModifiedLocked()
 		c.vm.ResolvedTheme = resolveColorScheme(c.config.Appearance.ColorScheme, c.desktop.SystemTheme(c.loopCtx))
 		c.spawnCapabilitiesProbe()
 		return nil
 
 	case ActionOpenLaunchpad:
+		if c.recentCancel != nil {
+			c.resetRecentsLocked()
+		}
+		if c.vm.Surface == model.SurfaceSearch {
+			c.cancelInFlightSearchLocked()
+			c.querySeq++
+			c.vm.QuerySequence = c.querySeq
+		}
+		c.panelHidden = false
+		c.syncScanProgressPollerLocked()
 		c.cancelIdleGCLocked()
 		c.vm.Surface = model.SurfaceLaunchpad
 		c.vm.ActiveView = ViewLauncher
@@ -682,11 +771,18 @@ func (c *Core) handleActionLocked(a Action) error {
 
 	case ActionLaunchpadSetPageSize:
 		if a.PageSize > 0 {
-			c.vm.Launchpad.PageSize = a.PageSize
-			c.vm.Launchpad.Page = 0
+			lp := &c.vm.Launchpad
+			cols, rows := gridSize(a.PageSize, a.GridColumns, a.GridRows)
 			if c.launchpadCacheDirty {
 				c.refreshLaunchpadLocked()
-			} else {
+			}
+			if lp.Columns != cols || lp.Rows != rows {
+				anchor := 0
+				if lp.Page >= 0 && lp.Page < len(c.launchpadPages) {
+					anchor = c.launchpadPages[lp.Page].start
+				}
+				lp.Columns, lp.Rows, lp.PageSize = cols, rows, cols*rows
+				c.reflowLaunchpadLocked(anchor)
 				c.sliceLaunchpadPageLocked()
 			}
 		}
@@ -915,7 +1011,7 @@ func (c *Core) handleActionLocked(a Action) error {
 
 	// Execution & Actions
 	case ActionExecuteSelected:
-		return c.executeSelectedLocked()
+		return c.executeSelectedLocked(a.ItemAction)
 
 	case ActionInvokeItem:
 		return c.invokeItemActionLocked(a.ResultID, a.ItemAction)
@@ -1173,6 +1269,11 @@ func (c *Core) handleActionLocked(a Action) error {
 		}
 		return c.handleSetSurfaceHotkeyLocked(a.Surface, a.HotkeyBinding)
 
+	case ActionSetStopPrivilegedServiceOnExit:
+		c.config.Indexing.StopPrivilegedServiceOnExit = a.Enabled
+		c.vm.Config = c.config
+		c.persistConfigLocked()
+		return nil
 	case ActionLaunchNTFSHelperElevated:
 		return c.handleLaunchNTFSHelperElevatedLocked(a.HelperPath)
 
@@ -1207,12 +1308,24 @@ func (c *Core) handleActionLocked(a Action) error {
 		c.config.History.Enabled = a.Enabled
 		c.vm.Config = c.config
 		c.history.SetRecording(a.Enabled)
+		c.resetRecentsLocked()
+		if a.Enabled {
+			c.recentAfter = c.opts.Now().UnixNano()
+		}
+		c.refreshEmptyStateLocked()
+		c.loadRecentFilesLocked()
 		c.persistConfigLocked()
 		return nil
 
 	case ActionSetIncognito:
 		c.history.SetIncognito(a.Enabled)
+		if c.vm.Incognito && !a.Enabled {
+			c.recentAfter = c.opts.Now().UnixNano()
+		}
 		c.vm.Incognito = a.Enabled
+		c.resetRecentsLocked()
+		c.refreshEmptyStateLocked()
+		c.loadRecentFilesLocked()
 		if a.Enabled {
 			c.setToastLocked("info", "已开启本次会话无痕模式，退出后不补写记录")
 		} else {
@@ -1233,6 +1346,7 @@ func (c *Core) handleActionLocked(a Action) error {
 			c.setErrorToastLocked(err)
 			return err
 		}
+		c.resetRecentsLocked()
 		c.refreshEmptyStateLocked()
 		c.setToastLocked("success", "已清除搜索历史")
 		return nil
@@ -1293,7 +1407,32 @@ func (c *Core) handleInternalEventLocked(ev internalEvent) bool {
 		c.spawnPrewarmAppIconsLocked()
 		return true
 
+	case evRecentModified:
+		if ev.recentSequence != c.recentSequence {
+			return false
+		}
+		c.recentCancel = nil
+		c.modifiedFiles = ev.modified
+		if c.panelHidden || !c.vm.IsEmptyInput {
+			return false
+		}
+		c.showRecentFilesLocked()
+		return true
+	case evRecentFiles:
+		if ev.recentSequence != c.recentSequence {
+			return false
+		}
+		c.recentCancel = nil
+		c.systemRecent = ev.recents
+		if !c.vm.IsEmptyInput || c.panelHidden {
+			return false
+		}
+		c.showRecentFilesLocked()
+		return true
 	case evSearchBatch:
+		if ev.querySeq != c.querySeq || c.panelHidden {
+			return false
+		}
 		c.handleSearchBatchEventLocked(ev)
 		return true
 
@@ -1414,8 +1553,17 @@ func (c *Core) handleInternalEventLocked(ev internalEvent) bool {
 		c.vm.IconsReadySeq++
 		return false
 
-	case evNTFSHelperOnline:
-		c.handleNTFSHelperOnlineLocked(ev.ntfsHelperInfo)
+	case evNTFSLaunchFinished:
+		if c.ntfsPollCancel != nil {
+			c.ntfsPollCancel()
+			c.ntfsPollCancel = nil
+		}
+		if ev.err != nil {
+			c.setErrorToastLocked(ev.err)
+		} else {
+			c.setToastLocked("success", i18n.T(c.vm.ActiveLocale, "toast.ntfs_helper_launched"))
+			c.handleNTFSHelperOnlineLocked(ev.ntfsHelperInfo)
+		}
 		return true
 
 	case evResubscribe:
@@ -1505,6 +1653,12 @@ func (c *Core) refreshEmptyStateLocked() {
 		c.vm.RecentQueries = histSnap.Queries
 	}
 	c.vm.RecentItems = histSnap.RecentItems
+	c.recentAfter = max(c.recentAfter, histSnap.RecentAfter)
+	if c.vm.Incognito || !c.config.History.Enabled {
+		c.vm.RecentItems = nil
+		c.vm.RecentQueries = nil
+	}
+	c.showRecentFilesLocked()
 	c.refreshContentCoverageSummaryLocked()
 }
 
@@ -1684,6 +1838,12 @@ func (c *Core) spawnCapabilitiesProbe() {
 // spawnPrewarmAppIconsLocked decodes the first 2 pages (~48 apps) of Launchpad app icons at compact 48px
 // asynchronously right after discovery so initial Launchpad open stays snappy without decoding 300+ unused icons (v0.1.6).
 func (c *Core) spawnPrewarmAppIconsLocked() {
+	if c.panelHidden {
+		return
+	}
+	if c.iconWarmCancel != nil {
+		c.iconWarmCancel()
+	}
 	if c.desktop == nil || c.loopCtx == nil {
 		return
 	}
@@ -1696,13 +1856,7 @@ func (c *Core) spawnPrewarmAppIconsLocked() {
 		apps = apps[:maxEagerPrewarmApps]
 	}
 	reqs := make([]desktop.IconRequest, 0, len(apps))
-	size := c.vm.LaunchpadIconSize
-	if size <= 0 {
-		size = 40
-	}
-	if size > 48 {
-		size = 48
-	}
+	const size = 48
 	themeName := c.vm.ResolvedTheme
 	for _, av := range apps {
 		ref := av.Override.CustomIcon
@@ -1723,8 +1877,10 @@ func (c *Core) spawnPrewarmAppIconsLocked() {
 			Theme: themeName,
 		})
 	}
-	ctx := c.loopCtx
+	ctx, cancel := context.WithCancel(c.loopCtx)
+	c.iconWarmCancel = cancel
 	go func() {
+		defer cancel()
 		decodedInBatch := 0
 		for _, req := range reqs {
 			if ctx.Err() != nil {
@@ -1764,8 +1920,6 @@ func (c *Core) triggerLowMemoryOnHideLocked() {
 	if lm.TrimWorkingSetOnHide {
 		desk := c.desktop
 		go func() {
-			runtime.GC()
-			debug.FreeOSMemory()
 			if desk != nil {
 				_ = desk.TrimWorkingSet()
 			}
@@ -1792,7 +1946,10 @@ func (c *Core) scheduleIdleGCLocked() {
 		if ctx.Err() != nil {
 			return
 		}
-		runtime.GC()
+		if c.opts.OnPanelIdle != nil {
+			c.opts.OnPanelIdle()
+			return
+		}
 		debug.FreeOSMemory()
 	})
 }

@@ -1,0 +1,405 @@
+package seekfs
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+	"unsafe"
+
+	"github.com/qiyuanhuakai/deziromenu/internal/engine/platform"
+	"golang.org/x/sys/windows"
+)
+
+// This control channel never proxies search, file reads, arbitrary settings,
+// executable paths or command lines. The only argument is a set of fixed local
+// NTFS drive letters. Content extraction always runs under the ordinary token.
+type sessionRequest struct {
+	Action  string
+	Volumes []string
+	Rebuild []string
+}
+type sessionReply struct {
+	ControllerPID int
+	Pipe          string
+	PID           int
+	Error         string
+}
+
+func controlPipe() (string, error) {
+	sid, err := currentSID()
+	if err != nil {
+		return "", err
+	}
+	return "\\\\.\\pipe\\deziromenu-seekfs-control-" + sid, nil
+}
+func sessionCall(ctx context.Context, req sessionRequest) (endpoint, error) {
+	pipe, err := controlPipe()
+	if err != nil {
+		return endpoint{}, err
+	}
+	var r sessionReply
+	if err := exchange(ctx, pipe, 0, req, &r); err != nil {
+		return endpoint{}, err
+	}
+	if r.Error != "" {
+		return endpoint{}, errors.New(r.Error)
+	}
+	if !validPipe(r.Pipe) || r.PID <= 0 {
+		return endpoint{}, errors.New("invalid seekfs session endpoint")
+	}
+	return endpoint{pipe: r.Pipe, pid: r.PID, controller: r.ControllerPID}, nil
+}
+
+// Never stop or reconfigure a third-party/SCM service.
+func StopSession(ctx context.Context) error {
+	_, err := sessionCall(ctx, sessionRequest{Action: "stop"})
+	if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
+		return nil
+	}
+	return err
+}
+
+func findService(ctx context.Context, override string) (endpoint, bool, response, error) {
+	if override == "" {
+		if ep, err := sessionCall(ctx, sessionRequest{Action: "status"}); err == nil {
+			res, err := ep.info(ctx)
+			return ep, true, res, err
+		}
+		override = DefaultPipe
+	}
+	ep := endpoint{pipe: override}
+	info, err := ep.info(ctx)
+	if err == nil && info.PID > 0 {
+		ep.pid = info.PID
+	}
+	return ep, false, info, err
+}
+
+// EnsureSession is called once after winning the GUI single-instance lock, or
+// by an explicit settings action. No retry path in the bridge can request UAC.
+func EnsureSession() error {
+	return ensureSession(probeSession, requestElevation)
+}
+
+// The controller can answer while the NTFS service is loading a large mmap.
+// A busy controller is an existing session too. Never launch a second UAC
+// prompt just because the data pipe is temporarily slow.
+func probeSession(ctx context.Context) bool {
+	if _, err := sessionCall(ctx, sessionRequest{Action: "status"}); err == nil || errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+		return true
+	}
+	info, err := (endpoint{pipe: DefaultPipe}).info(ctx)
+	return err == nil && info.Elevated
+}
+
+func requestElevation() error {
+	if _, err := sibling("seekfs.exe"); err != nil {
+		return err
+	}
+	exe, err := sibling("deziromenud.exe")
+	if err != nil {
+		return err
+	}
+	return windows.ShellExecute(0, windows.StringToUTF16Ptr("runas"), windows.StringToUTF16Ptr(exe),
+		windows.StringToUTF16Ptr("seekfs-session"), windows.StringToUTF16Ptr(filepath.Dir(exe)), windows.SW_HIDE)
+}
+
+func ensureSession(present func(context.Context) bool, elevate func() error) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	exists := present(ctx)
+	cancel()
+	if exists {
+		return nil
+	}
+	if err := elevate(); err != nil {
+		return err
+	}
+	// The UAC dialog can be open for minutes. Start this timeout only after
+	// consent, so the bridge never races a newly launched service on first use.
+	ready, done := context.WithTimeout(context.Background(), 5*time.Second)
+	defer done()
+	for {
+		if present(ready) && ready.Err() == nil {
+			return nil
+		}
+		select {
+		case <-ready.Done():
+			return errors.New("seekfs service did not become available")
+		case <-time.After(125 * time.Millisecond):
+		}
+	}
+}
+
+// Keep privileged .gsi, WAL and service configuration out of the profile's
+// user-writable data directories. Refuse pre-created untrusted directories.
+func privateVolumeDir() (string, error) {
+	sid, err := currentSID()
+	if err != nil {
+		return "", err
+	}
+	base, err := windows.KnownFolderPath(windows.FOLDERID_ProgramData, 0)
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(base, "DeziroMenu-SeekFS-"+sid)
+	sd, err := windows.SecurityDescriptorFromString("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
+	if err != nil {
+		return "", err
+	}
+	sa := windows.SecurityAttributes{SecurityDescriptor: sd, Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{}))}
+	ptr, err := windows.UTF16PtrFromString(dir)
+	if err != nil {
+		return "", err
+	}
+	if err = windows.CreateDirectory(ptr, &sa); err != nil && !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+		return "", err
+	}
+	attrs, err := windows.GetFileAttributes(ptr)
+	if err != nil || attrs&windows.FILE_ATTRIBUTE_DIRECTORY == 0 || attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		return "", errors.New("invalid seekfs service directory")
+	}
+	desc, err := windows.GetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return "", err
+	}
+	owner, _, err := desc.Owner()
+	if err != nil || owner == nil || !owner.IsWellKnown(windows.WinBuiltinAdministratorsSid) {
+		return "", errors.New("untrusted seekfs service directory owner")
+	}
+	acl, _, err := desc.DACL()
+	required, _, derr := sd.DACL()
+	if err != nil || derr != nil || acl == nil || required == nil || acl.AceCount != required.AceCount {
+		return "", errors.New("invalid seekfs service directory permissions")
+	}
+	for i := uint32(0); i < uint32(acl.AceCount); i++ {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(acl, i, &ace); err != nil || ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE {
+			return "", errors.New("invalid seekfs service ACL")
+		}
+		trustee := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
+		if !trustee.IsWellKnown(windows.WinLocalSystemSid) && !trustee.IsWellKnown(windows.WinBuiltinAdministratorsSid) {
+			return "", errors.New("unsafe seekfs service directory permissions")
+		}
+	}
+	return dir, nil
+}
+
+func validVolume(v string) bool {
+	return len(v) == 2 && v[0] >= 'A' && v[0] <= 'Z' && v[1] == ':'
+}
+
+func isFixedNTFS(v string) bool {
+	if !validVolume(v) {
+		return false
+	}
+	root := v + "\\"
+	if windows.GetDriveType(windows.StringToUTF16Ptr(root)) != windows.DRIVE_FIXED {
+		return false
+	}
+	fs, err := platform.ProbeFilesystem(root)
+	return err == nil && !fs.Network && !fs.Removable && strings.EqualFold(fs.FSType, "NTFS")
+}
+
+// Retain the same executable for the whole lifetime of the UAC grant.
+// A service reload must not run a replacement executable from the user's
+// writable install directory, including one deposited during an upgrade.
+func stageSessionImage(exe, dir string) (string, error) {
+	src, err := os.Open(exe)
+	if err != nil {
+		return "", err
+	}
+	defer src.Close()
+	private, err := os.MkdirTemp(dir, "session-*")
+	if err != nil {
+		return "", err
+	}
+	f, err := os.OpenFile(filepath.Join(private, "seekfs.exe"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0700)
+	if err != nil {
+		_ = os.Remove(private)
+		return "", err
+	}
+	_, err = io.Copy(f, src)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		_ = os.Remove(f.Name())
+		_ = os.Remove(private)
+		return "", err
+	}
+	return f.Name(), nil
+}
+
+// One supervisor owns the UAC lifetime. Each immutable set of selected
+// volumes gets a seekfs service which runs the upstream startup and USN
+// catch-up paths. Rejoining the same session is a no-op.
+type volumeSession struct {
+	p       *serviceProcess
+	opts    serviceOptions
+	retire  chan struct{}
+	onCrash func()
+	ctx     context.Context
+}
+
+func (s *volumeSession) stop() {
+	if s.retire != nil {
+		close(s.retire)
+		s.retire = nil
+	}
+	s.p.stop()
+}
+
+func (s *volumeSession) launch(opts serviceOptions) error {
+	p, err := startService(s.ctx, opts)
+	if err != nil {
+		return err
+	}
+	s.p = p
+	opts.rebuild = nil
+	s.opts = opts
+	retire := make(chan struct{})
+	s.retire = retire
+	go func() {
+		<-p.done
+		select {
+		case <-retire:
+		default:
+			if s.onCrash != nil {
+				s.onCrash()
+			}
+		}
+	}()
+	return nil
+}
+
+func volumeOptions(o serviceOptions, req sessionRequest, fixed func(string) bool) (serviceOptions, error) {
+	if len(req.Volumes) > 26 || len(req.Rebuild) > 26 {
+		return o, errors.New("invalid volume list")
+	}
+	o.volumes = unique(slices.Clone(req.Volumes))
+	o.rebuild = unique(slices.Clone(req.Rebuild))
+	o.dbs = nil
+	for _, v := range o.volumes {
+		if !validVolume(v) || !fixed(v) {
+			return o, errors.New("expected a fixed local NTFS drive")
+		}
+		o.dbs = append(o.dbs, filepath.Join(o.dir, "indexes", "seekfs_"+strings.ToLower(v[:1])+".gsi"))
+	}
+	for _, v := range o.rebuild {
+		if !slices.Contains(o.volumes, v) {
+			return o, errors.New("cannot rebuild unselected volume")
+		}
+	}
+	return o, nil
+}
+
+func (s *volumeSession) sync(req sessionRequest) error {
+	next, err := volumeOptions(s.opts, req, isFixedNTFS)
+	if err != nil {
+		return err
+	}
+	if len(next.rebuild) == 0 && slices.Equal(next.volumes, s.opts.volumes) {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Join(next.dir, "indexes"), 0700); err != nil {
+		return err
+	}
+	s.stop()
+	if err = s.launch(next); err != nil {
+		// Keep the control channel usable for another attempt. Never run
+		// a failed reconfiguration with a partially selected set of drives.
+		if restore := s.launch(s.opts); restore != nil && s.onCrash != nil {
+			s.onCrash()
+		}
+	}
+	return err
+}
+
+func serveControl(conn net.Conn, s *volumeSession) bool {
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+	var req sessionRequest
+	if err := json.NewDecoder(io.LimitReader(conn, 2048)).Decode(&req); err != nil {
+		return false
+	}
+	var reply sessionReply
+	switch req.Action {
+	case "status":
+	case "stop":
+		s.stop()
+	case "sync":
+		if err := s.sync(req); err != nil {
+			reply.Error = err.Error()
+		}
+	default:
+		reply.Error = "unsupported session operation"
+	}
+	reply.Pipe, reply.PID = s.p.pipe, s.p.pid
+	reply.ControllerPID = os.Getpid()
+	_ = conn.SetWriteDeadline(time.Now().Add(time.Second))
+	if json.NewEncoder(conn).Encode(reply) == nil {
+		// Wait briefly for the client to receive the reply before closing
+		// a Windows pipe, which would otherwise discard unread bytes.
+		_ = conn.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
+		var ack [1]byte
+		_, _ = conn.Read(ack[:])
+	}
+	return req.Action == "stop"
+}
+
+// RunSession is the UAC entry point. Only seekfs owns the index. This small
+// supervisor sleeps in Accept and retains the job handle across GUI restarts.
+func RunSession() error {
+	if !windows.GetCurrentProcessToken().IsElevated() {
+		return errors.New("start the seekfs session using the administrator prompt")
+	}
+	name, err := controlPipe()
+	if err != nil {
+		return err
+	}
+	ln, err := platform.ListenIPC(name)
+	if err != nil {
+		return err
+	}
+	defer ln.Close()
+	exe, err := sibling("seekfs.exe")
+	if err != nil {
+		return err
+	}
+	dir, err := privateVolumeDir()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	image, err := stageSessionImage(exe, dir)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(filepath.Dir(image))
+	defer os.Remove(image)
+	s := &volumeSession{ctx: ctx, onCrash: func() { _ = ln.Close() }}
+	if err := s.launch(serviceOptions{exe: image, dir: dir}); err != nil {
+		return err
+	}
+	defer s.stop()
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			if errors.Is(err, net.ErrClosed) {
+				return nil
+			}
+			return err
+		}
+		if serveControl(c, s) {
+			return nil
+		}
+	}
+}

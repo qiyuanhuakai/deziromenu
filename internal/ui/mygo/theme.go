@@ -165,7 +165,7 @@ type MaterialSpec struct {
 	SurfaceElevated style.BoxShadow
 }
 
-// CanvasBgForOpacity computes the exact linear backdrop fill for any opacity in [0.00, 1.00].
+// CanvasBgForOpacity maps the surface slider to an alpha in [0, 1].
 // At opacity == 0.00 on translucent materials, alpha is literally 0 (pure transparent vibrancy, ZERO veil!).
 // Liquid Glass uses noticeably clearer optical transmittance (0.58x veil) vs matte frosted Acrylic (0.92x veil)!
 func (m MaterialSpec) CanvasBgForOpacity(opacity float64) style.Color {
@@ -179,9 +179,10 @@ func (m MaterialSpec) CanvasBgForOpacity(opacity float64) style.Color {
 		opacity = 1.0
 	}
 	effective := opacity
-	if m.Material == model.MaterialLiquidGlass && opacity < 0.995 {
-		// Crystal-clear Liquid Glass keeps higher optical clarity than milky Acrylic!
-		effective = opacity * 0.58
+	if m.Material == model.MaterialLiquidGlass {
+		// Retain the previous tint up to 92% and interpolate to opaque.
+		// Previously the last tick jumped by over 40% of the alpha range.
+		effective = opacity*0.58 + max(0, opacity-0.92)*(0.42/0.08)
 	}
 	if effective >= 1.0 {
 		return m.CanvasBase

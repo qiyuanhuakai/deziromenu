@@ -502,7 +502,7 @@ func TestAC_IDX_and_SEC_EndToEnd(t *testing.T) {
 	_ = srv.Shutdown("test_done")
 }
 
-// TestAC_REL_03_HeadlessCLI builds and exercises live deziromenud + deziromenuctl + deziromenu-extractor binaries.
+// TestAC_REL_03_HeadlessCLI builds and exercises live daemon, CLI and platform-specific backend binaries.
 func TestAC_REL_03_HeadlessCLI(t *testing.T) {
 	root := repoRoot(t)
 	binDir := t.TempDir()
@@ -522,7 +522,15 @@ func TestAC_REL_03_HeadlessCLI(t *testing.T) {
 
 	daemonBin := build("./cmd/deziromenud", "deziromenud")
 	ctlBin := build("./cmd/deziromenuctl", "deziromenuctl")
-	_ = build("./cmd/deziromenu-extractor", "deziromenu-extractor")
+	if runtime.GOOS == "windows" {
+		cmd := exec.Command("go", "run", "./scripts/build_seekfs.go", "-out", filepath.Join(binDir, "seekfs.exe"))
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("build seekfs: %v\n%s", err, out)
+		}
+	} else {
+		_ = build("./cmd/deziromenu-extractor", "deziromenu-extractor")
+	}
 
 	portableDir := t.TempDir()
 	corpusDir := t.TempDir()

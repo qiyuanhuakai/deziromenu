@@ -1,0 +1,92 @@
+// The service has one global content profile. Pass the user's directory
+// overrides into seekfs's selection, extraction and verification boundaries.
+// All parsers and index maintenance remain native seekfs operations.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"slices"
+	"strings"
+)
+
+type menuProfile struct {
+	Root, Source                                     string
+	Skip, Extensions                                 []string
+	Text                                             bool
+	Encoding                                         string
+	PlainRaw, PlainText, ContainerRaw, ContainerText int64
+	encoding                                         contentEncodingMode
+}
+
+var menuProfileJSON = os.Getenv("DEZIROMENU_SEEKFS_PROFILES")
+var menuProfiles = func() []menuProfile {
+	if !menuPrivate || menuProfileJSON == "" {
+		return nil
+	}
+	var rules []menuProfile
+	if err := json.Unmarshal([]byte(menuProfileJSON), &rules); err != nil {
+		return nil
+	}
+	for i := range rules {
+		r := &rules[i]
+		r.Root = contentScopePrefix(contentNormPath(r.Root))
+		r.Source = contentScopePrefix(contentNormPath(r.Source))
+		r.Skip = contentNormalizeSkipPatterns(r.Skip)
+		r.encoding, _ = parseContentEncoding(r.Encoding)
+	}
+	return rules
+}()
+
+func menuProfileFor(path string) *menuProfile {
+	// Both paths are normalized to the same Windows spelling. Rules are
+	// most-specific first. A child may explicitly include a parent exclusion.
+	for i := range menuProfiles {
+		r := &menuProfiles[i]
+		if !strings.HasPrefix(path, r.Root) {
+			continue
+		}
+		if len(r.Skip) > 0 && (contentUserSkipMatch(path, r.Skip) || contentUserSkipMatch(strings.TrimPrefix(path, r.Source), r.Skip)) {
+			continue
+		}
+		return r
+	}
+	return nil
+}
+
+func menuContentAllowed(path, ext string) bool {
+	if !menuPrivate || menuProfileJSON == "" {
+		return true
+	}
+	r := menuProfileFor(path)
+	if r == nil {
+		return false
+	}
+	if contentRegistryClaimsExt(ext) {
+		return slices.Contains(r.Extensions, ext)
+	}
+	return r.Text
+}
+
+func menuFileContext(ctx context.Context, inRepo bool, path string) (context.Context, int64, int64) {
+	if !menuPrivate || menuProfileJSON == "" {
+		return contentFileExtractContext(ctx, inRepo)
+	}
+	p := contentNormPath(path)
+	r := menuProfileFor(p)
+	if r == nil {
+		return contentFileExtractContext(ctx, inRepo)
+	}
+	raw, text := r.PlainRaw, r.PlainText
+	if contentRegistryClaimsExt(contentPathExtension(p)) {
+		raw, text = r.ContainerRaw, r.ContainerText
+	}
+	s := contentExtractSettingsFromContext(ctx)
+	s.encoding = r.encoding
+	if raw > 0 || text > 0 {
+		s.maxRaw, s.maxText = contentNormalizeExtractCaps(raw, text)
+		s.capsExplicit = true
+	}
+	return contentFileExtractContext(contentWithExtractSettings(ctx, s), inRepo)
+}

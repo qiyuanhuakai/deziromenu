@@ -6,13 +6,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
+	"reflect"
 	"runtime/debug"
 	"sort"
 	"time"
 	"unsafe"
 
-	"github.com/qiyuanhuakai/deziromenu/internal/engine/ntfshelper"
 	"github.com/qiyuanhuakai/deziromenu/internal/engine/platform"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 	"github.com/qiyuanhuakai/deziromenu/internal/protocol"
@@ -53,8 +52,7 @@ func (e *Engine) hasPendingDelta() bool {
 }
 
 const (
-	defaultIdleTrimDelay            = 15 * time.Second
-	startupSmallReconcileMaxEntries = 256
+	defaultIdleTrimDelay = 15 * time.Second
 )
 
 func (e *Engine) touchActivity() {
@@ -111,14 +109,13 @@ func (e *Engine) scheduleAsyncTrim() {
 		if e.inFlightScans.Load() == 0 {
 			e.applyIdleGCMode()
 		}
-		runtime.GC()
 		debug.FreeOSMemory()
 		_ = platform.TrimProcessWorkingSet()
 	}()
 }
 
 // deltaCompactionLoop quietly compacts accumulated live watcher deltas into a new base DZN2 shard
-// only after a quiet period (default 5 minutes), watches for UAC-launched NTFS helpers, and runs
+// only after a quiet period (default 5 minutes). It also runs
 // automatic idle memory trimming (default 15s after last search/scan) to keep background RAM lean (v0.1.6).
 func (e *Engine) deltaCompactionLoop() {
 	defer e.wg.Done()
@@ -131,24 +128,6 @@ func (e *Engine) deltaCompactionLoop() {
 	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
-
-	// Lightweight background NTFS helper watcher (v0.1.4): detects UAC-launched
-	// deziromenu-ntfs-helper.exe automatically within ~3s and immediately upgrades
-	// eligible sources + notifies subscribed UI clients without needing a restart.
-	var ntfsTicker *time.Ticker
-	var ntfsTickC <-chan time.Time
-	if e.ntfsClient != nil {
-		ntfsInterval := 3 * time.Second
-		if e.ntfsProbeTTL > 0 && e.ntfsProbeTTL < ntfsInterval {
-			ntfsInterval = e.ntfsProbeTTL
-			if ntfsInterval < 25*time.Millisecond {
-				ntfsInterval = 25 * time.Millisecond
-			}
-		}
-		ntfsTicker = time.NewTicker(ntfsInterval)
-		defer ntfsTicker.Stop()
-		ntfsTickC = ntfsTicker.C
-	}
 
 	// Automatic idle memory trim ticker (v0.1.6): keeps steady-state deziromenud RAM tiny
 	// even when the user has not explicitly enabled Low-Memory Mode.
@@ -170,8 +149,6 @@ func (e *Engine) deltaCompactionLoop() {
 		select {
 		case <-e.ctx.Done():
 			return
-		case <-ntfsTickC:
-			_ = e.probeNTFSHelper(e.ctx, false)
 		case <-idleTicker.C:
 			if e.idleTrimDone.Load() || e.inFlightScans.Load() > 0 || e.hasActiveContentWork() {
 				continue
@@ -223,120 +200,143 @@ func (e *Engine) deltaCompactionLoop() {
 	}
 }
 
-// reconcileSmallCachedSourceDelta performs a lightweight non-destructive startup diff on tiny
-// (< 256 entries) non-drive-root cached directories: does ZERO shard writes if unchanged (preserving
-// instant disk-cache startup), and applies ONLY changed paths via delta overlay if offline edits occurred.
-func (e *Engine) reconcileSmallCachedSourceDelta(sourceID string, inc uint64) {
+// registerDirectories connects the metadata walk to Linux inotify. The
+// watcher already owns the root. Each child is watched before listing it.
+func (e *Engine) registerDirectories(src model.Source) func(string) {
 	e.mu.RLock()
-	sr, ok := e.sources[sourceID]
-	if !ok || sr.source.Incarnation != inc || sr.status.State == model.SourceStatePaused {
-		e.mu.RUnlock()
+	var reg platform.DirectoryRegistrar
+	if sr := e.sources[src.SourceID]; sr != nil && sr.source.Incarnation == src.Incarnation {
+		reg, _ = sr.watcher.(platform.DirectoryRegistrar)
+	}
+	e.mu.RUnlock()
+	return func(dir string) {
+		if reg == nil || dir == src.NativeRoot {
+			return
+		}
+		if err := reg.WatchDirectory(dir); err != nil {
+			kind := platform.WatchEventError
+			if errors.Is(err, platform.ErrWatchLimit) {
+				kind = platform.WatchEventLimitReached
+				reg = nil
+			}
+			e.handleWatchEvent(src.SourceID, src.Incarnation, platform.WatchEvent{Kind: kind, Path: dir, Err: err})
+		}
+	}
+}
+
+// Reconcile into a bit per cached record plus a bounded list of actual
+// changes. Avoid building two path maps the size of the entire directory.
+func (e *Engine) reconcileCachedSourceDelta(sourceID string, inc uint64) {
+	e.mu.Lock()
+	sr := e.sources[sourceID]
+	if sr == nil || sr.source.Incarnation != inc || sr.status.State == model.SourceStatePaused {
+		e.mu.Unlock()
 		return
 	}
+	ctx := sr.taskContextLocked(e.ctx)
 	src := sr.source
 	allSources := e.sourceSliceLocked()
 	globalNameEx := append([]string(nil), e.globalNameExcludeGlobs...)
-	e.mu.RUnlock()
-
+	globalContentEx := append([]string(nil), e.globalContentExcludeGlobs...)
+	rev, epoch := e.policyRevision, e.contentEpoch
+	e.mu.Unlock()
+	if src.ContentPolicy.Enabled {
+		end := e.beginContentBatch()
+		defer end()
+	}
 	rootStat, err := platform.StatFile(src.NativeRoot)
 	if err != nil {
 		e.markSourceUnavailable(sourceID, inc, err)
 		return
 	}
-
 	snap, rid := e.acquireCurrentSnapshot(nil)
-	if snap == nil || snap.NameIndex == nil {
-		if snap != nil {
-			snap.Release(rid)
-		}
+	if snap == nil {
 		return
 	}
 	ni := snap.NameIndex
-	cs := src.FilesystemIdentity.CaseSensitive
-
-	srcIdx := -1
-	for i, sid := range ni.sources {
-		if sid == sourceID {
-			srcIdx = i
-			break
-		}
-	}
-	if srcIdx < 0 || srcIdx >= 32 {
+	belongs := ni.sourceFilter(sourceID)
+	if belongs == nil {
 		snap.Release(rid)
+		e.scanAndReconcileSource(sourceID, inc, "missing_cache_"+sourceID, false)
 		return
 	}
-	wantBit := uint32(1) << uint(srcIdx)
-
-	// Index existing cached paths for this tiny source (< 256 entries).
-	type cachedMeta struct {
-		path    string
-		size    int64
-		modNano int64
-		isDir   bool
-	}
-	cached := make(map[string]cachedMeta, 64)
+	cs := src.FilesystemIdentity.CaseSensitive
+	register := e.registerDirectories(src)
+	seen := make([]uint64, (ni.Count()+63)/64)
 	scratch := make([]byte, 0, 512)
-	for docID := uint32(0); int(docID) < ni.Count(); docID++ {
-		if ni.SourceMask(docID)&wantBit == 0 {
-			continue
-		}
-		pb := ni.NativePathInto(docID, scratch)
-		scratch = pb
-		pStr := string(pb)
-		canon := platform.CanonicalComparePath(pStr, cs)
-		cached[canon] = cachedMeta{
-			path:    pStr,
-			size:    ni.SizeBytes(docID),
-			modNano: ni.ModTimeUnixNano(docID),
-			isDir:   ni.IsDir(docID),
-		}
-	}
-	snap.Release(rid)
-
-	seen := make(map[string]struct{}, len(cached))
-	var changedPaths []string
-	_ = platform.WalkDirectory(e.ctx, platform.WalkOptions{
-		Root:             src.NativeRoot,
-		RootDeviceID:     rootStat.DeviceID,
-		CrossMountPoints: src.NamePolicy.CrossMountPoints,
-		CaseSensitive:    cs,
-		LowPriority:      true,
+	const changeLimit = 4096
+	var changed []string
+	var next uint32
+	var partial bool
+	err = platform.WalkDirectory(ctx, platform.WalkOptions{
+		Root: src.NativeRoot, RootDeviceID: rootStat.DeviceID, CrossMountPoints: src.NamePolicy.CrossMountPoints,
+		CaseSensitive: cs, LowPriority: true, YieldWarmup: 1024, YieldEvery: 512, YieldSleep: 2 * time.Millisecond,
 	}, func(we platform.WalkEntry, werr error) error {
 		if werr != nil {
+			partial = true
 			return nil
 		}
-		if platform.IsVirtualOrExcludedMount(we.Path) {
-			if we.IsDir {
-				return platform.ErrSkipDir
-			}
-			return nil
-		}
-		m := EffectiveNameMembership(we.Path, allSources, globalNameEx, e.protectedPaths)
-		if len(m) == 0 {
+		memberships := indexMembership(we.Path, allSources, globalNameEx, globalContentEx, e.protectedPaths)
+		if len(memberships) == 0 {
 			if we.IsDir && !hasEnabledChildSourceUnder(we.Path, allSources) {
 				return platform.ErrSkipDir
 			}
 			return nil
 		}
-		canon := platform.CanonicalComparePath(we.Path, cs)
-		seen[canon] = struct{}{}
-		prev, existed := cached[canon]
-		if !existed || prev.isDir != we.IsDir || (!we.IsDir && prev.size != we.SizeBytes) || !modTimeEqualMS(prev.modNano, we.ModTimeUnixNano) {
-			changedPaths = append(changedPaths, we.Path)
+		if we.IsDir && !we.IsSymlink {
+			register(we.Path)
 		}
-		if we.IsSymlink && we.IsDir {
-			return platform.ErrSkipDir
+		// ReadDir returns siblings in order, so most lookups are sequential.
+		id := next
+		hit := int(id) < ni.Count() && string(ni.NativePathInto(id, scratch)) == we.Path
+		if !hit {
+			id, hit = ni.FindByNativePath(we.Path, cs, scratch)
+		}
+		if hit {
+			next = id + 1
+			seen[id/64] |= uint64(1) << (id % 64)
+			if belongs(ni.SourceMask(id)) && ni.IsDir(id) == we.IsDir && ni.IsSymlink(id) == we.IsSymlink && ni.IsOffline(id) == we.IsOffline &&
+				(we.IsDir || ni.SizeBytes(id) == we.SizeBytes) && modTimeEqualMS(ni.ModTimeUnixNano(id), we.ModTimeUnixNano) {
+				// The filename generation can be fully committed while the
+				// extractor was interrupted. Check missing documents and ctime
+				// during the same walk, without recreating the filename shard.
+				if src.ContentPolicy.Enabled && !we.IsDir && !we.IsSymlink && !we.IsOffline {
+					cm := EffectiveContentScope(we.Path, allSources, globalContentEx, e.protectedPaths)
+					if cm.Eligible && cm.Source.SourceID == sourceID {
+						ref := buildIndexedEntryFromWalk(we, memberships, cs).FileRef
+						if e.needsDocument(ref.OpaqueEntryID, ref.FileVersion, cm, epoch) {
+							e.queueDocument(ctx, documentTask(ref, cm, rev, epoch))
+						}
+					}
+				}
+				return nil
+			}
+		}
+		if len(changed) <= changeLimit {
+			changed = append(changed, we.Path)
 		}
 		return nil
 	})
-
-	for canon, prev := range cached {
-		if _, stillThere := seen[canon]; !stillThere {
-			changedPaths = append(changedPaths, prev.path)
+	if err == nil && !partial && ctx.Err() == nil {
+		for id := uint32(0); int(id) < ni.Count() && len(changed) <= changeLimit; id++ {
+			if seen[id/64]&(uint64(1)<<(id%64)) != 0 || !belongs(ni.SourceMask(id)) {
+				continue
+			}
+			scratch = ni.NativePathInto(id, scratch)
+			changed = append(changed, string(scratch))
 		}
 	}
-	if len(changedPaths) > 0 {
-		e.applyWatchDelta(sourceID, inc, changedPaths)
+	snap.Release(rid)
+	if err != nil || ctx.Err() != nil {
+		return
+	}
+	if len(changed) > changeLimit {
+		e.scanAndReconcileSource(sourceID, inc, "offline_changes_"+sourceID, false)
+	} else if len(changed) > 0 {
+		e.applyPathChanges(sourceID, inc, changed, false, nil)
+	}
+	if partial {
+		e.handleWatchEvent(sourceID, inc, platform.WatchEvent{Kind: platform.WatchEventError, Path: src.NativeRoot, Err: errors.New("some directories were unavailable during startup")})
 	}
 }
 
@@ -350,15 +350,30 @@ func (e *Engine) isEntryInDelta(opaqueID string) bool {
 // applyWatchDelta processes coalesced changed paths into the lightweight in-memory delta overlay
 // in O(changed paths * log N) — ZERO full-shard re-hydration and ZERO full DZN2 shard rebuilds!
 func (e *Engine) applyWatchDelta(sourceID string, inc uint64, paths []string) {
+	e.applyPathChanges(sourceID, inc, paths, true, nil)
+}
+
+func (e *Engine) applyPathChanges(sourceID string, inc uint64, paths []string, expandNewDirs bool, replaced map[string]struct{}) {
+	// The underlying generation can advance between stat and commit. Release
+	// that reader, then re-resolve doc ids on the current mapping. A race
+	// with a content publish must never discard the only inotify event.
+	for e.ctx.Err() == nil && !e.closed.Load() {
+		if !e.retryPathChanges(sourceID, inc, paths, expandNewDirs, replaced) {
+			return
+		}
+	}
+}
+
+func (e *Engine) retryPathChanges(sourceID string, inc uint64, paths []string, expandNewDirs bool, replaced map[string]struct{}) bool {
 	if len(paths) == 0 {
-		return
+		return false
 	}
 
 	e.mu.RLock()
 	sr, ok := e.sources[sourceID]
 	if !ok || sr.source.Incarnation != inc {
 		e.mu.RUnlock()
-		return
+		return false
 	}
 	src := sr.source
 	allSources := e.sourceSliceLocked()
@@ -371,11 +386,12 @@ func (e *Engine) applyWatchDelta(sourceID string, inc uint64, paths []string) {
 	cs := src.FilesystemIdentity.CaseSensitive
 	snap, rid := e.acquireCurrentSnapshot(nil)
 	if snap == nil {
-		return
+		return false
 	}
 	defer snap.Release(rid)
 
 	ni := snap.NameIndex
+	deltaSnap := e.getDeltaSnapshot(snap.Generation)
 	scratch := make([]byte, 0, 512)
 
 	type deltaDelete struct {
@@ -406,7 +422,7 @@ func (e *Engine) applyWatchDelta(sourceID string, inc uint64, paths []string) {
 		}
 
 		// Skip paths excluded by protected dirs / global exclusions / source exclusions immediately.
-		memberships := EffectiveNameMembership(p, allSources, globalNameEx, e.protectedPaths)
+		memberships := indexMembership(p, allSources, globalNameEx, globalContentEx, e.protectedPaths)
 
 		fid, serr := platform.StatFile(p)
 		if serr != nil {
@@ -456,15 +472,29 @@ func (e *Engine) applyWatchDelta(sourceID string, inc uint64, paths []string) {
 		if ni != nil {
 			baseDocID, hasBase = ni.FindByNativePath(p, cs, scratch)
 		}
+		_, replacedDir := replaced[p]
+		masked := hasBase && deltaSnap.IsMasked(baseDocID)
+		if replacedDir && hasBase {
+			// A replacement can occupy the old path within one debounce
+			// window. Mask the original descendants before adding new ones.
+			start, end := ni.FindPrefixRange(p, scratch)
+			deletes = append(deletes, deltaDelete{path: p, opaqueID: ent.FileRef.OpaqueEntryID, baseDocID: baseDocID, hasBase: true, subStart: start, subEnd: end})
+		}
 		// Skip no-op notifications where size/mtime/kind/flags are already identical in base DZN2
 		// (Windows commonly emits duplicate FILE_ACTION_MODIFIED / ATTRIBUTES events with no metadata change).
-		if hasBase && ni != nil &&
+		if hasBase && ni != nil && !masked && !replacedDir &&
 			ni.IsDir(baseDocID) == ent.FileRef.IsDir &&
 			ni.IsSymlink(baseDocID) == ent.FileRef.IsSymlink &&
 			ni.IsOffline(baseDocID) == ent.FileRef.IsOffline &&
 			(ent.FileRef.IsDir || ni.SizeBytes(baseDocID) == ent.FileRef.FileVersion.SizeBytes) &&
 			modTimeEqualMS(ni.ModTimeUnixNano(baseDocID), ent.FileRef.FileVersion.ModTimeUnixNano) &&
 			!e.isEntryInDelta(ent.FileRef.OpaqueEntryID) {
+			if !fid.IsDir && !fid.IsSymlink && !ent.FileRef.IsOffline {
+				cm := EffectiveContentScope(p, allSources, globalContentEx, e.protectedPaths)
+				if cm.Eligible && e.needsDocument(ent.FileRef.OpaqueEntryID, ent.FileRef.FileVersion, cm, ce) {
+					e.enqueueContentTask(documentTask(ent.FileRef, cm, polRev, ce))
+				}
+			}
 			continue
 		}
 		upserts = append(upserts, deltaUpsert{
@@ -476,7 +506,7 @@ func (e *Engine) applyWatchDelta(sourceID string, inc uint64, paths []string) {
 		// If a brand-new or renamed-in directory appeared (not previously in base DZN2 AND not already
 		// tracked in the live delta overlay), walk ONLY that new subtree ONCE so files moved inside it
 		// become searchable immediately without re-walking on subsequent directory-mtime notifications!
-		if fid.IsDir && !fid.IsSymlink && !hasBase && !e.isEntryInDelta(ent.FileRef.OpaqueEntryID) {
+		if expandNewDirs && fid.IsDir && !fid.IsSymlink && (replacedDir || (!hasBase || masked) && !e.isEntryInDelta(ent.FileRef.OpaqueEntryID)) {
 			_ = platform.WalkDirectory(e.ctx, platform.WalkOptions{
 				Root:             p,
 				RootDeviceID:     fid.DeviceID,
@@ -492,7 +522,7 @@ func (e *Engine) applyWatchDelta(sourceID string, inc uint64, paths []string) {
 					}
 					return nil
 				}
-				m := EffectiveNameMembership(we.Path, allSources, globalNameEx, e.protectedPaths)
+				m := indexMembership(we.Path, allSources, globalNameEx, globalContentEx, e.protectedPaths)
 				if len(m) == 0 {
 					if we.IsDir && !hasEnabledChildSourceUnder(we.Path, allSources) {
 						return platform.ErrSkipDir
@@ -515,41 +545,54 @@ func (e *Engine) applyWatchDelta(sourceID string, inc uint64, paths []string) {
 	}
 
 	if len(deletes) == 0 && len(upserts) == 0 {
-		return
+		return false
 	}
 
 	// Verify incarnation, policy, and pause fencing before committing to delta overlay + content queue.
 	e.mu.Lock()
 	curSR, ok := e.sources[sourceID]
-	if !ok || curSR.source.Incarnation != inc || e.policyRevision != polRev || curSR.status.State == model.SourceStatePaused {
+	if !ok || curSR.source.Incarnation != inc || curSR.status.State == model.SourceStatePaused {
+		if ok && curSR.source.Incarnation == inc {
+			curSR.pausedDirty = true
+		}
 		e.mu.Unlock()
-		return
+		return false
+	}
+	e.deltaMu.Lock()
+	if e.delta.baseGen != snap.Generation || e.policyRevision != polRev {
+		e.deltaMu.Unlock()
+		e.mu.Unlock()
+		return true
 	}
 
-	// Clean up content docs for deleted paths and enqueue content extraction ONLY for eligible upserts.
 	contentRemoved := false
-	for _, del := range deletes {
-		if _, hadDoc := e.contentDocs[del.opaqueID]; hadDoc {
-			delete(e.contentDocs, del.opaqueID)
-			contentRemoved = true
-		}
-		if txt, ok := e.contentTexts[del.opaqueID]; ok {
-			e.contentBytes -= int64(len(txt))
-			delete(e.contentTexts, del.opaqueID)
+	drop := func(id string) {
+		if e.dropContentLocked(id) {
 			contentRemoved = true
 		}
 	}
-	if contentRemoved {
-		e.contentDirty = true
+	for _, del := range deletes {
+		drop(del.opaqueID)
+		// Inotify emits a single event when a whole subtree moves outside
+		// the root. Remove the associated documents, not only the parent.
+		for d := del.subStart; d < del.subEnd && len(e.contentDocs) > 0; d++ {
+			if ni.IsDir(d) {
+				continue
+			}
+			scratch = ni.NativePathInto(d, scratch)
+			drop(platform.ComputeOpaqueEntryID(defaultDomainID, scratch, cs))
+		}
 	}
 
 	for _, up := range upserts {
 		ent := up.entry
 		if ent.FileRef.IsDir || ent.FileRef.IsSymlink || ent.FileRef.IsOffline {
+			drop(ent.FileRef.OpaqueEntryID)
 			continue
 		}
 		cm := EffectiveContentScope(ent.FileRef.CurrentNativePath, allSources, globalContentEx, e.protectedPaths)
 		if !cm.Eligible {
+			drop(ent.FileRef.OpaqueEntryID)
 			continue
 		}
 		entryID := ent.FileRef.OpaqueEntryID
@@ -560,7 +603,7 @@ func (e *Engine) applyWatchDelta(sourceID string, inc uint64, paths []string) {
 			prevDoc.SourceVersion.ModTimeUnixNano != ent.FileRef.FileVersion.ModTimeUnixNano ||
 			prevDoc.SourceVersion.ChangeTimeUnixNano != ent.FileRef.FileVersion.ChangeTimeUnixNano ||
 			prevDoc.ProfileHash != cm.ProfileHash ||
-			prevDoc.ContentEpoch != ce {
+			!documentCurrent(prevDoc, cm, ce) {
 			e.markContentDocStaleLocked(prevDoc)
 			needExtract = true
 		}
@@ -583,13 +626,6 @@ func (e *Engine) applyWatchDelta(sourceID string, inc uint64, paths []string) {
 	// Apply changes into the tiny in-memory delta overlay (O(changed), < 1 MiB RAM).
 	shouldCompact := false
 	now := time.Now().UTC()
-	e.deltaMu.Lock()
-	if e.delta.baseGen != snap.Generation {
-		// Base generation advanced concurrently; skip stale delta write.
-		e.deltaMu.Unlock()
-		e.mu.Unlock()
-		return
-	}
 	didMutate := false
 	for _, del := range deletes {
 		affected := del.hasBase || del.subStart < del.subEnd
@@ -606,6 +642,7 @@ func (e *Engine) applyWatchDelta(sourceID string, inc uint64, paths []string) {
 		// Also prune any previously-upserted children under a deleted directory.
 		for id, uent := range e.delta.upserts {
 			if platform.PathUnderRoot(uent.FileRef.CurrentNativePath, del.path, uent.CaseSensitive) {
+				drop(id)
 				delete(e.delta.upserts, id)
 				e.delta.deletedPaths[id] = deletedPathInfo{path: uent.FileRef.CurrentNativePath, caseSensitive: uent.CaseSensitive}
 				affected = true
@@ -669,11 +706,14 @@ func (e *Engine) applyWatchDelta(sourceID string, inc uint64, paths []string) {
 	if shouldCompact {
 		_ = e.compactDeltaToBase()
 	}
+	return false
 }
 
 // compactDeltaToBase merges the lightweight in-memory delta overlay into a new zero-copy DZN2
 // base shard using pointer-free CompactWalkBuilder (never hydrating map[string]*IndexedEntry).
-func (e *Engine) compactDeltaToBase() error {
+func (e *Engine) compactDeltaToBase() error { return e.compactNames(false) }
+
+func (e *Engine) compactNames(remapSources bool) error {
 	e.publishMu.Lock()
 	defer e.publishMu.Unlock()
 
@@ -691,7 +731,7 @@ func (e *Engine) compactDeltaToBase() error {
 	defer baseSnap.Release(rid)
 
 	e.deltaMu.RLock()
-	if e.delta.baseGen != baseSnap.Generation || (len(e.delta.upserts) == 0 && len(e.delta.maskedDocIDs) == 0 && e.delta.dirtyCount == 0) {
+	if e.delta.baseGen != baseSnap.Generation || !remapSources && (len(e.delta.upserts) == 0 && len(e.delta.maskedDocIDs) == 0 && e.delta.dirtyCount == 0) {
 		e.deltaMu.RUnlock()
 		return nil
 	}
@@ -714,16 +754,14 @@ func (e *Engine) compactDeltaToBase() error {
 
 	e.mu.RLock()
 	sourceList := make([]string, 0, len(e.sources))
-	for id := range e.sources {
+	for id, sr := range e.sources {
+		if !activeSource(sr.source) {
+			continue
+		}
 		sourceList = append(sourceList, id)
 	}
 	sort.Strings(sourceList)
-	sourceBit := make(map[string]uint32, len(sourceList))
-	for i, id := range sourceList {
-		if i < 32 {
-			sourceBit[id] = uint32(1) << uint(i)
-		}
-	}
+	table := makeSourceTable(sourceList)
 	polRev := e.policyRevision
 	ce := e.contentEpoch
 	nextGen := e.generation + 1
@@ -735,38 +773,25 @@ func (e *Engine) compactDeltaToBase() error {
 		baseCount = ni.Count()
 	}
 
-	// Build source-bit remap table from baseSnap's source list -> current sourceList.
-	var baseMaskRemap []uint32
-	if ni != nil {
-		baseMaskRemap = make([]uint32, len(ni.sources))
-		for i, sid := range ni.sources {
-			baseMaskRemap[i] = sourceBit[sid]
-		}
+	remap := table.remap(ni, "")
+	if len(sourceList) == 0 {
+		baseCount = 0
+		upserts = nil
 	}
-
 	builder := NewCompactWalkBuilder(baseCount + len(upserts))
 	parentScratch := make([]byte, 0, 512)
 	for docID := uint32(0); int(docID) < baseCount; docID++ {
 		if _, skip := masked[docID]; skip {
 			continue
 		}
-		oldMask := ni.SourceMask(docID)
-		var newMask uint32
-		for i, bit := range baseMaskRemap {
-			if bit != 0 && (oldMask&(1<<uint(i))) != 0 {
-				newMask |= bit
-			}
-		}
+		newMask := remap(ni.SourceMask(docID))
 		if newMask == 0 {
 			continue
 		}
 		builder.AddFromMapped(ni, docID, newMask, &parentScratch)
 	}
 	for _, ent := range upserts {
-		var mask uint32
-		for _, sid := range ent.FileRef.SourceMemberships {
-			mask |= sourceBit[sid]
-		}
+		mask := table.encode(ent.FileRef.SourceMemberships, "")
 		if mask == 0 {
 			continue
 		}
@@ -774,7 +799,7 @@ func (e *Engine) compactDeltaToBase() error {
 	}
 
 	nameFile := fmt.Sprintf("gen_%d_names.dzn", nextGen)
-	nameSHA, nameBytes, err := WriteDZN2ShardFromCompact(e.indexDir, nameFile, sourceList, builder)
+	nameSHA, nameBytes, err := writeDZN2ShardFromCompact(e.indexDir, nameFile, table, builder)
 	nameCount := builder.Len()
 	builder = nil
 	if err != nil {
@@ -893,9 +918,8 @@ func (e *Engine) swapSnapshotPreserveDelta(newSnap *Snapshot) {
 			prev.Retire()
 		}
 	}
-	e.snapMu.Unlock()
-
 	e.deltaMu.Lock()
+	e.snapMu.Unlock()
 	e.delta.rebaseGenerationLocked(newSnap.Generation)
 	e.deltaMu.Unlock()
 }
@@ -922,9 +946,8 @@ func (e *Engine) swapSnapshotAndPruneDelta(
 			prev.Retire()
 		}
 	}
-	e.snapMu.Unlock()
-
 	e.deltaMu.Lock()
+	e.snapMu.Unlock()
 	if compactedUpserts == nil && compactedDeletes == nil {
 		e.delta.resetLocked(newSnap.Generation)
 	} else {
@@ -1043,8 +1066,7 @@ func (e *Engine) walkDirCompact(
 	src model.Source,
 	rootDev uint64,
 	allSources []model.Source,
-	globalNameEx []string,
-	sourceBit map[string]uint32,
+	globalNameEx, globalContentEx []string,
 	out *CompactWalkBuilder,
 	counts *model.IndexCounts,
 	lowPriority bool,
@@ -1055,11 +1077,6 @@ func (e *Engine) walkDirCompact(
 	}
 	cs := src.FilesystemIdentity.CaseSensitive
 	singleSource := len(allSources) == 1 && allSources[0].SourceID == src.SourceID
-	selfBit := sourceBit[src.SourceID]
-	if selfBit == 0 {
-		selfBit = 1
-	}
-
 	opts := platform.WalkOptions{
 		Root:             startDir,
 		RootDeviceID:     rootDev,
@@ -1071,6 +1088,7 @@ func (e *Engine) walkDirCompact(
 		YieldSleep:       1 * time.Millisecond,
 	}
 
+	register := e.registerDirectories(src)
 	return platform.WalkDirectory(ctx, opts, func(we platform.WalkEntry, err error) error {
 		if err != nil {
 			if counts != nil {
@@ -1117,11 +1135,9 @@ func (e *Engine) walkDirCompact(
 			return nil
 		}
 
-		var mask uint32
-		if singleSource {
-			// Fast path for the 99% single-source case (e.g. C:\): skip slice allocations!
-			if !src.NamePolicy.Enabled ||
-				matchesAnyExclude(p, src.NativeRoot, src.NamePolicy.ExcludePaths, src.NamePolicy.ExcludeGlobs, cs) ||
+		if singleSource && src.NamePolicy.Enabled {
+			// The common single filename source needs no membership slice.
+			if matchesAnyExclude(p, src.NativeRoot, src.NamePolicy.ExcludePaths, src.NamePolicy.ExcludeGlobs, cs) ||
 				matchesAnyGlob(p, src.NativeRoot, globalNameEx, cs) {
 				if counts != nil {
 					counts.Excluded++
@@ -1131,9 +1147,8 @@ func (e *Engine) walkDirCompact(
 				}
 				return nil
 			}
-			mask = selfBit
 		} else {
-			memberships := EffectiveNameMembership(p, allSources, globalNameEx, e.protectedPaths)
+			memberships := indexMembership(p, allSources, globalNameEx, globalContentEx, e.protectedPaths)
 			if len(memberships) == 0 {
 				if counts != nil {
 					counts.Excluded++
@@ -1143,11 +1158,12 @@ func (e *Engine) walkDirCompact(
 				}
 				return nil
 			}
-			for _, sid := range memberships {
-				mask |= sourceBit[sid]
-			}
+
 		}
 
+		if we.IsDir && !we.IsSymlink {
+			register(p)
+		}
 		cls := query.ClassifyFile(we.Name, we.IsDir)
 		out.Add(
 			we.ParentPath,
@@ -1157,7 +1173,7 @@ func (e *Engine) walkDirCompact(
 			we.ModTimeUnixNano,
 			cls.TypeGroup,
 			cls.CompoundExt,
-			mask,
+			1, // Multi-source membership is resolved under the publication lock.
 			we.IsDir,
 			we.IsSymlink,
 			we.IsOffline,
@@ -1175,22 +1191,22 @@ func (e *Engine) walkDirCompact(
 
 // publishCompactScan writes a compact walk directly to DZN2 without hydrating map[string]*IndexedEntry.
 func (e *Engine) publishCompactScan(
+	ctx context.Context,
 	sourceID string,
 	inc uint64,
-	expectedSrcPolRev uint64,
+	walkedSource model.Source,
 	walkBuilder *CompactWalkBuilder,
 	walkedSingleSource bool,
 	counts model.IndexCounts,
 	effectiveMode model.SourceMode,
 	fallbackReason string,
-	ntfsCP *ntfshelper.JournalCheckpoint,
 	jobID string,
 ) {
 	e.publishMu.Lock()
 
 	e.mu.Lock()
 	curSR, ok := e.sources[sourceID]
-	if !ok || curSR.source.Incarnation != inc || curSR.source.PolicyRevision != expectedSrcPolRev {
+	if ctx.Err() != nil || !ok || curSR.source.Incarnation != inc || !reflect.DeepEqual(curSR.source.NamePolicy, walkedSource.NamePolicy) || !curSR.source.NamePolicy.Enabled && !reflect.DeepEqual(curSR.source.ContentPolicy, walkedSource.ContentPolicy) {
 		e.mu.Unlock()
 		e.publishMu.Unlock()
 		return
@@ -1213,13 +1229,7 @@ func (e *Engine) publishCompactScan(
 		sourceList = append(sourceList, s.SourceID)
 	}
 	sort.Strings(sourceList)
-	sourceBit := make(map[string]uint32, len(sourceList))
-	for i, id := range sourceList {
-		if i < 32 {
-			sourceBit[id] = uint32(1) << uint(i)
-		}
-	}
-	selfBit := sourceBit[sourceID]
+	table := makeSourceTable(sourceList)
 	nextGen := e.generation + 1
 	e.mu.Unlock()
 
@@ -1253,18 +1263,15 @@ func (e *Engine) publishCompactScan(
 			fullPath := buildNativePathInto(pPath, walkBuilder.dirSep[rec.ParentIdx], nb, pathBuf)
 			pathBuf = fullPath
 			fullStr := string(fullPath)
-			m := EffectiveNameMembership(fullStr, latestSources, latestNameEx, e.protectedPaths)
+			m := indexMembership(fullStr, latestSources, latestNameEx, latestContentEx, e.protectedPaths)
 			if len(m) == 0 {
 				continue
 			}
-			var mask uint32
-			for _, sid := range m {
-				mask |= sourceBit[sid]
-			}
+			mask := table.encode(m, "")
 			cs := rec.Flags&dzn2FlagCaseSensitive != 0
 			canon := platform.CanonicalComparePath(fullStr, cs)
 			if idx, dup := seenCanon[canon]; dup {
-				merged.records[idx].SourceMask |= mask
+				merged.records[idx].SourceMask = table.union(merged.records[idx].SourceMask, mask)
 				continue
 			}
 			idx := merged.Add(
@@ -1289,24 +1296,13 @@ func (e *Engine) publishCompactScan(
 		// 2. Preserve entries from OTHER sources in previous base snapshot + delta overlay.
 		if hasPrev && prevSnap.NameIndex != nil {
 			ni := prevSnap.NameIndex
-			baseRemap := make([]uint32, len(ni.sources))
-			for i, sid := range ni.sources {
-				if sid != sourceID {
-					baseRemap[i] = sourceBit[sid]
-				}
-			}
+			remap := table.remap(ni, sourceID)
 			parentScratch := make([]byte, 0, 512)
 			for docID := uint32(0); int(docID) < ni.Count(); docID++ {
 				if deltaSnap != nil && deltaSnap.IsMasked(docID) {
 					continue
 				}
-				oldMask := ni.SourceMask(docID)
-				var otherMask uint32
-				for i, bit := range baseRemap {
-					if bit != 0 && (oldMask&(1<<uint(i))) != 0 {
-						otherMask |= bit
-					}
-				}
+				otherMask := remap(ni.SourceMask(docID))
 				if otherMask == 0 {
 					continue
 				}
@@ -1315,7 +1311,7 @@ func (e *Engine) publishCompactScan(
 				fullStr := string(fullBytes)
 				canon := platform.CanonicalComparePath(fullStr, ni.CaseSensitive(docID))
 				if idx, dup := seenCanon[canon]; dup {
-					merged.records[idx].SourceMask |= otherMask
+					merged.records[idx].SourceMask = table.union(merged.records[idx].SourceMask, otherMask)
 					continue
 				}
 				idx := merged.AddFromMapped(ni, docID, otherMask, &parentScratch)
@@ -1323,18 +1319,13 @@ func (e *Engine) publishCompactScan(
 			}
 			if deltaSnap != nil {
 				for _, uent := range deltaSnap.Upserts {
-					var otherMask uint32
-					for _, sid := range uent.FileRef.SourceMemberships {
-						if sid != sourceID {
-							otherMask |= sourceBit[sid]
-						}
-					}
+					otherMask := table.encode(uent.FileRef.SourceMemberships, sourceID)
 					if otherMask == 0 {
 						continue
 					}
 					canon := platform.CanonicalComparePath(uent.FileRef.CurrentNativePath, uent.CaseSensitive)
 					if idx, dup := seenCanon[canon]; dup {
-						merged.records[idx].SourceMask |= otherMask
+						merged.records[idx].SourceMask = table.union(merged.records[idx].SourceMask, otherMask)
 						continue
 					}
 					idx := merged.AddFromIndexedEntry(uent, otherMask)
@@ -1351,9 +1342,10 @@ func (e *Engine) publishCompactScan(
 	}
 
 	// Compute indexed count for this source directly from finalBuilder.
+	belongs := sourceFilter(table.ids, table.sets, sourceID)
 	var indexedForSource int64
 	for i := range finalBuilder.records {
-		if finalBuilder.records[i].SourceMask&selfBit != 0 {
+		if belongs(finalBuilder.records[i].SourceMask) {
 			indexedForSource++
 		}
 	}
@@ -1380,7 +1372,7 @@ func (e *Engine) publishCompactScan(
 
 	// Write DZN2 shard directly from pointer-free builder using single-pass buffered SHA-256!
 	nameFile := fmt.Sprintf("gen_%d_names.dzn", nextGen)
-	nameSHA, nameBytes, pubErr := WriteDZN2ShardFromCompact(e.indexDir, nameFile, sourceList, finalBuilder)
+	nameSHA, nameBytes, pubErr := writeDZN2ShardFromCompact(e.indexDir, nameFile, table, finalBuilder)
 	nameCount := finalBuilder.Len()
 	finalBuilder = nil
 	walkBuilder = nil
@@ -1480,21 +1472,15 @@ func (e *Engine) publishCompactScan(
 	e.publishMu.Unlock()
 
 	// Enqueue content extraction tasks directly from mmap'd NameIndex ONLY if ContentPolicy is enabled.
-	var toExtract []contentTask
 	if pubErr == nil && contentEnabled {
-		toExtract, counts.NotLocal, counts.PendingExtract = e.collectContentTasksFromCurrentSnap(
-			sourceID, latestSources, latestContentEx, latestPolRev, latestCE,
-		)
-		for _, t := range toExtract {
-			e.enqueueContentTask(t)
-		}
+		counts.NotLocal = e.queueSnapshotDocuments(ctx, sourceID, latestSources, latestContentEx, latestPolRev, latestCE)
 	}
 
 	// Update source status to Ready ONLY AFTER publish completes!
 	var st model.IndexStatus
 	publishStatus := false
 	e.mu.Lock()
-	if curSR, ok := e.sources[sourceID]; ok && curSR.source.Incarnation == inc {
+	if curSR, ok := e.sources[sourceID]; ctx.Err() == nil && ok && curSR.source.Incarnation == inc {
 		now := time.Now().UTC()
 		preservedExtracted := curSR.status.Counts.Extracted
 		preservedTruncated := curSR.status.Counts.Truncated
@@ -1504,13 +1490,13 @@ func (e *Engine) publishCompactScan(
 		if pubErr == nil {
 			curSR.lastReadyUnix = now.Unix()
 		}
+		counts.PendingExtract = e.pendingDocuments(sourceID)
 		curSR.status.Counts = counts
 		curSR.status.Counts.Extracted = preservedExtracted
 		curSR.status.Counts.Truncated = preservedTruncated
 		curSR.status.Mode = effectiveMode
 		curSR.status.RequestedMode = curSR.source.Mode
 		curSR.status.FallbackReason = fallbackReason
-		curSR.ntfsCheckpoint = ntfsCP
 		curSR.status.Generation = e.generation
 		curSR.status.LastSyncTime = &now
 		curSR.status.CheckpointTime = &now
@@ -1521,11 +1507,7 @@ func (e *Engine) publishCompactScan(
 			curSR.status.Reason = pubErr.Error()
 		} else if curSR.status.State != model.SourceStateDegraded && curSR.status.State != model.SourceStatePaused {
 			curSR.status.State = model.SourceStateReady
-			if counts.PendingExtract > 0 {
-				curSR.status.Stage = model.IndexStageExtracting
-			} else {
-				curSR.status.Stage = model.IndexStageReady
-			}
+			curSR.refreshContentStageLocked()
 			curSR.status.Reason = ""
 			curSR.status.ErrorCode = ""
 		}
@@ -1537,7 +1519,7 @@ func (e *Engine) publishCompactScan(
 			curSR.status.Coverage.State = model.CoveragePartialSourceError
 		}
 		if pubErr == nil {
-			// Persist NTFSCheckpoint + LastMode + LastIndexedCount + LastReadyUnix for zero-rescan restarts!
+			// Persist the last successful scan for immediate access on restart.
 			_ = e.saveStateLocked()
 		}
 		st = curSR.status
@@ -1564,134 +1546,66 @@ func (e *Engine) publishCompactScan(
 	}
 }
 
-func (e *Engine) collectContentTasksFromCurrentSnap(
-	sourceID string,
-	latestSources []model.Source,
-	latestContentEx []string,
-	latestPolRev, latestCE uint64,
-) (tasks []contentTask, notLocal int64, pending int64) {
+// Stream work directly from the read-only filename mapping and overlay.
+// Never retain a Go object per document or hold e.mu for the entire scan.
+func (e *Engine) queueSnapshotDocuments(ctx context.Context, sourceID string, sources []model.Source, exclude []string, rev, epoch uint64) (notLocal int64) {
 	snap, rid := e.acquireCurrentSnapshot(nil)
 	if snap == nil {
-		return nil, 0, 0
+		return 0
 	}
 	defer snap.Release(rid)
-
-	deltaSnap := e.getDeltaSnapshot(snap.Generation)
+	end := e.beginContentBatch()
+	defer end()
+	delta := e.getDeltaSnapshot(snap.Generation)
 	ni := snap.NameIndex
 	scratch := make([]byte, 0, 512)
-	e.mu.Lock()
-	defer e.mu.Unlock()
-
-	if ni != nil {
-		srcIdx := -1
-		for i, sid := range ni.sources {
-			if sid == sourceID {
-				srcIdx = i
-				break
-			}
-		}
-		if srcIdx >= 0 && srcIdx < 32 {
-			wantBit := uint32(1) << uint(srcIdx)
-			for docID := uint32(0); int(docID) < ni.Count(); docID++ {
-				if deltaSnap != nil && deltaSnap.IsMasked(docID) {
-					continue
-				}
-				if ni.SourceMask(docID)&wantBit == 0 {
-					continue
-				}
-				if ni.IsDir(docID) || ni.IsSymlink(docID) {
-					continue
-				}
-				fullBytes := ni.NativePathInto(docID, scratch)
-				scratch = fullBytes
-				fullPath := unsafe.String(unsafe.SliceData(fullBytes), len(fullBytes))
-				cm := EffectiveContentScope(fullPath, latestSources, latestContentEx, e.protectedPaths)
-				if !cm.Eligible {
-					continue
-				}
-				if ni.IsOffline(docID) {
-					notLocal++
-					continue
-				}
-				ent := ni.MaterializeEntry(docID, scratch)
-				entryID := ent.FileRef.OpaqueEntryID
-				needExtract := false
-				if doc, ok := e.contentDocs[entryID]; !ok {
-					needExtract = true
-				} else if doc.SourceVersion.SizeBytes != ent.FileRef.FileVersion.SizeBytes ||
-					doc.SourceVersion.ModTimeUnixNano != ent.FileRef.FileVersion.ModTimeUnixNano ||
-					doc.ProfileHash != cm.ProfileHash ||
-					doc.ContentEpoch != latestCE ||
-					doc.Status == model.ContentStatusStale {
-					e.markContentDocStaleLocked(doc)
-					needExtract = true
-				}
-				if needExtract {
-					pending++
-					tasks = append(tasks, contentTask{
-						entryOpaqueID:     entryID,
-						fileRef:           ent.FileRef,
-						nativePath:        ent.FileRef.CurrentNativePath,
-						allowedRoot:       cm.AllowedRoot,
-						sourceID:          cm.Source.SourceID,
-						sourceIncarnation: cm.Source.Incarnation,
-						policyRevision:    latestPolRev,
-						contentEpoch:      latestCE,
-						profileHash:       cm.ProfileHash,
-						policy:            cm.Source.ContentPolicy,
-					})
-				}
-			}
+	queue := func(ref model.FileRef, cm ContentEffectiveMatch) {
+		if e.needsDocument(ref.OpaqueEntryID, ref.FileVersion, cm, epoch) {
+			e.queueDocument(ctx, documentTask(ref, cm, rev, epoch))
 		}
 	}
-
-	// Also evaluate live delta overlay upserts so newly-created files get content-extracted immediately.
-	if deltaSnap != nil {
-		for _, ent := range deltaSnap.Upserts {
-			if ent == nil || ent.FileRef.IsDir || ent.FileRef.IsSymlink {
+	if ni != nil {
+		belongs := ni.sourceFilter(sourceID)
+		for id := uint32(0); belongs != nil && int(id) < ni.Count(); id++ {
+			if ctx.Err() != nil {
+				return
+			}
+			if delta.IsMasked(id) || !belongs(ni.SourceMask(id)) || ni.IsDir(id) || ni.IsSymlink(id) {
 				continue
 			}
-			if !containsString(ent.FileRef.SourceMemberships, sourceID) {
+			scratch = ni.NativePathInto(id, scratch)
+			p := unsafe.String(unsafe.SliceData(scratch), len(scratch))
+			cm := EffectiveContentScope(p, sources, exclude, e.protectedPaths)
+			if !cm.Eligible || cm.Source.SourceID != sourceID {
 				continue
 			}
-			cm := EffectiveContentScope(ent.FileRef.CurrentNativePath, latestSources, latestContentEx, e.protectedPaths)
-			if !cm.Eligible {
+			if ni.IsOffline(id) {
+				notLocal++
+				continue
+			}
+			queue(ni.MaterializeEntry(id, scratch).FileRef, cm)
+		}
+	}
+	if delta != nil {
+		for _, ent := range delta.Upserts {
+			if ctx.Err() != nil {
+				return
+			}
+			if ent == nil || ent.FileRef.IsDir || ent.FileRef.IsSymlink || !containsString(ent.FileRef.SourceMemberships, sourceID) {
+				continue
+			}
+			cm := EffectiveContentScope(ent.FileRef.CurrentNativePath, sources, exclude, e.protectedPaths)
+			if !cm.Eligible || cm.Source.SourceID != sourceID {
 				continue
 			}
 			if ent.FileRef.IsOffline {
 				notLocal++
 				continue
 			}
-			entryID := ent.FileRef.OpaqueEntryID
-			needExtract := false
-			if doc, ok := e.contentDocs[entryID]; !ok {
-				needExtract = true
-			} else if doc.SourceVersion.SizeBytes != ent.FileRef.FileVersion.SizeBytes ||
-				doc.SourceVersion.ModTimeUnixNano != ent.FileRef.FileVersion.ModTimeUnixNano ||
-				doc.ProfileHash != cm.ProfileHash ||
-				doc.ContentEpoch != latestCE ||
-				doc.Status == model.ContentStatusStale {
-				e.markContentDocStaleLocked(doc)
-				needExtract = true
-			}
-			if needExtract {
-				pending++
-				tasks = append(tasks, contentTask{
-					entryOpaqueID:     entryID,
-					fileRef:           ent.FileRef,
-					nativePath:        ent.FileRef.CurrentNativePath,
-					allowedRoot:       cm.AllowedRoot,
-					sourceID:          cm.Source.SourceID,
-					sourceIncarnation: cm.Source.Incarnation,
-					policyRevision:    latestPolRev,
-					contentEpoch:      latestCE,
-					profileHash:       cm.ProfileHash,
-					policy:            cm.Source.ContentPolicy,
-				})
-			}
+			queue(ent.FileRef, cm)
 		}
 	}
-	return tasks, notLocal, pending
+	return
 }
 
 func buildIndexedEntryFromStat(p string, fid platform.FileIdentity, memberships []string, cs bool) *IndexedEntry {
@@ -1774,10 +1688,10 @@ func buildIndexedEntryFromWalk(we platform.WalkEntry, memberships []string, cs b
 func buildNativePathInto(parent string, sep byte, name []byte, dst []byte) []byte {
 	dst = dst[:0]
 	dst = append(dst, parent...)
-	if len(name) == 0 || (len(name) == 1 && (name[0] == '/' || name[0] == '\\')) {
+	if len(name) == 0 || (len(name) == 1 && name[0] == sep) {
 		return dst
 	}
-	if len(dst) > 0 && dst[len(dst)-1] != '/' && dst[len(dst)-1] != '\\' {
+	if len(dst) > 0 && dst[len(dst)-1] != sep {
 		dst = append(dst, sep)
 	}
 	dst = append(dst, name...)

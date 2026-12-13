@@ -2,6 +2,14 @@
 
 All notable changes to DeziroMenu are documented in this file.
 
+## [0.1.7] - 2026-12-13
+
+- Windows uses seekfs for ordinary directories, NTFS volumes and selected document roots. The primary launcher requests UAC once if necessary. Its elevated service survives app exit by default.
+- Linux keeps DZN2 and inotify. Cached startup reconciles offline edits, and content readiness follows publication of a searchable snapshot.
+- Reduced idle work, added per-process diagnostics and corrected Liquid Glass opacity, taskbar placement, launcher reflow and 2×2 folders.
+- Empty searches show recent files subject to history and privacy settings.
+- GitHub Actions signs release provenance and the checksum list. Windows installers have no Authenticode signature. Verify the download and install manually.
+
 ## [0.1.6] - 2026-12-13
 
 Zero full-rescan restarts (instant `DZN2` disk cache + incremental USN journal replay), zero UI rebuilds on live scan/content progress updates, authentic unfocused-blur Liquid Glass & `deziro-ui` themed `uikit.Select` dropdowns, dynamic multi-row Launchpad resize, native Windows Taskbar Residency, guaranteed foreground Z-order on summon, and leaner background memory.

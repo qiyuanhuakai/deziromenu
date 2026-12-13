@@ -83,10 +83,7 @@ func (b *CompactWalkBuilder) internDir(parentPath string) uint32 {
 	}
 	idx := uint32(len(b.dirs))
 	b.dirs = append(b.dirs, parentPath)
-	sep := byte('/')
-	if strings.ContainsRune(parentPath, '\\') || (len(parentPath) >= 2 && parentPath[1] == ':') {
-		sep = '\\'
-	}
+	sep := nativeSeparator(parentPath)
 	b.dirSep = append(b.dirSep, sep)
 	b.dirMap[parentPath] = idx
 	b.lastParentPath = parentPath
@@ -240,10 +237,10 @@ func (b *CompactWalkBuilder) nativePathByteAt(rec *CompactWalkRecord, pos int) (
 		return parent[pos], true
 	}
 	nb := b.nameBytes(rec)
-	if len(nb) == 0 || (len(nb) == 1 && (nb[0] == '/' || nb[0] == '\\')) {
+	if len(nb) == 0 || (len(nb) == 1 && nb[0] == b.dirSep[rec.ParentIdx]) {
 		return 0, false
 	}
-	hasSep := pLen > 0 && parent[pLen-1] != '/' && parent[pLen-1] != '\\'
+	hasSep := pLen > 0 && parent[pLen-1] != b.dirSep[rec.ParentIdx]
 	rem := pos - pLen
 	if hasSep {
 		if rem == 0 {
@@ -261,7 +258,7 @@ func (b *CompactWalkBuilder) compareRecords(idxA, idxB uint32) int {
 	a := &b.records[idxA]
 	c := &b.records[idxB]
 	// Fast path when both files share the same parent directory!
-	if a.ParentIdx == c.ParentIdx {
+	if a.ParentIdx == c.ParentIdx && a.NameLen > 1 && c.NameLen > 1 {
 		cmp := bytes.Compare(b.nameBytes(a), b.nameBytes(c))
 		if cmp != 0 {
 			return cmp
@@ -310,6 +307,10 @@ func WriteDZN2ShardFromCompact(
 	sources []string,
 	b *CompactWalkBuilder,
 ) (sha256Hex string, sizeBytes int64, err error) {
+	return writeDZN2ShardFromCompact(dir, finalName, &sourceTable{ids: sources}, b)
+}
+
+func writeDZN2ShardFromCompact(dir, finalName string, table *sourceTable, b *CompactWalkBuilder) (sha256Hex string, sizeBytes int64, err error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", 0, err
 	}
@@ -341,7 +342,7 @@ func WriteDZN2ShardFromCompact(
 			return idx
 		}
 		sepFlag := uint16(0)
-		if strings.ContainsRune(p, '\\') || (len(p) >= 2 && p[1] == ':') {
+		if nativeSeparator(p) == '\\' {
 			sepFlag = dzn2FlagBackslashSep
 		}
 		parent := filepath.Dir(p)
@@ -447,7 +448,7 @@ func WriteDZN2ShardFromCompact(
 		return unsafe.String(unsafe.SliceData(nb), len(nb))
 	})
 
-	srcBytes := encodeStringTable(sources)
+	srcBytes := table.marshal()
 	extBytes := encodeStringTable(b.exts)
 
 	dirTableBuf := make([]byte, len(dirRecs)*dzn2DirRecBytes)
@@ -479,10 +480,10 @@ func WriteDZN2ShardFromCompact(
 	binary.LittleEndian.PutUint32(hdr[4:8], DZN2FormatVersion)
 	binary.LittleEndian.PutUint32(hdr[8:12], uint32(n))
 	binary.LittleEndian.PutUint32(hdr[12:16], uint32(len(dirTableBuf)/dzn2DirRecBytes))
-	binary.LittleEndian.PutUint32(hdr[16:20], uint32(len(sources)))
+	binary.LittleEndian.PutUint32(hdr[16:20], uint32(len(table.ids)))
 	binary.LittleEndian.PutUint32(hdr[20:24], uint32(len(b.exts)))
 	binary.LittleEndian.PutUint32(hdr[24:28], uint32(len(largeSizes)))
-	binary.LittleEndian.PutUint32(hdr[28:32], 0)
+	binary.LittleEndian.PutUint32(hdr[28:32], uint32(len(table.sets)))
 	binary.LittleEndian.PutUint64(hdr[32:40], srcOff)
 	binary.LittleEndian.PutUint64(hdr[40:48], extOff)
 	binary.LittleEndian.PutUint64(hdr[48:56], dirTableOff)
@@ -542,75 +543,90 @@ func WriteDZN2ShardFromCompact(
 	return hex.EncodeToString(hasher.Sum(nil)), totalBytes, nil
 }
 
-// FindByNativePath locates docID in O(log N) via binary search over DZN2's NativePath-sorted records.
-// On case-insensitive filesystems, if exact case misses, falls back to scanning only the parent
-// directory's contiguous prefix range (O(log N + dirSize)).
+// lowerBoundPath returns the first path >= key. DZN2 records are sorted by raw
+// native path. Both ends of a prefix range must be found by binary search.
+func (m *MappedNameIndex) lowerBoundPath(key []byte, lo, hi uint32, scratch []byte) uint32 {
+	for lo < hi {
+		mid := lo + (hi-lo)/2
+		p := m.NativePathInto(mid, scratch)
+		if bytes.Compare(p, key) < 0 {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	return lo
+}
+
+// FindByNativePath falls back to comparing direct children only. A miss in C:\
+// must never reconstruct the paths of every file on the volume.
 func (m *MappedNameIndex) FindByNativePath(target string, caseSensitive bool, scratch []byte) (uint32, bool) {
 	if m == nil || m.Count() == 0 || target == "" {
 		return 0, false
 	}
-	tb := []byte(target)
-	lo, hi := 0, m.Count()
-	for lo < hi {
-		mid := lo + (hi-lo)/2
-		p := m.NativePathInto(uint32(mid), scratch)
-		cmp := bytes.Compare(p, tb)
-		if cmp == 0 {
-			return uint32(mid), true
-		}
-		if cmp < 0 {
-			lo = mid + 1
-		} else {
-			hi = mid
-		}
+	n := uint32(m.Count())
+	id := m.lowerBoundPath([]byte(target), 0, n, scratch)
+	if id < n && string(m.NativePathInto(id, scratch)) == target {
+		return id, true
 	}
-	if !caseSensitive {
-		parent := filepath.Dir(target)
-		start, end := m.FindPrefixRange(parent, scratch)
-		for docID := start; docID < end; docID++ {
-			p := m.NativePathInto(docID, scratch)
-			if strings.EqualFold(unsafe.String(unsafe.SliceData(p), len(p)), target) {
-				return docID, true
-			}
+	if caseSensitive {
+		return 0, false
+	}
+	parent := filepath.Dir(target)
+	prefix := directoryPrefix(parent)
+	start, end := m.FindPrefixRange(parent, scratch)
+	if start == end {
+		return 0, false
+	}
+	sep := prefix[len(prefix)-1]
+	var upper []byte
+	for i := start; i < end; {
+		p := m.NativePathInto(i, scratch)
+		if len(p) < len(prefix) {
+			break
 		}
+		if k := bytes.IndexByte(p[len(prefix):], sep); k >= 0 {
+			// Skip the whole nested directory in a single jump. Keep the key
+			// separate because the binary search reuses scratch.
+			upper = append(upper[:0], p[:len(prefix)+k+1]...)
+			upper[len(upper)-1]++
+			i = m.lowerBoundPath(upper, i+1, end, scratch)
+			continue
+		}
+		if strings.EqualFold(unsafe.String(unsafe.SliceData(p), len(p)), target) {
+			return i, true
+		}
+		i++
 	}
 	return 0, false
 }
 
-// FindPrefixRange returns the contiguous half-open range [start, end) of docIDs whose NativePath
-// starts with dirPath + path-separator, in O(log N + K) with zero heap allocations.
+// Linux permits literal backslashes, including as the last character of
+// a directory. Use the root to determine the separator, not the leaf name.
+func nativeSeparator(path string) byte {
+	if strings.HasPrefix(path, "\\") || len(path) >= 2 && path[1] == ':' && path[0] != '/' {
+		return '\\'
+	}
+	return '/'
+}
+
+func directoryPrefix(dir string) string {
+	sep := nativeSeparator(dir)
+	if len(dir) > 0 && dir[len(dir)-1] == sep {
+		return dir
+	}
+	return dir + string(sep)
+}
+
+// FindPrefixRange returns the half-open interval of descendants, excluding the
+// directory itself. The final separator is ASCII, so its successor is exact.
 func (m *MappedNameIndex) FindPrefixRange(dirPath string, scratch []byte) (start, end uint32) {
-	n := m.Count()
-	if m == nil || n == 0 || dirPath == "" {
+	if m == nil || m.Count() == 0 || dirPath == "" {
 		return 0, 0
 	}
-	sep := "/"
-	if strings.ContainsRune(dirPath, '\\') || (len(dirPath) >= 2 && dirPath[1] == ':') {
-		sep = `\`
-	}
-	prefix := dirPath
-	if !strings.HasSuffix(prefix, sep) {
-		prefix += sep
-	}
-	pb := []byte(prefix)
-	lo, hi := 0, n
-	for lo < hi {
-		mid := lo + (hi-lo)/2
-		p := m.NativePathInto(uint32(mid), scratch)
-		if bytes.Compare(p, pb) < 0 {
-			lo = mid + 1
-		} else {
-			hi = mid
-		}
-	}
-	startIdx := lo
-	endIdx := startIdx
-	for endIdx < n {
-		p := m.NativePathInto(uint32(endIdx), scratch)
-		if !bytes.HasPrefix(p, pb) {
-			break
-		}
-		endIdx++
-	}
-	return uint32(startIdx), uint32(endIdx)
+	pb := []byte(directoryPrefix(dirPath))
+	n := uint32(m.Count())
+	start = m.lowerBoundPath(pb, 0, n, scratch)
+	pb[len(pb)-1]++
+	return start, m.lowerBoundPath(pb, start, n, scratch)
 }

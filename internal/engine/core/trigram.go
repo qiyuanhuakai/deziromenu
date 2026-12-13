@@ -38,8 +38,11 @@ func ExtractByteTrigrams(folded string) []uint32 {
 	if len(b) < 3 {
 		return nil
 	}
-	seen := make(map[uint32]struct{}, len(b)-2)
-	out := make([]uint32, 0, len(b)-2)
+	// Most large text documents repeat a small vocabulary. Avoid allocating
+	// one hash bucket and one output slot per byte of a multi-MiB file.
+	hint := min(len(b)-2, 4096)
+	seen := make(map[uint32]struct{}, hint)
+	out := make([]uint32, 0, hint)
 	for i := 0; i+3 <= len(b); i++ {
 		g := uint32(b[i])<<16 | uint32(b[i+1])<<8 | uint32(b[i+2])
 		if _, ok := seen[g]; !ok {
@@ -405,16 +408,17 @@ func UnionSortedUint32(a, b []uint32) []uint32 {
 
 // Serialize encodes the TrigramIndex into a compact binary buffer suitable for mmap-backed shard files.
 // Layout:
-//   [4] magic "DZTG"
-//   [4] version (1)
-//   [4] gramCount
-//   [4] maxDocID
-//   For each sorted gram:
-//     [4] gram
-//     [4] count
-//     [8] dataOffset (relative to start of posting data blob)
-//     [4] dataLen
-//   [blob] concatenated delta-varint postings
+//
+//	[4] magic "DZTG"
+//	[4] version (1)
+//	[4] gramCount
+//	[4] maxDocID
+//	For each sorted gram:
+//	  [4] gram
+//	  [4] count
+//	  [8] dataOffset (relative to start of posting data blob)
+//	  [4] dataLen
+//	[blob] concatenated delta-varint postings
 func (ti *TrigramIndex) Serialize() []byte {
 	if ti == nil || len(ti.postings) == 0 {
 		buf := make([]byte, 16)

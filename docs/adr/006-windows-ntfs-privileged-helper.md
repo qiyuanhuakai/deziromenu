@@ -1,6 +1,6 @@
 # ADR-006: Optional Windows NTFS Privileged Metadata Helper (IDX-005 / AC-SEC-03)
 
-- **Status:** Accepted (M6 / v0.0.1)
+- **Status:** Superseded by [ADR-007](007-platform-indexing.md). Retained as history.
 - **Date:** 2026-12-12
 - **Spec References:** §0.1, §7 IDX-005, §11.1, §18 M6, §19.4 AC-SEC-03
 

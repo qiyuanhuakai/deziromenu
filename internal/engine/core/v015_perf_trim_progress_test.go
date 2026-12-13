@@ -4,18 +4,15 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/qiyuanhuakai/deziromenu/internal/client"
 	"github.com/qiyuanhuakai/deziromenu/internal/engine/core"
-	"github.com/qiyuanhuakai/deziromenu/internal/engine/ntfshelper"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 	"github.com/qiyuanhuakai/deziromenu/internal/protocol"
 	"github.com/qiyuanhuakai/deziromenu/internal/query"
@@ -86,148 +83,6 @@ func TestV015_BuildSerializedTrigramsFlatWireIdenticalAndLowAlloc(t *testing.T) 
 	}
 }
 
-type pass1ProgressBackend struct {
-	root string
-}
-
-func (p *pass1ProgressBackend) IsElevated() bool { return true }
-func (p *pass1ProgressBackend) EnumRoot(
-	ctx context.Context,
-	volume, rootPath string,
-	excludePaths []string,
-	batchSize int,
-	caller ntfshelper.CallerSession,
-	cache *ntfshelper.BoundedFRNCache,
-	emit func(ntfshelper.EnumRootBatch) error,
-) error {
-	// Emit Pass-1 progress-only batches BEFORE any metadata records arrive!
-	for _, scanned := range []int64{4000, 12000, 24000} {
-		if err := emit(ntfshelper.EnumRootBatch{
-			ProgressScanned: scanned,
-			Done:            false,
-		}); err != nil {
-			return err
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
-	return emit(ntfshelper.EnumRootBatch{
-		Records: []ntfshelper.MetadataRecord{
-			{
-				FRN:             8001,
-				NativePath:      filepath.Join(p.root, "pass1_tick_verified.txt"),
-				Name:            "pass1_tick_verified.txt",
-				SizeBytes:       128,
-				SizeKnown:       true,
-				ModTimeUnixNano: time.Now().UnixNano(),
-			},
-		},
-		ProgressScanned: 24001,
-		Checkpoint: &ntfshelper.JournalCheckpoint{
-			Volume:    volume,
-			JournalID: 555,
-			NextUSN:   9999,
-		},
-		Done: true,
-	})
-}
-func (p *pass1ProgressBackend) ReadJournal(
-	ctx context.Context,
-	volume, rootPath string,
-	journalID uint64,
-	startUSN int64,
-	maxRecords int,
-	caller ntfshelper.CallerSession,
-	cache *ntfshelper.BoundedFRNCache,
-) (ntfshelper.ReadJournalResult, error) {
-	return ntfshelper.ReadJournalResult{}, nil
-}
-
-// TestV015_NTFSMFTPass1ProgressScannedNeverStuckAtZero verifies that during NTFS Pass 1
-// (before the first record batch arrives), ProgressScanned batches tick Counts.Scanned live
-// from 0 -> 4,000 -> 12,000 -> 24,000 via EventIndexStatus(SourceStateScanning).
-func TestV015_NTFSMFTPass1ProgressScannedNeverStuckAtZero(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("Windows NTFS FSType/volume acceleration test")
-	}
-	root := t.TempDir()
-	_ = os.WriteFile(filepath.Join(root, "seed.txt"), []byte("seed"), 0o600)
-
-	ln := newTestMemListener()
-	defer ln.Close()
-	srv, err := ntfshelper.NewHelperServer(ntfshelper.ServerOptions{
-		Listener: ln,
-		Backend:  &pass1ProgressBackend{root: root},
-		FallbackAuthorizer: func(net.Conn) (ntfshelper.CallerSession, error) {
-			return allowAllCaller{}, nil
-		},
-	})
-	if err != nil {
-		t.Fatalf("NewHelperServer: %v", err)
-	}
-	srvCtx, srvCancel := context.WithCancel(context.Background())
-	defer srvCancel()
-	go func() { _ = srv.Serve(srvCtx) }()
-
-	base := t.TempDir()
-	eng, err := core.Open(core.Options{
-		StateDir:         filepath.Join(base, "state"),
-		IndexDir:         filepath.Join(base, "index"),
-		NTFSHelperClient: ntfshelper.NewHelperClientWithDialer(ln.Dial),
-		DisableWatchers:  true,
-	})
-	if err != nil {
-		t.Fatalf("core.Open: %v", err)
-	}
-	defer eng.Close()
-
-	_, evCh, _, _ := eng.Subscribe(0)
-	var mu sync.Mutex
-	var scannedTicks []int64
-	stopCollect := make(chan struct{})
-	var collectWG sync.WaitGroup
-	collectWG.Add(1)
-	go func() {
-		defer collectWG.Done()
-		for {
-			select {
-			case <-stopCollect:
-				return
-			case ev := <-evCh:
-				if ev.Topic == protocol.EventIndexStatus {
-					if st, ok := ev.Payload.(model.IndexStatus); ok && st.State == model.SourceStateScanning && st.Mode == model.SourceModeNTFSAccelerated && st.Counts.Scanned > 0 {
-						mu.Lock()
-						scannedTicks = append(scannedTicks, st.Counts.Scanned)
-						mu.Unlock()
-					}
-				}
-			}
-		}
-	}()
-
-	_, err = eng.AddSource(protocol.SourcesAddParams{
-		NativeRoot: root,
-		Mode:       model.SourceModeNTFSAccelerated,
-		NamePolicy: model.NamePolicy{Enabled: true},
-	})
-	if err != nil {
-		t.Fatalf("AddSource: %v", err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := eng.WaitIdle(ctx); err != nil {
-		t.Fatalf("WaitIdle: %v", err)
-	}
-	time.Sleep(40 * time.Millisecond)
-	close(stopCollect)
-	collectWG.Wait()
-
-	mu.Lock()
-	defer mu.Unlock()
-	if len(scannedTicks) < 2 || scannedTicks[len(scannedTicks)-1] < 24000 {
-		t.Fatalf("expected live Pass-1 ProgressScanned ticks reaching >=24000 before Ready, got %v", scannedTicks)
-	}
-}
-
 // TestV015_LiveDeziromenudTrimMemoryReducesWorkingSetAndHeap spawns a real deziromenud child process,
 // indexes files, warms query caches, invokes Client.TrimMemory(ctx) over real IPC, and verifies
 // measurable Working Set / memory reduction on Windows while search stays 100% accurate.
@@ -244,6 +99,13 @@ func TestV015_LiveDeziromenudTrimMemoryReducesWorkingSetAndHeap(t *testing.T) {
 	buildCmd := exec.Command("go", "build", "-o", binPath, "../../../cmd/deziromenud")
 	if out, err := buildCmd.CombinedOutput(); err != nil {
 		t.Fatalf("build deziromenud: %v\n%s", err, string(out))
+	}
+
+	if runtime.GOOS == "windows" {
+		seek := exec.Command("go", "run", "../../../scripts/build_seekfs.go", "-out", filepath.Join(tmp, "seekfs.exe"))
+		if out, err := seek.CombinedOutput(); err != nil {
+			t.Fatalf("build seekfs: %v\n%s", err, out)
+		}
 	}
 
 	dataDir := filepath.Join(tmp, "corpus")
@@ -295,16 +157,21 @@ func TestV015_LiveDeziromenudTrimMemoryReducesWorkingSetAndHeap(t *testing.T) {
 	defer cancel()
 	addRes, err := cli.SourcesAdd(ctx, protocol.SourcesAddParams{
 		NativeRoot: dataDir,
+		Mode:       model.SourceModeDirectoryWalk,
 		NamePolicy: model.NamePolicy{Enabled: true},
 	})
 	if err != nil {
 		t.Fatalf("SourcesAdd: %v", err)
 	}
 	// Wait until source reaches Ready.
-	for time.Now().Before(time.Now().Add(8 * time.Second)) {
+	deadline = time.Now().Add(8 * time.Second)
+	for {
 		stRes, err := cli.IndexStatus(ctx, addRes.Source.SourceID)
 		if err == nil && len(stRes.Statuses) == 1 && stRes.Statuses[0].State == model.SourceStateReady {
 			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for index, status=%+v err=%v", stRes, err)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
@@ -330,8 +197,10 @@ func TestV015_LiveDeziromenudTrimMemoryReducesWorkingSetAndHeap(t *testing.T) {
 		float64(trimRes.Before.PrivateBytes)/(1024*1024), float64(trimRes.After.PrivateBytes)/(1024*1024),
 		float64(trimRes.Before.GoHeapBytes)/(1024*1024), float64(trimRes.After.GoHeapBytes)/(1024*1024))
 
-	if trimRes.CachesCleared < 1 || !trimRes.WorkingSetTrimmed {
-		t.Fatalf("expected CachesCleared>=1 and WorkingSetTrimmed=true, got %+v", trimRes)
+	// The Windows bridge delegates all queries, keeping no local result
+	// cache. It must report zero cleared caches, and trim its own pages.
+	if !trimRes.WorkingSetTrimmed || (runtime.GOOS == "windows" && trimRes.CachesCleared != 0) || (runtime.GOOS != "windows" && trimRes.CachesCleared < 1) {
+		t.Fatalf("incorrect trim report: %+v", trimRes)
 	}
 	if runtime.GOOS == "windows" && trimRes.After.WorkingSetBytes >= trimRes.Before.WorkingSetBytes {
 		t.Fatalf("expected live Windows Working Set to drop after TrimMemory: before=%d after=%d",

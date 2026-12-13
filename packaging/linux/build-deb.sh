@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build Debian/Ubuntu/Linux Mint .deb package for DeziroMenu v0.1.6 (amd64 & arm64, GTK 4.14+, zero WebKitGTK).
-VERSION="${VERSION:-0.1.6}"
+# Build Debian/Ubuntu/Linux Mint .deb package for DeziroMenu v0.1.7 (amd64 & arm64, GTK 4.14+, zero WebKitGTK).
+VERSION="${VERSION:-0.1.7}"
 ARCH="${ARCH:-amd64}"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DIST_DIR="${ROOT_DIR}/dist"
@@ -67,7 +67,7 @@ Depends: libc6, libgtk-4-1 (>= 4.14)
 Recommends: libgtk4-layer-shell0, xdg-desktop-portal
 Description: Native cross-platform application launchpad and local search
  DeziroMenu is a native GTK4 application launchpad and local filename/content
- card-list search tool powered by a user-owned seekfs-derived engine. Built with
+ card-list search tool using a local Linux index and inotify. Built with
  MyGo Native UI (-tags mygo_nowebview) and deziro-ui themes without WebKitGTK.
 EOF
 

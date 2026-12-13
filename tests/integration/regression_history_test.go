@@ -31,7 +31,7 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/updater"
 )
 
-// Permanent CI Historical Regression Suite (REG-001 .. REG-046).
+// Permanent CI Historical Regression Suite (REG-001 .. REG-058).
 // Every real bug fixed from v0.0.1 through v0.1.6 (and all future releases) MUST have a
 // numbered regression test here executed automatically by CI on Windows and Ubuntu Linux.
 
@@ -447,17 +447,17 @@ func TestREG_018_NoMinimizeButtonAndDestroyWindowGuard(t *testing.T) {
 
 // REG-019: Elevated NTFS helper Named Pipe missing Medium Mandatory Integrity Label S:(ML;;NW;;;ME).
 func TestREG_019_NTFSHelperMediumIntegritySDDL(t *testing.T) {
-	authSrc := readRepoSource(t, "internal", "engine", "ntfshelper", "auth_windows.go")
+	authSrc := readRepoSource(t, "internal", "engine", "platform", "ipc_windows.go")
 	if !strings.Contains(authSrc, "S:(ML;;NW;;;ME)") {
-		t.Errorf("REG-019 REGRESSION: auth_windows.go missing S:(ML;;NW;;;ME)")
+		t.Errorf("REG-019 REGRESSION: ipc_windows.go missing S:(ML;;NW;;;ME)")
 	}
 }
 
 // REG-020: NTFS MFT enum allocating giant map[string]*IndexedEntry & duplicate concurrent source scans.
 func TestREG_020_NTFSCompactWalkNoHeapMapAndScanGuard(t *testing.T) {
-	ntfsSrc := readRepoSource(t, "internal", "engine", "core", "ntfs_accel.go")
-	if !strings.Contains(ntfsSrc, "CompactWalkBuilder") || strings.Contains(ntfsSrc, "make(map[string]*IndexedEntry") {
-		t.Errorf("REG-020 REGRESSION: ntfs_accel.go must use CompactWalkBuilder without map[string]*IndexedEntry")
+	ntfsSrc := readRepoSource(t, "internal", "engine", "seekfs", "process_windows.go")
+	if !strings.Contains(ntfsSrc, "SEEKFS_MEMORY_MODE=lowmem") || !strings.Contains(ntfsSrc, "SEEKFS_STARTUP_WORKERS=1") {
+		t.Errorf("REG-020 REGRESSION: seekfs must use mapped indexes and serialize builds")
 	}
 	engSrc := readRepoSource(t, "internal", "engine", "core", "engine.go")
 	if !strings.Contains(engSrc, "scanCancel") {
@@ -671,7 +671,7 @@ func TestREG_029_ManualAppsClassifiedWindowsOrWSLNoManualTab(t *testing.T) {
 	// 1. Unit classification of manual entries.
 	winEntry := model.AppEntry{
 		AppID: "manual:win", SourceKind: model.AppSourceManual, Origin: model.AppOriginManual,
-		DisplayName: "MyWinTool",
+		DisplayName:  "MyWinTool",
 		LaunchTarget: model.LaunchTarget{Kind: model.LaunchTargetExecutable, Executable: &model.ExecutableRef{Path: `C:\Tools\mytool.exe`}},
 	}
 	wslEntry := model.AppEntry{
@@ -771,15 +771,11 @@ func TestREG_030_LiveScanProgressAndLowRAMCountingSortDZN2(t *testing.T) {
 		t.Errorf("REG-030 REGRESSION: BuildSerializedTrigramsFlat allocs=%.0f (want <=200 for 1500 names)", allocs)
 	}
 
-	// 2. Audit NTFS Pass-1 progress streaming & exclude-before-ACL check.
-	protoSrc := readRepoSource(t, "internal", "engine", "ntfshelper", "protocol.go")
-	if !strings.Contains(protoSrc, "ProgressScanned") {
-		t.Errorf("REG-030 REGRESSION: ntfshelper/protocol.go missing EnumRootBatch.ProgressScanned")
-	}
-	volSrc := readRepoSource(t, "internal", "engine", "ntfshelper", "volume_windows.go")
-	for _, tok := range []string{"AuthorizeDirChainWithDepth", "ProgressScanned"} {
-		if !strings.Contains(volSrc, tok) {
-			t.Errorf("REG-030 REGRESSION: ntfshelper/volume_windows.go missing %q", tok)
+	// 2. Progress belongs to seekfs. Scope enforcement precedes publication.
+	client := readRepoSource(t, "internal", "engine", "seekfs", "search_windows.go")
+	for _, guard := range []string{"platform.PathUnderRoot", "shared.EffectiveNameMembership", "shared.EffectiveContentScope"} {
+		if !strings.Contains(client, guard) {
+			t.Errorf("REG-030 missing result gate %s", guard)
 		}
 	}
 
@@ -981,27 +977,20 @@ func TestREG_032_AutoUpdaterFullHookOrderAndNSISTaskkill(t *testing.T) {
 		t.Errorf("REG-032 REGRESSION: hook order=%q, want %q", strings.Join(seq, ","), wantSeq)
 	}
 
-	// 3. Verify Windows upgrade_windows.go, NSIS .onInit taskkill, and main.go non-aborting upgrade hooks.
+	// Upgrade must use the owned job and an installation-specific quit
+	// message. The service can be shared by successive GUI processes.
 	winUpd := readRepoSource(t, "internal", "updater", "upgrade_windows.go")
-	for _, tok := range []string{"func StopSiblingProcesses(", "ShellExecuteW", "deziromenud.exe", "deziromenu-extractor.exe"} {
-		if !strings.Contains(winUpd, tok) {
-			t.Errorf("REG-032 REGRESSION: upgrade_windows.go missing %q", tok)
-		}
-	}
 	nsiSrc := readRepoSource(t, "packaging", "windows", "deziromenu.nsi")
-	for _, tok := range []string{
-		"Function .onInit",
-		"Function un.onInit",
-		"taskkill /F /IM deziromenu.exe",
-		"taskkill /F /IM deziromenud.exe",
-		"taskkill /F /IM deziromenu-extractor.exe",
-	} {
+	if strings.Contains(winUpd, "TerminateProcess") || strings.Contains(strings.ToLower(nsiSrc), "taskkill") || !strings.Contains(winUpd, "ShellExecuteW") {
+		t.Error("REG-032: upgrade must not kill unrelated processes by name")
+	}
+	for _, tok := range []string{"--quit-installation", "!insertmacro CloseLauncher", "InstallEngineImage \"seekfs.exe\"", "InstallEngineImage \"deziromenud.exe\"", "seekfs-LICENSE", "--background"} {
 		if !strings.Contains(nsiSrc, tok) {
-			t.Errorf("REG-032 REGRESSION: deziromenu.nsi missing %q", tok)
+			t.Errorf("REG-032: installer missing %q", tok)
 		}
 	}
 	mainSrc := readRepoSource(t, "cmd", "deziromenu", "main.go")
-	for _, tok := range []string{"buildUpgradeHooks(", "StopAllHelpers:", "OnQuitForUpgrade:", "updater.StopSiblingProcesses", "quitting.Load()"} {
+	for _, tok := range []string{"buildUpgradeHooks(", "StopAllHelpers:", "OnQuitForUpgrade:", "stopSessionOnExit", "quitting.Load()"} {
 		if !strings.Contains(mainSrc, tok) {
 			t.Errorf("REG-032 REGRESSION: cmd/deziromenu/main.go missing %q", tok)
 		}
@@ -1498,7 +1487,7 @@ func TestREG_045_DiskCacheStartupZeroFullRescanAndNTFSCheckpointReplay(t *testin
 	if err := os.MkdirAll(corpus, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// > 256 files so cached non-drive source serves immediately from DZN2 with zero startup rescan!
+	// > 256 files so cached non-drive source serves immediately from DZN2 during reconciliation!
 	for i := 0; i < 300; i++ {
 		if err := os.WriteFile(filepath.Join(corpus, fmt.Sprintf("reg045_cached_%04d.txt", i)), []byte("ok"), 0o644); err != nil {
 			t.Fatal(err)
@@ -1524,7 +1513,7 @@ func TestREG_045_DiskCacheStartupZeroFullRescanAndNTFSCheckpointReplay(t *testin
 	gen1 := st1.Statuses[0].Generation
 	eng1.Close()
 
-	// Reopen eng2 on the exact same StateDir/IndexDir -> MUST immediately be Ready with ZERO rescan!
+	// Reopen eng2 on the exact same StateDir/IndexDir -> MUST immediately be Ready without rebuilding the shard!
 	eng2 := newTestEngine(t, stateDir, indexDir, nil, true)
 	defer eng2.Close()
 
@@ -1537,15 +1526,15 @@ func TestREG_045_DiskCacheStartupZeroFullRescanAndNTFSCheckpointReplay(t *testin
 	if len(batch.Items) != 1 {
 		t.Fatalf("REG-045 REGRESSION: cached DZN2 search on restart returned %d items, want 1", len(batch.Items))
 	}
-	time.Sleep(250 * time.Millisecond)
+	mustWaitIdle(t, eng2)
 	st2After := eng2.IndexStatus(addRes.Source.SourceID)
 	if gen2 := st2After.Statuses[0].Generation; gen2 != gen1 {
 		t.Errorf("REG-045 REGRESSION: restart needlessly re-scanned/re-published shard (gen %d -> %d)", gen1, gen2)
 	}
 
-	engTestSrc := readRepoSource(t, "internal", "engine", "core", "v016_cache_stage_idle_test.go")
-	if !strings.Contains(engTestSrc, "TestV016_NTFSRestartReplaysPersistedCheckpointViaReadJournal") {
-		t.Errorf("REG-045 REGRESSION: v016_cache_stage_idle_test.go missing TestV016_NTFSRestartReplaysPersistedCheckpointViaReadJournal")
+	volumeTest := readRepoSource(t, "scripts", "seekfs_service_test.go.in")
+	if !strings.Contains(volumeTest, "TestDeziroMenuVolumeReload") || !strings.Contains(volumeTest, "needsBackgroundCatchUp") {
+		t.Fatal("REG-045 missing seekfs cached volume and journal test")
 	}
 }
 
@@ -1570,3 +1559,17 @@ func TestREG_046_WindowsForegroundZOrderBringWindowToFront(t *testing.T) {
 		t.Errorf("REG-046 REGRESSION: cmd/deziromenu/main.go must invoke BringWindowToFront on summon & taskbar restore")
 	}
 }
+
+// New regression tests run in the packages owning the affected code.
+// REG-047: cmd/deziromenu TestLiquidGlassComposition, internal/ui/mygo TestLiquidGlassSlider.
+// REG-048: internal/engine/seekfs TestRealSeekFSWalkService, scripts/seekfs_service_test.go.in TestDeziroMenuService and TestDeziroMenuVolumeReload.
+// REG-049: internal/engine/seekfs TestStartupElevationPolicy, cmd/deziromenu TestPrivilegedServiceSurvivesQuitByDefault, internal/appcore TestStopPrivilegedServiceOptIn.
+// REG-050: internal/appcore TestHiddenStartupIdleAndDeferredDiscovery, internal/desktop/taskbar TestFindSlotAvoidsControls.
+// REG-051: internal/appcore TestLaunchpadReflowKeepsEveryTile.
+// REG-052: internal/appcore TestRecentFilesHomeAndPrivacy, internal/desktop/linux TestXBELOnlyLocalPublicDocuments, internal/desktop/windows TestReadLocalRecentShortcut.
+// REG-053: internal/engine/core TestLinuxCachedTreeOfflineEditsAndLiveWatches, TestDZN2PrefixAndDeepPaths and TestLinuxMoreThan32Locations.
+// REG-054: internal/engine/core TestLinuxPrivateContentScopeAndPagination, TestLinuxPauseDuringExtractionAndRestore, TestLinuxConfigRollbackAndExclusions and TestLinuxExtractionResumesWithOneQueueSlot.
+// REG-055: internal/updater TestWindowsTrustedUpdateFile, TestREG_032 above.
+// REG-056: internal/engine/seekfs TestDirectoryAccessIsPerRequest, TestBoundedLocalSortPages and TestCancelBlockedServiceCall.
+// REG-057: internal/engine/core TestLinuxReadyAfterPublication, internal/appcore TestRefreshProvisionalContentOnceWhileVisible.
+// REG-058: internal/ui/mygo TestLauncherUIViewsSeparatedSurfacesI18nAndIMEGuard and TestZeroPercentOpacityAlphaAndNoMinimizeButton.

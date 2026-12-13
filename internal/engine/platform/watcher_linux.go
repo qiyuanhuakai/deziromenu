@@ -22,6 +22,7 @@ type linuxWatcher struct {
 	root       string
 	rootDev    uint64
 	excludes   []string
+	ignorePath func(string) bool
 	crossMount bool
 	inotifyFD  int
 	wakeR      int
@@ -80,6 +81,7 @@ func NewWatcher(opts WatcherOptions) (Watcher, error) {
 		root:       root,
 		rootDev:    rootID.DeviceID,
 		excludes:   append([]string(nil), opts.ExcludePaths...),
+		ignorePath: opts.IgnorePath,
 		crossMount: opts.CrossMountPoints,
 		inotifyFD:  ifd,
 		wakeR:      pipeFDs[0],
@@ -92,7 +94,11 @@ func NewWatcher(opts WatcherOptions) (Watcher, error) {
 
 	// Recursively register watches; if watch limit is hit, emit WatchEventLimitReached and keep running
 	// so the engine degrades gracefully instead of crashing (Spec IDX-004, §15.1).
-	if regErr := w.addTree(root); regErr != nil {
+	register := w.addTree
+	if opts.RegisterDuringWalk {
+		register = w.addWatchDir
+	}
+	if regErr := register(root); regErr != nil {
 		if errors.Is(regErr, ErrWatchLimit) {
 			w.emit(WatchEvent{
 				Kind:      WatchEventLimitReached,
@@ -114,7 +120,7 @@ func NewWatcher(opts WatcherOptions) (Watcher, error) {
 }
 
 func (w *linuxWatcher) isExcluded(p string) bool {
-	if IsVirtualOrExcludedMount(p) {
+	if IsVirtualOrExcludedMount(p) || w.ignorePath != nil && w.ignorePath(p) {
 		return true
 	}
 	for _, ex := range w.excludes {
@@ -140,12 +146,21 @@ func (w *linuxWatcher) addWatchDir(dir string) error {
 		return nil
 	}
 
+	return w.WatchDirectory(dir)
+}
+
+// WalkDirectory has already checked the mount, symlink and source policies.
+// IN_ONLYDIR and IN_DONT_FOLLOW recheck the final component at registration.
+func (w *linuxWatcher) WatchDirectory(dir string) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.closed.Load() {
+		return nil
+	}
 	if _, exists := w.pathToWD[dir]; exists {
 		return nil
 	}
-	wd, err := unix.InotifyAddWatch(w.inotifyFD, dir, linuxWatchMask)
+	wd, err := unix.InotifyAddWatch(w.inotifyFD, dir, linuxWatchMask|unix.IN_ONLYDIR)
 	if err != nil {
 		if errors.Is(err, unix.ENOSPC) || errors.Is(err, unix.EMFILE) || errors.Is(err, unix.ENOMEM) {
 			return fmt.Errorf("%w: %v", ErrWatchLimit, err)
@@ -155,6 +170,9 @@ func (w *linuxWatcher) addWatchDir(dir string) error {
 		}
 		return err
 	}
+	if prior, ok := w.wdToPath[int32(wd)]; ok && prior != dir {
+		delete(w.pathToWD, prior)
+	}
 	w.wdToPath[int32(wd)] = dir
 	w.pathToWD[dir] = int32(wd)
 	w.watchCount.Store(int32(len(w.wdToPath)))
@@ -163,6 +181,9 @@ func (w *linuxWatcher) addWatchDir(dir string) error {
 
 func (w *linuxWatcher) addTree(startDir string) error {
 	return filepath.WalkDir(startDir, func(path string, d fs.DirEntry, err error) error {
+		if w.closed.Load() {
+			return filepath.SkipAll
+		}
 		if err != nil {
 			return nil
 		}
@@ -182,7 +203,7 @@ func (w *linuxWatcher) addTree(startDir string) error {
 		if !w.crossMount && !SameFilesystem(w.rootDev, st.DeviceID) {
 			return filepath.SkipDir
 		}
-		if werr := w.addWatchDir(path); werr != nil {
+		if werr := w.WatchDirectory(path); werr != nil {
 			return werr
 		}
 		return nil
@@ -197,6 +218,22 @@ func (w *linuxWatcher) removeWatchWD(wd int32) {
 		delete(w.pathToWD, p)
 		w.watchCount.Store(int32(len(w.wdToPath)))
 	}
+}
+
+// A moved-out subtree stays watched by the kernel until explicitly
+// detached. Don't keep its descriptors or attribute future writes to the
+// old path. An IN_IGNORED event for a removed descriptor is harmless.
+func (w *linuxWatcher) detachTree(root string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for wd, p := range w.wdToPath {
+		if p == root || PathUnderRoot(p, root, true) {
+			_, _ = unix.InotifyRmWatch(w.inotifyFD, uint32(wd))
+			delete(w.wdToPath, wd)
+			delete(w.pathToWD, p)
+		}
+	}
+	w.watchCount.Store(int32(len(w.wdToPath)))
 }
 
 func (w *linuxWatcher) updateWatchPrefix(oldPrefix, newPrefix string) {
@@ -279,6 +316,9 @@ func (w *linuxWatcher) flushExpiredMoves(pending map[uint32]pendingMove) {
 	now := time.Now()
 	for cookie, pm := range pending {
 		if now.Sub(pm.at) > 150*time.Millisecond {
+			if pm.isDir {
+				w.detachTree(pm.path)
+			}
 			w.emit(WatchEvent{Kind: WatchEventRemove, Path: pm.path, IsDir: pm.isDir, Timestamp: now})
 			delete(pending, cookie)
 		}
@@ -322,7 +362,7 @@ func (w *linuxWatcher) processEvents(buf []byte, pendingMoves map[uint32]pending
 		}
 		isDir := raw.Mask&unix.IN_ISDIR != 0
 
-		if raw.Mask&(unix.IN_DELETE_SELF|unix.IN_UNMOUNT) != 0 {
+		if raw.Mask&(unix.IN_DELETE_SELF|unix.IN_UNMOUNT) != 0 || dirPath == w.root && raw.Mask&unix.IN_MOVE_SELF != 0 {
 			w.removeWatchWD(raw.Wd)
 			if dirPath == w.root {
 				w.emit(WatchEvent{Kind: WatchEventRootRemoved, Path: w.root, IsDir: true, Timestamp: now})
@@ -330,6 +370,17 @@ func (w *linuxWatcher) processEvents(buf []byte, pendingMoves map[uint32]pending
 			continue
 		}
 
+		// If a different directory replaces the just-moved one at the old
+		// path, detach the old descriptors before registering the replacement.
+		if isDir && raw.Mask&(unix.IN_CREATE|unix.IN_MOVED_TO) != 0 {
+			for cookie, pm := range pendingMoves {
+				if cookie != raw.Cookie && pm.path == fullPath {
+					w.detachTree(pm.path)
+					delete(pendingMoves, cookie)
+					w.emit(WatchEvent{Kind: WatchEventRemove, Path: pm.path, IsDir: true, Timestamp: now})
+				}
+			}
+		}
 		if w.isExcluded(fullPath) {
 			continue
 		}
@@ -405,7 +456,9 @@ func (w *linuxWatcher) Close() error {
 		w.wg.Wait()
 		_ = unix.Close(w.wakeR)
 		_ = unix.Close(w.wakeW)
+		w.mu.Lock()
 		err = unix.Close(w.inotifyFD)
+		w.mu.Unlock()
 	})
 	return err
 }

@@ -12,7 +12,7 @@ import (
 const (
 	defaultLaunchpadPageSize = 24 // 6 columns × 4 rows fixed non-scrolling viewport grid (v0.1.3)
 	minLaunchpadPageSize     = 6
-	maxLaunchpadPageSize     = 60
+	maxLaunchpadPageSize     = 12 * 10
 )
 
 // LaunchpadFolderView pairs a persisted LaunchpadFolder with its resolved visible member apps (v0.1.3).
@@ -23,14 +23,21 @@ type LaunchpadFolderView struct {
 
 // LaunchpadGridItem is a single unified top-level grid tile (either a standalone app or a folder, v0.1.3).
 type LaunchpadGridItem struct {
-	Kind   string               `json:"kind"` // "app" or "folder"
-	App    *AppItemView         `json:"app,omitempty"`
-	Folder *LaunchpadFolderView `json:"folder,omitempty"`
+	Page       int                  `json:"page"`
+	Column     int                  `json:"column"`
+	Row        int                  `json:"row"`
+	ColumnSpan int                  `json:"column_span"`
+	RowSpan    int                  `json:"row_span"`
+	Kind       string               `json:"kind"` // "app" or "folder"
+	App        *AppItemView         `json:"app,omitempty"`
+	Folder     *LaunchpadFolderView `json:"folder,omitempty"`
 }
 
 // LaunchpadViewModel holds the separated macOS/tablet-style paged app grid state (v0.1.3).
 // Kept strictly independent from Search's RawQuery and card-list results.
 type LaunchpadViewModel struct {
+	Columns          int                   `json:"columns"`
+	Rows             int                   `json:"rows"`
 	FilterQuery      string                `json:"filter_query,omitempty"`
 	ActiveCategoryID string                `json:"active_category_id,omitempty"`
 	OriginFilter     model.AppOrigin       `json:"origin_filter,omitempty"`  // "", "windows", "wsl", "linux"
@@ -59,34 +66,105 @@ func (c *Core) markLaunchpadDirtyLocked() {
 	c.launchpadCacheDirty = true
 }
 
-// refreshLaunchpadLocked rebuilds the cached filtered list ONLY when catalog, filter, folders, or category changed,
-// then slices PageApps & GridItems in O(1) time.
-func (c *Core) refreshLaunchpadLocked() {
-	lp := &c.vm.Launchpad
-	if lp.PageSize < minLaunchpadPageSize {
-		lp.PageSize = defaultLaunchpadPageSize
-	}
-	if lp.PageSize > maxLaunchpadPageSize {
-		lp.PageSize = maxLaunchpadPageSize
-	}
+// Cache page boundaries and coordinates together. Cutting a flat slice
+// before considering folder spans loses the tiles that overflow the page.
+type launchpadPage struct {
+	start, end int
+}
 
+func gridSize(size, columns, rows int) (int, int) {
+	if columns >= 3 && columns <= 12 && rows >= 2 && rows <= 10 {
+		return columns, rows
+	}
+	if size < minLaunchpadPageSize {
+		size = defaultLaunchpadPageSize
+	}
+	size = min(size, maxLaunchpadPageSize)
+	for col := min(12, (size+3)/4); col >= 3; col-- {
+		if size%col == 0 && size/col <= 10 {
+			return col, size / col
+		}
+	}
+	for col := 3; col <= 12; col++ {
+		if size%col == 0 && size/col >= 2 && size/col <= 10 {
+			return col, size / col
+		}
+	}
+	return min(12, max(3, size/2)), min(10, max(2, size/12))
+}
+
+// A row bitmask represents all occupied cells, including the lower row
+// of a 2x2 folder. Advance monotonically to preserve visual reading order.
+func layoutLaunchpad(items []LaunchpadGridItem, columns, rows int) ([]LaunchpadGridItem, []launchpadPage) {
+	grid := append([]LaunchpadGridItem(nil), items...)
+	pages := []launchpadPage{{}}
+	var occupied [10]uint16
+	pos := 0
+	for i := range grid {
+		g := &grid[i]
+		w, h := 1, 1
+		if g.Folder != nil {
+			switch g.Folder.Folder.Size {
+			case model.FolderSize2x1:
+				w = 2
+			case model.FolderSize2x2:
+				w, h = 2, 2
+			}
+		}
+		for {
+			x, y := pos%columns, pos/columns
+			if y+h > rows {
+				pages[len(pages)-1].end = i
+				pages = append(pages, launchpadPage{start: i})
+				occupied = [10]uint16{}
+				pos = 0
+				continue
+			}
+			bits := uint16((1<<w)-1) << x
+			if x+w > columns || occupied[y]&bits != 0 || (h == 2 && occupied[y+1]&bits != 0) {
+				pos++
+				continue
+			}
+			occupied[y] |= bits
+			if h == 2 {
+				occupied[y+1] |= bits
+			}
+			g.Page = len(pages) - 1
+			g.Column, g.Row, g.ColumnSpan, g.RowSpan = x, y, w, h
+			pos += w
+			break
+		}
+	}
+	pages[len(pages)-1].end = len(grid)
+	return grid, pages
+}
+
+func (c *Core) reflowLaunchpadLocked(anchor int) {
+	lp := &c.vm.Launchpad
+	lp.Columns, lp.Rows = gridSize(lp.PageSize, lp.Columns, lp.Rows)
+	lp.PageSize = lp.Columns * lp.Rows
+	c.launchpadGridItems, c.launchpadPages = layoutLaunchpad(c.launchpadGridItems, lp.Columns, lp.Rows)
+	if anchor >= 0 {
+		lp.Page = sort.Search(len(c.launchpadPages), func(i int) bool { return c.launchpadPages[i].end > anchor })
+	}
+}
+
+func (c *Core) refreshLaunchpadLocked() {
 	if c.launchpadCacheDirty {
 		c.rebuildLaunchpadFilteredCacheLocked()
 		c.launchpadCacheDirty = false
+		c.reflowLaunchpadLocked(-1)
+	} else if len(c.launchpadPages) == 0 {
+		c.reflowLaunchpadLocked(-1)
 	}
-
 	c.sliceLaunchpadPageLocked()
 }
 
-// sliceLaunchpadPageLocked performs O(1) instant page slicing against c.launchpadFiltered and c.launchpadGridItems
-// with ZERO re-filtering, ZERO re-sorting, and ZERO Pinyin recomputation (v0.1.3).
+// Page navigation does not re-filter, re-sort or recompute Pinyin.
 func (c *Core) sliceLaunchpadPageLocked() {
 	lp := &c.vm.Launchpad
-	if lp.PageSize < minLaunchpadPageSize {
-		lp.PageSize = defaultLaunchpadPageSize
-	}
-	if lp.PageSize > maxLaunchpadPageSize {
-		lp.PageSize = maxLaunchpadPageSize
+	if len(c.launchpadPages) == 0 {
+		c.reflowLaunchpadLocked(-1)
 	}
 
 	filtered := c.launchpadFiltered
@@ -110,40 +188,14 @@ func (c *Core) sliceLaunchpadPageLocked() {
 		}
 	}
 
-	totalItems := len(gridAll)
-	totalPages := (totalItems + lp.PageSize - 1) / lp.PageSize
-	if totalPages < 1 {
-		totalPages = 1
-	}
-	lp.TotalPages = totalPages
-	if lp.Page < 0 {
-		lp.Page = 0
-	}
-	if lp.Page >= totalPages {
-		lp.Page = totalPages - 1
-	}
-
-	start := lp.Page * lp.PageSize
-	if start >= len(gridAll) {
-		lp.GridItems = nil
-	} else {
-		end := start + lp.PageSize
-		if end > len(gridAll) {
-			end = len(gridAll)
-		}
-		lp.GridItems = gridAll[start:end:end]
-	}
-
-	// Keep PageApps populated for flat app access & backwards compatibility.
-	if start >= len(filtered) {
-		lp.PageApps = nil
-	} else {
-		end := start + lp.PageSize
-		if end > len(filtered) {
-			end = len(filtered)
-		}
-		lp.PageApps = filtered[start:end:end]
-	}
+	lp.TotalPages = len(c.launchpadPages)
+	lp.Page = max(0, min(lp.Page, lp.TotalPages-1))
+	page := c.launchpadPages[lp.Page]
+	lp.GridItems = gridAll[page.start:page.end:page.end]
+	// Retain the flat, manually ordered list for older non-grid callers.
+	start := min(len(filtered), lp.Page*lp.PageSize)
+	end := min(len(filtered), start+lp.PageSize)
+	lp.PageApps = filtered[start:end:end]
 }
 
 func (c *Core) rebuildLaunchpadFilteredCacheLocked() {
@@ -261,20 +313,18 @@ func (c *Core) rebuildLaunchpadFilteredCacheLocked() {
 	// with pinned standalone apps kept at the front.
 	grid := make([]LaunchpadGridItem, 0, len(folderViews)+len(filtered))
 	for i := range folderViews {
-		fv := folderViews[i]
 		grid = append(grid, LaunchpadGridItem{
 			Kind:   "folder",
-			Folder: &fv,
+			Folder: &folderViews[i],
 		})
 	}
 	for i := range filtered {
 		if inFolder[filtered[i].Entry.AppID] {
 			continue // Already grouped inside a top-level folder tile!
 		}
-		av := filtered[i]
 		grid = append(grid, LaunchpadGridItem{
 			Kind: "app",
-			App:  &av,
+			App:  &filtered[i],
 		})
 	}
 	if filterText == "" {

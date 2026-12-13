@@ -202,7 +202,6 @@ func TestNoWebViewDependencies(t *testing.T) {
 		"./cmd/deziromenud",
 		"./cmd/deziromenuctl",
 		"./cmd/deziromenu-extractor",
-		"./cmd/deziromenu-ntfs-helper",
 	}
 	for _, pkg := range binaries {
 		pkgDir := filepath.Join(root, filepath.FromSlash(strings.TrimPrefix(pkg, "./")))
@@ -232,7 +231,6 @@ func TestLinuxCrossCompile(t *testing.T) {
 		"./cmd/deziromenud",
 		"./cmd/deziromenuctl",
 		"./cmd/deziromenu-extractor",
-		"./cmd/deziromenu-ntfs-helper",
 	}
 	tmpBinDir := t.TempDir()
 	for _, pkg := range headlessCmds {
@@ -330,22 +328,22 @@ func TestMultiArchCrossCompile(t *testing.T) {
 		{
 			goos:   "windows",
 			goarch: "amd64",
-			pkgs:   []string{"./cmd/deziromenu", "./cmd/deziromenud", "./cmd/deziromenuctl", "./cmd/deziromenu-extractor", "./cmd/deziromenu-ntfs-helper"},
+			pkgs:   []string{"./cmd/deziromenu", "./cmd/deziromenud", "./cmd/deziromenuctl"},
 		},
 		{
 			goos:   "windows",
 			goarch: "arm64",
-			pkgs:   []string{"./cmd/deziromenu", "./cmd/deziromenud", "./cmd/deziromenuctl", "./cmd/deziromenu-extractor", "./cmd/deziromenu-ntfs-helper"},
+			pkgs:   []string{"./cmd/deziromenu", "./cmd/deziromenud", "./cmd/deziromenuctl"},
 		},
 		{
 			goos:   "linux",
 			goarch: "amd64",
-			pkgs:   []string{"./cmd/deziromenud", "./cmd/deziromenuctl", "./cmd/deziromenu-extractor", "./cmd/deziromenu-ntfs-helper"},
+			pkgs:   []string{"./cmd/deziromenud", "./cmd/deziromenuctl", "./cmd/deziromenu-extractor"},
 		},
 		{
 			goos:   "linux",
 			goarch: "arm64",
-			pkgs:   []string{"./cmd/deziromenud", "./cmd/deziromenuctl", "./cmd/deziromenu-extractor", "./cmd/deziromenu-ntfs-helper"},
+			pkgs:   []string{"./cmd/deziromenud", "./cmd/deziromenuctl", "./cmd/deziromenu-extractor"},
 		},
 	}
 

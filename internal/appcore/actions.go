@@ -10,9 +10,9 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/query"
 )
 
-// executeSelectedLocked executes the default action on the exact stable SelectedResultID (Spec QRY-005, AC-QRY-06).
+// executeSelectedLocked executes the requested action on the exact stable SelectedResultID (Spec QRY-005, AC-QRY-06).
 // If SelectedResultID is missing or no longer resolves, it surfaces an explicit error and NEVER executes a neighboring item!
-func (c *Core) executeSelectedLocked() error {
+func (c *Core) executeSelectedLocked(action model.ActionKind) error {
 	targetID := c.vm.SelectedResultID
 	if targetID == "" {
 		return model.NewError(model.ErrTargetMissing, "没有选中的目标项")
@@ -23,8 +23,10 @@ func (c *Core) executeSelectedLocked() error {
 		c.setErrorToastLocked(err)
 		return err
 	}
-	defaultAct := defaultActionForItem(item)
-	return c.invokeItemActionLocked(item.ResultID, defaultAct)
+	if action == "" || action == model.ActionOpen && item.Kind == model.ItemKindApp {
+		action = defaultActionForItem(item)
+	}
+	return c.invokeItemActionLocked(item.ResultID, action)
 }
 
 // invokeItemActionLocked dispatches a stable target action with pre-execution re-validation (Spec ACT-001..002, HIS-001..002).
@@ -435,6 +437,7 @@ func recentItemToSearchItem(r model.RecentItem) model.SearchItem {
 	return model.SearchItem{
 		ResultID:    r.ResultID,
 		Provider:    "history",
+		LastUsedAt:  &r.LastUsedAt,
 		Kind:        r.Kind,
 		TargetRef:   r.TargetRef,
 		DisplayName: r.DisplayName,

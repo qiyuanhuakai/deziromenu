@@ -1,10 +1,10 @@
 package mygoui
 
 import (
-	"context"
 	"fmt"
 	"math"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -175,8 +175,8 @@ func (l *LauncherUI) bindSettingsWatches() {
 		}
 	})
 	watchStr(l.setTaskbarPosSig, func(next string) {
-		pos := defaultTaskbarPos(next)
-		if pos != defaultTaskbarPos(l.vm.Peek().TaskbarPosition) {
+		pos := model.NormalizeTaskbarPosition(next)
+		if pos != model.NormalizeTaskbarPosition(l.vm.Peek().TaskbarPosition) {
 			l.core.Dispatch(appcore.Action{
 				Type:            appcore.ActionSetTaskbarPosition,
 				TaskbarPosition: pos,
@@ -255,19 +255,40 @@ func (l *LauncherUI) bindSettingsWatches() {
 			}
 		})
 	})
+	watchBool(l.setStopServiceSig, func(next bool) {
+		if next != l.vm.Peek().Config.Indexing.StopPrivilegedServiceOnExit {
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionSetStopPrivilegedServiceOnExit, Enabled: next})
+		}
+	})
 	watchStr(l.setIndexModeSig, func(next string) {
 		m := model.SourceMode(next)
 		if m != l.vm.Peek().Config.Indexing.DefaultMode {
 			l.core.Dispatch(appcore.Action{Type: appcore.ActionSetDefaultIndexMode, SourceMode: &m})
 		}
 	})
-	watchBool(l.setContentEnabledSig, func(bool) {
+	watchBool(l.setContentEnabledSig, func(next bool) {
+		vm := l.vm.Peek()
+		if next == vm.ContentConfigured {
+			return
+		}
+		if next && !hasContentSelection(vm.Sources) {
+			// Keep the switch off when the user cancels the folder picker.
+			l.setContentEnabledSig.Set(false)
+			l.chooseContentFolder(i18n.T(vm.ActiveLocale, "settings.indexing.content_folders"))
+			return
+		}
 		l.dispatchContentPolicyUpdate()
 	})
 	for _, fmtName := range []string{"text", "html", "pdf", "ooxml"} {
 		if sig, ok := l.setContentFmtSigs[fmtName]; ok {
-			watchBool(sig, func(bool) {
-				l.dispatchContentPolicyUpdate()
+			watchBool(sig, func(enabled bool) {
+				if !enabled && len(l.currentContentPolicyFromSignals().FormatGroups) == 0 {
+					sig.Set(true)
+					return
+				}
+				if hasContentSelection(l.vm.Peek().Sources) {
+					l.dispatchContentPolicyUpdate()
+				}
 			})
 		}
 	}
@@ -355,7 +376,7 @@ func (l *LauncherUI) renderSettingsView(c *ui.Context, uk uikit.Kit, kit control
 			if activeTab == "" {
 				activeTab = "appearance"
 			}
-			ui.ScrollView().Key("settings-pane-" + activeTab).
+			ui.ScrollView().Key("settings-pane-"+activeTab).
 				Style(
 					style.Grow(1),
 					style.MinWidth(0),
@@ -391,6 +412,17 @@ func (l *LauncherUI) renderSettingsView(c *ui.Context, uk uikit.Kit, kit control
 // -----------------------------------------------------------------------------
 // 1. Appearance & Language (Select dropdowns + Opacity & Launchpad Icon Size sliders + Toggle)
 // -----------------------------------------------------------------------------
+// The kit reads the theme for the focus color when it creates the
+// control. Track that dependency locally. SliderBase owns the value binding
+// and can repaint while dragging without recreating the control.
+func renderSettingsSlider(uk uikit.Kit, value *ui.Signal[float64], low, high, step float64, label string) {
+	ui.Box().Style(style.Width(200), style.Shrink(0)).Children(func() {
+		ui.Dynamic(func() {
+			uk.Slider(value, low, high, step, label)
+		})
+	})
+}
+
 func (l *LauncherUI) renderSettingsAppearance(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer) {
 	isTranslucent := mat.Material != model.MaterialFlat
 
@@ -419,9 +451,7 @@ func (l *LauncherUI) renderSettingsAppearance(c *ui.Context, uk uikit.Kit, mat M
 					pct := int(math.Round(l.setOpacityPctSig.Get()))
 					uk.SettingsFieldLabel(c, fmt.Sprintf("%s (%d%%)", loc.T("settings.appearance.opacity"), pct), "", "")
 				})
-				ui.Box().Style(style.Width(200), style.Shrink(0)).Children(func() {
-					uk.Slider(l.setOpacityPctSig, 0, 100, 1, loc.T("settings.appearance.opacity"))
-				})
+				renderSettingsSlider(uk, l.setOpacityPctSig, 0, 100, 1, loc.T("settings.appearance.opacity"))
 			})
 		}
 
@@ -476,9 +506,7 @@ func (l *LauncherUI) renderSettingsAppearance(c *ui.Context, uk uikit.Kit, mat M
 				px := int(math.Round(l.setIconSizeSig.Get()))
 				uk.SettingsFieldLabel(c, fmt.Sprintf("%s (%dpx)", loc.T("settings.appearance.icon_size"), px), "", "")
 			})
-			ui.Box().Style(style.Width(200), style.Shrink(0)).Children(func() {
-				uk.Slider(l.setIconSizeSig, 28, 64, 1, loc.T("settings.appearance.icon_size"))
-			})
+			renderSettingsSlider(uk, l.setIconSizeSig, 28, 64, 1, loc.T("settings.appearance.icon_size"))
 		})
 
 		// Launchpad Icon Label Max Length Slider (Fix #2: default 12 chars, adjustable 6..28!)
@@ -487,9 +515,7 @@ func (l *LauncherUI) renderSettingsAppearance(c *ui.Context, uk uikit.Kit, mat M
 				n := int(math.Round(l.setLabelMaxCharsSig.Get()))
 				uk.SettingsFieldLabel(c, fmt.Sprintf("%s (%d)", loc.T("settings.appearance.label_length"), n), "", "")
 			})
-			ui.Box().Style(style.Width(200), style.Shrink(0)).Children(func() {
-				uk.Slider(l.setLabelMaxCharsSig, 6, 28, 1, loc.T("settings.appearance.label_length"))
-			})
+			renderSettingsSlider(uk, l.setLabelMaxCharsSig, 6, 28, 1, loc.T("settings.appearance.label_length"))
 		})
 
 		// Density segmented control
@@ -514,9 +540,7 @@ func (l *LauncherUI) renderSettingsAppearance(c *ui.Context, uk uikit.Kit, mat M
 				pct := int(math.Round(l.setScaleSig.Get() * 100))
 				uk.SettingsFieldLabel(c, fmt.Sprintf("%s (%d%%)", loc.T("settings.appearance.font_scale"), pct), "", "")
 			})
-			ui.Box().Style(style.Width(200), style.Shrink(0)).Children(func() {
-				uk.Slider(l.setScaleSig, 0.85, 1.30, 0.01, loc.T("settings.appearance.font_scale"))
-			})
+			renderSettingsSlider(uk, l.setScaleSig, 0.85, 1.30, 0.01, loc.T("settings.appearance.font_scale"))
 		})
 
 		// Reduce Motion Toggle Switch
@@ -536,10 +560,18 @@ func (l *LauncherUI) renderSettingsStartup(c *ui.Context, uk uikit.Kit, mat Mate
 		posOpts := []uikit.SelectOption{
 			{Value: "center", Label: loc.T("settings.startup.taskbar_position.center")},
 			{Value: "left", Label: loc.T("settings.startup.taskbar_position.left")},
+			{Value: "right", Label: loc.T("settings.startup.taskbar_position.right")},
 			{Value: "auto", Label: loc.T("settings.startup.taskbar_position.auto")},
 		}
+		hint := ""
+		if runtime.GOOS == "windows" {
+			hint = loc.T("settings.startup.taskbar_position.hint")
+			if pos := l.setTaskbarPosSig.Get(); strings.HasPrefix(pos, "at:") {
+				posOpts = append(posOpts, uikit.SelectOption{Value: pos, Label: fmt.Sprintf("%s · %.1f%%", loc.T("settings.startup.taskbar_position.custom"), float64(model.TaskbarPermille(pos))/10)})
+			}
+		}
 		uk.SettingsField(c, uikit.SettingsFieldOptions{Last: true}).Children(func() {
-			uk.SettingsFieldLabel(c, loc.T("settings.startup.taskbar_position"), "", loc.T("settings.startup.pin_to_taskbar"))
+			uk.SettingsFieldLabel(c, loc.T("settings.startup.taskbar_position"), "", hint)
 			ui.Box().Key("taskbar-position-select").Style(style.Shrink(0)).Children(func() {
 				renderThemedSelect(c, uk, l.setTaskbarPosSig, loc.T("settings.startup.taskbar_position"), posOpts, 230, false)
 			})
@@ -694,9 +726,7 @@ func (l *LauncherUI) renderSurfaceHotkeySection(c *ui.Context, uk uikit.Kit, mat
 					ms := int(math.Round(msSig.Get()))
 					uk.SettingsFieldLabel(c, fmt.Sprintf("%s (%d ms)", loc.T("settings.hotkey.threshold"), ms), "", "")
 				})
-				ui.Box().Style(style.Width(200), style.Shrink(0)).Children(func() {
-					uk.Slider(msSig, 150, 1000, 10, loc.T("settings.hotkey.threshold"))
-				})
+				renderSettingsSlider(uk, msSig, 150, 1000, 10, loc.T("settings.hotkey.threshold"))
 			})
 		})
 
@@ -723,59 +753,45 @@ func (l *LauncherUI) renderSurfaceHotkeySection(c *ui.Context, uk uikit.Kit, mat
 func (l *LauncherUI) renderSettingsSources(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer) {
 	palette := c.Theme()
 
-	// Section A: Windows NTFS Metadata Acceleration Helper (IDX-005 + Clear Instructions + One-Click Admin Launch!)
-	uk.SettingsSectionCard(c, loc.T("settings.indexing.ntfs_helper"), nil, func() {
-		ui.Dynamic(func() {
-			vm := l.vm.Get()
-			ntfsAvail := vm.NTFSHelper != nil && vm.NTFSHelper.Available
-			uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
-				uk.SettingsFieldLabel(c, loc.T("settings.indexing.ntfs_helper"), "", loc.T("settings.indexing.ntfs_disclosure"))
-				uk.SettingsStatusBadge(c, NTFSHelperStatusTextLoc(loc, vm.NTFSHelper), ntfsAvail)
+	if runtime.GOOS == "windows" {
+		uk.SettingsSectionCard(c, loc.T("settings.indexing.filename_title"), nil, func() {
+			ui.Dynamic(func() {
+				vm := l.vm.Get()
+				available := vm.NTFSHelper != nil && vm.NTFSHelper.Available
+				uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
+					uk.SettingsFieldLabel(c, loc.T("settings.indexing.ntfs_helper"), "", loc.T("settings.indexing.ntfs_disclosure"))
+					uk.SettingsStatusBadge(c, NTFSHelperStatusTextLoc(loc, vm.NTFSHelper), available)
+				})
+				if !available {
+					uk.SettingsField(c, uikit.SettingsFieldOptions{Stacked: true}).Children(func() {
+						ui.Text(loc.T("settings.indexing.ntfs_instructions")).Style(style.TextColor(palette.TextMuted), style.FontSize(12), style.Wrap(true))
+						uk.Button(c, uikit.ButtonOptions{Label: loc.T("settings.indexing.ntfs_launch_admin"), Primary: true}).Key("ntfs-launch-admin-btn").Style(style.Height(34)).OnClick(func() {
+							l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchNTFSHelperElevated})
+						})
+					})
+				}
 			})
-		})
-
-		// Clear step-by-step instructions + one-click UAC Admin launch button + copy command
-		if runtime.GOOS == "windows" {
-			uk.SettingsField(c, uikit.SettingsFieldOptions{Stacked: true}).Children(func() {
-				ui.Text(loc.T("settings.indexing.ntfs_instructions")).Style(
-					style.TextColor(palette.TextMuted),
-					style.FontSize(12),
-					style.Wrap(true),
-				)
-				ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Align(style.Center), style.Gap(8), style.Padding(4, 0, 0, 0)).Children(func() {
-					// v0.1.5 REG-026: Primary CTA + authentic Liquid Glass secondary button with exact uniform 34px height!
-					uk.Button(c, uikit.ButtonOptions{
-						Label:   loc.T("settings.indexing.ntfs_launch_admin"),
-						Primary: true,
-					}).Key("ntfs-launch-admin-btn").Style(style.Height(34)).OnClick(func() {
-						l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchNTFSHelperElevated})
-					})
-					renderSecondaryButton(c, uk, loc.T("settings.indexing.ntfs_copy_cmd"), 34, false).Key("ntfs-copy-cmd-btn").OnClick(func() {
-						if desk := l.core.Desktop(); desk != nil {
-							_ = desk.CopyText(context.Background(), "deziromenu-ntfs-helper.exe serve --foreground")
-						}
-					})
+			uk.SettingsToggleField(c, l.setStopServiceSig, loc.T("settings.indexing.stop_service"), "", loc.T("settings.indexing.stop_service_desc"), nil).Key("stop-seekfs-on-exit")
+			modeOpts := []uikit.SelectOption{
+				{Value: string(model.SourceModeAuto), Label: loc.T("settings.indexing.mode.auto")},
+				{Value: string(model.SourceModeNTFSAccelerated), Label: loc.T("settings.indexing.mode.ntfs")},
+				{Value: string(model.SourceModeDirectoryWalk), Label: loc.T("settings.indexing.mode.walk")},
+			}
+			uk.SettingsField(c, uikit.SettingsFieldOptions{Last: true}).Children(func() {
+				uk.SettingsFieldLabel(c, loc.T("settings.indexing.default_mode"), "", "")
+				ui.Box().Key("ntfs-mode-select").Style(style.Shrink(0)).Children(func() {
+					renderThemedSelect(c, uk, l.setIndexModeSig, loc.T("settings.indexing.mode.auto"), modeOpts, 260, false)
 				})
 			})
-		}
-
-		modeOpts := []uikit.SelectOption{
-			{Value: string(model.SourceModeAuto), Label: loc.T("settings.indexing.mode.auto")},
-			{Value: string(model.SourceModeNTFSAccelerated), Label: loc.T("settings.indexing.mode.ntfs")},
-			{Value: string(model.SourceModeDirectoryWalk), Label: loc.T("settings.indexing.mode.walk")},
-		}
-		uk.SettingsField(c, uikit.SettingsFieldOptions{Last: true}).Children(func() {
-			uk.SettingsFieldLabel(c, loc.T("settings.indexing.mode.auto"), "", "")
-			ui.Box().Key("ntfs-mode-select").Style(style.Shrink(0)).Children(func() {
-				renderThemedSelect(c, uk, l.setIndexModeSig, loc.T("settings.indexing.mode.auto"), modeOpts, 260, false)
-			})
 		})
-	})
+	}
 
 	// Section B: Configured Search Locations (dynamically renders sources inside section without recreating ScrollView!)
 	uk.SettingsSectionCard(c, loc.T("settings.indexing.sources"), nil, func() {
 		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
-			uk.SettingsFieldLabel(c, loc.T("settings.indexing.sources"), "", "")
+			ui.Dynamic(func() {
+				uk.SettingsFieldLabel(c, loc.Tf("settings.indexing.folder_count", len(l.vm.Get().Sources)), "", "")
+			})
 			uk.CompactSettingsAction(c, "+ "+loc.T("settings.indexing.add_source"), false).OnClick(func() {
 				l.pickDirectory(loc.T("settings.indexing.add_source"), func(picked string) {
 					np := model.NamePolicy{Enabled: true}
@@ -796,27 +812,23 @@ func (l *LauncherUI) renderSettingsSources(c *ui.Context, uk uikit.Kit, mat Mate
 
 		ui.Dynamic(func() {
 			vm := l.vm.Get()
-			modeByID := make(map[string]appcore.SourceModeView, len(vm.SourceModeViews))
-			for _, mv := range vm.SourceModeViews {
-				modeByID[mv.SourceID] = mv
-			}
 			for i, src := range vm.Sources {
 				src := src
-				mv := modeByID[src.SourceID]
 				isLast := i == len(vm.Sources)-1
 				title := src.DisplayName
 				if title == "" {
 					title = src.NativeRoot
-				}
-				modeTag := loc.T("scan.progress.mode.walk")
-				if mv.EffectiveMode == model.SourceModeNTFSAccelerated {
-					modeTag = loc.T("scan.progress.mode.ntfs")
 				}
 				uk.SettingsField(c, uikit.SettingsFieldOptions{Last: isLast}).Children(func() {
 					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 						// Leaf status telemetry per source (reads ONLY l.sourceStatusSig so live scan counts NEVER rebuild Settings!)
 						ui.Dynamic(func() {
 							st := (*l.sourceStatusSig.Get())[src.SourceID]
+							mv := appcore.BuildSourceModeView(src, &st)
+							modeTag := loc.T("scan.progress.mode.walk")
+							if mv.EffectiveMode == model.SourceModeNTFSAccelerated {
+								modeTag = loc.T("scan.progress.mode.ntfs")
+							}
 							ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
 								ui.Text(title).Style(style.TextColor(palette.Text), style.FontSize(12), style.FontWeight(style.Weight(500)), style.MaxLines(1), style.Ellipsis("…"))
 								if st.Stage == model.IndexStageCommitting {
@@ -833,6 +845,16 @@ func (l *LauncherUI) renderSettingsSources(c *ui.Context, uk uikit.Kit, mat Mate
 							}
 							sub := fmt.Sprintf("%s · %s · %d", src.NativeRoot, SourceModeLabelLoc(loc, mv.EffectiveMode), countVal)
 							ui.Text(sub).Style(style.TextColor(palette.TextMuted), style.FontSize(11), style.MaxLines(1), style.Ellipsis("…"))
+							reason := st.Reason
+							if reason == "" {
+								reason = st.FallbackReason
+							}
+							if src.PendingRepair {
+								reason = loc.T("settings.indexing.repair")
+							}
+							if reason != "" {
+								ui.Text(reason).Style(style.TextColor(sem.Warning), style.FontSize(11), style.Wrap(true))
+							}
 						})
 					})
 					ui.Row().Style(style.Align(style.Center), style.Gap(2), style.Shrink(0)).Children(func() {
@@ -861,8 +883,24 @@ func (l *LauncherUI) renderSettingsSources(c *ui.Context, uk uikit.Kit, mat Mate
 	})
 
 	// Section C: Content Indexing — ALL controls + live leaf content extraction progress (v0.1.6 #221)!
-	uk.SettingsSectionCard(c, loc.T("settings.indexing.content_toggle"), nil, func() {
+	uk.SettingsSectionCard(c, loc.T("settings.indexing.body_title"), nil, func() {
 		uk.SettingsToggleField(c, l.setContentEnabledSig, loc.T("settings.indexing.content_toggle"), "", loc.T("search.content.unconfigured.desc"), nil).Key("content-enable-toggle")
+
+		ui.Dynamic(func() {
+			for _, src := range l.vm.Get().Sources {
+				for _, dir := range appcore.ContentFolders(src) {
+					uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
+						uk.SettingsFieldLabel(c, dir, "", loc.T("settings.indexing.content_folders"))
+						uk.SettingsRemoveButton(c, loc.T("action.delete"), true, false).OnClick(func() {
+							cp := src.ContentPolicy
+							cp.IncludePaths = slices.DeleteFunc(appcore.ContentFolders(src), func(p string) bool { return p == dir })
+							cp.Enabled = cp.Enabled && len(cp.IncludePaths) > 0
+							l.core.Dispatch(appcore.Action{Type: appcore.ActionConfigureContent, SourceID: src.SourceID, ContentPolicy: &cp})
+						})
+					})
+				}
+			}
+		})
 
 		// Live leaf content extraction progress badge (reads ONLY l.contentStatusSig — zero rebuilds!)
 		ui.Dynamic(func() {
@@ -902,26 +940,13 @@ func (l *LauncherUI) renderSettingsSources(c *ui.Context, uk uikit.Kit, mat Mate
 			uk.SettingsFieldLabel(c, loc.T("settings.indexing.content_clear"), "", "")
 			ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Shrink(0)).Children(func() {
 				uk.CompactSettingsAction(c, "+ "+loc.T("settings.indexing.add_source"), false).Key("content-add-folder-btn").OnClick(func() {
-					l.pickDirectory(loc.T("settings.indexing.add_source"), func(picked string) {
-						np := model.NamePolicy{Enabled: true}
-						cp := l.currentContentPolicyFromSignals()
-						cp.Enabled = true
-						m := l.vm.Peek().Config.Indexing.DefaultMode
-						if m == "" {
-							m = model.SourceModeAuto
-						}
-						l.core.Dispatch(appcore.Action{
-							Type:          appcore.ActionAddSource,
-							NativeRoot:    picked,
-							DisplayName:   shortBase(picked),
-							SourceMode:    &m,
-							NamePolicy:    &np,
-							ContentPolicy: &cp,
-						})
-					})
+					l.chooseContentFolder(loc.T("settings.indexing.content_folders"))
 				})
 				uk.CompactSettingsAction(c, loc.T("settings.indexing.rebuild"), false).Key("content-rebuild-btn").OnClick(func() {
 					for _, src := range l.vm.Peek().Sources {
+						if !src.ContentPolicy.Enabled {
+							continue
+						}
 						l.core.Dispatch(appcore.Action{
 							Type:         appcore.ActionRebuildIndex,
 							SourceID:     src.SourceID,
@@ -1112,15 +1137,23 @@ func (l *LauncherUI) currentContentPolicyFromSignals() model.ContentPolicy {
 	return cp
 }
 
-func (l *LauncherUI) dispatchContentPolicyUpdate() {
-	l.contentGuardEnd = time.Now().Add(1500 * time.Millisecond)
-	cp := l.currentContentPolicyFromSignals()
-	// SourceID == "" instructs AppCore to apply optimistically & persist across all configured sources!
-	l.core.Dispatch(appcore.Action{
-		Type:          appcore.ActionConfigureContent,
-		SourceID:      "",
-		ContentPolicy: &cp,
+func hasContentSelection(sources []model.Source) bool {
+	return slices.ContainsFunc(sources, func(s model.Source) bool { return len(appcore.ContentFolders(s)) > 0 })
+}
+
+func (l *LauncherUI) chooseContentFolder(title string) {
+	l.pickDirectory(title, func(dir string) {
+		cp := l.currentContentPolicyFromSignals()
+		cp.Enabled = true
+		l.contentGuardEnd = time.Time{}
+		l.core.Dispatch(appcore.Action{Type: appcore.ActionConfigureContent, NativeRoot: dir, ContentPolicy: &cp})
 	})
+}
+
+func (l *LauncherUI) dispatchContentPolicyUpdate() {
+	l.contentGuardEnd = time.Now().Add(300 * time.Millisecond)
+	cp := l.currentContentPolicyFromSignals()
+	l.core.Dispatch(appcore.Action{Type: appcore.ActionConfigureContent, SelectedContentOnly: true, ContentPolicy: &cp})
 }
 
 func (l *LauncherUI) renderContentFormatGrid(c *ui.Context, uk uikit.Kit, loc i18n.Localizer) {
@@ -1149,7 +1182,7 @@ func (l *LauncherUI) renderContentFormatGrid(c *ui.Context, uk uikit.Kit, loc i1
 
 func defaultContentFormatsForSources(sources []model.Source) []string {
 	for _, s := range sources {
-		if len(s.ContentPolicy.FormatGroups) > 0 {
+		if len(appcore.ContentFolders(s)) > 0 && len(s.ContentPolicy.FormatGroups) > 0 {
 			return s.ContentPolicy.FormatGroups
 		}
 	}

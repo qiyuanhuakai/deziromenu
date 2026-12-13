@@ -198,9 +198,26 @@ func TestIPCServerClientEndToEnd(t *testing.T) {
 	if err != nil || len(pauseRes.Statuses) != 1 || pauseRes.Statuses[0].State != model.SourceStatePaused {
 		t.Fatalf("IndexPause unexpected: err=%v res=%+v", err, pauseRes)
 	}
+	// Watchers are disabled in this test. Resume must reconcile the gap
+	// before it can report Ready, including any changes made while paused.
+	if err := os.WriteFile(filepath.Join(dataRoot, "created_while_paused.txt"), []byte("new"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	resumeRes, err := cli.IndexResume(ctx, addRes.Source.SourceID)
-	if err != nil || len(resumeRes.Statuses) != 1 || resumeRes.Statuses[0].State != model.SourceStateReady {
+	if err != nil || len(resumeRes.Statuses) != 1 || resumeRes.Statuses[0].State != model.SourceStateCatchingUp || resumeRes.JobID == "" {
 		t.Fatalf("IndexResume unexpected: err=%v res=%+v", err, resumeRes)
+	}
+	if err := eng.WaitIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	status, err := cli.IndexStatus(ctx, addRes.Source.SourceID)
+	if err != nil || len(status.Statuses) != 1 || status.Statuses[0].State != model.SourceStateReady {
+		t.Fatalf("after resume: err=%v progress=%+v", err, status)
+	}
+	ast, _ = query.Parse("created_while_paused")
+	batch, err := cli.Search(ctx, protocol.SearchParams{QuerySequence: 8, Scope: model.ScopeFiles, Query: ast, Limit: 10})
+	if err != nil || len(batch.Items) != 1 {
+		t.Fatalf("resume missed file: %v %+v", err, batch)
 	}
 
 	stopRes, err := cli.DaemonStop(ctx, "test_complete")

@@ -44,6 +44,9 @@ func NewIconCache(maxBytes int64) *IconCache {
 // CacheKey builds a normalized composite key incorporating target, logical size, DPI scale, and theme.
 func CacheKey(req IconRequest) string {
 	target := req.Key
+	if target != "" && req.Path != "" {
+		target += "\x00" + req.Path
+	}
 	if target == "" {
 		target = req.Path
 	}

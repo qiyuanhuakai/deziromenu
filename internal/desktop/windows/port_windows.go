@@ -18,6 +18,8 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/qiyuanhuakai/deziromenu/internal/desktop"
+	"github.com/qiyuanhuakai/deziromenu/internal/engine/platform"
+	"github.com/qiyuanhuakai/deziromenu/internal/engine/seekfs"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
@@ -50,13 +52,13 @@ var (
 	procGetDpiForSystem       = user32.NewProc("GetDpiForSystem")
 	procSHAppBarMessage       = shell32.NewProc("SHAppBarMessage")
 	procGlobalAlloc           = kernel32.NewProc("GlobalAlloc")
-	procGlobalLock       = kernel32.NewProc("GlobalLock")
-	procGlobalUnlock     = kernel32.NewProc("GlobalUnlock")
-	procRtlMoveMemory    = kernel32.NewProc("RtlMoveMemory")
-	procSetWorkingSet    = kernel32.NewProc("SetProcessWorkingSetSize")
-	procEmptyWorkingSet  = psapi.NewProc("EmptyWorkingSet")
-	procGetOpenFileNameW = comdlg32.NewProc("GetOpenFileNameW")
-	procGetSaveFileNameW = comdlg32.NewProc("GetSaveFileNameW")
+	procGlobalLock            = kernel32.NewProc("GlobalLock")
+	procGlobalUnlock          = kernel32.NewProc("GlobalUnlock")
+	procRtlMoveMemory         = kernel32.NewProc("RtlMoveMemory")
+	procSetWorkingSet         = kernel32.NewProc("SetProcessWorkingSetSize")
+	procEmptyWorkingSet       = psapi.NewProc("EmptyWorkingSet")
+	procGetOpenFileNameW      = comdlg32.NewProc("GetOpenFileNameW")
+	procGetSaveFileNameW      = comdlg32.NewProc("GetSaveFileNameW")
 )
 
 // Port implements desktop.DesktopPort on Windows 11 x64/arm64 (Spec §2, §4, §8, §9, §17.2, v0.1.0 gestures).
@@ -791,37 +793,10 @@ func (p *Port) SaveFile(title, defaultName string) (string, error) {
 	return openWindowsFileDialog(true, title, defaultName, []string{"JSON (*.json)|*.json", "All Files (*.*)|*.*"})
 }
 
-// LaunchNTFSHelperElevated launches deziromenu-ntfs-helper.exe with UAC elevation ("runas", v0.1.2).
-func (p *Port) LaunchNTFSHelperElevated(helperPath string) error {
-	path := strings.TrimSpace(helperPath)
-	if path == "" {
-		exe, err := os.Executable()
-		if err != nil {
-			return model.NewError(model.ErrTargetMissing, fmt.Sprintf("resolve executable dir: %v", err))
-		}
-		path = filepath.Join(filepath.Dir(exe), "deziromenu-ntfs-helper.exe")
-	}
-	if _, err := os.Stat(path); err != nil {
-		return model.NewError(model.ErrTargetMissing, fmt.Sprintf("deziromenu-ntfs-helper.exe not found at %s", path))
-	}
-	verb, err := windows.UTF16PtrFromString("runas")
-	if err != nil {
-		return err
-	}
-	file, err := windows.UTF16PtrFromString(path)
-	if err != nil {
-		return err
-	}
-	params, err := windows.UTF16PtrFromString("serve --foreground")
-	if err != nil {
-		return err
-	}
-	dir, err := windows.UTF16PtrFromString(filepath.Dir(path))
-	if err != nil {
-		return err
-	}
-	if err := windows.ShellExecute(0, verb, file, params, dir, windows.SW_HIDE); err != nil {
-		return model.NewError(model.ErrLaunchFailed, fmt.Sprintf("elevated NTFS helper launch failed: %v", err))
+// The UI can request elevation but cannot supply a program or its arguments.
+func (p *Port) LaunchNTFSHelperElevated(_ string) error {
+	if err := seekfs.EnsureSession(); err != nil {
+		return model.NewError(model.ErrLaunchFailed, fmt.Sprintf("seekfs: %v", err))
 	}
 	return nil
 }
@@ -913,30 +888,23 @@ func (p *Port) SetAutostart(_ context.Context, enabled bool) error {
 }
 
 // DefaultSearchRoots returns accessible standard user folders for onboarding (Spec §3.2).
-func (p *Port) DefaultSearchRoots(_ context.Context) []desktop.SuggestedRoot {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return nil
-	}
-	candidates := []struct {
-		label       string
-		sub         string
-		recommended bool
-	}{
-		{"Documents", "Documents", true},
-		{"Desktop", "Desktop", true},
-		{"Downloads", "Downloads", true},
-		{"Pictures", "Pictures", false},
-	}
+func (p *Port) DefaultSearchRoots(ctx context.Context) []desktop.SuggestedRoot {
+	seen := map[string]bool{}
 	var out []desktop.SuggestedRoot
-	for _, c := range candidates {
-		full := filepath.Join(home, c.sub)
-		if info, statErr := os.Stat(full); statErr == nil && info.IsDir() {
-			out = append(out, desktop.SuggestedRoot{
-				Label:       c.label,
-				NativePath:  full,
-				Recommended: c.recommended,
-			})
+	for _, c := range []struct {
+		label       string
+		recommended bool
+	}{{"Documents", true}, {"Desktop", true}, {"Downloads", true}, {"Pictures", false}} {
+		if ctx.Err() != nil {
+			break
+		}
+		full := platform.PersonalFolder(c.label)
+		if full == "" || seen[full] {
+			continue
+		}
+		seen[full] = true
+		if info, err := os.Stat(full); err == nil && info.IsDir() {
+			out = append(out, desktop.SuggestedRoot{Label: c.label, NativePath: full, Recommended: c.recommended})
 		}
 	}
 	return out
@@ -1385,10 +1353,10 @@ type openFileNameW struct {
 
 func openWindowsFileDialog(save bool, title, defaultName string, filters []string) (string, error) {
 	const (
-		ofnPathMustExist  = 0x00000800
-		ofnFileMustExist  = 0x00001000
+		ofnPathMustExist   = 0x00000800
+		ofnFileMustExist   = 0x00001000
 		ofnOverwritePrompt = 0x00000002
-		ofnNoChangeDir    = 0x00000008
+		ofnNoChangeDir     = 0x00000008
 	)
 
 	fileBuf := make([]uint16, 4096)

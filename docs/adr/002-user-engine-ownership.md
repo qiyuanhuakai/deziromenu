@@ -1,5 +1,8 @@
 # ADR-002: Ordinary-User Engine Ownership & Lifecycle
 
+> Historical record. For the current backend and process ownership see [ADR-007](007-platform-indexing.md).
+
+
 - **Status:** Accepted (M0)
 - **Date:** 2026-12-12
 - **Spec References:** §0.1, §11.1, §13.3–13.4, §14.1–14.2, IDX-005, PORT-005

@@ -25,7 +25,7 @@ type wcaAccentPolicy struct {
 
 type windowCompositionAttribData struct {
 	Attrib uint32
-	Data   uintptr
+	Data   *wcaAccentPolicy
 	Size   uintptr
 }
 
@@ -44,9 +44,24 @@ const (
 	dwmsbtNone                    = 1
 )
 
-// applyLiquidGlassBackdrop enables Win32 SetWindowCompositionAttribute (ACCENT_ENABLE_ACRYLICBLURBEHIND)
-// while clearing Windows 11 DWMWA_SYSTEMBACKDROP_TYPE to DWMSBT_NONE so Liquid Glass keeps continuous
-// live optical blur EVEN WHEN UNFOCUSED (v0.1.6 REG-043 — unlike DWM Acrylic which strips blur on blur!).
+func liquidGlassComposition(dark bool) (dwmMargins, wcaAccentPolicy) {
+	// AccentFlags=2 opts into an additional opaque system tint on recent
+	// Windows builds. The UI controls its own tint above this light blur.
+	gradColor := uint32(0x10FFF8F2)
+	if dark {
+		gradColor = 0x1828150D
+	}
+	policy := wcaAccentPolicy{
+		AccentState:   accentEnableAcrylicBlurBehind,
+		AccentFlags:   0,
+		GradientColor: gradColor,
+	}
+	return dwmMargins{}, policy
+}
+
+// MyGo presents a premultiplied DirectComposition surface. Extending a
+// full sheet of DWM glass behind it can fill the transparent pixels with
+// white (including at 0% opacity). Let WCA do the blur on its own.
 func applyLiquidGlassBackdrop(hwnd uintptr, dark bool) {
 	if hwnd == 0 {
 		return
@@ -55,31 +70,28 @@ func applyLiquidGlassBackdrop(hwnd uintptr, dark bool) {
 	none := int32(dwmsbtNone)
 	_, _, _ = procDwmSetWindowAttribute.Call(hwnd, dwmwaSystemBackdropType, uintptr(unsafe.Pointer(&none)), 4)
 
-	// Extend DWM frame across full client rect so transparent pixels compose live glass blur.
-	m := dwmMargins{Left: -1, Right: -1, Top: -1, Bottom: -1}
+	m, policy := liquidGlassComposition(dark)
 	_, _, _ = procDwmExtendFrameIntoClient.Call(hwnd, uintptr(unsafe.Pointer(&m)))
 
-	// Low-alpha cool optical glass tint (AABBGGRR): Light #F2F8FF@14%, Dark #0D1528@22%.
-	gradColor := uint32(0x24FFF8F2)
-	if dark {
-		gradColor = uint32(0x3828150D)
-	}
-	policy := wcaAccentPolicy{
-		AccentState:   accentEnableAcrylicBlurBehind,
-		AccentFlags:   2,
-		GradientColor: gradColor,
-	}
 	data := windowCompositionAttribData{
 		Attrib: wcaAccentPolicyAttrib,
-		Data:   uintptr(unsafe.Pointer(&policy)),
+		Data:   &policy,
 		Size:   unsafe.Sizeof(policy),
 	}
-	_, _, _ = procSetWindowCompositionAttrib.Call(hwnd, uintptr(unsafe.Pointer(&data)))
+	if procSetWindowCompositionAttrib.Find() != nil {
+		return
+	}
+	if ok, _, _ := procSetWindowCompositionAttrib.Call(hwnd, uintptr(unsafe.Pointer(&data))); ok == 0 {
+		// Older systems can still provide blur without acrylic. If neither
+		// works, preserve the window's alpha rather than paint a solid sheet.
+		policy.AccentState = 3
+		_, _, _ = procSetWindowCompositionAttrib.Call(hwnd, uintptr(unsafe.Pointer(&data)))
+	}
 }
 
 // clearLiquidGlassBackdrop resets WCA accent policy to ACCENT_DISABLED before switching to Mica/Acrylic/Flat.
 func clearLiquidGlassBackdrop(hwnd uintptr) {
-	if hwnd == 0 {
+	if hwnd == 0 || procSetWindowCompositionAttrib.Find() != nil {
 		return
 	}
 	policy := wcaAccentPolicy{
@@ -87,7 +99,7 @@ func clearLiquidGlassBackdrop(hwnd uintptr) {
 	}
 	data := windowCompositionAttribData{
 		Attrib: wcaAccentPolicyAttrib,
-		Data:   uintptr(unsafe.Pointer(&policy)),
+		Data:   &policy,
 		Size:   unsafe.Sizeof(policy),
 	}
 	_, _, _ = procSetWindowCompositionAttrib.Call(hwnd, uintptr(unsafe.Pointer(&data)))

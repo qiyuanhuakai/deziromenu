@@ -28,13 +28,13 @@ const (
 )
 
 const (
-	dzn2FlagIsDir          uint8 = 1 << 0
-	dzn2FlagIsSymlink      uint8 = 1 << 1
-	dzn2FlagIsOffline      uint8 = 1 << 2
-	dzn2FlagSizeKnown      uint8 = 1 << 3
-	dzn2FlagIdentityStable uint8 = 1 << 4
-	dzn2FlagCaseSensitive  uint8 = 1 << 5
-	dzn2FlagLargeSize      uint8 = 1 << 6
+	dzn2FlagIsDir          uint8  = 1 << 0
+	dzn2FlagIsSymlink      uint8  = 1 << 1
+	dzn2FlagIsOffline      uint8  = 1 << 2
+	dzn2FlagSizeKnown      uint8  = 1 << 3
+	dzn2FlagIdentityStable uint8  = 1 << 4
+	dzn2FlagCaseSensitive  uint8  = 1 << 5
+	dzn2FlagLargeSize      uint8  = 1 << 6
 	dzn2FlagBackslashSep   uint16 = 1 << 0
 )
 
@@ -96,6 +96,10 @@ func WriteDZN2Shard(
 	sources []string,
 	entries []CompactEntryInput,
 ) (sha256Hex string, sizeBytes int64, err error) {
+	return writeDZN2Shard(dir, finalName, &sourceTable{ids: sources}, entries)
+}
+
+func writeDZN2Shard(dir, finalName string, table *sourceTable, entries []CompactEntryInput) (sha256Hex string, sizeBytes int64, err error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", 0, err
 	}
@@ -125,7 +129,7 @@ func WriteDZN2Shard(
 			return idx
 		}
 		sepFlag := uint16(0)
-		if strings.ContainsRune(p, '\\') || (len(p) >= 2 && p[1] == ':') {
+		if nativeSeparator(p) == '\\' {
 			sepFlag = dzn2FlagBackslashSep
 		}
 		parent := filepath.Dir(p)
@@ -262,7 +266,7 @@ func WriteDZN2Shard(
 	})
 
 	// Encode compact string tables.
-	srcBytes := encodeStringTable(sources)
+	srcBytes := table.marshal()
 	extBytes := encodeStringTable(exts)
 
 	dirTableBuf := make([]byte, len(dirRecs)*dzn2DirRecBytes)
@@ -294,10 +298,10 @@ func WriteDZN2Shard(
 	binary.LittleEndian.PutUint32(hdr[4:8], DZN2FormatVersion)
 	binary.LittleEndian.PutUint32(hdr[8:12], uint32(len(entries)))
 	binary.LittleEndian.PutUint32(hdr[12:16], uint32(len(dirRecs)))
-	binary.LittleEndian.PutUint32(hdr[16:20], uint32(len(sources)))
+	binary.LittleEndian.PutUint32(hdr[16:20], uint32(len(table.ids)))
 	binary.LittleEndian.PutUint32(hdr[20:24], uint32(len(exts)))
 	binary.LittleEndian.PutUint32(hdr[24:28], uint32(len(largeSizes)))
-	binary.LittleEndian.PutUint32(hdr[28:32], 0)
+	binary.LittleEndian.PutUint32(hdr[28:32], uint32(len(table.sets)))
 	binary.LittleEndian.PutUint64(hdr[32:40], srcOff)
 	binary.LittleEndian.PutUint64(hdr[40:48], extOff)
 	binary.LittleEndian.PutUint64(hdr[48:56], dirTableOff)
@@ -376,6 +380,9 @@ func encodeStringTable(list []string) []byte {
 }
 
 func decodeStringTable(data []byte, count int) ([]string, error) {
+	if count < 0 || count > len(data)/2 {
+		return nil, ErrCorruptIndex
+	}
 	out := make([]string, 0, count)
 	off := 0
 	for i := 0; i < count; i++ {
@@ -402,6 +409,7 @@ type MappedNameIndex struct {
 	dirCount     int
 	largeCount   int
 	sources      []string
+	sets         [][]string
 	exts         []string
 	dirTableOff  uint64
 	dirArenaOff  uint64
@@ -479,6 +487,11 @@ func OpenDZN2Mapped(path, expectedSHA256 string) (*MappedNameIndex, error) {
 		_ = mf.Close()
 		return nil, err
 	}
+	sets, err := decodeSourceSets(data[srcOff:extOff], sources, int(binary.LittleEndian.Uint32(data[28:32])))
+	if err != nil {
+		_ = mf.Close()
+		return nil, err
+	}
 	exts, err := decodeStringTable(data[extOff:dirTableOff], extCount)
 	if err != nil {
 		_ = mf.Close()
@@ -497,6 +510,7 @@ func OpenDZN2Mapped(path, expectedSHA256 string) (*MappedNameIndex, error) {
 		dirCount:     dirCount,
 		largeCount:   largeCount,
 		sources:      sources,
+		sets:         sets,
 		exts:         exts,
 		dirTableOff:  dirTableOff,
 		dirArenaOff:  dirArenaOff,
@@ -521,10 +535,30 @@ func (m *MappedNameIndex) Close() error {
 	return err
 }
 
-func (m *MappedNameIndex) Count() int                   { if m == nil { return 0 }; return m.entryCount }
-func (m *MappedNameIndex) SizeBytesOnDisk() int64       { if m == nil || m.mf == nil { return 0 }; return m.mf.Size() }
-func (m *MappedNameIndex) Trigrams() *MappedTrigramView { if m == nil { return nil }; return m.trigrams }
-func (m *MappedNameIndex) Sources() []string            { if m == nil { return nil }; return m.sources }
+func (m *MappedNameIndex) Count() int {
+	if m == nil {
+		return 0
+	}
+	return m.entryCount
+}
+func (m *MappedNameIndex) SizeBytesOnDisk() int64 {
+	if m == nil || m.mf == nil {
+		return 0
+	}
+	return m.mf.Size()
+}
+func (m *MappedNameIndex) Trigrams() *MappedTrigramView {
+	if m == nil {
+		return nil
+	}
+	return m.trigrams
+}
+func (m *MappedNameIndex) Sources() []string {
+	if m == nil {
+		return nil
+	}
+	return m.sources
+}
 
 func (m *MappedNameIndex) recBase(docID uint32) uint64 {
 	return m.recTableOff + uint64(docID)*dzn2RecBytes
@@ -583,12 +617,16 @@ func (m *MappedNameIndex) Flags(docID uint32) uint8 {
 	return m.data[base+33]
 }
 
-func (m *MappedNameIndex) IsDir(docID uint32) bool          { return m.Flags(docID)&dzn2FlagIsDir != 0 }
-func (m *MappedNameIndex) IsSymlink(docID uint32) bool      { return m.Flags(docID)&dzn2FlagIsSymlink != 0 }
-func (m *MappedNameIndex) IsOffline(docID uint32) bool      { return m.Flags(docID)&dzn2FlagIsOffline != 0 }
-func (m *MappedNameIndex) SizeKnown(docID uint32) bool      { return m.Flags(docID)&dzn2FlagSizeKnown != 0 }
-func (m *MappedNameIndex) IdentityStable(docID uint32) bool { return m.Flags(docID)&dzn2FlagIdentityStable != 0 }
-func (m *MappedNameIndex) CaseSensitive(docID uint32) bool  { return m.Flags(docID)&dzn2FlagCaseSensitive != 0 }
+func (m *MappedNameIndex) IsDir(docID uint32) bool     { return m.Flags(docID)&dzn2FlagIsDir != 0 }
+func (m *MappedNameIndex) IsSymlink(docID uint32) bool { return m.Flags(docID)&dzn2FlagIsSymlink != 0 }
+func (m *MappedNameIndex) IsOffline(docID uint32) bool { return m.Flags(docID)&dzn2FlagIsOffline != 0 }
+func (m *MappedNameIndex) SizeKnown(docID uint32) bool { return m.Flags(docID)&dzn2FlagSizeKnown != 0 }
+func (m *MappedNameIndex) IdentityStable(docID uint32) bool {
+	return m.Flags(docID)&dzn2FlagIdentityStable != 0
+}
+func (m *MappedNameIndex) CaseSensitive(docID uint32) bool {
+	return m.Flags(docID)&dzn2FlagCaseSensitive != 0
+}
 
 func (m *MappedNameIndex) SizeBytes(docID uint32) int64 {
 	base := m.recBase(docID)
@@ -620,6 +658,12 @@ func (m *MappedNameIndex) SourceMask(docID uint32) uint32 {
 
 func (m *MappedNameIndex) SourceMemberships(docID uint32) []string {
 	mask := m.SourceMask(docID)
+	if m.sets != nil {
+		if uint64(mask) >= uint64(len(m.sets)) {
+			return nil
+		}
+		return append([]string(nil), m.sets[mask]...)
+	}
 	if mask == 0 {
 		return nil
 	}
@@ -639,20 +683,23 @@ func (m *MappedNameIndex) ParentPathInto(dirIdx uint32, dst []byte) []byte {
 		return dst
 	}
 	// Collect chain of segment offsets bottom-up into a tiny stack array (zero heap alloc).
-	var chain [64]uint32
-	n := 0
+	var local [64]uint32
+	chain := local[:0]
 	cur := int32(dirIdx)
 	sep := byte('/')
-	for cur >= 0 && int(cur) < m.dirCount && n < len(chain) {
+	for cur >= 0 && int(cur) < m.dirCount && len(chain) < m.dirCount {
 		off := m.dirTableOff + uint64(cur)*dzn2DirRecBytes
-		if n == 0 && binary.LittleEndian.Uint16(m.data[off+10:off+12])&dzn2FlagBackslashSep != 0 {
+		if len(chain) == 0 && binary.LittleEndian.Uint16(m.data[off+10:off+12])&dzn2FlagBackslashSep != 0 {
 			sep = '\\'
 		}
-		chain[n] = uint32(cur)
-		n++
-		cur = int32(binary.LittleEndian.Uint32(m.data[off+0 : off+4]))
+		chain = append(chain, uint32(cur))
+		parent := int32(binary.LittleEndian.Uint32(m.data[off+0 : off+4]))
+		if parent >= cur {
+			return dst
+		} // parents are written before their children
+		cur = parent
 	}
-	for i := n - 1; i >= 0; i-- {
+	for i := len(chain) - 1; i >= 0; i-- {
 		off := m.dirTableOff + uint64(chain[i])*dzn2DirRecBytes
 		segOff := m.dirArenaOff + uint64(binary.LittleEndian.Uint32(m.data[off+4:off+8]))
 		segLen := uint64(binary.LittleEndian.Uint16(m.data[off+8 : off+10]))
@@ -660,7 +707,7 @@ func (m *MappedNameIndex) ParentPathInto(dirIdx uint32, dst []byte) []byte {
 			break
 		}
 		seg := m.data[segOff : segOff+segLen]
-		if len(dst) > 0 && dst[len(dst)-1] != sep && dst[len(dst)-1] != '/' && dst[len(dst)-1] != '\\' {
+		if len(dst) > 0 && dst[len(dst)-1] != sep {
 			dst = append(dst, sep)
 		}
 		dst = append(dst, seg...)
@@ -673,10 +720,6 @@ func (m *MappedNameIndex) NativePathInto(docID uint32, dst []byte) []byte {
 	dirIdx := m.DirIdx(docID)
 	dst = m.ParentPathInto(dirIdx, dst)
 	name := m.NameBytes(docID)
-	if len(name) == 0 || (len(name) == 1 && (name[0] == '/' || name[0] == '\\')) {
-		return dst
-	}
-	// If entry is itself the root dir (ParentPath == Name), avoid duplicating root.
 	sep := byte('/')
 	if int(dirIdx) < m.dirCount {
 		off := m.dirTableOff + uint64(dirIdx)*dzn2DirRecBytes
@@ -684,7 +727,10 @@ func (m *MappedNameIndex) NativePathInto(docID uint32, dst []byte) []byte {
 			sep = '\\'
 		}
 	}
-	if len(dst) > 0 && dst[len(dst)-1] != sep && dst[len(dst)-1] != '/' && dst[len(dst)-1] != '\\' {
+	if len(name) == 0 || len(name) == 1 && name[0] == sep {
+		return dst
+	}
+	if len(dst) > 0 && dst[len(dst)-1] != sep {
 		dst = append(dst, sep)
 	}
 	dst = append(dst, name...)

@@ -289,6 +289,8 @@ func (e *Engine) searchFilenames(
 	// Revocation fence before returning results (Spec TXT-005).
 	e.mu.RLock()
 	latestPolRev := e.policyRevision
+	sources := e.searchSourcesLocked()
+	globalNameEx := e.globalNameExcludeGlobs
 	e.mu.RUnlock()
 	if latestPolRev != curPolRev {
 		batch.Completion = model.CompletionPartial
@@ -299,6 +301,56 @@ func (e *Engine) searchFilenames(
 	}
 
 	// Sort with deterministic tie-breaker (DZN2 entries are pre-sorted by NativePath; Spec QRY-004).
+	// Apply private/paused membership before counting, sorting or slicing
+	// the page. A hidden hit must never displace a visible result.
+	allowed := make(map[string]bool, len(sources))
+	for _, s := range sources {
+		if s.NamePolicy.Enabled {
+			allowed[s.SourceID] = true
+		}
+	}
+	visible := func(ids []string) bool {
+		for _, id := range ids {
+			if allowed[id] {
+				return true
+			}
+		}
+		return false
+	}
+	var mask uint32
+	var groups []bool
+	if ni != nil {
+		for i, id := range ni.sources {
+			if i < 32 && allowed[id] {
+				mask |= 1 << uint(i)
+			}
+		}
+		if ni.sets != nil {
+			groups = make([]bool, len(ni.sets))
+			for i, set := range ni.sets {
+				groups[i] = visible(set)
+			}
+		}
+	}
+	kept := matches[:0]
+	for _, m := range matches {
+		if m.docID&deltaDocFlag != 0 {
+			if !visible(deltaSnap.Upserts[m.docID&^deltaDocFlag].FileRef.SourceMemberships) {
+				continue
+			}
+		} else {
+			code := ni.SourceMask(m.docID)
+			if groups == nil {
+				if code&mask == 0 {
+					continue
+				}
+			} else if uint64(code) >= uint64(len(groups)) || !groups[code] {
+				continue
+			}
+		}
+		kept = append(kept, m)
+	}
+	matches = kept
 	sortScoredDocs(ni, deltaSnap, matches, req.Sort)
 
 	totalMatched := int64(len(matches))
@@ -323,6 +375,12 @@ func (e *Engine) searchFilenames(
 		} else {
 			ent = ni.MaterializeEntry(m.docID, matScratch)
 		}
+		// A policy change can revoke paths while a replacement generation
+		// is still building. Validate just this page against the live scopes.
+		ent.FileRef.SourceMemberships = EffectiveNameMembership(ent.FileRef.CurrentNativePath, sources, globalNameEx, e.protectedPaths)
+		if len(ent.FileRef.SourceMemberships) == 0 {
+			continue
+		}
 		_, score, field, nameHL, pathHL := matchFilenameAST(ent, req.Query, req.IncludePathMatch, req.EnableFuzzy)
 		if score == 0 {
 			score = float64(m.score)
@@ -338,6 +396,12 @@ func (e *Engine) searchFilenames(
 
 	batch.Items = items
 	batch.Count = model.ResultCount{Matched: &totalMatched, Shown: len(items), Kind: model.CountExact}
+	if len(items) != len(page) {
+		batch.Count = model.ResultCount{Kind: model.CountUnknown, Shown: len(items)}
+		batch.Coverage.Complete = false
+		batch.Coverage.Partial = true
+		batch.Completion = model.CompletionPartial
+	}
 	if end < len(matches) {
 		batch.NextCursor = EncodeCursor(SearchCursor{
 			QueryHash:          ComputeQueryHash(req),
@@ -803,7 +867,7 @@ func (e *Engine) searchContent(
 	)
 
 	e.mu.RLock()
-	allSources := e.sourceSliceLocked()
+	allSources := e.searchSourcesLocked()
 	globalContentEx := append([]string(nil), e.globalContentExcludeGlobs...)
 	e.mu.RUnlock()
 
@@ -821,15 +885,12 @@ func (e *Engine) searchContent(
 		rec := snap.ContentDocs[docID]
 		doc := rec.Document
 
-		if doc.ContentEpoch != curContentEpoch {
-			continue
-		}
 		if doc.Status != model.ContentStatusIndexed && doc.Status != model.ContentStatusTruncated {
 			continue
 		}
 
 		cm := EffectiveContentScope(doc.FileRef.CurrentNativePath, allSources, globalContentEx, e.protectedPaths)
-		if !cm.Eligible || cm.Source.Incarnation != doc.SourceIncarnation {
+		if !documentCurrent(&doc, cm, curContentEpoch) {
 			continue
 		}
 
@@ -888,17 +949,7 @@ func (e *Engine) searchContent(
 		}
 		if !fresh {
 			e.markContentDocStale(doc.FileRef.OpaqueEntryID)
-			e.enqueueContentTask(contentTask{
-				entryOpaqueID:     doc.FileRef.OpaqueEntryID,
-				nativePath:        doc.FileRef.CurrentNativePath,
-				allowedRoot:       cm.AllowedRoot,
-				sourceID:          cm.Source.SourceID,
-				sourceIncarnation: cm.Source.Incarnation,
-				policyRevision:    curPolRev,
-				contentEpoch:      curContentEpoch,
-				profileHash:       cm.ProfileHash,
-				policy:            cm.Source.ContentPolicy,
-			})
+			e.queueDocument(ctx, documentTask(doc.FileRef, cm, curPolRev, curContentEpoch))
 			continue
 		}
 
@@ -1064,6 +1115,12 @@ func (e *Engine) buildSourceCoverageLocked(scope model.SearchScope) model.Covera
 			continue
 		}
 		switch sr.status.State {
+		case model.SourceStateReady:
+			if scope == model.ScopeContent && (sr.contentAwaitingPublish || sr.status.Counts.PendingExtract > 0 || sr.status.Stage == model.IndexStageExtracting) {
+				cov.Complete = false
+				cov.Building = true
+				cov.BuildingSources = append(cov.BuildingSources, id)
+			}
 		case model.SourceStateScanning, model.SourceStateRebuilding, model.SourceStateCatchingUp:
 			cov.Complete = false
 			cov.Building = true

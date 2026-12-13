@@ -150,10 +150,10 @@ func parsePEResourceTypes(t *testing.T, pePath string) (map[uint32]bool, uint16)
 	return types, oh64.Subsystem
 }
 
-// TestV013_WindowsPEIconsAll5BinariesBothArches builds all 5 Windows binaries for BOTH amd64 and arm64
+// TestV013_WindowsPEIconsBothArches builds all four shipping Windows programs for BOTH amd64 and arm64
 // and independently parses every PE .rsrc directory to assert RT_ICON(3), RT_GROUP_ICON(14), RT_VERSION(16),
 // plus IMAGE_SUBSYSTEM_WINDOWS_GUI(2) on deziromenu.exe.
-func TestV013_WindowsPEIconsAll5BinariesBothArches(t *testing.T) {
+func TestV013_WindowsPEIconsBothArches(t *testing.T) {
 	const (
 		rtIcon      = 3
 		rtGroupIcon = 14
@@ -171,8 +171,7 @@ func TestV013_WindowsPEIconsAll5BinariesBothArches(t *testing.T) {
 		{"./cmd/deziromenu", "deziromenu.exe", true},
 		{"./cmd/deziromenud", "deziromenud.exe", false},
 		{"./cmd/deziromenuctl", "deziromenuctl.exe", false},
-		{"./cmd/deziromenu-extractor", "deziromenu-extractor.exe", false},
-		{"./cmd/deziromenu-ntfs-helper", "deziromenu-ntfs-helper.exe", false},
+		{"seekfs", "seekfs.exe", false},
 	}
 
 	for _, arch := range []string{"amd64", "arm64"} {
@@ -188,7 +187,12 @@ func TestV013_WindowsPEIconsAll5BinariesBothArches(t *testing.T) {
 
 			cmd := exec.Command("go", args...)
 			cmd.Dir = root
-			cmd.Env = append(os.Environ(), "GOOS=windows", "GOARCH="+arch, "CGO_ENABLED=0")
+			if tgt.pkg == "seekfs" {
+				cmd = exec.Command("go", "run", "./scripts/build_seekfs.go", "-arch", arch, "-out", outPath)
+				cmd.Dir = root
+			} else {
+				cmd.Env = append(os.Environ(), "GOOS=windows", "GOARCH="+arch, "CGO_ENABLED=0")
+			}
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("build %s (%s): %v\n%s", tgt.pkg, arch, err, string(out))
 			}

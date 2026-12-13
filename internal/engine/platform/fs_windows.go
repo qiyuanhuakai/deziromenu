@@ -226,8 +226,40 @@ func CheckDiskSpace(dir string) (freeBytes uint64, totalBytes uint64, err error)
 
 // ProcessMemoryStats queries Win32 GetProcessMemoryInfo and GetProcessHandleCount for real PrivateBytes/WorkingSet.
 func ProcessMemoryStats() ProcessStats {
+	return processMemoryStats(windows.CurrentProcess())
+}
+
+// ServiceUsage takes one sample without opening the process for VM reads.
+// Ignore stale PIDs after an exit or restart.
+func ServiceUsage(pid int, exe, role string) (model.ProcessUsage, bool) {
+	if pid <= 0 {
+		return model.ProcessUsage{}, false
+	}
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
+	if err != nil {
+		return model.ProcessUsage{}, false
+	}
+	defer windows.CloseHandle(h)
+	buf := make([]uint16, 32768)
+	n := uint32(len(buf))
+	if windows.QueryFullProcessImageName(h, 0, &buf[0], &n) != nil {
+		return model.ProcessUsage{}, false
+	}
+	actual := filepath.Base(windows.UTF16ToString(buf[:n]))
+	if !strings.EqualFold(actual, exe) && !strings.EqualFold(actual, exe+".previous") {
+		return model.ProcessUsage{}, false
+	}
+	st := processMemoryStats(h)
+	return st.Usage(role, pid), st.PrivateBytes != 0 || st.WorkingSetBytes != 0
+}
+
+func processMemoryStats(h windows.Handle) ProcessStats {
 	var stats ProcessStats
-	h := windows.CurrentProcess()
+	var started, exited, kernel, user windows.Filetime
+	if windows.GetProcessTimes(h, &started, &exited, &kernel, &user) == nil {
+		ticks := func(t windows.Filetime) uint64 { return uint64(t.HighDateTime)<<32 | uint64(t.LowDateTime) }
+		stats.CPUTimeMS = (ticks(kernel) + ticks(user)) / 10000
+	}
 	var pmc processMemoryCountersEx
 	pmc.CB = uint32(unsafe.Sizeof(pmc))
 	if r1, _, _ := procGetProcessMemoryInfo.Call(

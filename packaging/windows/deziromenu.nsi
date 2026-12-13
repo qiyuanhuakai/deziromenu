@@ -1,12 +1,13 @@
-; NSIS Per-User Installer for DeziroMenu v0.1.6 (Windows amd64 & arm64, zero elevation required).
+; NSIS Per-User Installer for DeziroMenu v0.1.7 (Windows amd64 & arm64, zero elevation required).
 ; Built with makensis (native or via Docker):
-;   makensis -DVERSION=0.1.6 -DARCH=amd64 -DSTAGE_DIR=... -DICON_PATH=... -DOUT_FILE=... deziromenu.nsi
+;   makensis -DVERSION=0.1.7 -DARCH=amd64 -DSTAGE_DIR=... -DICON_PATH=... -DOUT_FILE=... deziromenu.nsi
 
 Unicode True
 !include "MUI2.nsh"
+!include "LogicLib.nsh"
 
 !ifndef VERSION
-  !define VERSION "0.1.6"
+  !define VERSION "0.1.7"
 !endif
 !ifndef ARCH
   !define ARCH "amd64"
@@ -27,6 +28,11 @@ InstallDir "$LOCALAPPDATA\Programs\DeziroMenu"
 InstallDirRegKey HKCU "Software\DeziroMenu" "InstallDir"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
+VIProductVersion "${VERSION}.0"
+VIAddVersionKey "ProductName" "DeziroMenu"
+VIAddVersionKey "FileDescription" "DeziroMenu Setup"
+VIAddVersionKey "FileVersion" "${VERSION}"
+VIAddVersionKey "LegalCopyright" "DeziroMenu contributors"
 
 Icon "${ICON_PATH}"
 UninstallIcon "${ICON_PATH}"
@@ -48,58 +54,48 @@ UninstallIcon "${ICON_PATH}"
 !insertmacro MUI_LANGUAGE "English"
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
-; Cleanly stop any running DeziroMenu processes before upgrading or overwriting binaries (v0.1.6 REG-032).
-Function .onInit
-  nsExec::ExecToStack 'taskkill /F /IM deziromenu.exe'
-  Pop $0
-  Pop $1
-  nsExec::ExecToStack 'taskkill /F /IM deziromenud.exe'
-  Pop $0
-  Pop $1
-  nsExec::ExecToStack 'taskkill /F /IM deziromenu-extractor.exe'
-  Pop $0
-  Pop $1
-  nsExec::ExecToStack 'taskkill /F /IM deziromenuctl.exe'
-  Pop $0
-  Pop $1
-  nsExec::ExecToStack 'taskkill /F /IM deziromenu-ntfs-helper.exe'
-  Pop $0
-  Pop $1
-  Sleep 400
-FunctionEnd
+; Do this only when the user actually installs into the registered
+; directory or uninstalls. Cancelling the wizard must not stop anything.
+!macro CloseLauncher
+  ReadRegStr $0 HKCU "Software\DeziroMenu" "InstallDir"
+  ${If} $0 == "$INSTDIR"
+  ${AndIf} ${FileExists} "$INSTDIR\deziromenu.exe"
+    nsExec::ExecToStack /TIMEOUT=4000 '"$INSTDIR\deziromenu.exe" --quit-installation "$INSTDIR\deziromenu.exe"'
+    Pop $0
+    Pop $1
+    Sleep 450
+  ${EndIf}
+!macroend
 
-Function un.onInit
-  nsExec::ExecToStack 'taskkill /F /IM deziromenu.exe'
-  Pop $0
-  Pop $1
-  nsExec::ExecToStack 'taskkill /F /IM deziromenud.exe'
-  Pop $0
-  Pop $1
-  nsExec::ExecToStack 'taskkill /F /IM deziromenu-extractor.exe'
-  Pop $0
-  Pop $1
-  nsExec::ExecToStack 'taskkill /F /IM deziromenuctl.exe'
-  Pop $0
-  Pop $1
-  nsExec::ExecToStack 'taskkill /F /IM deziromenu-ntfs-helper.exe'
-  Pop $0
-  Pop $1
-  Sleep 400
-FunctionEnd
+; A running NTFS session owns both images. Windows allows an image to
+; continue running under its old name while the next version is installed.
+; Retry cleanup of the old images on the next installation or uninstall.
+!macro InstallEngineImage image
+  Delete "$INSTDIR\${image}.previous"
+  Rename "$INSTDIR\${image}" "$INSTDIR\${image}.previous"
+  ClearErrors
+  File "${STAGE_DIR}\${image}"
+  Delete "$INSTDIR\${image}.previous"
+  ClearErrors
+!macroend
 
 Section "DeziroMenu Core (Required)" SecCore
   SectionIn RO
+  !insertmacro CloseLauncher
   SetOutPath "$INSTDIR"
 
   File "${STAGE_DIR}\deziromenu.exe"
-  File "${STAGE_DIR}\deziromenud.exe"
+  !insertmacro InstallEngineImage "deziromenud.exe"
+  !insertmacro InstallEngineImage "seekfs.exe"
   File "${STAGE_DIR}\deziromenuctl.exe"
-  File "${STAGE_DIR}\deziromenu-extractor.exe"
-  File "${STAGE_DIR}\deziromenu-ntfs-helper.exe"
+  File "${STAGE_DIR}\seekfs-LICENSE"
+  File "${STAGE_DIR}\seekfs-NOTICE.md"
+  Delete "$INSTDIR\deziromenu-extractor.exe"
+  Delete "$INSTDIR\deziromenu-ntfs-helper.exe"
   File "${ICON_PATH}"
   File "${STAGE_DIR}\README.md"
-  File /nonfatal "${STAGE_DIR}\LICENSE"
-  File /nonfatal "${STAGE_DIR}\THIRD_PARTY_NOTICES.md"
+  File "${STAGE_DIR}\LICENSE"
+  File "${STAGE_DIR}\THIRD_PARTY_NOTICES.md"
 
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 
@@ -125,10 +121,11 @@ SectionEnd
 
 Section /o "Start DeziroMenu at sign-in" SecAutostart
   ; Single user-level autostart entry (Spec §17.2)
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "DeziroMenu" '"$INSTDIR\deziromenu.exe"'
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "DeziroMenu" '"$INSTDIR\deziromenu.exe" --background'
 SectionEnd
 
 Section "Uninstall"
+  !insertmacro CloseLauncher
   ; Remove binaries, shortcuts, and autostart ONLY.
   ; Preserves %LOCALAPPDATA%\DeziroMenu user data by default and NEVER touches indexed user files (Spec §14.3).
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "DeziroMenu"
@@ -142,6 +139,11 @@ Section "Uninstall"
 
   Delete "$INSTDIR\deziromenu.exe"
   Delete "$INSTDIR\deziromenud.exe"
+  Delete "$INSTDIR\deziromenud.exe.previous"
+  Delete "$INSTDIR\seekfs.exe"
+  Delete "$INSTDIR\seekfs.exe.previous"
+  Delete "$INSTDIR\seekfs-LICENSE"
+  Delete "$INSTDIR\seekfs-NOTICE.md"
   Delete "$INSTDIR\deziromenuctl.exe"
   Delete "$INSTDIR\deziromenu-extractor.exe"
   Delete "$INSTDIR\deziromenu-ntfs-helper.exe"

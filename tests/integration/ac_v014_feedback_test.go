@@ -98,34 +98,20 @@ func TestV014_ContractsConfigDefaultsAndI18n(t *testing.T) {
 	}
 }
 
-// TestV014_EngineNTFSSDDLAndLiveScanProgress verifies:
-// - HelperPipeSDDL includes S:(ML;;NW;;;ME) (Medium Mandatory Integrity Label) and PIPE_REJECT_REMOTE_CLIENTS
-// - ntfs_accel.go streams MFT batches via CompactWalkBuilder (no legacy map[string]*IndexedEntry heap explosion)
-// - Live EventIndexStatus progress ticks (SourceStateScanning with Scanned > 0) fire before SourceStateReady.
+// Both the supervisor and seekfs service must allow the user's medium
+// integrity GUI, without opening the pipe to other users.
 func TestV014_EngineNTFSSDDLAndLiveScanProgress(t *testing.T) {
-	root := repoRoot(t)
-	authBytes, err := os.ReadFile(filepath.Join(root, "internal", "engine", "ntfshelper", "auth_windows.go"))
-	if err != nil {
-		t.Fatalf("read auth_windows.go: %v", err)
+	ipc := readRepoSource(t, "internal", "engine", "platform", "ipc_windows.go")
+	managed := readRepoSource(t, "internal", "engine", "seekfs", "process_windows.go")
+	if !strings.Contains(ipc, "PIPE_REJECT_REMOTE_CLIENTS") {
+		t.Fatal("control pipe accepts remote clients")
 	}
-	authSrc := string(authBytes)
-	if !strings.Contains(authSrc, "S:(ML;;NW;;;ME)") {
-		t.Errorf("NTFS SDDL VIOLATION: auth_windows.go missing Medium Mandatory Integrity Label S:(ML;;NW;;;ME)")
-	}
-	if !strings.Contains(authSrc, "PIPE_REJECT_REMOTE_CLIENTS") {
-		t.Errorf("NTFS SECURITY VIOLATION: auth_windows.go missing PIPE_REJECT_REMOTE_CLIENTS")
-	}
-
-	ntfsAccelBytes, err := os.ReadFile(filepath.Join(root, "internal", "engine", "core", "ntfs_accel.go"))
-	if err != nil {
-		t.Fatalf("read ntfs_accel.go: %v", err)
-	}
-	ntfsAccelSrc := string(ntfsAccelBytes)
-	if !strings.Contains(ntfsAccelSrc, "CompactWalkBuilder") {
-		t.Errorf("NTFS MEMORY VIOLATION: ntfs_accel.go must stream into CompactWalkBuilder")
-	}
-	if strings.Contains(ntfsAccelSrc, "make(map[string]*IndexedEntry") {
-		t.Errorf("NTFS MEMORY VIOLATION: ntfs_accel.go still allocates legacy map[string]*IndexedEntry")
+	for _, src := range []string{ipc, managed} {
+		for _, guard := range []string{"S:(ML;;NW;;;ME)", "D:P(A;;GA;;;"} {
+			if !strings.Contains(src, guard) {
+				t.Errorf("missing %s", guard)
+			}
+		}
 	}
 
 	// Verify live EventIndexStatus progress events during a real directory walk (2,500 files).

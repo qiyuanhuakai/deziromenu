@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 	"time"
 
@@ -105,6 +106,44 @@ func TestCLIHeadlessSearchSourcesAndDiagnostics(t *testing.T) {
 		t.Fatalf("diagnostics failed: code=%d stderr=%s", code, errBuf.String())
 	}
 
+	invoke := func(want int, args ...string) {
+		t.Helper()
+		out.Reset()
+		errBuf.Reset()
+		code := run(append([]string{"--no-start", "--json", "--ipc", addr}, args...), &out, &errBuf)
+		if code != want {
+			t.Fatalf("command %v returned %d, want %d: %s", args, code, want, errBuf.String())
+		}
+		if err := eng.WaitIdle(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id := eng.ListSources().Sources[0].SourceID
+	sub := filepath.Join(dataDir, "docs")
+	if err := os.Mkdir(sub, 0700); err != nil {
+		t.Fatal(err)
+	}
+	invoke(ExitOK, "content", "configure", "--source", id, "--include", sub, "--exclude", "*.temp", "--encoding", "utf-8")
+	invoke(ExitOK, "content", "configure", "--source", id, "--enable=false")
+	invoke(ExitOK, "content", "configure", "--source", id, "--disk-budget-mb", "256")
+	cp := eng.ListSources().Sources[0].ContentPolicy
+	if cp.Enabled || cp.ExplicitEncoding != "utf-8" || !slices.Equal(cp.IncludePaths, []string{sub}) || !slices.Equal(cp.ExcludeGlobs, []string{"*.temp"}) {
+		t.Fatalf("CLI replaced existing policy: %+v", cp)
+	}
+	invoke(ExitInvalidArgs, "content", "configure", "--include", sub)
+	invoke(ExitOK, "content", "configure", "--exclude", "*.json")
+	if !slices.Equal(eng.ListSources().GlobalContentExcludeGlobs, []string{"*.json"}) {
+		t.Fatal("missing exclusion")
+	}
+	invoke(ExitOK, "content", "configure", "--clear-excludes")
+	if len(eng.ListSources().GlobalContentExcludeGlobs) != 0 {
+		t.Fatal("empty exclusion list lost over IPC")
+	}
+	invoke(ExitOK, "sources", "update", "--source", id, "--names=false", "--content=true")
+	src := eng.ListSources().Sources[0]
+	if !src.ContentPolicy.Enabled || src.NamePolicy.Enabled || !slices.Equal(src.ContentPolicy.IncludePaths, []string{sub}) {
+		t.Fatal("failed to switch to content-only mode")
+	}
 	// 6. daemon stop
 	out.Reset()
 	errBuf.Reset()

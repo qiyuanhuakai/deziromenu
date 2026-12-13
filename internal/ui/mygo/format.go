@@ -350,8 +350,8 @@ func FormatSanitizedDiagnostics(d *model.DiagnosticsSummary) string {
 	fmt.Fprintf(&b, "App: %s %s (%s) on %s/%s\n", d.Version.AppName, d.Version.AppVersion, d.Version.AppID, d.Version.Platform, d.Version.Arch)
 	fmt.Fprintf(&b, "Versions: protocol=v%d config=v%d index=v%d go=%s\n",
 		d.Version.ProtocolVersion, d.Version.ConfigSchemaVersion, d.Version.IndexFormatVersion, d.Version.GoVersion)
-	fmt.Fprintf(&b, "Engine: seekfs=%s fork=%s owner=%s instance=%s uptime=%ds\n",
-		d.Version.SeekfsBaseline, d.Version.ForkVersion, d.OwnerMode, d.InstanceID, d.UptimeSec)
+	fmt.Fprintf(&b, "Engine: %s owner=%s instance=%s uptime=%ds\n",
+		d.Version.BackendLabel(), d.OwnerMode, d.InstanceID, d.UptimeSec)
 
 	if d.Capabilities.Desktop != nil {
 		dc := d.Capabilities.Desktop
@@ -385,6 +385,9 @@ func FormatSanitizedDiagnostics(d *model.DiagnosticsSummary) string {
 		FormatBytesValue(d.Memory.IndexDiskBytes),
 		d.Memory.ActiveWorkers, d.Memory.WatchCount)
 
+	for _, p := range d.Processes {
+		fmt.Fprintf(&b, "  %s (PID %d) ws=%s private=%s cpu=%.3f s\n", p.Role, p.PID, FormatBytesValue(int64(p.WorkingSetBytes)), FormatBytesValue(int64(p.PrivateBytes)), float64(p.CPUTimeMS)/1000)
+	}
 	fmt.Fprintf(&b, "Sources (%d):\n", len(d.Sources))
 	for _, s := range d.Sources {
 		fmt.Fprintf(&b, "  - [%s] state=%s mode=%s gen=%d indexed=%d pending=%d skipped=%d failed=%d\n",

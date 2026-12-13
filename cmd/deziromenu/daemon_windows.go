@@ -3,6 +3,8 @@
 package main
 
 import (
+	"context"
+	"github.com/qiyuanhuakai/deziromenu/internal/engine/seekfs"
 	"os/exec"
 	"sync"
 	"syscall"
@@ -13,8 +15,8 @@ import (
 )
 
 var (
-	shell32DLL              = windows.NewLazySystemDLL("shell32.dll")
-	procSetAppUserModelID   = shell32DLL.NewProc("SetCurrentProcessExplicitAppUserModelID")
+	shell32DLL            = windows.NewLazySystemDLL("shell32.dll")
+	procSetAppUserModelID = shell32DLL.NewProc("SetCurrentProcessExplicitAppUserModelID")
 )
 
 func setProcessAppUserModelID(appID string) {
@@ -38,12 +40,12 @@ func configureDaemonCmd(cmd *exec.Cmd) {
 // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE so Tray Quit (or crash) NEVER leaves an orphaned
 // deziromenud.exe or deziromenu-extractor.exe scanning process running (v0.1.5 REG-035).
 type daemonSupervisor struct {
-	mu      sync.Mutex
-	job     windows.Handle
-	cmd     *exec.Cmd
-	done    chan struct{}
-	pid     int
-	closed  bool
+	mu     sync.Mutex
+	job    windows.Handle
+	cmd    *exec.Cmd
+	done   chan struct{}
+	pid    int
+	closed bool
 }
 
 func newDaemonSupervisor() *daemonSupervisor {
@@ -143,4 +145,10 @@ func (s *daemonSupervisor) TerminateAndClose(graceWait time.Duration) {
 		case <-time.After(500 * time.Millisecond):
 		}
 	}
+}
+
+func stopManagedSeekFS() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return seekfs.StopSession(ctx)
 }

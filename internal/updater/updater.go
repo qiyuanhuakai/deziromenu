@@ -87,9 +87,9 @@ type Client struct {
 	userAgent      string
 	githubToken    string
 
-	mu            sync.Mutex
-	cachedETag    string
-	cachedAPIRel  *GitHubRelease
+	mu           sync.Mutex
+	cachedETag   string
+	cachedAPIRel *GitHubRelease
 }
 
 // NormalizeVersion strips any number of leading "v"/"V" prefixes so versions never render as "vv0.1.2".
@@ -747,9 +747,29 @@ func VerifyFileSHA256(path, expectedHex string) error {
 }
 
 // PrepareAndLaunchUpgrade runs the Spec §17.1 safe upgrade pipeline in strict order:
-// VerifyFileSHA256 -> StopWrites -> CommitCheckpoint -> StopEngine -> StopAllHelpers -> LaunchInstaller -> QuitSelf.
+// The default Windows launcher pins the file before hashing and verifies its
+// Authenticode signature before any shutdown hook can interrupt the GUI.
 func PrepareAndLaunchUpgrade(ctx context.Context, installerPath, expectedSHA256 string, hooks UpgradeHooks) error {
-	if err := VerifyFileSHA256(installerPath, expectedSHA256); err != nil {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// Custom launchers own their platform checks. The production path always
+	// uses the native verifier and keeps the checked file open until launch.
+	if hooks.LaunchInstaller == nil {
+		absolute, err := filepath.Abs(installerPath)
+		if err != nil {
+			return err
+		}
+		installerPath = absolute
+		release, err := verifyInstaller(installerPath, expectedSHA256)
+		if err != nil {
+			return err
+		}
+		defer release()
+	} else if err := VerifyFileSHA256(installerPath, expectedSHA256); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if hooks.StopWrites != nil {
@@ -771,9 +791,6 @@ func PrepareAndLaunchUpgrade(ctx context.Context, installerPath, expectedSHA256 
 		if err := hooks.StopAllHelpers(ctx); err != nil {
 			return fmt.Errorf("upgrade stop helpers failed: %w", err)
 		}
-	} else if hooks.LaunchInstaller == nil {
-		// Real production upgrade path: terminate any lingering sibling binaries before installer overwrites them.
-		_ = StopSiblingProcesses(ctx)
 	}
 	var launchErr error
 	if hooks.LaunchInstaller != nil {

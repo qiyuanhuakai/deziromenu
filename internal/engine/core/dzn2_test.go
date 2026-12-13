@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -205,5 +207,52 @@ func TestDZN2Scaled200kShardFootprintAndQueryLatency(t *testing.T) {
 		float64(sizeBytes)/(1024.0*1024.0), buildDur, qDur, float64(ms.HeapAlloc)/(1024.0*1024.0))
 	if sizeBytes > (20 << 20) {
 		t.Fatalf("200k DZN2 shard size %.2f MiB exceeded 20 MiB", float64(sizeBytes)/(1024.0*1024.0))
+	}
+}
+
+func TestDZN2PrefixAndDeepPaths(t *testing.T) {
+	root := t.TempDir()
+	top := filepath.Join(root, "A")
+	deep := filepath.Join(top, strings.Repeat("深"+string(filepath.Separator), 90), "leaf.txt")
+	paths := []string{top, filepath.Join(root, "A-1"), filepath.Join(root, "A0"), filepath.Join(root, "AA", "sibling"), filepath.Join(top, "a", "child"), deep, filepath.Join(root, "z-last.txt")}
+	if runtime.GOOS == "linux" {
+		paths = append(paths, filepath.Join(top, "literal\\", "\\"), filepath.Join(top, "a\\b", "x"), filepath.Join(top, "x\xff", "byte"))
+	}
+	slices.Sort(paths)
+	builder := NewCompactWalkBuilder(len(paths))
+	for i, path := range paths {
+		builder.Add(filepath.Dir(path), filepath.Base(path), uint64(i+1), 0, 0, model.TypeGroupDocument, "", 1, path == top, false, false, true, true, true)
+	}
+	sha, _, err := WriteDZN2ShardFromCompact(root, "deep.dzn", []string{"one"}, builder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	index, err := OpenDZN2Mapped(filepath.Join(root, "deep.dzn"), sha)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer index.Close()
+	scratch := make([]byte, 0, 1024)
+	for i, want := range paths {
+		if got := string(index.NativePathInto(uint32(i), scratch)); got != want {
+			t.Fatalf("round trip %q != %q", got, want)
+		}
+		if id, ok := index.FindByNativePath(want, true, scratch); !ok || int(id) != i {
+			t.Fatalf("lookup %q = %d, %v", want, id, ok)
+		}
+	}
+	for _, path := range []string{root, top, directoryPrefix(top), filepath.Dir(deep), filepath.Join(root, "missing"), filepath.Join(top, "literal\\")} {
+		first, last := index.FindPrefixRange(path, scratch)
+		for i, p := range paths {
+			if (first <= uint32(i) && uint32(i) < last) != strings.HasPrefix(p, directoryPrefix(path)) {
+				t.Fatalf("range %q = [%d,%d) for %q", path, first, last, p)
+			}
+		}
+	}
+	if _, ok := index.FindByNativePath(filepath.Join(root, "Z-LAST.txt"), false, scratch); !ok {
+		t.Fatal("case-insensitive direct child after nested directory skipped")
+	}
+	if _, ok := index.FindByNativePath(filepath.Join(root, "leaf.txt"), false, scratch); ok {
+		t.Fatal("wrong parent matched")
 	}
 }

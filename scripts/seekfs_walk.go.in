@@ -1,0 +1,127 @@
+// DeziroMenu integration for the upstream seekfs directory watcher.
+// Only the private walk service receives this setting. Enumeration, indexing,
+// content, query planning, persistence and USN replay all remain in seekfs.
+package main
+
+import (
+	"encoding/binary"
+	"os"
+	"path/filepath"
+	"slices"
+	"time"
+	"unicode/utf16"
+)
+
+var menuWalkExclusions = contentNormalizeSkipPatterns(filepath.SplitList(os.Getenv("DEZIROMENU_SEEKFS_WALK_EXCLUDE")))
+
+func menuSkipWalkPath(path string) bool {
+	return len(menuWalkExclusions) > 0 && contentUserSkipMatch(contentNormPath(path), menuWalkExclusions)
+}
+
+// Suppress only batches made up entirely of excluded paths. A mixed,
+// malformed or overflow batch must cause a refresh.
+func menuSkipWalkBatch(root string, buf []byte) bool {
+	if len(menuWalkExclusions) == 0 {
+		return false
+	}
+	for len(buf) >= 12 {
+		next := int(binary.LittleEndian.Uint32(buf))
+		length := int(binary.LittleEndian.Uint32(buf[8:]))
+		if length <= 0 || length%2 != 0 || length > len(buf)-12 {
+			return false
+		}
+		name := make([]uint16, length/2)
+		for i := range name {
+			name[i] = binary.LittleEndian.Uint16(buf[12+i*2:])
+		}
+		if !menuSkipWalkPath(filepath.Join(root, string(utf16.Decode(name)))) {
+			return false
+		}
+		if next == 0 {
+			return true
+		}
+		if next < 12+length || next > len(buf) {
+			return false
+		}
+		buf = buf[next:]
+	}
+	return false
+}
+
+// Upstream refreshes a walk index by re-enumerating the root. Bound the
+// duty cycle on busy trees, including after a notification buffer overflow.
+func menuDebounceWalk(delay time.Duration, next time.Time) time.Duration {
+	if len(menuWalkExclusions) == 0 {
+		return delay
+	}
+	return max(delay, 750*time.Millisecond, time.Until(next))
+}
+
+// ReadDirectoryChanges only covers changes since the watcher started. Ask the
+// existing seekfs walker to reconcile each *reused* database once, behind
+// queries, with only one startup walk active at a time across roots.
+var menuCheckSlot = make(chan struct{}, 1)
+
+func menuCachedWalk(db string) bool {
+	return slices.Contains(filepath.SplitList(os.Getenv("DEZIROMENU_SEEKFS_WALK_CACHED")), filepath.Base(db))
+}
+
+func (s *goSearchService) menuValidateCache(vol *serviceVolumeIndex) {
+	select {
+	case <-s.stop:
+		return
+	case <-time.After(300 * time.Millisecond):
+	}
+	select {
+	case <-s.stop:
+		return
+	case menuCheckSlot <- struct{}{}:
+	}
+	defer func() { <-menuCheckSlot }()
+	if err := s.rebuildWalkVolumeInPlace(vol, "startup"); err != nil {
+		serviceLog("cached walk refresh db=%s err=%v", vol.dbPath, err)
+	}
+}
+
+// Called under seekfs's walkMu. A walk index assigns record ids in WalkDir
+// order. Compare one record at a time, keeping only the active parent stack.
+// A mismatch stops verification immediately and delegates the rebuild to
+// seekfs. An unchanged tree needs no new index, rewrite or content work.
+func menuWalkUnchanged(idx *Index) bool {
+	if idx == nil || !idx.Compact || len(idx.Roots) != 1 {
+		return false
+	}
+	type parent struct {
+		path string
+		id   int32
+	}
+	var dirs []parent
+	i := 0
+	err := menuWalkRoot(idx.Roots[0], nil, func(path string, info os.FileInfo) error {
+		if i >= idx.entryCount() {
+			return os.ErrInvalid
+		}
+		dir := filepath.Dir(path)
+		for len(dirs) > 0 && dirs[len(dirs)-1].path != dir {
+			dirs = dirs[:len(dirs)-1]
+		}
+		parentID := int32(-1)
+		if len(dirs) > 0 {
+			parentID = dirs[len(dirs)-1].id
+		}
+		rec := idx.compactRecord(i)
+		// Directory mtimes may be reported from different cached directory
+		// entries. Names, parent ids and record count already cover all moves.
+		if rec.Parent != parentID || (i > 0 && rec.Name != info.Name()) ||
+			os.FileMode(rec.Mode).IsDir() != info.IsDir() ||
+			(!info.IsDir() && (rec.ModUnix != info.ModTime().UnixNano() || rec.Size != info.Size())) {
+			return os.ErrInvalid
+		}
+		if info.IsDir() {
+			dirs = append(dirs, parent{path, int32(i)})
+		}
+		i++
+		return nil
+	})
+	return err == nil && i == idx.entryCount()
+}

@@ -23,12 +23,18 @@ const (
 	rtVersion   uint32 = 16
 )
 
-func inspectPE(path string, expectGUI bool) error {
+func inspectPE(path string, expectGUI bool, arch string) error {
 	f, err := pe.Open(path)
 	if err != nil {
 		return fmt.Errorf("pe.Open(%s): %w", path, err)
 	}
 	defer f.Close()
+	if arch != "" {
+		want := map[string]uint16{"amd64": pe.IMAGE_FILE_MACHINE_AMD64, "arm64": pe.IMAGE_FILE_MACHINE_ARM64}[arch]
+		if want == 0 || f.Machine != want {
+			return fmt.Errorf("%s: machine=%#x, want %s", path, f.Machine, arch)
+		}
+	}
 
 	var subsys uint16
 	switch oh := f.OptionalHeader.(type) {
@@ -91,6 +97,7 @@ func inspectPE(path string, expectGUI bool) error {
 
 func main() {
 	guiName := flag.String("gui", "deziromenu.exe", "Basename that must have Subsystem=2 (WINDOWS_GUI)")
+	arch := flag.String("arch", "", "optional expected architecture (amd64 or arm64)")
 	flag.Parse()
 	if flag.NArg() == 0 {
 		fmt.Fprintln(os.Stderr, "usage: verify_winres.go [-gui deziromenu.exe] <exe>...")
@@ -99,7 +106,7 @@ func main() {
 	failed := false
 	for _, p := range flag.Args() {
 		expectGUI := strings.EqualFold(filepath.Base(p), *guiName)
-		if err := inspectPE(p, expectGUI); err != nil {
+		if err := inspectPE(p, expectGUI, *arch); err != nil {
 			fmt.Fprintf(os.Stderr, "FAIL %v\n", err)
 			failed = true
 		}

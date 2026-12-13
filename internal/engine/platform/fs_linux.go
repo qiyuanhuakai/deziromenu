@@ -182,6 +182,10 @@ func CheckDiskSpace(dir string) (freeBytes uint64, totalBytes uint64, err error)
 // ProcessMemoryStats reads /proc/self/smaps_rollup and /proc/self/fd for real PSS, Private memory, and FD count (Spec §15.1).
 func ProcessMemoryStats() ProcessStats {
 	var stats ProcessStats
+	var usage unix.Rusage
+	if unix.Getrusage(unix.RUSAGE_SELF, &usage) == nil {
+		stats.CPUTimeMS = uint64(usage.Utime.Nano()+usage.Stime.Nano()) / 1000000
+	}
 	if f, err := os.Open("/proc/self/smaps_rollup"); err == nil {
 		defer f.Close()
 		var privClean, privDirty, pss, rss uint64

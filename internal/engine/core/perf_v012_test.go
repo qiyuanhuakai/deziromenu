@@ -365,6 +365,28 @@ func TestV012_HighChurnWatcherOverlayZeroFullShardRebuilds(t *testing.T) {
 	if ds := eng.DeltaStats(); ds.Upserts != 0 || ds.MaskedBaseDocs != 0 || ds.DirtyCount != 0 {
 		t.Fatalf("expected empty delta after compaction, got %+v", ds)
 	}
+	// A paused location is hidden from search. Reopen the committed shard
+	// independently before resuming so a rescan cannot mask a bad compaction.
+	eng.mu.RLock()
+	path, digest := filepath.Join(indexDir, eng.currentNameShard), eng.currentNameSHA256
+	eng.mu.RUnlock()
+	committed, err := OpenDZN2Mapped(path, digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, found := committed.FindByNativePath(filepath.Join(churnDir, "live_churn_0499.log"), cs, nil)
+	_, deleted := committed.FindByNativePath(victimFile, cs, nil)
+	_ = committed.Close()
+	if !found || deleted {
+		t.Fatalf("compacted DZN2 contains new=%v removed=%v", found, deleted)
+	}
+	if b := eng.Search(ctx, model.SearchRequest{Scope: model.ScopeFiles, Query: astNew, Limit: 10}); len(b.Items) != 0 {
+		t.Fatal("paused location still visible")
+	}
+	eng.ResumeIndex(srcID)
+	if err := eng.WaitIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
 	if b := eng.Search(ctx, model.SearchRequest{RequestID: "c7", Scope: model.ScopeFiles, Query: astNew, Limit: 10}); len(b.Items) != 1 {
 		t.Fatalf("expected live_churn_0499.log persisted in compacted DZN2, got %d", len(b.Items))
 	}

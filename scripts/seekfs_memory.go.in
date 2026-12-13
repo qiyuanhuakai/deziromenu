@@ -1,0 +1,92 @@
+// DeziroMenu integration for the upstream Windows seekfs process.
+// Keep the existing v9 reader, search planner, volume builder and replay code.
+package main
+
+import (
+	"runtime/debug"
+	"sync"
+	"time"
+
+	"golang.org/x/sys/windows"
+)
+
+// Apply these choices only to services/databases we own. A standalone use
+// of the bundled CLI keeps seekfs's default compact writer and idle policy.
+var menuPrivate = envBool("DEZIROMENU_SEEKFS_PRIVATE")
+
+// Both representations are part of seekfs v9. The two-part form lets the
+// existing reader map the inverse permutation instead of allocating and
+// populating one uint32 per record per sort key at every service start.
+func menuRankSection(order, rank []uint32) []byte {
+	if menuPrivate && len(rank) > 0 {
+		return encodeUint32Section(order, rank)
+	}
+	return encodeUint32Section(order)
+}
+
+var menuIdle struct {
+	sync.Mutex
+	timer       *time.Timer
+	until, last time.Time
+}
+
+// Coalesce a whole burst of searches or rebuilds into one release. There is
+// no ticker in a sleeping service. Info/status requests do not reset it.
+func (s *goSearchService) menuAfterActivity() {
+	if !menuPrivate {
+		return
+	}
+	menuIdle.Lock()
+	defer menuIdle.Unlock()
+	now := time.Now()
+	menuIdle.until = now.Add(15 * time.Second)
+	if earliest := menuIdle.last.Add(2 * time.Minute); menuIdle.until.Before(earliest) {
+		menuIdle.until = earliest
+	}
+	if menuIdle.timer == nil {
+		menuIdle.timer = time.AfterFunc(menuIdle.until.Sub(now), s.menuRelease)
+	}
+}
+
+func (s *goSearchService) menuRelease() {
+	menuIdle.Lock()
+	if remaining := time.Until(menuIdle.until); remaining > 0 {
+		menuIdle.timer.Reset(remaining)
+		menuIdle.Unlock()
+		return
+	}
+	menuIdle.timer = nil
+	menuIdle.Unlock()
+	select {
+	case <-s.stop:
+		return
+	default:
+	}
+	s.indexMu.RLock()
+	busy := s.loading
+	s.indexMu.RUnlock()
+	s.settingsVolumeMu.Lock()
+	busy = busy || len(s.settingsVolumeTasks) > 0
+	s.settingsVolumeMu.Unlock()
+	if c := s.contentHealthSnapshot(); c != nil {
+		busy = busy || c.State == "indexing" || c.State == "building" || c.QueueDepth > 0
+	}
+	if busy || serviceActiveQueries.Load() != 0 || time.Since(time.Unix(0, serviceLastQueryUnixNano.Load())) < 15*time.Second {
+		s.menuAfterActivity()
+		return
+	}
+	menuIdle.Lock()
+	if menuIdle.timer != nil {
+		menuIdle.Unlock()
+		return
+	}
+	menuIdle.last = time.Now()
+	menuIdle.Unlock()
+	serviceReleaseIdleCaches(s)
+	debug.FreeOSMemory()
+	// Let Windows reclaim the cold pages of the mapped index. This doesn't
+	// change the DB, process memory limit, or mappings needed by later reads.
+	if serviceActiveQueries.Load() == 0 {
+		_ = windows.SetProcessWorkingSetSizeEx(windows.CurrentProcess(), ^uintptr(0), ^uintptr(0), 0)
+	}
+}

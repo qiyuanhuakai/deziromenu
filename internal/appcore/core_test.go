@@ -38,6 +38,7 @@ type mockDesktop struct {
 	captureOnCancel  func()
 	captureTrigger   model.HotkeyTrigger
 	ntfsElevatedHits atomic.Int32
+	ntfsLaunch       func() error
 	trimWSHits       atomic.Int32
 	launchGate       chan struct{} // optional block to test async race / epoch fencing
 	validateOverride func(model.AppEntry) (bool, string)
@@ -196,6 +197,9 @@ func (m *mockDesktop) PickFile(string, []string) (string, error) { return "", ni
 func (m *mockDesktop) SaveFile(string, string) (string, error)   { return "", nil }
 func (m *mockDesktop) LaunchNTFSHelperElevated(string) error {
 	m.ntfsElevatedHits.Add(1)
+	if m.ntfsLaunch != nil {
+		return m.ntfsLaunch()
+	}
 	return nil
 }
 func (m *mockDesktop) TrimWorkingSet() error {
@@ -236,17 +240,17 @@ func (m *mockDesktop) DispatchMain(fn func())           { fn() }
 
 // mockEngine implements EngineClient for headless AppCore tests.
 type mockEngine struct {
-	mu           sync.Mutex
-	instanceID   string
-	sources      []model.Source
-	statuses     []model.IndexStatus
-	ntfsHelper   *model.NTFSHelperInfo
-	updateFn     func(ctx context.Context, params protocol.SourcesUpdateParams) (*protocol.SourcesUpdateResult, error)
-	searchFn     func(ctx context.Context, params protocol.SearchParams) (*model.SearchBatch, error)
-	searchCalls  atomic.Int32
-	cancelCalls  atomic.Int32
-	trimCalls    atomic.Int32
-	onEventFn    func(protocol.Frame)
+	mu          sync.Mutex
+	instanceID  string
+	sources     []model.Source
+	statuses    []model.IndexStatus
+	ntfsHelper  *model.NTFSHelperInfo
+	updateFn    func(ctx context.Context, params protocol.SourcesUpdateParams) (*protocol.SourcesUpdateResult, error)
+	searchFn    func(ctx context.Context, params protocol.SearchParams) (*model.SearchBatch, error)
+	searchCalls atomic.Int32
+	cancelCalls atomic.Int32
+	trimCalls   atomic.Int32
+	onEventFn   func(protocol.Frame)
 }
 
 func newMockEngine() *mockEngine {
@@ -673,7 +677,9 @@ func TestCoreCursorExpiredResetsAndPartialStripsNextCursor(t *testing.T) {
 
 	// Partial result must strip NextCursor -> HasMore == false.
 	_ = core.DispatchSync(Action{Type: ActionSetQuery, Query: "shortcjk"})
-	waitUntil(t, 2*time.Second, func() bool { return len(core.Snapshot().FileResults) == 1 && core.Snapshot().FileResults[0].ResultID == "f:1" })
+	waitUntil(t, 2*time.Second, func() bool {
+		return len(core.Snapshot().FileResults) == 1 && core.Snapshot().FileResults[0].ResultID == "f:1"
+	})
 	if core.Snapshot().HasMore {
 		t.Fatalf("expected HasMore=false on partial result")
 	}
@@ -731,6 +737,61 @@ func TestCoreAppsTop5ExpandHiddenHistoryExclusionAndDiagnostics(t *testing.T) {
 	desk.mu.Unlock()
 	if len(copied) == 0 {
 		t.Fatalf("expected diagnostics copied to clipboard")
+	}
+}
+
+func TestManualElevationDoesNotBlockOrRewriteUserModes(t *testing.T) {
+	desk, eng := newMockDesktop(), newMockEngine()
+	eng.sources[0].Mode = model.SourceModeAuto
+	eng.ntfsHelper = &model.NTFSHelperInfo{Installed: true}
+	var modeWrites atomic.Int32
+	eng.updateFn = func(context.Context, protocol.SourcesUpdateParams) (*protocol.SourcesUpdateResult, error) {
+		modeWrites.Add(1)
+		return &protocol.SourcesUpdateResult{}, nil
+	}
+	consent := make(chan struct{})
+	release := sync.OnceFunc(func() { close(consent) })
+	defer release()
+	desk.ntfsLaunch = func() error {
+		<-consent
+		eng.mu.Lock()
+		eng.ntfsHelper = &model.NTFSHelperInfo{Installed: true, Running: true, Available: true, ModeSummary: "seekfs service"}
+		eng.mu.Unlock()
+		return nil
+	}
+	core := newTestCore(t, desk, eng)
+	waitUntil(t, 2*time.Second, func() bool { return len(core.Snapshot().Sources) == 1 })
+	responded := make(chan struct{})
+	go func() {
+		defer close(responded)
+		_ = core.DispatchSync(Action{Type: ActionLaunchNTFSHelperElevated})
+		_ = core.DispatchSync(Action{Type: ActionLaunchNTFSHelperElevated})
+		_ = core.DispatchSync(Action{Type: ActionOpenSearch})
+	}()
+	select {
+	case <-responded:
+	case <-time.After(2 * time.Second):
+		t.Fatal("UAC blocked the event loop")
+	}
+	waitUntil(t, 2*time.Second, func() bool { return desk.ntfsElevatedHits.Load() == 1 })
+	release()
+	waitUntil(t, 2*time.Second, func() bool {
+		vm := core.Snapshot()
+		return vm.NTFSHelper != nil && vm.NTFSHelper.Available
+	})
+	if desk.ntfsElevatedHits.Load() != 1 || modeWrites.Load() != 0 || core.Snapshot().Sources[0].Mode != model.SourceModeAuto {
+		t.Fatal("duplicate elevation or changed Auto mode")
+	}
+}
+
+func TestIgnoreStaleSourceAndProgressResponses(t *testing.T) {
+	c := &Core{lastEventSeq: 7}
+	c.sourceRefreshID.Store(3)
+	if c.handleBackendSourcesLoadedLocked(internalEvent{sourceRequestID: 2, sourcesRes: &protocol.SourcesListResult{Sources: []model.Source{{SourceID: "removed"}}}}) || len(c.vm.Sources) != 0 {
+		t.Fatal("late list resurrected a removed source")
+	}
+	if c.handleBackendSourcesLoadedLocked(internalEvent{statusesRes: &protocol.IndexStatusResult{EventSeq: 6, Statuses: []model.IndexStatus{{SourceID: "stale"}}}}) || len(c.vm.IndexStatuses) != 0 {
+		t.Fatal("late poll overrode a newer event")
 	}
 }
 
@@ -1207,9 +1268,7 @@ func TestCoreV012DefaultSourceOriginBatchHideAliasesCaptureLowMemoryAndExport(t 
 	})
 
 	_ = core.DispatchSync(Action{Type: ActionLaunchNTFSHelperElevated})
-	if desk.ntfsElevatedHits.Load() != 1 {
-		t.Fatalf("expected LaunchNTFSHelperElevated called")
-	}
+	waitUntil(t, 2*time.Second, func() bool { return desk.ntfsElevatedHits.Load() == 1 })
 
 	diagPath := filepath.Join(t.TempDir(), "diag.json")
 	if err := core.DispatchSync(Action{Type: ActionExportDiagnosticsJSON, ExportPath: diagPath}); err != nil {
@@ -1592,6 +1651,17 @@ func TestCoreV015ManualOriginAliasSyncScanPollerShortcutsTaskbarTrimAndUpgradeQu
 		s := core.Snapshot()
 		return s.IndexingActive && s.IndexingScannedCount == 8400
 	})
+	// While hidden, no 500ms poll. Reopening restarts it if still scanning.
+	_ = core.DispatchSync(Action{Type: ActionPanelHidden})
+	eng.mu.Lock()
+	eng.statuses[0].Counts.Scanned = 9600
+	eng.mu.Unlock()
+	time.Sleep(650 * time.Millisecond)
+	if core.Snapshot().IndexingScannedCount != 8400 {
+		t.Fatal("poller still running while hidden")
+	}
+	_ = core.DispatchSync(Action{Type: ActionPanelShown})
+	waitUntil(t, 2*time.Second, func() bool { return core.Snapshot().IndexingScannedCount == 9600 })
 	// Transition engine status to Ready -> poller sees Ready & stops!
 	eng.mu.Lock()
 	eng.statuses = []model.IndexStatus{{
@@ -1874,8 +1944,19 @@ func TestCoreV016StructuralRevisionTelemetryCommittingContentProgressAndPrewarmC
 		t.Fatalf("content extraction telemetry must NOT bump StructuralRevision (base=%d got=%d)", baseStructRev, s.StructuralRevision)
 	}
 
-	// Finish content extraction -> ContentIndexingActive=false, ContentProgressText shows ready count.
+	// The last extraction has completed but the new snapshot is still being written.
 	emitStatus(13, model.IndexStatus{
+		SourceID: "src-1", State: model.SourceStateReady, Stage: model.IndexStageCommitting,
+		Counts: model.IndexCounts{Scanned: 10000, Indexed: 10000, Extracted: 50},
+	})
+	waitUntil(t, 2*time.Second, func() bool {
+		s := core.Snapshot()
+		return s.ContentIndexingActive && !s.IndexingActive && s.ContentPendingCount == 0 &&
+			s.ContentExtractedCount == 50 && strings.Contains(s.ContentProgressText, "50")
+	})
+
+	// Finish content extraction -> ContentIndexingActive=false, ContentProgressText shows ready count.
+	emitStatus(14, model.IndexStatus{
 		SourceID: "src-1",
 		State:    model.SourceStateReady,
 		Stage:    model.IndexStageReady,
@@ -1895,5 +1976,62 @@ func TestCoreV016StructuralRevisionTelemetryCommittingContentProgressAndPrewarmC
 	_ = core.DispatchSync(Action{Type: ActionSetScope, Scope: model.ScopeApps})
 	if s := core.Snapshot(); s.StructuralRevision <= baseStructRev {
 		t.Fatalf("expected ActionSetScope to increment StructuralRevision (base=%d got=%d)", baseStructRev, s.StructuralRevision)
+	}
+}
+
+func TestRefreshProvisionalContentOnceWhileVisible(t *testing.T) {
+	for _, hidden := range []bool{false, true} {
+		eng := newMockEngine()
+		eng.sources[0].ContentPolicy.Enabled = true
+		eng.statuses[0].Stage = model.IndexStageCommitting
+		var requests atomic.Int32
+		eng.searchFn = func(_ context.Context, p protocol.SearchParams) (*model.SearchBatch, error) {
+			b := &model.SearchBatch{QuerySequence: p.QuerySequence, Completion: model.CompletionComplete}
+			if p.Scope == model.ScopeContent {
+				if requests.Add(1) == 1 {
+					b.Coverage = model.Coverage{State: model.CoverageBuilding, Building: true}
+				} else {
+					b.Coverage = model.Coverage{Complete: true, State: model.CoverageComplete}
+					b.Items = []model.SearchItem{{ResultID: "published", DisplayName: "published.txt"}}
+				}
+			}
+			return b, nil
+		}
+		c := newTestCore(t, newMockDesktop(), eng)
+		waitUntil(t, 2*time.Second, func() bool {
+			eng.mu.Lock()
+			defer eng.mu.Unlock()
+			return eng.onEventFn != nil && c.Snapshot().ContentConfigured && c.Snapshot().ContentIndexingActive
+		})
+		for _, a := range []Action{{Type: ActionOpenSearch}, {Type: ActionSetScope, Scope: model.ScopeContent}, {Type: ActionSetQuery, Query: "publicationmarker"}} {
+			if err := c.DispatchSync(a); err != nil {
+				t.Fatal(err)
+			}
+		}
+		waitUntil(t, 2*time.Second, func() bool { return c.Snapshot().Coverage.Building })
+		if hidden {
+			if err := c.DispatchSync(Action{Type: ActionPanelHidden}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		before := c.Snapshot().QuerySequence
+		eng.mu.Lock()
+		eng.statuses[0].Stage = model.IndexStageReady
+		msg, _ := json.Marshal(eng.statuses[0])
+		cb := eng.onEventFn
+		eng.mu.Unlock()
+		cb(protocol.Frame{Seq: 2, Event: protocol.EventIndexStatus, Payload: msg})
+		cb(protocol.Frame{Seq: 3, Event: protocol.EventIndexStatus, Payload: msg})
+		waitUntil(t, 2*time.Second, func() bool {
+			s := c.Snapshot()
+			return !s.ContentIndexingActive && (hidden || len(s.ContentResults) == 1)
+		})
+		want := int32(2)
+		if hidden {
+			want = 1
+		}
+		if requests.Load() != want || c.Snapshot().QuerySequence != before+uint64(want-1) {
+			t.Fatalf("hidden=%t: queries=%d sequence=%d, initial=%d", hidden, requests.Load(), c.Snapshot().QuerySequence, before)
+		}
 	}
 }

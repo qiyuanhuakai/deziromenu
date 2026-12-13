@@ -14,7 +14,7 @@ import (
 type StartupConfig struct {
 	LaunchOnLogin   bool                           `toml:"launch_on_login" json:"launch_on_login"`
 	TaskbarResident bool                           `toml:"taskbar_resident" json:"taskbar_resident"`
-	TaskbarPosition string                         `toml:"taskbar_position" json:"taskbar_position"` // "left", "center", "auto" (default "center")
+	TaskbarPosition string                         `toml:"taskbar_position" json:"taskbar_position"` // See model.NormalizeTaskbarPosition.
 	Hotkey          string                         `toml:"hotkey" json:"hotkey"`                     // Legacy mirror of SearchHotkey display
 	SearchHotkey    model.HotkeyBinding            `toml:"search_hotkey" json:"search_hotkey"`
 	LaunchpadHotkey model.HotkeyBinding            `toml:"launchpad_hotkey" json:"launchpad_hotkey"`
@@ -27,11 +27,11 @@ type AppearanceConfig struct {
 	ColorScheme            model.ColorScheme   `toml:"color_scheme" json:"color_scheme"`
 	Material               model.ThemeMaterial `toml:"material" json:"material"`
 	Language               model.Language      `toml:"language" json:"language"`
-	FontFamily             string              `toml:"font_family" json:"font_family"`                               // "" = follow system
-	Opacity                float64             `toml:"opacity" json:"opacity"`                                       // 0.00..1.00 (default 0.92)
-	LaunchpadIconSize      int                 `toml:"launchpad_icon_size" json:"launchpad_icon_size"`               // 28..64 (default 40)
-	LaunchpadLabelMaxChars int                 `toml:"launchpad_label_max_chars" json:"launchpad_label_max_chars"`   // 6..28 (default 12)
-	Density                string              `toml:"density" json:"density"`                                       // "comfortable", "compact"
+	FontFamily             string              `toml:"font_family" json:"font_family"`                             // "" = follow system
+	Opacity                float64             `toml:"opacity" json:"opacity"`                                     // 0.00..1.00 (default 0.92)
+	LaunchpadIconSize      int                 `toml:"launchpad_icon_size" json:"launchpad_icon_size"`             // 28..64 (default 40)
+	LaunchpadLabelMaxChars int                 `toml:"launchpad_label_max_chars" json:"launchpad_label_max_chars"` // 6..28 (default 12)
+	Density                string              `toml:"density" json:"density"`                                     // "comfortable", "compact"
 	FontScale              float64             `toml:"font_scale" json:"font_scale"`
 	ReducedMotion          bool                `toml:"reduced_motion" json:"reduced_motion"`
 }
@@ -46,12 +46,13 @@ type HistoryConfig struct {
 
 // IndexingConfig maps to Settings Group 1 (Spec §3.4, §15.2).
 type IndexingConfig struct {
-	DefaultsSeeded            bool             `toml:"defaults_seeded" json:"defaults_seeded"`
-	DefaultMode               model.SourceMode `toml:"default_mode" json:"default_mode"`
-	ContentDiskBudgetBytes    int64            `toml:"content_disk_budget_bytes" json:"content_disk_budget_bytes"`
-	MaxExtractWorkers         int              `toml:"max_extract_workers" json:"max_extract_workers"`
-	GlobalNameExcludeGlobs    []string         `toml:"global_name_exclude_globs" json:"global_name_exclude_globs,omitempty"`
-	GlobalContentExcludeGlobs []string         `toml:"global_content_exclude_globs" json:"global_content_exclude_globs,omitempty"`
+	StopPrivilegedServiceOnExit bool             `toml:"stop_privileged_service_on_exit" json:"stop_privileged_service_on_exit"`
+	DefaultsSeeded              bool             `toml:"defaults_seeded" json:"defaults_seeded"`
+	DefaultMode                 model.SourceMode `toml:"default_mode" json:"default_mode"`
+	ContentDiskBudgetBytes      int64            `toml:"content_disk_budget_bytes" json:"content_disk_budget_bytes"`
+	MaxExtractWorkers           int              `toml:"max_extract_workers" json:"max_extract_workers"`
+	GlobalNameExcludeGlobs      []string         `toml:"global_name_exclude_globs" json:"global_name_exclude_globs,omitempty"`
+	GlobalContentExcludeGlobs   []string         `toml:"global_content_exclude_globs" json:"global_content_exclude_globs,omitempty"`
 }
 
 // AdvancedConfig holds versioned internal scheduling/cache parameters hidden from basic settings (Spec §3.4, §15.2).
@@ -115,7 +116,7 @@ func DefaultConfig() Config {
 		},
 		Indexing: IndexingConfig{
 			DefaultsSeeded:            false,
-			DefaultMode:               model.SourceModeDirectoryWalk,
+			DefaultMode:               model.SourceModeAuto,
 			ContentDiskBudgetBytes:    limits.ContentDiskBudgetBytes,
 			MaxExtractWorkers:         limits.MaxExtractWorkers,
 			GlobalNameExcludeGlobs:    nil,
@@ -209,11 +210,7 @@ func (c *Config) Validate() error {
 	if c.Startup.Hotkey == "" {
 		c.Startup.Hotkey = c.Startup.SearchHotkey.DisplayString()
 	}
-	switch c.Startup.TaskbarPosition {
-	case "left", "center", "auto":
-	default:
-		c.Startup.TaskbarPosition = "center"
-	}
+	c.Startup.TaskbarPosition = model.NormalizeTaskbarPosition(c.Startup.TaskbarPosition)
 	c.Startup.ActionShortcuts = model.NormalizeActionShortcuts(c.Startup.ActionShortcuts)
 
 	if c.AutoUpdate.CheckIntervalHours <= 0 {
@@ -253,7 +250,7 @@ func (c *Config) Validate() error {
 		c.Indexing.MaxExtractWorkers = 2
 	}
 	if c.Indexing.DefaultMode == "" {
-		c.Indexing.DefaultMode = model.SourceModeDirectoryWalk
+		c.Indexing.DefaultMode = model.SourceModeAuto
 	}
 	if c.Indexing.ContentDiskBudgetBytes <= 0 {
 		c.Indexing.ContentDiskBudgetBytes = model.DefaultResourceLimits().ContentDiskBudgetBytes

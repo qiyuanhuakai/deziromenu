@@ -148,10 +148,15 @@ type FileIdentity struct {
 
 // ProcessStats captures platform-native process resource consumption (Spec §15.1).
 type ProcessStats struct {
+	CPUTimeMS       uint64
 	PrivateBytes    uint64
 	WorkingSetBytes uint64
 	PSSBytes        uint64
 	OpenHandles     int
+}
+
+func (s ProcessStats) Usage(role string, pid int) model.ProcessUsage {
+	return model.ProcessUsage{Role: role, PID: pid, PrivateBytes: s.PrivateBytes, WorkingSetBytes: s.WorkingSetBytes, CPUTimeMS: s.CPUTimeMS}
 }
 
 // WatchEventKind classifies incremental filesystem notifications (Spec IDX-004).
@@ -178,13 +183,18 @@ type WatchEvent struct {
 	Timestamp time.Time
 }
 
-// WatcherOptions configures a filesystem watcher for a root directory.
+// DirectoryRegistrar lets a recursive scanner install inotify watches on
+// visited directories without doing an extra traversal beforehand.
+type DirectoryRegistrar interface{ WatchDirectory(path string) error }
+
 type WatcherOptions struct {
-	Root             string
-	ExcludePaths     []string
-	ExcludeGlobs     []string
-	CrossMountPoints bool
-	BufferSize       int
+	RegisterDuringWalk bool
+	IgnorePath         func(string) bool
+	Root               string
+	ExcludePaths       []string
+	ExcludeGlobs       []string
+	CrossMountPoints   bool
+	BufferSize         int
 }
 
 // ErrSkipDir can be returned by a WalkDirectory callback to skip descending into a directory.

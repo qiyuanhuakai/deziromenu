@@ -1,5 +1,8 @@
 # ADR-001: Shared Core Boundary & UI Isolation
 
+> Historical record. For the current backend and process ownership see [ADR-007](007-platform-indexing.md).
+
+
 - **Status:** Accepted (M0)
 - **Date:** 2026-12-12
 - **Spec References:** §0.1, §1.1–1.2, §11.2–11.3, PORT-001

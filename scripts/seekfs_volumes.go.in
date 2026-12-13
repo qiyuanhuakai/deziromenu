@@ -1,0 +1,98 @@
+// DeziroMenu uses one immutable list of fixed NTFS drives per private
+// service process. Load every drive via seekfs's startup path: unlike the
+// settings-set builder it owns the USN replay, persist and recovery loops.
+package main
+
+import (
+	"errors"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+)
+
+func (s *goSearchService) menuLoadVolumes() ([]*Index, []*serviceVolumeIndex, int, error) {
+	letters := os.Getenv("DEZIROMENU_SEEKFS_VOLUMES")
+	if !menuPrivate || letters == "" {
+		return loadConfiguredVolumes(s.dbs)
+	}
+	drives := strings.Split(letters, ";")
+	if len(drives) != len(s.dbs) {
+		return nil, nil, 0, errors.New("seekfs volume count mismatch")
+	}
+	for i, v := range drives {
+		if len(v) != 2 || v[0] < 'A' || v[0] > 'Z' || v[1] != ':' || !samePath(s.dbs[i], defaultVolumeDB(defaultIndexDir(), v)) {
+			return nil, nil, 0, errors.New("invalid private seekfs volume")
+		}
+	}
+	rebuild := strings.Split(os.Getenv("DEZIROMENU_SEEKFS_REBUILD"), ";")
+	var indexes []*Index
+	var volumes []*serviceVolumeIndex
+	total := 0
+	// Serialize expensive MFT builds. One bad drive must not prevent
+	// publishing the other drives or trigger an endless rebuild loop.
+	for i, drive := range drives {
+		db := s.dbs[i]
+		var idx *Index
+		var vol *serviceVolumeIndex
+		var err error
+		if !slices.Contains(rebuild, drive) {
+			idx, vol, err = loadConfiguredVolume(db)
+		}
+		if err != nil || vol == nil || !vol.needsBackgroundCatchUp() || !strings.EqualFold(vol.volume, drive) {
+			_ = closeIndexMMapRecords(idx)
+			menuBuilding.Store(&menuCounter[drive[0]-'A'])
+			vol, err = rebuildServiceVolumeIndex(&serviceVolumeIndex{dbPath: db, volume: drive})
+			menuBuilding.Store(nil)
+			if err != nil {
+				s.settingsVolumeMu.Lock()
+				if s.settingsVolumeErrs == nil {
+					s.settingsVolumeErrs = map[string]string{}
+				}
+				s.settingsVolumeErrs[drive] = err.Error()
+				s.settingsVolumeMu.Unlock()
+				continue
+			}
+			idx = vol.index
+		}
+		indexes = append(indexes, idx)
+		volumes = append(volumes, vol)
+		total += idx.entryCount()
+	}
+	return indexes, volumes, total, nil
+}
+
+// Update once per upstream I/O batch. The MFT and journal enumeration may
+// describe the same entries, so keep the high-water mark rather than adding.
+var menuCounter [26]atomic.Int64
+var menuBuilding atomic.Pointer[atomic.Int64]
+
+func menuScanned(entries int) {
+	if p := menuBuilding.Load(); p != nil && p.Load() < int64(entries) {
+		p.Store(int64(entries))
+	}
+}
+
+func menuProgress() map[string]int64 {
+	var m map[string]int64
+	for i := range menuCounter {
+		if count := menuCounter[i].Load(); count > 0 {
+			if m == nil {
+				m = map[string]int64{}
+			}
+			m[string(byte('A'+i))+":"] = count
+		}
+	}
+	return m
+}
+
+// Every status and info call hashes the same image. The private supervisor
+// pins this image for the lifetime of a service process.
+var menuImageHash = sync.OnceValue(func() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	return executableContentHash(exe)
+})

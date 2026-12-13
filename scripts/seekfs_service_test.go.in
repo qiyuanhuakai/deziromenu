@@ -1,0 +1,221 @@
+// Runs in the disposable source copy via build_seekfs.go -check-service.
+// Only the volume metadata provider is synthetic. Exercise the real v9
+// writer, reload, rank mapping, query and idle path without raw disk access.
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"golang.org/x/sys/windows"
+	"os"
+	"runtime"
+	"runtime/debug"
+	"strconv"
+	"testing"
+	"time"
+	"unsafe"
+)
+
+func menuProbeCPU() float64 {
+	var c, e, k, u windows.Filetime
+	if err := windows.GetProcessTimes(windows.CurrentProcess(), &c, &e, &k, &u); err != nil {
+		panic(err)
+	}
+	return (float64(k.LowDateTime) + float64(u.LowDateTime) + (float64(k.HighDateTime)+float64(u.HighDateTime))*4294967296) * 1e-7
+}
+func TestDeziroMenuService(t *testing.T) {
+	useSyntheticSettingsVolumes(t)
+	t.Setenv("SEEKFS_DIR", t.TempDir())
+	t.Setenv("SEEKFS_MEMORY_MODE", "lowmem")
+	if !menuPrivate {
+		t.Fatal("missing private service integration")
+	}
+	t.Setenv("SEEKFS_GLOBAL_PLANNER", "1")
+	t.Setenv("SEEKFS_CONTENT_SEARCH", "0")
+	t.Setenv("SEEKFS_CONTENT_SCOPE", "off")
+	t.Setenv("SEEKFS_CONTENT_WORKTREES", "off")
+	t.Setenv("SEEKFS_STARTUP_WORKERS", "1")
+	n, _ := strconv.Atoi(os.Getenv("DEZIROMENU_TEST_ROWS"))
+	if n < 1000 {
+		n = 20000
+	}
+	if n > 5000000 {
+		t.Fatal("test accepts up to 5 million records")
+	}
+	s := settingsTestService(t, settingsTestConfig(t, "[content]\nmode=\"off\"\ngit=false\n"), nil)
+	defer close(s.stop)
+	useSettingsIndexStub(t, func(volume string) (*Index, error) {
+		idx := settingsTestBuildIndex(volume)
+		idx.Roots = []string{volume + "\\"}
+		idx.BuiltAt = time.Now()
+		idx.Version = indexVersion
+		idx.CompactAttrs = true
+		items := make([]CompactRecord, 1, n)
+		items[0] = idx.Records[0]
+		items[0].Mode = uint32(os.ModeDir)
+		for i := 1; i < n; i++ {
+			parent := int32(0)
+			if i > n/100 {
+				parent = int32(i%(n/100) + 1)
+			}
+			name := fmt.Sprintf("app_file_%07d_project_%02d.txt", i, i%130)
+			item := CompactRecord{Size: int64(i + 1), ModUnix: 1700000000000000000 + int64(i)*1000000, FRN: uint64(i + 1), ParentFRN: uint64(parent + 1), Parent: parent, Name: name}
+			if parent == 0 {
+				item.Name = fmt.Sprintf("group_%07d", i)
+				item.Mode = uint32(os.ModeDir)
+			}
+			items = append(items, item)
+		}
+		idx.Records = items
+		return idx, nil
+	})
+	proc := windows.NewLazySystemDLL("psapi.dll").NewProc("GetProcessMemoryInfo")
+	start, cpu := time.Now(), menuProbeCPU()
+	check := func(label string) {
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		var stat struct {
+			Size, PageFault                                                                 uint32
+			PeakWS, WS, PeakPaged, Paged, PeakNonPaged, NonPaged, Pages, PeakPages, Private uintptr
+		}
+		stat.Size = uint32(unsafe.Sizeof(stat))
+		proc.Call(uintptr(windows.CurrentProcess()), uintptr(unsafe.Pointer(&stat)), uintptr(stat.Size))
+		t.Logf("%s rows=%d wall=%v cpu=%.4f private=%.1fMiB ws=%.1fMiB peak=%.1fMiB heap=%.1fMiB GCs=%d", label, n, time.Since(start).Round(time.Millisecond), menuProbeCPU()-cpu, float64(stat.Private)/1048576, float64(stat.WS)/1048576, float64(stat.PeakWS)/1048576, float64(m.HeapAlloc)/1048576, m.NumGC)
+		start, cpu = time.Now(), menuProbeCPU()
+	}
+	check("init")
+	t.Setenv("DEZIROMENU_SEEKFS_VOLUMES", "F:")
+	t.Setenv("DEZIROMENU_SEEKFS_REBUILD", "")
+	if err := os.MkdirAll(defaultIndexDir(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	db := defaultVolumeDB(defaultIndexDir(), "F:")
+	s.dbs = []string{db}
+	indexes, volumes, total, err := s.menuLoadVolumes()
+	if err != nil || len(indexes) != 1 || len(volumes) != 1 || total != n {
+		t.Fatalf("private startup: %v total=%d indexes=%d volumes=%d", err, total, len(indexes), len(volumes))
+	}
+	// Test the production load and idle path without starting a real
+	// background USN reader on a drive letter belonging to the host.
+	s.indexes, s.volumes = indexes, volumes
+	idx := indexes[0]
+	debug.FreeOSMemory()
+	s.menuAfterActivity()
+	if idx.entryCount() != n || idx.MMapRecords == nil {
+		t.Fatal("failed to reload mapped index")
+	}
+	defer closeIndexMMapRecords(idx)
+	check("published")
+	if stat, err := os.Stat(db); err == nil {
+		t.Logf("index size=%.1f MiB", float64(stat.Size())/1048576)
+	}
+	d := idx.Derived
+	for _, pair := range [][2][]uint32{{d.NameOrder, d.NameRank}, {d.SizeOrder, d.SizeRank}, {d.ModOrder, d.ModRank}, {d.ExtOrder, d.ExtRank}, {d.TypeOrder, d.TypeRank}, {d.PathOrder, d.PathRank}, {d.SubtreeOrder, d.SubtreeStart}} {
+		if len(pair[0]) != n || len(pair[1]) != n {
+			t.Fatalf("rank lengths %d and %d for %d rows", len(pair[0]), len(pair[1]), n)
+		}
+		for i, id := range pair[0] {
+			if id >= uint32(n) || pair[1][id] != uint32(i) {
+				t.Fatalf("inverse rank mismatch at %d", i)
+			}
+		}
+	}
+	query := func() {
+		t.Helper()
+		var buf bytes.Buffer
+		s.serviceCommandSearch(&buf, serviceCapabilities{ReadOnly: true}, servicePrincipal{}, &serviceRequest{Query: fmt.Sprintf("app_file_%07d_project", n-1), Limit: 5})
+		var r serviceResponse
+		if err := json.Unmarshal(buf.Bytes(), &r); err != nil || !r.OK || len(r.Rows) != 1 {
+			t.Fatalf("search after publish: %s", buf.String())
+		}
+	}
+	query()
+	idle, _ := strconv.Atoi(os.Getenv("DEZIROMENU_TEST_IDLE_SECONDS"))
+	if idle > 0 {
+		check("start idle")
+		time.Sleep(time.Duration(idle) * time.Second)
+		check("end idle")
+		query()
+		check("first query after idle")
+	}
+	runtime.KeepAlive(s)
+}
+
+// Exercise the same startup loader used by the private service. Do not open
+// a real journal in tests. The returned volumes enter backgroundCatchUpVolume
+// via seekfs's existing needsBackgroundCatchUp branch.
+func TestDeziroMenuVolumeReload(t *testing.T) {
+	useSyntheticSettingsVolumes(t)
+	t.Setenv("SEEKFS_DIR", t.TempDir())
+	t.Setenv("DEZIROMENU_SEEKFS_VOLUMES", "F:;G:")
+	t.Setenv("DEZIROMENU_SEEKFS_REBUILD", "")
+	if err := os.MkdirAll(defaultIndexDir(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	builds := map[string]int{}
+	useSettingsIndexStub(t, func(v string) (*Index, error) {
+		builds[v]++
+		menuScanned(1234)
+		menuScanned(12)
+		if menuProgress()[v] != 1234 {
+			t.Fatalf("missing or regressing progress for %s", v)
+		}
+		if v == "G:" {
+			return nil, fmt.Errorf("synthetic unavailable volume")
+		}
+		idx := settingsTestBuildIndex(v)
+		idx.Version = indexVersion
+		idx.BuiltAt = time.Now()
+		return idx, nil
+	})
+	first := defaultVolumeDB(defaultIndexDir(), "F:")
+	load := func(want int) {
+		t.Helper()
+		s := settingsTestService(t, settingsTestConfig(t, "[content]\nmode=\"off\"\ngit=false\n"), nil)
+		defer close(s.stop)
+		s.dbs = []string{first, defaultVolumeDB(defaultIndexDir(), "G:")}
+		indexes, vols, total, err := s.menuLoadVolumes()
+		if err != nil || len(indexes) != 1 || len(vols) != 1 || total != 2 || builds["F:"] != want || s.settingsVolumeStateOverrides()["G:"].state != "error" {
+			t.Fatalf("unexpected load: %v %d %v %d %+v", err, total, builds, len(indexes), s.settingsVolumeStateOverrides())
+		}
+		if !vols[0].needsBackgroundCatchUp() || vols[0].index.MMapRecords == nil {
+			t.Fatal("not a live journal target")
+		}
+		if err := closeIndexMMapRecords(indexes[0]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	load(1)
+	load(1) // resume must preserve the .gsi
+	t.Setenv("DEZIROMENU_SEEKFS_REBUILD", "F:")
+	load(2)
+	t.Setenv("DEZIROMENU_SEEKFS_REBUILD", "")
+	if err := os.WriteFile(first, []byte("invalid private DB"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	load(3)
+	load(3)
+}
+
+func TestDeziroMenuPrivateCommands(t *testing.T) {
+	t.Setenv("SEEKFS_DIR", t.TempDir())
+	cap := serviceCapabilities{ReadOnly: true, Mutate: true}
+	for _, command := range []string{"plugin-reload", "settings-set", "index-usn", "open", "recent", "watch-delta"} {
+		if serviceCommandAllowed(command, cap) {
+			t.Fatalf("private command exposed: %s", command)
+		}
+	}
+	for _, command := range []string{"info", "search", "settings-get"} {
+		if !serviceCommandAllowed(command, cap) {
+			t.Fatalf("missing: %s", command)
+		}
+	}
+	serviceLog("search query=%q", "private search")
+	if _, err := os.Stat(serviceLogPath()); !os.IsNotExist(err) {
+		t.Fatalf("unexpected private service logging: %v", err)
+	}
+	if h := menuImageHash(); h == "" || h != menuImageHash() {
+		t.Fatal("missing image hash")
+	}
+}

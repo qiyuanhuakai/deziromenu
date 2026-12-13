@@ -3,9 +3,8 @@
 package updater
 
 import (
-	"context"
+	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -20,52 +19,40 @@ var (
 	procShellExecute = modShell32.NewProc("ShellExecuteW")
 )
 
-var siblingExeNames = map[string]bool{
-	"deziromenud.exe":            true,
-	"deziromenu-extractor.exe":   true,
-	"deziromenuctl.exe":          true,
-	"deziromenu-ntfs-helper.exe": true,
-}
-
-// StopSiblingProcesses cleanly terminates any lingering DeziroMenu helper/daemon processes
-// on Windows via Win32 Toolhelp snapshot + TerminateProcess (zero console flash) so NSIS
-// can overwrite every installed binary cleanly. Never terminates the calling process.
-func StopSiblingProcesses(ctx context.Context) error {
-	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
+// Hold a read-only shared handle across hashing, signature verification and
+// ShellExecute. Windows will reject writes, delete and rename during this time.
+func verifyInstaller(path, expectedSHA256 string) (func(), error) {
+	p, err := windows.UTF16PtrFromString(path)
 	if err != nil {
-		return fmt.Errorf("snapshot processes: %w", err)
+		return nil, err
 	}
-	defer windows.CloseHandle(snap)
-
-	selfPID := uint32(os.Getpid())
-	var entry windows.ProcessEntry32
-	entry.Size = uint32(unsafe.Sizeof(entry))
-	if err := windows.Process32First(snap, &entry); err != nil {
-		return nil
+	h, err := windows.CreateFile(p, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open update for verification: %w", err)
 	}
-
-	var firstErr error
-	for {
-		if ctx != nil && ctx.Err() != nil {
-			return ctx.Err()
-		}
-		exeName := strings.ToLower(windows.UTF16ToString(entry.ExeFile[:]))
-		if entry.ProcessID != selfPID && siblingExeNames[exeName] {
-			h, openErr := windows.OpenProcess(windows.PROCESS_TERMINATE|windows.SYNCHRONIZE, false, entry.ProcessID)
-			if openErr == nil {
-				if termErr := windows.TerminateProcess(h, 0); termErr != nil && firstErr == nil {
-					firstErr = termErr
-				} else {
-					_, _ = windows.WaitForSingleObject(h, 1500)
-				}
-				_ = windows.CloseHandle(h)
-			}
-		}
-		if err := windows.Process32Next(snap, &entry); err != nil {
-			break
-		}
+	release := func() { _ = windows.CloseHandle(h) }
+	if err := VerifyFileSHA256(path, expectedSHA256); err != nil {
+		release()
+		return nil, err
 	}
-	return firstErr
+	file := windows.WinTrustFileInfo{Size: uint32(unsafe.Sizeof(windows.WinTrustFileInfo{})), FilePath: p, File: h}
+	data := windows.WinTrustData{
+		Size:                            uint32(unsafe.Sizeof(windows.WinTrustData{})),
+		UIChoice:                        windows.WTD_UI_NONE,
+		RevocationChecks:                windows.WTD_REVOKE_WHOLECHAIN,
+		ProvFlags:                       windows.WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT | windows.WTD_DISABLE_MD2_MD4,
+		UnionChoice:                     windows.WTD_CHOICE_FILE,
+		StateAction:                     windows.WTD_STATEACTION_VERIFY,
+		FileOrCatalogOrBlobOrSgnrOrCert: unsafe.Pointer(&file),
+	}
+	verifyErr := windows.WinVerifyTrustEx(windows.InvalidHWND, &windows.WINTRUST_ACTION_GENERIC_VERIFY_V2, &data)
+	data.StateAction = windows.WTD_STATEACTION_CLOSE
+	closeErr := windows.WinVerifyTrustEx(windows.InvalidHWND, &windows.WINTRUST_ACTION_GENERIC_VERIFY_V2, &data)
+	if err := errors.Join(verifyErr, closeErr); err != nil {
+		release()
+		return nil, fmt.Errorf("update Authenticode verification failed: %w", err)
+	}
+	return release, nil
 }
 
 // defaultLaunchInstaller spawns the verified Windows NSIS/MSI installer completely detached

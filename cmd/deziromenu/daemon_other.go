@@ -70,3 +70,5 @@ func (s *daemonSupervisor) TerminateAndClose(graceWait time.Duration) {
 		}
 	}
 }
+
+func stopManagedSeekFS() error { return nil }

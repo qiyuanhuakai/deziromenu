@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,6 +19,7 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/client"
 	"github.com/qiyuanhuakai/deziromenu/internal/desktop"
 	"github.com/qiyuanhuakai/deziromenu/internal/desktop/native"
+	"github.com/qiyuanhuakai/deziromenu/internal/desktop/taskbar"
 	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 	"github.com/qiyuanhuakai/deziromenu/internal/persistence"
@@ -35,17 +35,19 @@ const (
 )
 
 type cliFlags struct {
-	search       bool
-	launchpad    bool
-	show         bool
-	toggle       bool
-	query        string
-	portable     bool
-	portableDir  string
-	ipcOverride  string
-	noDaemon     bool
-	showVersion  bool
-	smokeCapture string
+	search           bool
+	quitInstallation string
+	background       bool
+	launchpad        bool
+	show             bool
+	toggle           bool
+	query            string
+	portable         bool
+	portableDir      string
+	ipcOverride      string
+	noDaemon         bool
+	showVersion      bool
+	smokeCapture     string
 }
 
 func parseFlags(args []string) (cliFlags, error) {
@@ -53,6 +55,8 @@ func parseFlags(args []string) (cliFlags, error) {
 	fs := flag.NewFlagSet("deziromenu", flag.ContinueOnError)
 	fs.BoolVar(&f.search, "search", false, "open and focus the unified window on the Search tab")
 	fs.BoolVar(&f.launchpad, "launchpad", false, "open and focus the unified window on the Launchpad tab")
+	fs.StringVar(&f.quitInstallation, "quit-installation", "", "request a graceful exit of the matching installed executable")
+	fs.BoolVar(&f.background, "background", false, "start in the tray without showing the panel")
 	fs.BoolVar(&f.show, "show", false, "show and focus the unified DeziroMenu window")
 	fs.BoolVar(&f.toggle, "toggle", false, "toggle window visibility")
 	fs.StringVar(&f.query, "query", "", "prefill search query and show the Search tab")
@@ -64,6 +68,9 @@ func parseFlags(args []string) (cliFlags, error) {
 	fs.StringVar(&f.smokeCapture, "smoke-capture", "", "capture live UI verification screenshots into dir and exit")
 	if err := fs.Parse(args); err != nil {
 		return f, err
+	}
+	if f.show || f.launchpad || f.search || f.query != "" || f.toggle || f.smokeCapture != "" {
+		f.background = false
 	}
 	return f, nil
 }
@@ -89,9 +96,8 @@ func materialToVibrancy(mat model.ThemeMaterial) mygo.Vibrancy {
 	}
 }
 
-// computeTaskbarAnchor calculates the DIP target and slide-out start coordinates anchored cleanly
-// flush to the detected OS taskbar edge with a 12px margin and Left/Center horizontal alignment
-// (v0.1.5 Taskbar Resident mode).
+// Anchor the popup in the usable work area, including vertical taskbars and
+// custom positions. Windows reports screen pixels while MyGo expects DIPs.
 func computeTaskbarAnchor(tb desktop.TaskbarInfo, position string, winW, winH int) (targetX, targetY, startX, startY int) {
 	scale := tb.Scale
 	if scale <= 0 {
@@ -109,16 +115,13 @@ func computeTaskbarAnchor(tb desktop.TaskbarInfo, position string, winW, winH in
 	}
 	const margin = 12
 	const slideDist = 36
-	pos := strings.ToLower(strings.TrimSpace(position))
-
-	alignX := workX + (workW-winW)/2
-	if pos == "left" {
-		alignX = workX + margin
+	alignment := model.TaskbarPermille(position)
+	align := func(start, available, size int) int {
+		room := max(0, available-size)
+		pad := min(margin, room/2)
+		return start + max(pad, min(room-pad, available*alignment/1000-size/2))
 	}
-	alignY := workY + (workH-winH)/2
-	if pos == "left" {
-		alignY = workY + margin
-	}
+	alignX, alignY := align(workX, workW, winW), align(workY, workH, winH)
 
 	switch strings.ToLower(strings.TrimSpace(tb.Edge)) {
 	case "top":
@@ -181,9 +184,8 @@ func main() {
 	}
 	if flags.showVersion {
 		v := model.CurrentVersionInfo()
-		fmt.Printf("%s %s (app_id=%s, protocol=v%d, config=v%d, index=v%d, seekfs=%s, %s/%s, native-ui/no-webview)\n",
-			v.AppName, version, v.AppID, v.ProtocolVersion, v.ConfigSchemaVersion, v.IndexFormatVersion,
-			v.SeekfsBaseline, v.Platform, v.Arch)
+		fmt.Printf("%s %s (app_id=%s, protocol=v%d, config=v%d, backend=%s, %s/%s, native-ui/no-webview)\n",
+			v.AppName, version, v.AppID, v.ProtocolVersion, v.ConfigSchemaVersion, v.BackendLabel(), v.Platform, v.Arch)
 		return
 	}
 
@@ -227,6 +229,9 @@ func main() {
 		}
 	}
 
+	if flags.quitInstallation != "" {
+		return
+	}
 	exePath, _ := os.Executable()
 	deskPort := native.New(desktop.PortOptions{
 		IconCacheMaxBytes:     model.DefaultResourceLimits().IconCacheBytes,
@@ -243,6 +248,13 @@ func main() {
 	daemonSup := newDaemonSupervisor()
 
 	if !flags.noDaemon && flags.smokeCapture == "" {
+		// Only the primary interactive GUI can request elevation. Retries
+		// of the ordinary IPC bridge and secondary activations never prompt.
+		if runtime.GOOS == "windows" && flags.ipcOverride == "" {
+			if err := deskPort.LaunchNTFSHelperElevated(""); err != nil {
+				log.Printf("deziromenu: seekfs NTFS unavailable: %v", err)
+			}
+		}
 		engineClient = client.New(client.Options{
 			IPCAddress:    paths.IPCAddress,
 			ClientName:    "deziromenu-gui",
@@ -279,37 +291,8 @@ func main() {
 		caps         model.DesktopCapabilities
 		dialogOpen   atomic.Bool
 		shutdownOnce sync.Once
-		hideGCMu     sync.Mutex
-		hideGCTimer  *time.Timer
+		residentIcon taskbar.Icon
 	)
-
-	cancelHiddenGC := func() {
-		hideGCMu.Lock()
-		if hideGCTimer != nil {
-			hideGCTimer.Stop()
-			hideGCTimer = nil
-		}
-		hideGCMu.Unlock()
-	}
-
-	scheduleHiddenGC := func() {
-		hideGCMu.Lock()
-		if hideGCTimer != nil {
-			hideGCTimer.Stop()
-		}
-		hideGCTimer = time.AfterFunc(3*time.Second, func() {
-			if quitting.Load() {
-				return
-			}
-			mygo.App.WhenReady(func() {
-				if win == nil || win.IsDestroyed() || !win.IsVisible() || win.IsMinimized() {
-					runtime.GC()
-					debug.FreeOSMemory()
-				}
-			})
-		})
-		hideGCMu.Unlock()
-	}
 
 	applyMaterialBackdrop := func(mat model.ThemeMaterial) {
 		if win == nil || win.IsDestroyed() {
@@ -336,7 +319,6 @@ func main() {
 	// Synchronous window Show/Focus + Win32 Foreground Z-order helper executed directly inside native
 	// activation callbacks (hotkey, second-instance, tray, taskbar restore) (AC-UX-06, REG-046).
 	showPanelSync := func() {
-		cancelHiddenGC()
 		w := ensureWindow()
 		if w == nil {
 			return
@@ -398,7 +380,7 @@ func main() {
 			return
 		}
 		snap := core.Snapshot()
-		if snap.LowMemory.Enabled && snap.LowMemory.DestroyWindowOnHide && flags.smokeCapture == "" && !snap.WindowPinned && !snap.TaskbarResident {
+		if snap.LowMemory.Enabled && snap.LowMemory.DestroyWindowOnHide && flags.smokeCapture == "" && !snap.WindowPinned && !(snap.TaskbarResident && residentIcon.Native()) {
 			// Low-Memory Mode (#168): hide immediately, unsubscribe & detach UI signals, then destroy
 			// oldWin cleanly AFTER the current Win32 event callback unwinds. OnWindowAllClosed keeps the
 			// main process + system tray + global hotkey hook 100% ALIVE (ZERO process exit)!
@@ -414,16 +396,13 @@ func main() {
 					if !oldWin.IsDestroyed() {
 						oldWin.Destroy()
 					}
-					runtime.GC()
-					debug.FreeOSMemory()
-					_ = deskPort.TrimWorkingSet()
 				})
 			})
 			return
 		}
-		// Native Windows Taskbar Residency (v0.1.6 REG-041): when TaskbarResident is enabled, minimize cleanly
-		// to the real Windows Taskbar so the native taskbar icon stays resident & clickable without exiting!
-		if snap.TaskbarResident && flags.smokeCapture == "" {
+		// Only the Windows-managed button needs a minimized application
+		// window. The separate movable icon survives a full panel teardown.
+		if snap.TaskbarResident && residentIcon.Native() && flags.smokeCapture == "" {
 			win.Minimize()
 		} else {
 			win.Hide()
@@ -431,7 +410,6 @@ func main() {
 		if launcherUI != nil {
 			launcherUI.NotifyHidden()
 		}
-		scheduleHiddenGC()
 	}
 
 	togglePanelSync := func() {
@@ -442,15 +420,27 @@ func main() {
 		}
 	}
 
-	// shutdownAll guarantees clean checkpoint + Win32 Job Object forced daemon termination so Tray Quit
-	// or Auto-Update NEVER leaves an orphaned deziromenud.exe / deziromenu-extractor.exe scanner (v0.1.5 REG-035).
+	// Both tray quit and upgrades obey the same opt-in. A user-installed
+	// external service is never controlled through this private channel.
+	var stopOnce sync.Once
+	stopSessionOnExit := func(context.Context) error {
+		if core != nil && shouldStopSession(flags, core.Snapshot().Config.Indexing.StopPrivilegedServiceOnExit) {
+			stopOnce.Do(func() {
+				if err := stopManagedSeekFS(); err != nil {
+					log.Printf("deziromenu: stop seekfs session: %v", err)
+				}
+			})
+		}
+		return nil
+	}
 	shutdownAll := func(reason string) {
 		shutdownOnce.Do(func() {
 			quitting.Store(true)
-			cancelHiddenGC()
+			residentIcon.Close()
 			var ownerMode model.OwnerMode
 			if core != nil {
-				ownerMode = core.Snapshot().BackendOwnerMode
+				vm := core.Snapshot()
+				ownerMode = vm.BackendOwnerMode
 			}
 			if engineClient != nil && (ownerMode == model.OwnerModeGUI || autoStartedGUIEngine.Load()) {
 				stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -459,6 +449,7 @@ func main() {
 			}
 			// Always wait briefly then terminate/close the Win32 Job Object so scanning processes cannot linger!
 			daemonSup.TerminateAndClose(2 * time.Second)
+			_ = stopSessionOnExit(context.Background())
 			if launcherUI != nil {
 				launcherUI.Close()
 			}
@@ -479,7 +470,7 @@ func main() {
 	// openOrToggleSurfaceSync switches tabs inside the SINGLE unified window synchronously (AC-UX-06).
 	openOrToggleSurfaceSync := func(target model.SurfaceMode) {
 		snap := core.Snapshot()
-		if win != nil && win.IsVisible() && snap.ActiveView == appcore.ViewLauncher && snap.Surface == target && !snap.WindowPinned {
+		if win != nil && !win.IsDestroyed() && win.IsVisible() && !win.IsMinimized() && snap.ActiveView == appcore.ViewLauncher && snap.Surface == target && !snap.WindowPinned {
 			hidePanelSync()
 			return
 		}
@@ -490,6 +481,52 @@ func main() {
 		} else {
 			core.Dispatch(appcore.Action{Type: appcore.ActionOpenSearch})
 		}
+	}
+
+	// Sizing, hiding or destroying the launcher doesn't change the lifetime
+	// of a manually positioned taskbar icon.
+	syncNativeButton := func() {
+		if quitting.Load() || flags.smokeCapture != "" {
+			return
+		}
+		vm := core.Snapshot()
+		native := vm.TaskbarResident && residentIcon.Native()
+		if native && win == nil {
+			ensureWindow()
+		}
+		if win == nil || win.IsDestroyed() {
+			return
+		}
+		win.SetSkipTaskbar(!native)
+		if native && !vm.PanelVisible && !win.IsMinimized() {
+			win.Minimize()
+		} else if !native && win.IsMinimized() {
+			win.Hide()
+		}
+	}
+	syncResident := func() {
+		if quitting.Load() || flags.smokeCapture != "" {
+			return
+		}
+		vm := core.Snapshot()
+		if !vm.TaskbarResident {
+			residentIcon.Close()
+		} else {
+			residentIcon.Configure(vm.TaskbarPosition, mygoui.AppIconPNG(), taskbar.Callbacks{
+				Activate: func(launchpad bool) {
+					if launchpad {
+						openOrToggleSurfaceSync(model.SurfaceLaunchpad)
+					} else {
+						openOrToggleSurfaceSync(model.SurfaceSearch)
+					}
+				},
+				Moved: func(pos string) {
+					core.Dispatch(appcore.Action{Type: appcore.ActionSetTaskbarPosition, TaskbarPosition: pos})
+				},
+				Changed: func() { mygo.App.WhenReady(syncNativeButton) },
+			})
+		}
+		syncNativeButton()
 	}
 
 	buildTrayMenu := func(loc model.Language) *mygo.Menu {
@@ -560,15 +597,17 @@ func main() {
 		}
 		_, err := engineClient.DaemonStop(ctx, reason)
 		return err
-	}, daemonSup, updater.StopSiblingProcesses)
+	}, daemonSup, stopSessionOnExit)
 
 	core, err = appcore.New(appcore.CoreOptions{
-		Paths:          paths,
-		Desktop:        deskPort,
-		Engine:         engineArg,
-		Updater:        updClient,
-		UpgradeHooks:   upgradeHooks,
-		StopAllHelpers: upgradeHooks.StopAllHelpers,
+		StartHidden:          flags.background,
+		DisableSystemRecents: flags.smokeCapture != "",
+		Paths:                paths,
+		Desktop:              deskPort,
+		Engine:               engineArg,
+		Updater:              updClient,
+		UpgradeHooks:         upgradeHooks,
+		StopAllHelpers:       upgradeHooks.StopAllHelpers,
 		OnQuitForUpgrade: func() {
 			quitting.Store(true)
 			mygo.App.WhenReady(func() {
@@ -582,6 +621,32 @@ func main() {
 		},
 		OnHidePanel: func() {
 			mygo.App.WhenReady(hidePanelSync)
+		},
+		OnPanelIdle: func() {
+			mygo.App.WhenReady(func() {
+				if quitting.Load() || flags.smokeCapture != "" || dialogOpen.Load() {
+					return
+				}
+				snap := core.Snapshot()
+				if snap.PanelVisible || snap.WindowPinned {
+					return
+				}
+				// After the quick-reopen grace period the launcher can release
+				// its renderer. Keep a native taskbar window and respect explicit
+				// low-memory preferences. Ignore a show that raced the timer.
+				if win != nil && !win.IsDestroyed() {
+					if win.IsVisible() && !win.IsMinimized() {
+						return
+					}
+					if !snap.LowMemory.Enabled && !(snap.TaskbarResident && residentIcon.Native()) {
+						old := win
+						win = nil
+						launcherUI.ResetWindowBinding()
+						old.Destroy()
+					}
+				}
+				go func() { _ = deskPort.TrimWorkingSet() }()
+			})
 		},
 		OnLocaleChanged: refreshTrayLocale,
 		// AC-UX-06: invoked synchronously inside native hotkey callbacks!
@@ -629,15 +694,10 @@ func main() {
 				}
 			})
 		},
-		OnTaskbarResidentChanged: func(resident bool) {
-			mygo.App.WhenReady(func() {
-				if win != nil && !win.IsDestroyed() {
-					win.SetSkipTaskbar(!resident)
-				}
-			})
-		},
+		OnTaskbarResidentChanged: func(bool) { mygo.App.WhenReady(syncResident) },
 		OnTaskbarPositionChanged: func(pos string) {
 			mygo.App.WhenReady(func() {
+				syncResident()
 				snap := core.Snapshot()
 				if snap.TaskbarResident && win != nil && !win.IsDestroyed() && win.IsVisible() && !win.IsMinimized() {
 					winW, winH := win.ContentSize()
@@ -703,9 +763,9 @@ func main() {
 		}
 
 		// Exact dezirclip custom frameless top-bar window options (Spec §2.2: NEVER DisableFocus!)
-		// When TaskbarResident is enabled, show on the OS Taskbar (SkipTaskbar=false, Panel=false on Windows)!
-		panelFlag := usePanel && !snap.TaskbarResident
-		skipTaskbar := usePanel && !snap.TaskbarResident
+		nativeButton := snap.TaskbarResident && residentIcon.Native()
+		panelFlag := usePanel && !nativeButton
+		skipTaskbar := usePanel && !nativeButton
 		winOpts := mygo.WindowOptions{
 			Title:             model.AppName,
 			Width:             unifiedWindowWidth,
@@ -747,8 +807,10 @@ func main() {
 
 		// Native Windows Taskbar click restores minimized resident window cleanly above taskbar (REG-041 & REG-046)!
 		w.OnRestore(func() {
-			cancelHiddenGC()
 			cur := core.Snapshot()
+			if cur.ResolvedMaterial == model.MaterialLiquidGlass {
+				applyMaterialBackdrop(cur.ResolvedMaterial)
+			}
 			if cur.TaskbarResident && flags.smokeCapture == "" {
 				cw, ch := w.ContentSize()
 				if cw < 400 {
@@ -778,7 +840,7 @@ func main() {
 
 		// Click-outside hide ONLY when supported and NO dialog/modal/menu/pin/recorder/IME is active (Spec §2.2).
 		w.OnBlur(func() {
-			if quitting.Load() || flags.smokeCapture != "" {
+			if w != win || quitting.Load() || flags.smokeCapture != "" {
 				return
 			}
 			if !caps.ClickOutsideHideSupported {
@@ -791,6 +853,9 @@ func main() {
 		})
 
 		win = w
+		if cw, ch := w.ContentSize(); launcherUI != nil && cw >= 400 && ch >= 320 {
+			launcherUI.SetWindowSize(cw, ch)
+		}
 		applyMaterialBackdrop(initMat)
 		return win
 	}
@@ -801,6 +866,16 @@ func main() {
 		parsed, parseErr := parseFlags(args)
 		if parseErr != nil {
 			showPanelSync()
+			return
+		}
+		if parsed.quitInstallation != "" {
+			if strings.EqualFold(filepath.Clean(parsed.quitInstallation), filepath.Clean(exePath)) {
+				quitting.Store(true)
+				mygo.App.Quit()
+			}
+			return
+		}
+		if parsed.background {
 			return
 		}
 		if parsed.launchpad {
@@ -850,8 +925,14 @@ func main() {
 		caps = deskPort.Capabilities(context.Background())
 		initialSnap := core.Snapshot()
 
-		// Create initial unified frameless window
-		ensureWindow()
+		if initialSnap.TaskbarResident && flags.smokeCapture == "" {
+			syncResident()
+		}
+		// At login only the native button needs a window. The tray and
+		// movable icon can defer all renderer allocation until activation.
+		if !flags.background {
+			ensureWindow()
+		}
 
 		// Follow OS light/dark changes live (Spec §9.3) and refresh Windows Liquid Glass tint!
 		launcherUI.SetSystemDark(mygo.Theme.IsDark())
@@ -901,7 +982,11 @@ func main() {
 			}
 		}
 
-		showPanelSync()
+		if !flags.background {
+			showPanelSync()
+		} else {
+			launcherUI.NotifyHidden()
+		}
 
 		// Optional live screenshot capture mode for visual verification (captures real GPU-rendered PNGs).
 		if flags.smokeCapture != "" {
@@ -917,16 +1002,20 @@ func main() {
 	}
 }
 
+func shouldStopSession(flags cliFlags, optedIn bool) bool {
+	return optedIn && !flags.noDaemon && flags.smokeCapture == "" && flags.ipcOverride == ""
+}
+
 // buildUpgradeHooks creates crash-safe upgrade hooks (v0.1.5 REG-032):
-// - Sets quitting=true BEFORE stopping the engine so AutoStart NEVER respawns deziromenud during upgrade.
-// - Calls DaemonStop ONCE in StopEngine (CommitCheckpoint is nil) with a 2s timeout, treating already-stopped/offline
-//   IPC errors as nil so upgrades NEVER abort before launching the verified installer.
-// - Always closes the Win32 Job Object and stops sibling helpers in StopAllHelpers.
+//   - Sets quitting=true BEFORE stopping the engine so AutoStart NEVER respawns deziromenud during upgrade.
+//   - Calls DaemonStop ONCE in StopEngine (CommitCheckpoint is nil) with a 2s timeout, treating already-stopped/offline
+//     IPC errors as nil so upgrades NEVER abort before launching the verified installer.
+//   - Always closes the Win32 Job Object and honors the service exit preference.
 func buildUpgradeHooks(
 	quitting *atomic.Bool,
 	stopDaemon func(context.Context, string) error,
 	sup *daemonSupervisor,
-	stopSiblings func(context.Context) error,
+	onShutdown func(context.Context) error,
 ) updater.UpgradeHooks {
 	return updater.UpgradeHooks{
 		StopWrites: func(context.Context) error {
@@ -956,8 +1045,8 @@ func buildUpgradeHooks(
 			if sup != nil {
 				sup.TerminateAndClose(1500 * time.Millisecond)
 			}
-			if stopSiblings != nil {
-				return stopSiblings(ctx)
+			if onShutdown != nil {
+				return onShutdown(ctx)
 			}
 			return nil
 		},
@@ -1047,11 +1136,20 @@ func runSmokeCapture(outDir string, win *mygo.Window, core *appcore.Core, uiCtrl
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetTheme, ColorScheme: model.ColorSchemeLight})
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenSearch})
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetScope, Scope: model.ScopeAll})
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetQuery, Query: ""})
+	capture("00-search-home.png")
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetQuery, Query: "a"})
 	if snap := core.Snapshot(); len(snap.FlatResults) > 1 {
 		uiCtrl.SetHoveredResultID(snap.FlatResults[1].ResultID)
 	}
 	capture("01-search-v016-liquid-glass.png")
+	prevOpacity := core.Snapshot().Opacity
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetOpacity, Opacity: 0})
+	capture("01b-glass-transparent.png")
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetTheme, ColorScheme: model.ColorSchemeDark})
+	capture("01c-glass-dark.png")
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetOpacity, Opacity: prevOpacity})
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetTheme, ColorScheme: model.ColorSchemeLight})
 	uiCtrl.SetHoveredResultID("")
 
 	// 2. Launchpad standard 920x640 with authentic themed uk.SearchSelect filter + folder!
@@ -1070,6 +1168,16 @@ func runSmokeCapture(outDir string, win *mygo.Window, core *appcore.Core, uiCtrl
 		_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenLaunchpadFolder, FolderID: ""})
 	}
 	capture("02-launchpad-v016-themed-select-grid.png")
+	if folderID != "" {
+		_ = core.DispatchSync(appcore.Action{Type: appcore.ActionResizeLaunchpadFolder, FolderID: folderID, FolderSize: model.FolderSize2x2})
+		for _, grid := range core.Snapshot().Launchpad.AllGridItems {
+			if grid.Folder != nil && grid.Folder.Folder.ID == folderID {
+				_ = core.DispatchSync(appcore.Action{Type: appcore.ActionLaunchpadSetPage, Page: grid.Page})
+				break
+			}
+		}
+		capture("02b-launchpad-2x2.png")
+	}
 
 	// 3. Launchpad partial last page (top-left aligned exact cols-column fixed-height row, NEVER stretched!)
 	if snap := core.Snapshot(); snap.Launchpad.TotalPages > 1 {
@@ -1113,4 +1221,7 @@ func runSmokeCapture(outDir string, win *mygo.Window, core *appcore.Core, uiCtrl
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetMaterial, Material: model.MaterialAcrylic})
 	uiCtrl.SetSettingsTab("appearance")
 	capture("09-settings-v016-acrylic-themed-selects.png")
+
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewDiagnostics})
+	capture("10-diagnostics.png")
 }

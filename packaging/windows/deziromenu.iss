@@ -3,7 +3,7 @@
 ; preserves %LOCALAPPDATA%\DeziroMenu on uninstall by default and never touches indexed user files.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.1.6"
+  #define MyAppVersion "0.1.7"
 #endif
 
 #ifndef MyAppArch
@@ -22,8 +22,13 @@ AppPublisher={#MyAppPublisher}
 DefaultDirName={localappdata}\Programs\{#MyAppName}
 DefaultGroupName={#MyAppName}
 PrivilegesRequired=lowest
+#if MyAppArch == "arm64"
+ArchitecturesAllowed=arm64
+ArchitecturesInstallIn64BitMode=arm64
+#else
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+#endif
 OutputDir=..\..\dist
 OutputBaseFilename=deziromenu-{#MyAppVersion}-windows-{#MyAppArch}-setup
 SetupIconFile=..\icons\deziromenu.ico
@@ -32,7 +37,7 @@ SolidCompression=yes
 WizardStyle=modern
 DisableProgramGroupPage=yes
 UninstallDisplayIcon={app}\deziromenu.ico
-CloseApplications=yes
+CloseApplications=no
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -45,9 +50,12 @@ Name: "autostart"; Description: "Start DeziroMenu at sign-in (single user-level 
 Source: "..\..\dist\win-stage-{#MyAppArch}\deziromenu.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\dist\win-stage-{#MyAppArch}\deziromenud.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\dist\win-stage-{#MyAppArch}\deziromenuctl.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\..\dist\win-stage-{#MyAppArch}\deziromenu-extractor.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\..\dist\win-stage-{#MyAppArch}\deziromenu-ntfs-helper.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\dist\win-stage-{#MyAppArch}\seekfs.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\dist\win-stage-{#MyAppArch}\seekfs-LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\dist\win-stage-{#MyAppArch}\seekfs-NOTICE.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\dist\win-stage-{#MyAppArch}\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\icons\deziromenu.ico"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\dist\win-stage-{#MyAppArch}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
@@ -56,17 +64,58 @@ Name: "{autoprograms}\{#MyAppName} Launchpad"; Filename: "{app}\{#MyAppExeName}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--search"; IconFilename: "{app}\deziromenu.ico"; Tasks: desktopicon
 
 [Registry]
+Root: HKCU; Subkey: "Software\DeziroMenu"; ValueType: string; ValueName: "InstallDir"; ValueData: "{app}"; Flags: uninsdeletevalue uninsdeletekeyifempty
 ; Single user-level autostart entry (Spec §17.2)
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "DeziroMenu"; ValueData: """{app}\{#MyAppExeName}"""; Flags: uninsdeletevalue; Tasks: autostart
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "DeziroMenu"; ValueData: """{app}\{#MyAppExeName}"" --background"; Flags: uninsdeletevalue; Tasks: autostart
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Parameters: "--show"; Description: "Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--search"; Description: "Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent
+
+[InstallDelete]
+Type: files; Name: "{app}\deziromenu-extractor.exe"
+Type: files; Name: "{app}\deziromenu-ntfs-helper.exe"
+
+[UninstallDelete]
+Type: files; Name: "{app}\deziromenud.exe.previous"
+Type: files; Name: "{app}\seekfs.exe.previous"
 
 [Code]
+procedure CloseLauncher;
+var
+  AppFile, RegisteredDir: string;
+  ExitCode: Integer;
+begin
+  AppFile := ExpandConstant('{app}\{#MyAppExeName}');
+  if RegQueryStringValue(HKCU, 'Software\DeziroMenu', 'InstallDir', RegisteredDir)
+    and (CompareText(RegisteredDir, ExpandConstant('{app}')) = 0) and FileExists(AppFile) then
+  begin
+    Exec(AppFile, '--quit-installation "' + AppFile + '"', '', SW_HIDE, ewWaitUntilTerminated, ExitCode);
+    Sleep(450);
+  end;
+end;
+
+procedure ReplaceServiceImage(Name: string);
+var
+  FileName: string;
+begin
+  FileName := ExpandConstant('{app}\') + Name;
+  DeleteFile(FileName + '.previous');
+  if FileExists(FileName) and RenameFile(FileName, FileName + '.previous') then
+    DeleteFile(FileName + '.previous');
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  CloseLauncher;
+  ReplaceServiceImage('deziromenud.exe');
+  ReplaceServiceImage('seekfs.exe');
+end;
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   DataDir: String;
 begin
+  if CurUninstallStep = usUninstall then CloseLauncher;
   if CurUninstallStep = usPostUninstall then
   begin
     DataDir := ExpandConstant('{localappdata}\DeziroMenu');

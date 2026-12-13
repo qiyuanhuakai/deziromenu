@@ -83,6 +83,10 @@ func buildOwnerOnlySecurityAttributes() (*windows.SecurityAttributes, error) {
 	sidStr := user.User.Sid.String()
 	// Protected DACL: ONLY the current user SID has access (no Everyone, no other local users).
 	sddl := fmt.Sprintf("D:P(A;;GA;;;%s)", sidStr)
+	if token.IsElevated() {
+		// A medium-integrity launcher may connect to its own elevated session.
+		sddl += "S:(ML;;NW;;;ME)"
+	}
 	sd, err := windows.SecurityDescriptorFromString(sddl)
 	if err != nil {
 		return nil, fmt.Errorf("SecurityDescriptorFromString: %w", err)
@@ -294,6 +298,20 @@ func DialIPC(ctx context.Context, addr string) (IPCConn, error) {
 	}
 }
 
+// PipeServerPID verifies the owner of a pipe we just opened before sending
+// settings or search terms to a managed service.
+func PipeServerPID(conn IPCConn) (uint32, error) {
+	c, ok := conn.(*winPipeConn)
+	if !ok {
+		return 0, net.ErrClosed
+	}
+	c.readMu.Lock()
+	defer c.readMu.Unlock()
+	var pid uint32
+	err := windows.GetNamedPipeServerProcessId(c.handle, &pid)
+	return pid, err
+}
+
 type winPipeConn struct {
 	handle        windows.Handle
 	addr          string
@@ -485,13 +503,22 @@ func (c *winPipeConn) Close() error {
 	return err
 }
 
-func (c *winPipeConn) LocalAddr() net.Addr                { return pipeAddr(c.addr) }
-func (c *winPipeConn) RemoteAddr() net.Addr               { return pipeAddr(c.addr) }
-func (c *winPipeConn) SetDeadline(t time.Time) error      { _ = c.SetReadDeadline(t); return c.SetWriteDeadline(t) }
-func (c *winPipeConn) SetReadDeadline(t time.Time) error  { c.readDeadline.Store(t.UnixNano()); return nil }
-func (c *winPipeConn) SetWriteDeadline(t time.Time) error { c.writeDeadline.Store(t.UnixNano()); return nil }
-func (c *winPipeConn) PeerUID() int                       { return -1 }
-func (c *winPipeConn) PeerVerified() bool                 { return c.verified }
+func (c *winPipeConn) LocalAddr() net.Addr  { return pipeAddr(c.addr) }
+func (c *winPipeConn) RemoteAddr() net.Addr { return pipeAddr(c.addr) }
+func (c *winPipeConn) SetDeadline(t time.Time) error {
+	_ = c.SetReadDeadline(t)
+	return c.SetWriteDeadline(t)
+}
+func (c *winPipeConn) SetReadDeadline(t time.Time) error {
+	c.readDeadline.Store(t.UnixNano())
+	return nil
+}
+func (c *winPipeConn) SetWriteDeadline(t time.Time) error {
+	c.writeDeadline.Store(t.UnixNano())
+	return nil
+}
+func (c *winPipeConn) PeerUID() int       { return -1 }
+func (c *winPipeConn) PeerVerified() bool { return c.verified }
 
 func deadlineToWinTimeout(unixNano int64) uint32 {
 	if unixNano <= 0 {

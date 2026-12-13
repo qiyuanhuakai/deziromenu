@@ -1,5 +1,8 @@
 # DeziroMenu v0.1.6 Verification & Acceptance Report (Spec §19 & §21)
 
+> Historical record. For the current backend and process ownership see [ADR-007](adr/007-platform-indexing.md).
+
+
 - **Project:** DeziroMenu (`github.com/qiyuanhuakai/deziromenu`, App ID `io.deziro.DeziroMenu`, Release `v0.1.6`)
 - **Spec Baseline:** `deziro-launcher-spec-v0.1.md` + `v0.1.0`–`v0.1.5` Releases + `v0.1.6` 10-Item + Content-Progress Architectural Overhaul & Permanent CI Regression Suite (`REG-001..REG-046`)
 - **Verification Date:** 2026-12-13

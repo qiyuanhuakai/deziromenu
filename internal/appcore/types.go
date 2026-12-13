@@ -76,6 +76,7 @@ type SourceModeView struct {
 // ViewModel is the immutable state snapshot published by AppCore's single-writer reducer to the UI (Spec §11.3).
 // UI components read ViewModel snapshots and dispatch Actions; they never mutate ViewModel fields.
 type ViewModel struct {
+	ShowingModified    bool   `json:"showing_modified,omitempty"`
 	Revision           uint64 `json:"revision"`
 	StructuralRevision uint64 `json:"structural_revision"` // Increments ONLY on structural UI changes (not live scan/content telemetry ticks, v0.1.6)
 
@@ -134,11 +135,11 @@ type ViewModel struct {
 	ResultError      *model.AppError    `json:"result_error,omitempty"`
 
 	// Sources & Backend State
-	BackendConnected     bool                    `json:"backend_connected"`
-	BackendOwnerMode     model.OwnerMode         `json:"backend_owner_mode,omitempty"`
-	BackendVersion       *model.VersionInfo      `json:"backend_version,omitempty"`
-	Sources              []model.Source          `json:"sources,omitempty"`
-	IndexStatuses        []model.IndexStatus     `json:"index_statuses,omitempty"`
+	BackendConnected      bool                    `json:"backend_connected"`
+	BackendOwnerMode      model.OwnerMode         `json:"backend_owner_mode,omitempty"`
+	BackendVersion        *model.VersionInfo      `json:"backend_version,omitempty"`
+	Sources               []model.Source          `json:"sources,omitempty"`
+	IndexStatuses         []model.IndexStatus     `json:"index_statuses,omitempty"`
 	IndexingActive        bool                    `json:"indexing_active"`
 	IndexingStage         string                  `json:"indexing_stage,omitempty"` // "scanning", "committing", "paused", "ready" (v0.1.6)
 	IndexingSourceLabel   string                  `json:"indexing_source_label,omitempty"`
@@ -150,21 +151,21 @@ type ViewModel struct {
 	ContentPendingCount   int64                   `json:"content_pending_count"`
 	ContentProgressText   string                  `json:"content_progress_text,omitempty"`
 	SourceModeViews       []SourceModeView        `json:"source_mode_views,omitempty"`
-	NTFSHelper           *model.NTFSHelperInfo   `json:"ntfs_helper,omitempty"`
-	SuggestedRoots       []desktop.SuggestedRoot `json:"suggested_roots,omitempty"`
+	NTFSHelper            *model.NTFSHelperInfo   `json:"ntfs_helper,omitempty"`
+	SuggestedRoots        []desktop.SuggestedRoot `json:"suggested_roots,omitempty"`
 
 	// Settings (4 groups), Appearance (v0.1.2 Follow-System + Opacity + IconSize + LowMemory + i18n), Dual Hotkeys, Auto-Update
-	Config                 persistence.Config     `json:"config"`
-	Material               model.ThemeMaterial    `json:"material"`
-	ResolvedMaterial       model.ThemeMaterial    `json:"resolved_material"` // concrete "flat", "liquid_glass", "mica", or "acrylic"
-	Opacity                float64                `json:"opacity"`           // [0.00, 1.00]
-	LaunchpadIconSize      int                    `json:"launchpad_icon_size"`
-	LaunchpadLabelMaxChars int                    `json:"launchpad_label_max_chars"`
-	FontFamily             string                 `json:"font_family,omitempty"`
-	AvailableFonts         []string               `json:"available_fonts,omitempty"`
+	Config                 persistence.Config             `json:"config"`
+	Material               model.ThemeMaterial            `json:"material"`
+	ResolvedMaterial       model.ThemeMaterial            `json:"resolved_material"` // concrete "flat", "liquid_glass", "mica", or "acrylic"
+	Opacity                float64                        `json:"opacity"`           // [0.00, 1.00]
+	LaunchpadIconSize      int                            `json:"launchpad_icon_size"`
+	LaunchpadLabelMaxChars int                            `json:"launchpad_label_max_chars"`
+	FontFamily             string                         `json:"font_family,omitempty"`
+	AvailableFonts         []string                       `json:"available_fonts,omitempty"`
 	WindowPinned           bool                           `json:"window_pinned"`
 	TaskbarResident        bool                           `json:"taskbar_resident"`
-	TaskbarPosition        string                         `json:"taskbar_position,omitempty"` // "left", "center", "auto"
+	TaskbarPosition        string                         `json:"taskbar_position,omitempty"` // See model.NormalizeTaskbarPosition.
 	LowMemory              model.LowMemoryConfig          `json:"low_memory"`
 	ColorScheme            model.ColorScheme              `json:"color_scheme"`
 	ResolvedTheme          string                         `json:"resolved_theme"` // "light" or "dark"
@@ -181,10 +182,10 @@ type ViewModel struct {
 	RecordingHotkeySurface model.SurfaceMode              `json:"recording_hotkey_surface,omitempty"`
 	RecordingHotkeyTrigger model.HotkeyTrigger            `json:"recording_hotkey_trigger,omitempty"`
 	RecordingShortcutID    string                         `json:"recording_shortcut_id,omitempty"`
-	IconsReadySeq          uint64                 `json:"icons_ready_seq"`
-	AutoUpdate             model.AutoUpdateConfig `json:"auto_update"`
-	UpdateStatus           model.UpdateStatus     `json:"update_status"`
-	Capabilities           model.Capability       `json:"capabilities"`
+	IconsReadySeq          uint64                         `json:"icons_ready_seq"`
+	AutoUpdate             model.AutoUpdateConfig         `json:"auto_update"`
+	UpdateStatus           model.UpdateStatus             `json:"update_status"`
+	Capabilities           model.Capability               `json:"capabilities"`
 
 	// Diagnostics
 	Diagnostics              *model.DiagnosticsSummary `json:"diagnostics,omitempty"`
@@ -203,31 +204,31 @@ type ActionType string
 
 const (
 	// Lifecycle, Surface Separation (v0.1.0), & Navigation
-	ActionPanelShown   ActionType = "panel_shown"
-	ActionPanelHidden  ActionType = "panel_hidden"
-	ActionOpenSearch   ActionType = "open_search"
+	ActionPanelShown    ActionType = "panel_shown"
+	ActionPanelHidden   ActionType = "panel_hidden"
+	ActionOpenSearch    ActionType = "open_search"
 	ActionOpenLaunchpad ActionType = "open_launchpad"
 	ActionToggleSurface ActionType = "toggle_surface"
-	ActionSetView      ActionType = "set_view"
-	ActionOpenModal    ActionType = "open_modal"
-	ActionCloseModal   ActionType = "close_modal"
-	ActionDismissToast ActionType = "dismiss_toast"
+	ActionSetView       ActionType = "set_view"
+	ActionOpenModal     ActionType = "open_modal"
+	ActionCloseModal    ActionType = "close_modal"
+	ActionDismissToast  ActionType = "dismiss_toast"
 
 	// Launchpad Surface Actions (v0.1.3 folders + paging)
-	ActionLaunchpadSetPage         ActionType = "launchpad_set_page"
-	ActionLaunchpadSetPageSize     ActionType = "launchpad_set_page_size"
+	ActionLaunchpadSetPage          ActionType = "launchpad_set_page"
+	ActionLaunchpadSetPageSize      ActionType = "launchpad_set_page_size"
 	ActionLaunchpadFilter           ActionType = "launchpad_filter"
 	ActionLaunchpadSetCategory      ActionType = "launchpad_set_category"
 	ActionLaunchpadSetOriginFilter  ActionType = "launchpad_set_origin_filter"
 	ActionLaunchpadSetUnifiedFilter ActionType = "launchpad_set_unified_filter"
 	ActionLaunchpadReorderApp       ActionType = "launchpad_reorder_app"
-	ActionCreateLaunchpadFolder    ActionType = "create_launchpad_folder"
-	ActionAddAppToFolder           ActionType = "add_app_to_folder"
-	ActionRemoveAppFromFolder      ActionType = "remove_app_from_folder"
-	ActionRenameLaunchpadFolder    ActionType = "rename_launchpad_folder"
-	ActionResizeLaunchpadFolder    ActionType = "resize_launchpad_folder"
-	ActionDeleteLaunchpadFolder    ActionType = "delete_launchpad_folder"
-	ActionOpenLaunchpadFolder      ActionType = "open_launchpad_folder"
+	ActionCreateLaunchpadFolder     ActionType = "create_launchpad_folder"
+	ActionAddAppToFolder            ActionType = "add_app_to_folder"
+	ActionRemoveAppFromFolder       ActionType = "remove_app_from_folder"
+	ActionRenameLaunchpadFolder     ActionType = "rename_launchpad_folder"
+	ActionResizeLaunchpadFolder     ActionType = "resize_launchpad_folder"
+	ActionDeleteLaunchpadFolder     ActionType = "delete_launchpad_folder"
+	ActionOpenLaunchpadFolder       ActionType = "open_launchpad_folder"
 
 	// Query, Scope, Filter, Selection, Pagination
 	ActionSetQuery                ActionType = "set_query"
@@ -268,58 +269,59 @@ const (
 	ActionDeleteCategory    ActionType = "delete_category"
 
 	// Onboarding, Sources & Indexing (IDX-001..004, TXT-001..005)
-	ActionCompleteOnboarding ActionType = "complete_onboarding"
-	ActionAddSource          ActionType = "add_source"
-	ActionUpdateSource       ActionType = "update_source"
-	ActionRemoveSource       ActionType = "remove_source"
-	ActionPauseIndex         ActionType = "pause_index"
-	ActionResumeIndex        ActionType = "resume_index"
-	ActionRebuildIndex       ActionType = "rebuild_index"
-	ActionConfigureContent   ActionType = "configure_content"
-	ActionClearContentIndex  ActionType = "clear_content_index"
+	ActionCompleteOnboarding  ActionType = "complete_onboarding"
+	ActionAddSource           ActionType = "add_source"
+	ActionUpdateSource        ActionType = "update_source"
+	ActionRemoveSource        ActionType = "remove_source"
+	ActionPauseIndex          ActionType = "pause_index"
+	ActionResumeIndex         ActionType = "resume_index"
+	ActionRebuildIndex        ActionType = "rebuild_index"
+	ActionConfigureContent    ActionType = "configure_content"
+	ActionClearContentIndex   ActionType = "clear_content_index"
 	ActionSetDefaultIndexMode ActionType = "set_default_index_mode"
 
 	// Settings (4 groups), Materials, Opacity, LowMemory, i18n, Live Hotkey Capture, Auto-Update, History, Export
-	ActionUpdateAppearance         ActionType = "update_appearance"
-	ActionSetMaterial              ActionType = "set_material"
-	ActionSetOpacity                ActionType = "set_opacity"
-	ActionSetLaunchpadIconSize      ActionType = "set_launchpad_icon_size"
-	ActionSetLaunchpadLabelMaxChars ActionType = "set_launchpad_label_max_chars"
-	ActionSetFontFamily             ActionType = "set_font_family"
-	ActionSetTaskbarResident        ActionType = "set_taskbar_resident"
-	ActionSetTaskbarPosition        ActionType = "set_taskbar_position"
-	ActionSetActionShortcut         ActionType = "set_action_shortcut"
-	ActionResetActionShortcuts      ActionType = "reset_action_shortcuts"
-	ActionTrimEngineMemoryNow       ActionType = "trim_engine_memory_now"
-	ActionToggleWindowPin           ActionType = "toggle_window_pin"
-	ActionSetWindowPin             ActionType = "set_window_pin"
-	ActionSetLowMemoryConfig       ActionType = "set_low_memory_config"
-	ActionSetTheme                 ActionType = "set_theme"
-	ActionSetLanguage              ActionType = "set_language"
-	ActionUpdateHotkey             ActionType = "update_hotkey"
-	ActionSetSurfaceHotkey         ActionType = "set_surface_hotkey"
-	ActionStartHotkeyCapture       ActionType = "start_hotkey_capture"
-	ActionCancelHotkeyCapture      ActionType = "cancel_hotkey_capture"
-	ActionCompleteHotkeyCapture    ActionType = "complete_hotkey_capture"
-	ActionCopySurfaceHotkeyCommand ActionType = "copy_surface_hotkey_command"
-	ActionLaunchNTFSHelperElevated ActionType = "launch_ntfs_helper_elevated"
-	ActionExportDiagnosticsJSON    ActionType = "export_diagnostics_json"
-	ActionSetAutostart             ActionType = "set_autostart"
-	ActionCheckUpdates             ActionType = "check_updates"
-	ActionInstallUpdate            ActionType = "install_update"
-	ActionSkipUpdate               ActionType = "skip_update"
-	ActionSetAutoUpdate            ActionType = "set_auto_update"
-	ActionSetHistoryEnabled        ActionType = "set_history_enabled"
-	ActionSetIncognito            ActionType = "set_incognito"
-	ActionDeleteHistoryQuery      ActionType = "delete_history_query"
-	ActionClearHistory            ActionType = "clear_history"
-	ActionResetUsageRanking       ActionType = "reset_usage_ranking"
-	ActionExportConfig            ActionType = "export_config"
-	ActionImportConfig            ActionType = "import_config"
-	ActionRefreshDiagnostics      ActionType = "refresh_diagnostics"
-	ActionCopyDiagnostics         ActionType = "copy_diagnostics"
-	ActionCopyCustomHotkeyCommand ActionType = "copy_custom_hotkey_command"
-	ActionStopDaemon              ActionType = "stop_daemon"
+	ActionUpdateAppearance               ActionType = "update_appearance"
+	ActionSetMaterial                    ActionType = "set_material"
+	ActionSetOpacity                     ActionType = "set_opacity"
+	ActionSetLaunchpadIconSize           ActionType = "set_launchpad_icon_size"
+	ActionSetLaunchpadLabelMaxChars      ActionType = "set_launchpad_label_max_chars"
+	ActionSetFontFamily                  ActionType = "set_font_family"
+	ActionSetTaskbarResident             ActionType = "set_taskbar_resident"
+	ActionSetTaskbarPosition             ActionType = "set_taskbar_position"
+	ActionSetActionShortcut              ActionType = "set_action_shortcut"
+	ActionResetActionShortcuts           ActionType = "reset_action_shortcuts"
+	ActionTrimEngineMemoryNow            ActionType = "trim_engine_memory_now"
+	ActionToggleWindowPin                ActionType = "toggle_window_pin"
+	ActionSetWindowPin                   ActionType = "set_window_pin"
+	ActionSetLowMemoryConfig             ActionType = "set_low_memory_config"
+	ActionSetTheme                       ActionType = "set_theme"
+	ActionSetLanguage                    ActionType = "set_language"
+	ActionUpdateHotkey                   ActionType = "update_hotkey"
+	ActionSetSurfaceHotkey               ActionType = "set_surface_hotkey"
+	ActionStartHotkeyCapture             ActionType = "start_hotkey_capture"
+	ActionCancelHotkeyCapture            ActionType = "cancel_hotkey_capture"
+	ActionCompleteHotkeyCapture          ActionType = "complete_hotkey_capture"
+	ActionCopySurfaceHotkeyCommand       ActionType = "copy_surface_hotkey_command"
+	ActionSetStopPrivilegedServiceOnExit ActionType = "set_stop_privileged_service_on_exit"
+	ActionLaunchNTFSHelperElevated       ActionType = "launch_ntfs_helper_elevated"
+	ActionExportDiagnosticsJSON          ActionType = "export_diagnostics_json"
+	ActionSetAutostart                   ActionType = "set_autostart"
+	ActionCheckUpdates                   ActionType = "check_updates"
+	ActionInstallUpdate                  ActionType = "install_update"
+	ActionSkipUpdate                     ActionType = "skip_update"
+	ActionSetAutoUpdate                  ActionType = "set_auto_update"
+	ActionSetHistoryEnabled              ActionType = "set_history_enabled"
+	ActionSetIncognito                   ActionType = "set_incognito"
+	ActionDeleteHistoryQuery             ActionType = "delete_history_query"
+	ActionClearHistory                   ActionType = "clear_history"
+	ActionResetUsageRanking              ActionType = "reset_usage_ranking"
+	ActionExportConfig                   ActionType = "export_config"
+	ActionImportConfig                   ActionType = "import_config"
+	ActionRefreshDiagnostics             ActionType = "refresh_diagnostics"
+	ActionCopyDiagnostics                ActionType = "copy_diagnostics"
+	ActionCopyCustomHotkeyCommand        ActionType = "copy_custom_hotkey_command"
+	ActionStopDaemon                     ActionType = "stop_daemon"
 )
 
 // ManualAppInput carries structured inputs for adding or editing a manual app entry (Spec APP-002).
@@ -349,12 +351,13 @@ type Action struct {
 	Type ActionType
 
 	// Navigation, Surface, Folders & Modal
-	Surface  model.SurfaceMode
-	View     ViewKind
-	Modal    ModalKind
-	Page     int
-	PageSize int
-	ToastSeq uint64
+	Surface               model.SurfaceMode
+	View                  ViewKind
+	Modal                 ModalKind
+	Page                  int
+	PageSize              int
+	GridColumns, GridRows int
+	ToastSeq              uint64
 
 	// Launchpad Folders (v0.1.3)
 	FolderID     string
@@ -378,29 +381,30 @@ type Action struct {
 	ItemAction model.ActionKind
 
 	// App Catalog
-	AppID        string
-	AppIDs       []string
-	ManualApp    *ManualAppInput
+	AppID         string
+	AppIDs        []string
+	ManualApp     *ManualAppInput
 	CategoryID    string
 	OriginFilter  model.AppOrigin
 	UnifiedFilter string
 	Name          string
-	Pinned       bool
-	Order        int
-	Alias        string
-	Aliases      []string
+	Pinned        bool
+	Order         int
+	Alias         string
+	Aliases       []string
 
 	// Onboarding & Sources / Content
-	Onboarding        *OnboardingInput
-	SourceID          string
-	NativeRoot        string
-	DisplayName       string
-	SourceMode        *model.SourceMode
-	NamePolicy        *model.NamePolicy
-	ContentPolicy     *model.ContentPolicy
-	RebuildScope      string // "all", "names", "content"
-	ContentDiskBudget *int64
-	MaxExtractWorkers *int
+	Onboarding          *OnboardingInput
+	SourceID            string
+	NativeRoot          string
+	DisplayName         string
+	SourceMode          *model.SourceMode
+	NamePolicy          *model.NamePolicy
+	ContentPolicy       *model.ContentPolicy
+	SelectedContentOnly bool
+	RebuildScope        string // "all", "names", "content"
+	ContentDiskBudget   *int64
+	MaxExtractWorkers   *int
 
 	// Settings / Appearance / Gesture Hotkeys / Low-Memory / Auto-Update / History / Import-Export
 	Appearance         *persistence.AppearanceConfig
@@ -463,6 +467,7 @@ func (vm *ViewModel) Clone() ViewModel {
 	}
 	if vm.Diagnostics != nil {
 		cp := *vm.Diagnostics
+		cp.Processes = append([]model.ProcessUsage(nil), cp.Processes...)
 		out.Diagnostics = &cp
 	}
 	if vm.Banner != nil {

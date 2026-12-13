@@ -18,6 +18,7 @@ const defaultMaxRankingStats = 500
 // HistoryState is the bounded on-disk representation of search history, recent items, and usage stats (Spec §10).
 // Content snippets and full extracted document text are NEVER persisted here.
 type HistoryState struct {
+	RecentAfter   int64                        `json:"recent_after_unix_nano,omitempty"`
 	SchemaVersion int                          `json:"schema_version"`
 	HistoryEpoch  uint64                       `json:"history_epoch"`
 	Queries       []model.QueryHistoryEntry    `json:"queries"`
@@ -276,6 +277,7 @@ func (s *HistoryStore) ClearHistory(resetUsageRanking bool) (uint64, error) {
 	s.state.HistoryEpoch++
 	s.state.Queries = nil
 	s.state.RecentItems = nil
+	s.state.RecentAfter = time.Now().UnixNano()
 	if resetUsageRanking {
 		s.state.RankingStats = make(map[string]model.RankingStat)
 	}
@@ -299,6 +301,7 @@ func (s *HistoryStore) Snapshot(hiddenAppIDs map[string]bool) HistoryState {
 	out := HistoryState{
 		SchemaVersion: s.state.SchemaVersion,
 		HistoryEpoch:  s.state.HistoryEpoch,
+		RecentAfter:   s.state.RecentAfter,
 		Queries:       append([]model.QueryHistoryEntry(nil), s.state.Queries...),
 		RankingStats:  make(map[string]model.RankingStat, len(s.state.RankingStats)),
 	}

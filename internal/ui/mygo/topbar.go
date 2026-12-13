@@ -1,6 +1,8 @@
 package mygoui
 
 import (
+	"runtime"
+
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/uikit"
@@ -8,6 +10,16 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 )
+
+// GTK's AT-SPI bridge assumes that every tab list is backed by a
+// GtkNotebook widget. The custom surface has no such widget. Expose its
+// two mutually exclusive views as a radio group on Linux.
+func surfaceSwitchRoles() (ui.AccessRole, ui.AccessRole) {
+	if runtime.GOOS == "linux" {
+		return ui.RoleRadioGroup, ui.RoleRadio
+	}
+	return ui.RoleTabList, ui.RoleTab
+}
 
 // renderDezirclipTopBar renders the sleek custom frameless top bar (v0.1.3):
 // App Icon + unified Search|Launchpad tabs (or Back + title) + DragWindow() spacer +
@@ -35,8 +47,10 @@ func (l *LauncherUI) renderDezirclipTopBar(c *ui.Context, uk uikit.Kit, mat Mate
 			}
 
 			// Unified Search | Launchpad segmented tab switcher (single unified window!)
+			groupRole, _ := surfaceSwitchRoles()
 			ui.Row().Key("unified-surface-tabs").
-				Role(ui.RoleTabList).
+				Role(groupRole).
+				FocusGroup(ui.Horizontal).
 				Label(loc.T("app.name")).
 				Style(
 					style.Align(style.Center),
@@ -160,9 +174,10 @@ func (l *LauncherUI) renderSurfaceTab(key string, icon *ui.SVG, label, tooltip s
 		fg = style.Hex("#ffffff")
 		hoverBg = palette.Accent
 	}
+	_, role := surfaceSwitchRoles()
 	btn := ui.ButtonBase().
 		Key(key).
-		Role(ui.RoleTab).
+		Role(role).
 		Label(label).
 		Tooltip(tooltip).
 		AccessSelected(active).

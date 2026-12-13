@@ -44,7 +44,7 @@ func (l *LauncherUI) renderSearchView(c *ui.Context, uk uikit.Kit, kit controls.
 		// 3. Context-aware, strictly conflict-free Filter Bar (hidden on ScopeApps!)
 		ui.Dynamic(func() {
 			vm := l.vm.Get()
-			if vm == nil || vm.Scope == model.ScopeApps {
+			if vm == nil || vm.Scope == model.ScopeApps || !l.filtersExpanded.Get() {
 				return
 			}
 			l.renderFilterBar(c, palette, sem, loc, *vm)
@@ -85,7 +85,7 @@ func (l *LauncherUI) renderSearchView(c *ui.Context, uk uikit.Kit, kit controls.
 				})
 			})
 
-			// STABLE VirtualList mount: ONLY hidden when IsEmptyInput, NEVER recreated on selection/hover!
+			// Reuse the same keyboard navigation and actions for recents and matches.
 			l.renderStableVirtualResultsList(c, uk, kit, mat, sem, loc)
 		})
 
@@ -132,10 +132,10 @@ func (l *LauncherUI) renderScopeTabsAndStatus(c *ui.Context, palette *ui.Theme, 
 
 	ui.Column().Key("scope-tabs-wrap").Style(style.Width(style.Percent(100)), style.Gap(4), style.Shrink(0)).Children(func() {
 		ui.Row().Key("scope-tabs").
-			Role(ui.RoleTabList).
+			Role(ui.RoleToolbar).
 			Label(loc.T("surface.search")).
 			FocusGroup(ui.Horizontal).
-			Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(6), style.Shrink(0)).
+			Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(6), style.Shrink(0), style.Wrap(true)).
 			Children(func() {
 				for _, sm := range scopes {
 					sm := sm
@@ -154,6 +154,23 @@ func (l *LauncherUI) renderScopeTabsAndStatus(c *ui.Context, palette *ui.Theme, 
 				}
 
 				ui.Box().Style(style.Grow(1))
+
+				if vm.Scope != model.ScopeApps {
+					expanded := l.filtersExpanded.Get()
+					filtered := !vm.FilterChips.IsEmpty() || vm.Sort != "" && vm.Sort != model.SortRelevance
+					label := loc.T("search.filters")
+					if filtered {
+						label += " •"
+					}
+					if expanded {
+						label += " ▴"
+					} else {
+						label += " ▾"
+					}
+					l.renderCompactChip("filter-toggle", label, expanded || filtered, palette, sem, func() {
+						l.filtersExpanded.Set(!expanded)
+					})
+				}
 
 				// Leaf telemetry pill: reads ONLY l.scanStatusSig & l.contentStatusSig (v0.1.6 REG-037/038:
 				// live scan, committing, and content extraction counts update cleanly WITHOUT rebuilding root!)
@@ -538,9 +555,44 @@ func (l *LauncherUI) renderSearchEmptyState(c *ui.Context, uk uikit.Kit, mat Mat
 		return
 	}
 
+	if len(vm.FlatResults) > 0 {
+		ui.Row().Key("recent-files-header").Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(8), style.Shrink(0), style.Padding(3, 4, 9, 4)).Children(func() {
+			key := "search.recent_files"
+			if vm.ShowingModified {
+				key = "search.recent_modified"
+			}
+			ui.Text(loc.T(key)).Style(style.TextColor(palette.Text), style.FontSize(13), style.FontWeight(style.Weight(600)), style.Shrink(0))
+			ui.Box().Style(style.Grow(1))
+			shown := 0
+			for _, h := range vm.RecentQueries {
+				if shown >= 3 {
+					break
+				}
+				if h.RawQuery == "" || h.Scope == model.ScopeContent || vm.Scope == model.ScopeFiles && h.Scope != model.ScopeFiles {
+					continue
+				}
+				shown++
+				l.renderCompactChip("history-"+h.ID, truncateLabelRunes(h.RawQuery, 12), false, palette, sem, func() {
+					l.core.Dispatch(appcore.Action{Type: appcore.ActionApplyHistoryQuery, HistoryEntryID: h.ID})
+				})
+			}
+		})
+		return
+	}
+	if vm.Scope == model.ScopeFiles {
+		vm.PinnedApps = nil
+	}
 	if len(vm.PinnedApps) == 0 && len(vm.RecentQueries) == 0 {
 		// Ultra-clean minimal empty surface: no redundant "随时开始搜索" hero card!
-		ui.Box().Key("search-empty-minimal").Style(style.Grow(1), style.Width(style.Percent(100)))
+		ui.Column().Key("search-empty-minimal").Style(style.Grow(1), style.Width(style.Percent(100)), style.Align(style.Center), style.Justify(style.Center), style.Gap(8)).Children(func() {
+			key := "search.recent_none"
+			if vm.Incognito || !vm.Config.History.Enabled {
+				key = "search.recent_private"
+			} else if vm.Scope == model.ScopeApps {
+				key = "search.recent_apps"
+			}
+			ui.Text(loc.T(key)).Style(style.FontSize(13), style.TextColor(palette.TextMuted))
+		})
 		return
 	}
 
@@ -602,11 +654,12 @@ func (l *LauncherUI) renderSearchEmptyState(c *ui.Context, uk uikit.Kit, mat Mat
 							style.FontWeight(style.Weight(600)),
 						)
 						ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(6)).Children(func() {
-							for idx, h := range vm.RecentQueries {
-								h := h
+							for idx, h := range vm.RecentQueries[:min(8, len(vm.RecentQueries))] {
+								if h.RawQuery == "" || vm.Scope != model.ScopeAll && vm.Scope != h.Scope {
+									continue
+								}
 								l.renderCompactChip(fmt.Sprintf("recent-%d", idx), h.RawQuery, false, palette, sem, func() {
-									l.core.Dispatch(appcore.Action{Type: appcore.ActionSetScope, Scope: h.Scope})
-									l.core.Dispatch(appcore.Action{Type: appcore.ActionSetQuery, Query: h.RawQuery})
+									l.core.Dispatch(appcore.Action{Type: appcore.ActionApplyHistoryQuery, HistoryEntryID: h.ID})
 								})
 							}
 						})
@@ -684,7 +737,7 @@ func (l *LauncherUI) renderStableVirtualResultsList(c *ui.Context, uk uikit.Kit,
 	wrap := ui.Column().Key("results-card-list").
 		Hidden(func() bool {
 			vm := l.vm.Get()
-			return vm == nil || vm.IsEmptyInput
+			return vm == nil || vm.IsEmptyInput && len(vm.FlatResults) == 0
 		}).
 		Style(style.Grow(1), style.Width(style.Percent(100)), style.MinHeight(0), style.Gap(6))
 
@@ -692,7 +745,7 @@ func (l *LauncherUI) renderStableVirtualResultsList(c *ui.Context, uk uikit.Kit,
 		patterns.VirtualList(l.listState, patterns.VirtualListOptions{
 			Items: func() []any {
 				vm := l.vm.Get()
-				if vm == nil || vm.IsEmptyInput {
+				if vm == nil {
 					return nil
 				}
 				keys := make([]any, len(vm.FlatResults))
@@ -709,6 +762,22 @@ func (l *LauncherUI) renderStableVirtualResultsList(c *ui.Context, uk uikit.Kit,
 					if vm == nil || vm.IsEmptyInput || vm.SearchInProgress || vm.LoadingApps || vm.LoadingFiles || vm.LoadingContent {
 						return
 					}
+					title, detail := loc.T("search.no_results.title"), loc.T("search.no_results.subtitle")
+					switch {
+					case vm.QueryError != nil:
+						title, detail = loc.T("search.invalid"), vm.QueryError.Message
+					case vm.ResultError != nil && vm.ResultError.Code == model.ErrContentNotConfigured:
+						l.renderContentEmptyState(c, uk, sem, loc, *vm)
+						return
+					case vm.ResultError != nil:
+						title, detail = loc.T("search.unavailable"), vm.ResultError.Message
+					case vm.Coverage.Building:
+						title, detail = loc.T("search.building"), vm.IndexingSummaryText
+					case vm.Coverage.BudgetExhausted:
+						title, detail = loc.T("search.timeout"), loc.T("search.no_results.subtitle")
+					case vm.Coverage.Partial && vm.Coverage.Hint != "":
+						title, detail = loc.T("search.limited"), vm.Coverage.Hint
+					}
 					ui.Column().Key("no-results").
 						Style(
 							style.Grow(1),
@@ -719,12 +788,12 @@ func (l *LauncherUI) renderStableVirtualResultsList(c *ui.Context, uk uikit.Kit,
 							style.Padding(40, 0),
 						).Children(func() {
 						ui.Icon(svgSearch).Style(style.Width(32), style.Height(32), style.TextColor(palette.TextMuted.Alpha(0.5)))
-						ui.Text(loc.T("search.no_results.title")).Style(
+						ui.Text(title).Style(
 							style.TextColor(palette.Text),
 							style.FontSize(14),
 							style.FontWeight(style.Weight(600)),
 						)
-						ui.Text(loc.T("search.no_results.subtitle")).Style(
+						ui.Text(detail).Style(style.Wrap(true), style.MaxLines(3),
 							style.TextColor(palette.TextMuted),
 							style.FontSize(12),
 						)
@@ -789,10 +858,10 @@ func (l *LauncherUI) renderResultRowCard(c *ui.Context, uk uikit.Kit, kit contro
 		return vm != nil && vm.SelectedResultID == item.ResultID
 	}
 
-	ui.Box().Key("row-wrap-" + item.ResultID).
+	ui.Box().Key("row-wrap-"+item.ResultID).
 		Style(style.Width(style.Percent(100)), style.Padding(1, 2)).
 		Children(func() {
-			rowEl := ui.Column().Key("row-" + item.ResultID).
+			rowEl := ui.Column().Key("row-"+item.ResultID).
 				Role(ui.RoleListItem).
 				Label(item.DisplayName).
 				AccessSelected(isSelected).
@@ -904,6 +973,9 @@ func (l *LauncherUI) renderResultRowCard(c *ui.Context, uk uikit.Kit, kit contro
 						if sub == "" {
 							sub = item.NativePath
 						}
+						if item.Kind == model.ItemKindApp && strings.HasPrefix(strings.ToLower(sub), "shell:appsfolder") {
+							sub = loc.T("search.windows_app")
+						}
 						if sub != "" {
 							ui.Text(sub).Style(
 								style.TextColor(palette.TextMuted),
@@ -919,7 +991,11 @@ func (l *LauncherUI) renderResultRowCard(c *ui.Context, uk uikit.Kit, kit contro
 						if sz := FormatBytes(item.SizeBytes); sz != "" {
 							meta = append(meta, sz)
 						}
-						if mt := FormatModTime(item.ModTime, time.Now()); mt != "" {
+						stamp := item.ModTime
+						if item.LastUsedAt != nil {
+							stamp = item.LastUsedAt
+						}
+						if mt := FormatModTime(stamp, time.Now()); mt != "" {
 							meta = append(meta, mt)
 						}
 						if len(meta) > 0 {

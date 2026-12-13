@@ -39,22 +39,22 @@ const (
 type ActionKind string
 
 const (
-	ActionLaunch          ActionKind = "launch"
-	ActionOpen            ActionKind = "open"
-	ActionReveal          ActionKind = "reveal"
-	ActionCopyPath        ActionKind = "copy_path"
-	ActionCopyAppID       ActionKind = "copy_app_id"
-	ActionCopyURI         ActionKind = "copy_uri"
-	ActionCopyQuotedPath  ActionKind = "copy_quoted_path"
-	ActionPin             ActionKind = "pin"
-	ActionUnpin           ActionKind = "unpin"
-	ActionHide            ActionKind = "hide"
-	ActionRestore         ActionKind = "restore"
-	ActionEdit            ActionKind = "edit"
-	ActionDeleteManual    ActionKind = "delete_manual"
-	ActionAddToLauncher   ActionKind = "add_to_launcher"
-	ActionRetrySource     ActionKind = "retry_source"
-	ActionRemoveSource    ActionKind = "remove_source"
+	ActionLaunch         ActionKind = "launch"
+	ActionOpen           ActionKind = "open"
+	ActionReveal         ActionKind = "reveal"
+	ActionCopyPath       ActionKind = "copy_path"
+	ActionCopyAppID      ActionKind = "copy_app_id"
+	ActionCopyURI        ActionKind = "copy_uri"
+	ActionCopyQuotedPath ActionKind = "copy_quoted_path"
+	ActionPin            ActionKind = "pin"
+	ActionUnpin          ActionKind = "unpin"
+	ActionHide           ActionKind = "hide"
+	ActionRestore        ActionKind = "restore"
+	ActionEdit           ActionKind = "edit"
+	ActionDeleteManual   ActionKind = "delete_manual"
+	ActionAddToLauncher  ActionKind = "add_to_launcher"
+	ActionRetrySource    ActionKind = "retry_source"
+	ActionRemoveSource   ActionKind = "remove_source"
 )
 
 // TypeGroup is the versioned high-level file/entry classification (Spec QRY-002).
@@ -240,6 +240,7 @@ type SearchItem struct {
 	Extension         string         `json:"extension,omitempty"`
 	SizeBytes         *int64         `json:"size_bytes,omitempty"`
 	ModTime           *time.Time     `json:"mod_time,omitempty"`
+	LastUsedAt        *time.Time     `json:"-"` // Local history only.
 	Offline           bool           `json:"offline,omitempty"`
 	Stale             bool           `json:"stale,omitempty"`
 	Unavailable       bool           `json:"unavailable,omitempty"`

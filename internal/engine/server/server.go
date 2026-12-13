@@ -10,7 +10,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/qiyuanhuakai/deziromenu/internal/engine/core"
 	"github.com/qiyuanhuakai/deziromenu/internal/engine/platform"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 	"github.com/qiyuanhuakai/deziromenu/internal/protocol"
@@ -23,10 +22,36 @@ const (
 	defaultMaxSubsPerClient    = 4
 )
 
+// Engine is the user-facing protocol boundary. Only the Linux binary links
+// the local indexer. Windows adapts seekfs's resident JSON service.
+type Engine interface {
+	InstanceID() string
+	OwnerMode() model.OwnerMode
+	StartedAt() time.Time
+	EventSeq() uint64
+	Subscribe(uint64) (string, <-chan protocol.EngineEvent, uint64, bool)
+	Unsubscribe(string) bool
+	Capabilities() model.EngineCapabilities
+	DiagnosticsSummary(bool) model.DiagnosticsSummary
+	ListSources() protocol.SourcesListResult
+	IndexStatus(string) protocol.IndexStatusResult
+	AddSource(protocol.SourcesAddParams) (protocol.SourcesAddResult, error)
+	UpdateSource(protocol.SourcesUpdateParams) (protocol.SourcesUpdateResult, error)
+	RemoveSource(string) (protocol.SourcesRemoveResult, error)
+	PauseIndex(string) protocol.IndexControlResult
+	ResumeIndex(string) protocol.IndexControlResult
+	RebuildIndex(string, string) protocol.IndexControlResult
+	ConfigureContent(protocol.ContentConfigureParams) (protocol.ContentConfigureResult, error)
+	ClearContent(string) (protocol.ContentClearResult, error)
+	TrimMemoryWithParams(context.Context, protocol.MemoryTrimParams) (*protocol.MemoryTrimResult, error)
+	Search(context.Context, model.SearchRequest) model.SearchBatch
+	Close() error
+}
+
 // Options configures the user-private IPC server.
 type Options struct {
 	IPCAddress          string
-	Engine              *core.Engine
+	Engine              Engine
 	MaxClients          int
 	MaxConcurrentSearch int
 	OnStopRequested     func(reason string)
@@ -36,17 +61,17 @@ type Options struct {
 // (Windows Named Pipe with current-user DACL / Linux 0600 UDS in 0700 dir with SO_PEERCRED).
 type Server struct {
 	opts     Options
-	engine   *core.Engine
+	engine   Engine
 	listener platform.IPCListener
 
 	searchSem chan struct{}
 
-	mu          sync.Mutex
-	clients     map[*clientConn]struct{}
-	stopping    atomic.Bool
-	stopCh      chan struct{}
-	stopOnce    sync.Once
-	wg          sync.WaitGroup
+	mu       sync.Mutex
+	clients  map[*clientConn]struct{}
+	stopping atomic.Bool
+	stopCh   chan struct{}
+	stopOnce sync.Once
+	wg       sync.WaitGroup
 }
 
 // New creates and starts listening on the user-private IPC endpoint.

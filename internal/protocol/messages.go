@@ -97,7 +97,7 @@ type SourcesListResult struct {
 	Sources                   []model.Source      `json:"sources"`
 	Statuses                  []model.IndexStatus `json:"statuses"`
 	GlobalNameExcludeGlobs    []string            `json:"global_name_exclude_globs,omitempty"`
-	GlobalContentExcludeGlobs []string            `json:"global_content_exclude_globs,omitempty"`
+	GlobalContentExcludeGlobs []string            `json:"global_content_exclude_globs"`
 }
 
 // SourcesAddParams registers a new logical search root.
@@ -173,7 +173,7 @@ type IndexControlResult struct {
 type ContentConfigureParams struct {
 	SourceID                  string               `json:"source_id,omitempty"`
 	ContentPolicy             *model.ContentPolicy `json:"content_policy,omitempty"`
-	GlobalContentExcludeGlobs []string             `json:"global_content_exclude_globs,omitempty"`
+	GlobalContentExcludeGlobs []string             `json:"global_content_exclude_globs"`
 	ContentDiskBudgetBytes    *int64               `json:"content_disk_budget_bytes,omitempty"`
 	MaxExtractWorkers         *int                 `json:"max_extract_workers,omitempty"`
 }
@@ -278,4 +278,11 @@ type DaemonStoppingEvent struct {
 	Reason    string          `json:"reason,omitempty"`
 	OwnerMode model.OwnerMode `json:"owner_mode"`
 	ErrorCode model.ErrorCode `json:"error_code,omitempty"`
+}
+
+// EngineEvent is broadcast to IPC subscribers with a monotonically increasing Seq.
+type EngineEvent struct {
+	Seq     uint64
+	Topic   string
+	Payload any
 }

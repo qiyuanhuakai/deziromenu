@@ -214,6 +214,16 @@ func (c *Core) recomputeQueryLocked() {
 	c.vm.ContentResults = nil
 	c.vm.AppResults = nil
 	c.vm.AppResultsTotal = 0
+	c.vm.FlatResults = nil
+	c.vm.ShowingModified = false
+	if c.recentCancel != nil && strings.TrimSpace(c.vm.RawQuery) != "" {
+		c.resetRecentsLocked()
+	}
+	if !c.userMovedSelect {
+		c.vm.SelectedResultID = ""
+	}
+	c.vm.EffectiveFilters = model.QueryFilters{}
+	c.vm.ScopeIncompatible = nil
 
 	parsed, parseErr := query.ParseWithOptions(c.vm.RawQuery, query.ParseOptions{
 		Now: c.opts.Now(),
@@ -245,6 +255,7 @@ func (c *Core) recomputeQueryLocked() {
 		c.vm.FlatResults = nil
 		c.vm.SelectedResultID = ""
 		c.refreshEmptyStateLocked()
+		c.loadRecentFilesLocked()
 		return
 	}
 	c.vm.IsEmptyInput = false
@@ -415,7 +426,7 @@ func (c *Core) handleSearchBatchEventLocked(ev internalEvent) {
 	// Internal debounce trigger fires inside the single-writer loop so state access is 100% race-free.
 	if ev.requestID == "__debounce_fire__" {
 		c.searchTimer = nil
-		if c.vm.IsEmptyInput || !c.vm.BackendConnected || c.engine == nil {
+		if c.panelHidden || c.vm.IsEmptyInput || !c.vm.BackendConnected || c.engine == nil {
 			c.vm.LoadingFiles = false
 			c.vm.LoadingContent = false
 			return
@@ -577,6 +588,10 @@ func (c *Core) triggerLoadMoreLocked() {
 }
 
 func (c *Core) rebuildFlatResultsLocked() {
+	if c.vm.IsEmptyInput {
+		c.showRecentFilesLocked()
+		return
+	}
 	var flat []model.SearchItem
 
 	switch c.vm.Scope {

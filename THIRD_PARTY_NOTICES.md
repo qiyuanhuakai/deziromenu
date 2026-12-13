@@ -4,7 +4,9 @@ DeziroMenu incorporates or depends on the following third-party open-source soft
 
 ---
 
-## seekfs (Derived Indexing & Content Extraction Concepts/Components)
+## seekfs
+
+Windows installers bundle the seekfs service, built from the pinned upstream module by `scripts/build_seekfs.go`. The build applies DeziroMenu integration changes for scoped directory policies, watcher scheduling, private volume startup, read-only service commands, progress reporting and mapped rank tables. The original license and notice accompany the service as `seekfs-LICENSE` and `seekfs-NOTICE.md`. Linux uses DeziroMenu's local DZN2 engine.
 
 - **Upstream Repository:** https://github.com/holdfast-labs/seekfs
 - **Audited Baseline:** `v1.12.1` (commit `05bfa9e71b4e9c8cb0dc1dabffded9110f3431ef`)
@@ -54,4 +56,4 @@ SOFTWARE.
 | `golang.org/x/net` | `v0.65.0` | BSD-3-Clause | Streaming HTML tokenizer (`golang.org/x/net/html`) with zero script/network execution |
 | `github.com/ebitengine/purego` | `v0.11.1` | Apache-2.0 | Transitive FFI loader used by MyGo |
 | `github.com/go-text/typesetting` | `v0.3.5` | Unlicense / MIT / BSD-3-Clause | Transitive text shaping/segmentation used by MyGo Native UI |
-| `golang.org/x/image` | `v0.46.0` | BSD-3-Clause | Transitive image utilities used by MyGo Native UI |
+| `golang.org/x/image` | `v0.46.0` | BSD-3-Clause | Image scaling and icon utilities |

@@ -66,18 +66,6 @@ var targets = []binaryTarget{
 		OriginalFilename: "deziromenuctl.exe",
 		Description:      "DeziroMenu Command-Line Control Tool",
 	},
-	{
-		Dir:              "cmd/deziromenu-extractor",
-		InternalName:     "deziromenu-extractor",
-		OriginalFilename: "deziromenu-extractor.exe",
-		Description:      "DeziroMenu Sandboxed Document Content Extractor",
-	},
-	{
-		Dir:              "cmd/deziromenu-ntfs-helper",
-		InternalName:     "deziromenu-ntfs-helper",
-		OriginalFilename: "deziromenu-ntfs-helper.exe",
-		Description:      "DeziroMenu NTFS Metadata Acceleration Helper",
-	},
 }
 
 type archSpec struct {
@@ -144,9 +132,9 @@ func parseICO(raw []byte) ([]icoImage, error) {
 
 func buildGroupIconData(imgs []icoImage) []byte {
 	var buf bytes.Buffer
-	_ = binary.Write(&buf, binary.LittleEndian, uint16(0))          // idReserved
-	_ = binary.Write(&buf, binary.LittleEndian, uint16(1))          // idType = ICON
-	_ = binary.Write(&buf, binary.LittleEndian, uint16(len(imgs)))  // idCount
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(0))         // idReserved
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(1))         // idType = ICON
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(len(imgs))) // idCount
 	for i, img := range imgs {
 		buf.WriteByte(img.Width)
 		buf.WriteByte(img.Height)
@@ -227,28 +215,32 @@ func buildVersionInfo(ver string, t binaryTarget) []byte {
 
 	// VS_FIXEDFILEINFO (52 bytes)
 	var fixed bytes.Buffer
-	_ = binary.Write(&fixed, binary.LittleEndian, uint32(0xFEEF04BD))                      // dwSignature
-	_ = binary.Write(&fixed, binary.LittleEndian, uint32(0x00010000))                      // dwStrucVersion
-	_ = binary.Write(&fixed, binary.LittleEndian, uint32(q[0])<<16|uint32(q[1]))           // dwFileVersionMS
-	_ = binary.Write(&fixed, binary.LittleEndian, uint32(q[2])<<16|uint32(q[3]))           // dwFileVersionLS
-	_ = binary.Write(&fixed, binary.LittleEndian, uint32(q[0])<<16|uint32(q[1]))           // dwProductVersionMS
-	_ = binary.Write(&fixed, binary.LittleEndian, uint32(q[2])<<16|uint32(q[3]))           // dwProductVersionLS
-	_ = binary.Write(&fixed, binary.LittleEndian, uint32(0x0000003F))                      // dwFileFlagsMask
-	_ = binary.Write(&fixed, binary.LittleEndian, uint32(0x00000000))                      // dwFileFlags
-	_ = binary.Write(&fixed, binary.LittleEndian, uint32(0x00040004))                      // dwFileOS = VOS_NT_WINDOWS32
-	_ = binary.Write(&fixed, binary.LittleEndian, uint32(0x00000001))                      // dwFileType = VFT_APP
-	_ = binary.Write(&fixed, binary.LittleEndian, uint32(0x00000000))                      // dwFileSubtype
-	_ = binary.Write(&fixed, binary.LittleEndian, uint32(0x00000000))                      // dwFileDateMS
-	_ = binary.Write(&fixed, binary.LittleEndian, uint32(0x00000000))                      // dwFileDateLS
+	_ = binary.Write(&fixed, binary.LittleEndian, uint32(0xFEEF04BD))            // dwSignature
+	_ = binary.Write(&fixed, binary.LittleEndian, uint32(0x00010000))            // dwStrucVersion
+	_ = binary.Write(&fixed, binary.LittleEndian, uint32(q[0])<<16|uint32(q[1])) // dwFileVersionMS
+	_ = binary.Write(&fixed, binary.LittleEndian, uint32(q[2])<<16|uint32(q[3])) // dwFileVersionLS
+	_ = binary.Write(&fixed, binary.LittleEndian, uint32(q[0])<<16|uint32(q[1])) // dwProductVersionMS
+	_ = binary.Write(&fixed, binary.LittleEndian, uint32(q[2])<<16|uint32(q[3])) // dwProductVersionLS
+	_ = binary.Write(&fixed, binary.LittleEndian, uint32(0x0000003F))            // dwFileFlagsMask
+	_ = binary.Write(&fixed, binary.LittleEndian, uint32(0x00000000))            // dwFileFlags
+	_ = binary.Write(&fixed, binary.LittleEndian, uint32(0x00040004))            // dwFileOS = VOS_NT_WINDOWS32
+	_ = binary.Write(&fixed, binary.LittleEndian, uint32(0x00000001))            // dwFileType = VFT_APP
+	_ = binary.Write(&fixed, binary.LittleEndian, uint32(0x00000000))            // dwFileSubtype
+	_ = binary.Write(&fixed, binary.LittleEndian, uint32(0x00000000))            // dwFileDateMS
+	_ = binary.Write(&fixed, binary.LittleEndian, uint32(0x00000000))            // dwFileDateLS
 
+	product, copyright := "DeziroMenu", "Copyright (c) DeziroMenu Contributors (MIT License)"
+	if t.InternalName == "seekfs" {
+		product, copyright = "seekfs", "Copyright (c) 2026 seekfs contributors (MIT License)"
+	}
 	stringsBlock := buildVersionBlock("040904b0", 1, 0, nil, [][]byte{
 		buildStringEntry("CompanyName", "Deziro Project"),
 		buildStringEntry("FileDescription", t.Description),
 		buildStringEntry("FileVersion", verDot),
 		buildStringEntry("InternalName", t.InternalName),
-		buildStringEntry("LegalCopyright", "Copyright (c) DeziroMenu Contributors (MIT License)"),
+		buildStringEntry("LegalCopyright", copyright),
 		buildStringEntry("OriginalFilename", t.OriginalFilename),
-		buildStringEntry("ProductName", "DeziroMenu"),
+		buildStringEntry("ProductName", product),
 		buildStringEntry("ProductVersion", ver),
 	})
 	sfi := buildVersionBlock("StringFileInfo", 1, 0, nil, [][]byte{stringsBlock})
@@ -362,12 +354,12 @@ func buildRsrcCOFF(spec archSpec, leaves []resLeaf) []byte {
 	// Emit .rsrc section bytes
 	var rsrc bytes.Buffer
 	writeDirHeader := func(numIDEntries int) {
-		_ = binary.Write(&rsrc, binary.LittleEndian, uint32(0))                // Characteristics
-		_ = binary.Write(&rsrc, binary.LittleEndian, uint32(0))                // TimeDateStamp
-		_ = binary.Write(&rsrc, binary.LittleEndian, uint16(0))                // MajorVersion
-		_ = binary.Write(&rsrc, binary.LittleEndian, uint16(0))                // MinorVersion
-		_ = binary.Write(&rsrc, binary.LittleEndian, uint16(0))                // NumberOfNamedEntries
-		_ = binary.Write(&rsrc, binary.LittleEndian, uint16(numIDEntries))     // NumberOfIdEntries
+		_ = binary.Write(&rsrc, binary.LittleEndian, uint32(0))            // Characteristics
+		_ = binary.Write(&rsrc, binary.LittleEndian, uint32(0))            // TimeDateStamp
+		_ = binary.Write(&rsrc, binary.LittleEndian, uint16(0))            // MajorVersion
+		_ = binary.Write(&rsrc, binary.LittleEndian, uint16(0))            // MinorVersion
+		_ = binary.Write(&rsrc, binary.LittleEndian, uint16(0))            // NumberOfNamedEntries
+		_ = binary.Write(&rsrc, binary.LittleEndian, uint16(numIDEntries)) // NumberOfIdEntries
 	}
 
 	// L1
@@ -400,7 +392,7 @@ func buildRsrcCOFF(spec archSpec, leaves []resLeaf) []byte {
 	// IMAGE_RESOURCE_DATA_ENTRY + collect relocations
 	var relocs []uint32
 	for i, l := range orderedLeaves {
-		relocs = append(relocs, uint32(rsrc.Len())) // offset of OffsetToData within .rsrc
+		relocs = append(relocs, uint32(rsrc.Len()))                      // offset of OffsetToData within .rsrc
 		_ = binary.Write(&rsrc, binary.LittleEndian, dataBlobOffsets[i]) // OffsetToData (relocated by ADDR32NB)
 		_ = binary.Write(&rsrc, binary.LittleEndian, uint32(len(l.Data)))
 		_ = binary.Write(&rsrc, binary.LittleEndian, uint32(0)) // CodePage
@@ -424,26 +416,26 @@ func buildRsrcCOFF(spec archSpec, leaves []resLeaf) []byte {
 	var out bytes.Buffer
 	// COFF Header (20 bytes)
 	_ = binary.Write(&out, binary.LittleEndian, spec.Machine)
-	_ = binary.Write(&out, binary.LittleEndian, uint16(1))             // NumberOfSections
-	_ = binary.Write(&out, binary.LittleEndian, uint32(0))             // TimeDateStamp
-	_ = binary.Write(&out, binary.LittleEndian, symtabOffset)          // PointerToSymbolTable
-	_ = binary.Write(&out, binary.LittleEndian, uint32(1))             // NumberOfSymbols
-	_ = binary.Write(&out, binary.LittleEndian, uint16(0))             // SizeOfOptionalHeader
-	_ = binary.Write(&out, binary.LittleEndian, uint16(0))             // Characteristics
+	_ = binary.Write(&out, binary.LittleEndian, uint16(1))    // NumberOfSections
+	_ = binary.Write(&out, binary.LittleEndian, uint32(0))    // TimeDateStamp
+	_ = binary.Write(&out, binary.LittleEndian, symtabOffset) // PointerToSymbolTable
+	_ = binary.Write(&out, binary.LittleEndian, uint32(1))    // NumberOfSymbols
+	_ = binary.Write(&out, binary.LittleEndian, uint16(0))    // SizeOfOptionalHeader
+	_ = binary.Write(&out, binary.LittleEndian, uint16(0))    // Characteristics
 
 	// Section Header ".rsrc" (40 bytes)
 	var name [8]byte
 	copy(name[:], ".rsrc")
 	out.Write(name[:])
-	_ = binary.Write(&out, binary.LittleEndian, uint32(0))               // VirtualSize
-	_ = binary.Write(&out, binary.LittleEndian, uint32(0))               // VirtualAddress
-	_ = binary.Write(&out, binary.LittleEndian, uint32(len(rsrcBytes)))  // SizeOfRawData
-	_ = binary.Write(&out, binary.LittleEndian, rawDataOffset)           // PointerToRawData
-	_ = binary.Write(&out, binary.LittleEndian, relocOffset)             // PointerToRelocations
-	_ = binary.Write(&out, binary.LittleEndian, uint32(0))               // PointerToLinenumbers
-	_ = binary.Write(&out, binary.LittleEndian, uint16(len(relocs)))     // NumberOfRelocations
-	_ = binary.Write(&out, binary.LittleEndian, uint16(0))               // NumberOfLinenumbers
-	_ = binary.Write(&out, binary.LittleEndian, uint32(0x40000040))      // CNT_INITIALIZED_DATA | MEM_READ
+	_ = binary.Write(&out, binary.LittleEndian, uint32(0))              // VirtualSize
+	_ = binary.Write(&out, binary.LittleEndian, uint32(0))              // VirtualAddress
+	_ = binary.Write(&out, binary.LittleEndian, uint32(len(rsrcBytes))) // SizeOfRawData
+	_ = binary.Write(&out, binary.LittleEndian, rawDataOffset)          // PointerToRawData
+	_ = binary.Write(&out, binary.LittleEndian, relocOffset)            // PointerToRelocations
+	_ = binary.Write(&out, binary.LittleEndian, uint32(0))              // PointerToLinenumbers
+	_ = binary.Write(&out, binary.LittleEndian, uint16(len(relocs)))    // NumberOfRelocations
+	_ = binary.Write(&out, binary.LittleEndian, uint16(0))              // NumberOfLinenumbers
+	_ = binary.Write(&out, binary.LittleEndian, uint32(0x40000040))     // CNT_INITIALIZED_DATA | MEM_READ
 
 	// Section data
 	out.Write(rsrcBytes)
@@ -469,9 +461,16 @@ func buildRsrcCOFF(spec archSpec, leaves []resLeaf) []byte {
 }
 
 func main() {
-	version := flag.String("version", "0.1.6", "Product/File version (semver)")
+	version := flag.String("version", "0.1.7", "Product/File version (semver)")
 	iconPath := flag.String("icon", filepath.Join("packaging", "icons", "deziromenu.ico"), "Path to .ico file")
+	seekDir := flag.String("seekfs-dir", "", "generate only seekfs resources in this build directory")
 	flag.Parse()
+	if *seekDir != "" {
+		targets = []binaryTarget{{
+			Dir: *seekDir, InternalName: "seekfs", OriginalFilename: "seekfs.exe",
+			Description: "seekfs file search service for DeziroMenu",
+		}}
+	}
 
 	icoRaw, err := os.ReadFile(*iconPath)
 	if err != nil {

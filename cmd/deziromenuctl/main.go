@@ -390,6 +390,27 @@ func cmdIndex(cfg cliConfig, args []string) int {
 	}
 }
 
+func explicitFlags(fs *flag.FlagSet) map[string]bool {
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	return set
+}
+
+// Resolve relative paths in the CLI's working directory, never in the daemon.
+func absoluteFolders(paths []string) error {
+	for i, path := range paths {
+		if strings.TrimSpace(path) == "" {
+			return errors.New("empty folder path")
+		}
+		absolute, err := filepath.Abs(path)
+		if err != nil {
+			return err
+		}
+		paths[i] = absolute
+	}
+	return nil
+}
+
 func cmdSources(cfg cliConfig, args []string) int {
 	if len(args) == 0 {
 		fmt.Fprintf(cfg.stderr, "usage: deziromenuctl sources <list|add|update|remove> [flags]\n")
@@ -424,6 +445,8 @@ func cmdSources(cfg cliConfig, args []string) int {
 		fs := flag.NewFlagSet("sources add", flag.ContinueOnError)
 		fs.SetOutput(cfg.stderr)
 		displayName := fs.String("name", "", "display name")
+		mode := fs.String("mode", string(model.SourceModeAuto), "auto, directory_walk or ntfs_accelerated")
+		names := fs.Bool("names", true, "enable filename indexing")
 		enableContent := fs.Bool("content", false, "enable explicit content indexing")
 		encoding := fs.String("encoding", "", "explicit directory encoding override")
 		var excludes stringListFlag
@@ -433,8 +456,8 @@ func cmdSources(cfg cliConfig, args []string) int {
 		if err := fs.Parse(args[1:]); err != nil {
 			return ExitInvalidArgs
 		}
-		if fs.NArg() < 1 {
-			fmt.Fprintf(cfg.stderr, "deziromenuctl sources add: root path required\n")
+		if fs.NArg() != 1 || absoluteFolders(fs.Args()) != nil || absoluteFolders(contentIncludes) != nil {
+			fmt.Fprintf(cfg.stderr, "deziromenuctl sources add: supply one root and valid include paths\n")
 			return ExitInvalidArgs
 		}
 		cp := model.DefaultContentPolicy()
@@ -443,8 +466,9 @@ func cmdSources(cfg cliConfig, args []string) int {
 		cp.ExplicitEncoding = *encoding
 		res, err := cli.SourcesAdd(ctx, protocol.SourcesAddParams{
 			NativeRoot:    fs.Arg(0),
+			Mode:          model.SourceMode(*mode),
 			DisplayName:   *displayName,
-			NamePolicy:    model.NamePolicy{Enabled: true, ExcludeGlobs: excludes},
+			NamePolicy:    model.NamePolicy{Enabled: *names, ExcludeGlobs: excludes},
 			ContentPolicy: cp,
 		})
 		if err != nil {
@@ -457,6 +481,10 @@ func cmdSources(cfg cliConfig, args []string) int {
 		fs.SetOutput(cfg.stderr)
 		sourceID := fs.String("source", "", "source ID")
 		displayName := fs.String("name", "", "new display name")
+		mode := fs.String("mode", "", "auto, directory_walk or ntfs_accelerated")
+		var includes stringListFlag
+		fs.Var(&includes, "content-include", "replace content include subdirectories (repeatable)")
+		names := fs.Bool("names", true, "enable filename indexing")
 		contentMode := fs.String("content", "", "enable/disable content indexing: true or false")
 		encoding := fs.String("encoding", "", "explicit directory encoding")
 		if err := fs.Parse(args[1:]); err != nil {
@@ -474,15 +502,50 @@ func cmdSources(cfg cliConfig, args []string) int {
 		if *displayName != "" {
 			params.DisplayName = displayName
 		}
-		if *contentMode != "" || *encoding != "" {
-			cp := model.DefaultContentPolicy()
-			if *contentMode == "true" {
-				cp.Enabled = true
-			} else if *contentMode == "false" {
-				cp.Enabled = false
+		if *mode != "" {
+			m := model.SourceMode(*mode)
+			params.Mode = &m
+		}
+		specified := explicitFlags(fs)
+		if err := absoluteFolders(includes); err != nil {
+			fmt.Fprintln(cfg.stderr, err)
+			return ExitInvalidArgs
+		}
+		editContent := *contentMode != "" || specified["encoding"] || len(includes) > 0
+		if editContent || specified["names"] {
+			if *contentMode != "" && *contentMode != "true" && *contentMode != "false" {
+				fmt.Fprintln(cfg.stderr, "--content expects true or false")
+				return ExitInvalidArgs
 			}
-			cp.ExplicitEncoding = *encoding
-			params.ContentPolicy = &cp
+			current, err := cli.SourcesList(ctx)
+			if err != nil {
+				return handleCLIError(cfg, err)
+			}
+			for _, src := range current.Sources {
+				if src.SourceID != id {
+					continue
+				}
+				if specified["names"] {
+					np := src.NamePolicy
+					np.Enabled = *names
+					params.NamePolicy = &np
+				}
+				if !editContent {
+					break
+				}
+				cp := src.ContentPolicy
+				if *contentMode != "" {
+					cp.Enabled = *contentMode == "true"
+				}
+				if specified["encoding"] {
+					cp.ExplicitEncoding = *encoding
+				}
+				if len(includes) > 0 {
+					cp.IncludePaths = includes
+				}
+				params.ContentPolicy = &cp
+				break
+			}
 		}
 		res, err := cli.SourcesUpdate(ctx, params)
 		if err != nil {
@@ -537,7 +600,8 @@ func cmdContent(cfg cliConfig, args []string) int {
 		fs := flag.NewFlagSet("content configure", flag.ContinueOnError)
 		fs.SetOutput(cfg.stderr)
 		sourceID := fs.String("source", "", "source ID")
-		enable := fs.Bool("enable", true, "enable content indexing")
+		enable := fs.Bool("enable", true, "enable content indexing for --source")
+		clearExcludes := fs.Bool("clear-excludes", false, "remove this source’s exclusion globs, or global globs without --source")
 		encoding := fs.String("encoding", "", "explicit encoding override")
 		diskBudgetMB := fs.Int64("disk-budget-mb", 0, "content disk budget in MiB")
 		workers := fs.Int("workers", 0, "extractor worker concurrency (1..2)")
@@ -548,17 +612,49 @@ func cmdContent(cfg cliConfig, args []string) int {
 		if err := fs.Parse(args[1:]); err != nil {
 			return ExitInvalidArgs
 		}
+		specified := explicitFlags(fs)
+		hasPolicy := specified["enable"] || specified["encoding"] || len(includes) > 0
+		if *sourceID == "" && hasPolicy {
+			fmt.Fprintln(cfg.stderr, "--enable, --include and --encoding require --source")
+			return ExitInvalidArgs
+		}
+		if fs.NArg() != 0 || *clearExcludes && len(excludes) > 0 || absoluteFolders(includes) != nil || specified["workers"] && (*workers < 1 || *workers > 2) || specified["disk-budget-mb"] && (*diskBudgetMB <= 0 || *diskBudgetMB > 1<<43-1) {
+			fmt.Fprintln(cfg.stderr, "invalid content settings or conflicting exclusions")
+			return ExitInvalidArgs
+		}
 		params := protocol.ContentConfigureParams{SourceID: *sourceID}
-		if *sourceID != "" {
-			cp := model.DefaultContentPolicy()
-			cp.Enabled = *enable
-			cp.IncludePaths = includes
-			if len(excludes) > 0 {
-				cp.ExcludeGlobs = excludes
+		if *clearExcludes {
+			excludes = stringListFlag{}
+		}
+		if *sourceID != "" && (hasPolicy || excludes != nil) {
+			current, err := cli.SourcesList(ctx)
+			if err != nil {
+				return handleCLIError(cfg, err)
 			}
-			cp.ExplicitEncoding = *encoding
-			params.ContentPolicy = &cp
-		} else if len(excludes) > 0 {
+			for _, src := range current.Sources {
+				if src.SourceID != *sourceID {
+					continue
+				}
+				cp := src.ContentPolicy
+				if specified["enable"] {
+					cp.Enabled = *enable
+				}
+				if len(includes) > 0 {
+					cp.IncludePaths = includes
+				}
+				if excludes != nil {
+					cp.ExcludeGlobs = excludes
+				}
+				if specified["encoding"] {
+					cp.ExplicitEncoding = *encoding
+				}
+				params.ContentPolicy = &cp
+				break
+			}
+			if params.ContentPolicy == nil {
+				return handleCLIError(cfg, model.NewError(model.ErrNotFound, "unknown source"))
+			}
+		} else if excludes != nil {
 			params.GlobalContentExcludeGlobs = excludes
 		}
 		if *diskBudgetMB > 0 {
@@ -567,6 +663,10 @@ func cmdContent(cfg cliConfig, args []string) int {
 		}
 		if *workers > 0 {
 			params.MaxExtractWorkers = workers
+		}
+		if params.ContentPolicy == nil && params.GlobalContentExcludeGlobs == nil && params.ContentDiskBudgetBytes == nil && params.MaxExtractWorkers == nil {
+			fmt.Fprintln(cfg.stderr, "supply at least one content setting")
+			return ExitInvalidArgs
 		}
 		res, err := cli.ContentConfigure(ctx, params)
 		if err != nil {
@@ -666,10 +766,13 @@ func cmdDiagnostics(cfg cliConfig, args []string) int {
 		return writeJSON(cfg.stdout, diag)
 	}
 	fmt.Fprintf(cfg.stdout, "Instance: %s (owner=%s uptime=%ds)\n", diag.InstanceID, diag.OwnerMode, diag.UptimeSec)
-	fmt.Fprintf(cfg.stdout, "Version:  %s %s (protocol v%d, index v%d, seekfs %s)\n",
-		diag.Version.AppName, diag.Version.AppVersion, diag.Version.ProtocolVersion, diag.Version.IndexFormatVersion, diag.Version.SeekfsBaseline)
+	fmt.Fprintf(cfg.stdout, "Version:  %s %s (protocol v%d, backend=%s)\n",
+		diag.Version.AppName, diag.Version.AppVersion, diag.Version.ProtocolVersion, diag.Version.BackendLabel())
 	fmt.Fprintf(cfg.stdout, "Memory:   heap=%d B private=%d B ws=%d B pss=%d B index_disk=%d B\n",
 		diag.Memory.GoHeapBytes, diag.Memory.PrivateBytes, diag.Memory.WorkingSetBytes, diag.Memory.PSSBytes, diag.Memory.IndexDiskBytes)
+	for _, p := range diag.Processes {
+		fmt.Fprintf(cfg.stdout, "  %s (PID %d) ws=%d B private=%d B cpu=%.3f s\n", p.Role, p.PID, p.WorkingSetBytes, p.PrivateBytes, float64(p.CPUTimeMS)/1000)
+	}
 	fmt.Fprintf(cfg.stdout, "Sources:  %d configured\n", len(diag.Sources))
 	return ExitOK
 }

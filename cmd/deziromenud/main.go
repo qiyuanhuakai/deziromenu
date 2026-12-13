@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"path/filepath"
+
 	"runtime"
 	"runtime/debug"
 	"syscall"
@@ -15,11 +15,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/qiyuanhuakai/deziromenu/internal/engine/core"
-	"github.com/qiyuanhuakai/deziromenu/internal/engine/ntfshelper"
 	"github.com/qiyuanhuakai/deziromenu/internal/engine/platform"
 	"github.com/qiyuanhuakai/deziromenu/internal/engine/server"
-	"github.com/qiyuanhuakai/deziromenu/internal/extractor"
+
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 	"github.com/qiyuanhuakai/deziromenu/internal/persistence"
 )
@@ -28,16 +26,19 @@ func main() {
 	// v0.1.6 steady-state memory discipline: lean idle GOGC=35 / GOMEMLIMIT=256MiB outside active
 	// full scans (Engine temporarily raises limits during full scans and runs automatic 15s idle
 	// GC + FreeOSMemory + TrimProcessWorkingSet to keep background Working Set minimal).
-	if os.Getenv("GOGC") == "" {
+	if runtime.GOOS == "linux" && os.Getenv("GOGC") == "" {
 		debug.SetGCPercent(35)
 	}
-	if os.Getenv("GOMEMLIMIT") == "" {
+	if runtime.GOOS == "linux" && os.Getenv("GOMEMLIMIT") == "" {
 		debug.SetMemoryLimit(256 << 20)
 	}
 	os.Exit(run(os.Args[1:]))
 }
 
 func run(args []string) int {
+	if len(args) > 0 && args[0] == "seekfs-session" {
+		return runSeekfsSession()
+	}
 	if len(args) > 0 && args[0] == "serve" {
 		args = args[1:]
 	}
@@ -48,7 +49,7 @@ func run(args []string) int {
 	portableDir := fs.String("portable", "", "portable data directory override")
 	ipcOverride := fs.String("ipc", "", "override user-private IPC address")
 	workerBin := fs.String("extractor-bin", "", "optional path to deziromenu-extractor worker binary")
-	ntfsPipe := fs.String("ntfs-pipe", ntfshelper.DefaultPipeName, "optional Windows NTFS metadata helper pipe address")
+	seekfsPipe := fs.String("seekfs-pipe", "", "use an existing local seekfs service pipe (Windows)")
 	showVersion := fs.Bool("version", false, "print version information and exit")
 
 	if err := fs.Parse(args); err != nil {
@@ -58,9 +59,8 @@ func run(args []string) int {
 
 	if *showVersion {
 		v := model.CurrentVersionInfo()
-		fmt.Printf("%s %s (protocol v%d, index v%d, seekfs %s, fork %s, %s/%s)\n",
-			v.AppName, v.AppVersion, v.ProtocolVersion, v.IndexFormatVersion,
-			v.SeekfsBaseline, v.ForkVersion, v.Platform, v.Arch)
+		fmt.Printf("%s %s (protocol v%d, backend=%s, %s/%s)\n",
+			v.AppName, v.AppVersion, v.ProtocolVersion, v.BackendLabel(), v.Platform, v.Arch)
 		return 0
 	}
 
@@ -109,42 +109,7 @@ func run(args []string) int {
 	}
 	defer instLock.Release()
 
-	// Configure real killable extractor worker pool (Spec TXT-003, TXT-004, §15.2).
-	poolCfg := extractor.DefaultPoolConfig()
-	if *workerBin != "" {
-		poolCfg.WorkerBinary = *workerBin
-	} else {
-		poolCfg.WorkerBinary = findSiblingWorkerBinary()
-	}
-	poolCfg.AllowInProcessFallback = poolCfg.WorkerBinary == ""
-	extractorAdapter := core.NewExtractorPoolAdapterWithConfig(poolCfg)
-
-	var ntfsCli *ntfshelper.HelperClient
-	if runtime.GOOS == "windows" {
-		ntfsCli = ntfshelper.NewHelperClient(*ntfsPipe)
-	}
-
-	limits := model.DefaultResourceLimits()
-	limits.FilenameCacheBytes = 4 << 20 // 4 MiB lean default filename query cache (v0.1.6)
-
-	eng, err := core.Open(core.Options{
-		InstanceID: instanceID,
-		OwnerMode:  ownerMode,
-		StateDir:   paths.EngineStateDir,
-		IndexDir:   paths.IndexCacheDir,
-		ProtectedPaths: []string{
-			paths.ConfigDir,
-			paths.StateDir,
-			paths.EngineStateDir,
-			paths.IndexCacheDir,
-			paths.IconCacheDir,
-			paths.RuntimeDir,
-			paths.TempDir,
-		},
-		Extractor:        extractorAdapter,
-		NTFSHelperClient: ntfsCli,
-		Limits:           limits,
-	})
+	eng, err := openEngine(paths, instanceID, ownerMode, *workerBin, *seekfsPipe)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "deziromenud: open engine failed: %v\n", err)
 		return 1
@@ -171,20 +136,4 @@ func run(args []string) int {
 		return 1
 	}
 	return 0
-}
-
-func findSiblingWorkerBinary() string {
-	exe, err := os.Executable()
-	if err != nil {
-		return ""
-	}
-	name := "deziromenu-extractor"
-	if runtime.GOOS == "windows" {
-		name += ".exe"
-	}
-	candidate := filepath.Join(filepath.Dir(exe), name)
-	if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-		return candidate
-	}
-	return ""
 }

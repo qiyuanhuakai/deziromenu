@@ -70,6 +70,7 @@ func launchpadGridDims(winW, winH, iconSize, labelMaxChars int) (cols, rows int,
 	if cols > 12 {
 		cols = 12
 	}
+	tileW = min(tileW, (usableW-gap*float32(cols-1))/float32(cols))
 	rows = int((usableH + gap) / (tileH + gap))
 	if rows < 2 {
 		rows = 2
@@ -188,13 +189,16 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 
 	// Unified top-level grid items (folders + ungrouped apps, already alphabetically sorted by AppCore!)
 	gridItems := lp.GridItems
-	if len(gridItems) == 0 && len(lp.PageApps) > 0 {
-		gridItems = make([]appcore.LaunchpadGridItem, len(lp.PageApps))
-		for i := range lp.PageApps {
-			a := lp.PageApps[i]
-			gridItems[i] = appcore.LaunchpadGridItem{Kind: "app", App: &a}
-		}
+	if lp.Columns >= 3 && lp.Rows >= 2 {
+		// While a resize is in flight, never combine the old page with a
+		// new row count. AppCore publishes page and coordinates atomically.
+		cols, maxRows = lp.Columns, lp.Rows
 	}
+	heightBudget := float32(curH) - 188
+	if multiSelect {
+		heightBudget -= 44
+	}
+	tileH = min(tileH, max(float32(iconSize)+30, (heightBudget-float32(maxRows-1)*6)/float32(maxRows)))
 
 	ui.Column().Key("launchpad-surface").
 		Style(
@@ -344,54 +348,37 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 				return
 			}
 
-			rows := packLaunchpadRows(gridItems, cols, maxRows)
-			gridW := float32(cols)*tileW + float32(cols-1)*6
+			gridW := float32(cols)*(tileW+6) - 6
+			gridH := float32(maxRows)*(tileH+6) - 6
 			ui.Column().Key(fmt.Sprintf("lp-grid-p%d-s%d-l%d-c%d-r%d", lp.Page, iconSize, labelMaxChars, cols, maxRows)).
-				Role(ui.RoleList).
-				Label(loc.T("launchpad.title")).
-				Style(
-					style.Grow(1),
-					style.Width(style.Percent(100)),
-					style.MinHeight(0),
-					style.Gap(6),
-					style.Align(style.Center),
-					style.Justify(style.Start),
-				).Children(func() {
-				// Fixed-height top-left-aligned rows (v0.1.6 REG-039): a 3-item or 5-item partial last page
-				// keeps exact identical tileW x tileH boxes aligned cleanly at top-left, NEVER stretching or collapsing!
-				for rowIdx, rowItems := range rows {
-					rowIdx := rowIdx
-					rowItems := rowItems
-					usedCols := 0
-					ui.Row().Key(fmt.Sprintf("lp-row-%d-%d", lp.Page, rowIdx)).
-						Style(
-							style.Width(gridW),
-							style.MaxWidth(style.Percent(100)),
-							style.Height(tileH),
-							style.Shrink(0),
-							style.Gap(6),
-							style.Justify(style.Start),
-							style.Align(style.Center),
-						).Children(func() {
-						for _, gi := range rowItems {
-							span := launchpadItemColSpan(gi)
-							usedCols += span
-							if gi.Kind == "folder" && gi.Folder != nil {
-								l.renderLaunchpadFolderTile(c, uk, mat, sem, loc, *gi.Folder, iconSize, labelMaxChars, span, tileW)
+				Role(ui.RoleList).Label(loc.T("launchpad.title")).
+				Style(style.Grow(1), style.Width(style.Percent(100)), style.MinHeight(0), style.Align(style.Center), style.Justify(style.Start)).
+				Children(func() {
+					ui.Box().Key("lp-grid-cells").Style(style.Width(gridW), style.Height(gridH), style.Shrink(0)).Children(func() {
+						for _, gi := range gridItems {
+							w := float32(gi.ColumnSpan)*(tileW+6) - 6
+							h := float32(gi.RowSpan)*(tileH+6) - 6
+							key := ""
+							if gi.Folder != nil {
+								key = "folder:" + gi.Folder.Folder.ID
 							} else if gi.App != nil {
-								l.renderLaunchpadTile(c, uk, mat, sem, loc, *gi.App, iconSize, labelMaxChars, tileW, multiSelect, selMap[gi.App.Entry.AppID])
+								key = "app:" + gi.App.Entry.AppID
+							} else {
+								continue
 							}
-						}
-						for pad := usedCols; pad < cols; pad++ {
-							ui.Box().Key(fmt.Sprintf("lp-pad-%d-%d", rowIdx, pad)).Style(
-								style.Width(tileW),
-								style.Height(tileH),
-								style.Shrink(0),
-							)
+							ui.Box().Key("lp-cell-"+key).Style(
+								style.Position(style.Absolute), style.Left(float32(gi.Column)*(tileW+6)), style.Top(float32(gi.Row)*(tileH+6)),
+								style.Width(w), style.Height(h), style.Shrink(0),
+							).Children(func() {
+								if gi.Folder != nil {
+									l.renderLaunchpadFolderTile(c, uk, mat, sem, loc, *gi.Folder, iconSize, labelMaxChars, gi.ColumnSpan, tileW)
+								} else {
+									l.renderLaunchpadTile(c, uk, mat, sem, loc, *gi.App, iconSize, labelMaxChars, tileW, multiSelect, selMap[gi.App.Entry.AppID])
+								}
+							})
 						}
 					})
-				}
-			})
+				})
 		}
 
 		uikit.WheelHotZone(c, func(ev ui.ScrollEvent) {
@@ -442,8 +429,9 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 				if maxDots > 10 {
 					maxDots = 10
 				}
+				first := max(0, min(lp.Page-maxDots/2, lp.TotalPages-maxDots))
 				for i := 0; i < maxDots; i++ {
-					pageIdx := i
+					pageIdx := first + i
 					active := pageIdx == lp.Page
 					dotW := float32(7)
 					dotBg := palette.TextMuted.Alpha(0.35)
@@ -478,41 +466,6 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 		})
 	})
 	_ = kit
-}
-
-func launchpadItemColSpan(gi appcore.LaunchpadGridItem) int {
-	if gi.Kind == "folder" && gi.Folder != nil {
-		if gi.Folder.Folder.Size == model.FolderSize2x1 || gi.Folder.Folder.Size == model.FolderSize2x2 {
-			return 2
-		}
-	}
-	return 1
-}
-
-func packLaunchpadRows(items []appcore.LaunchpadGridItem, cols, maxRows int) [][]appcore.LaunchpadGridItem {
-	var rows [][]appcore.LaunchpadGridItem
-	var cur []appcore.LaunchpadGridItem
-	used := 0
-	for _, gi := range items {
-		span := launchpadItemColSpan(gi)
-		if span > cols {
-			span = cols
-		}
-		if used+span > cols && len(cur) > 0 {
-			rows = append(rows, cur)
-			if len(rows) >= maxRows {
-				return rows
-			}
-			cur = nil
-			used = 0
-		}
-		cur = append(cur, gi)
-		used += span
-	}
-	if len(cur) > 0 && len(rows) < maxRows {
-		rows = append(rows, cur)
-	}
-	return rows
 }
 
 func effectiveLaunchpadLabel(app appcore.AppItemView) string {
@@ -739,6 +692,8 @@ func (l *LauncherUI) renderLaunchpadFolderTile(c *ui.Context, uk uikit.Kit, mat 
 			{
 				Label: loc.T("folder.rename"),
 				Run: func() {
+					l.folderRenameID = folder.ID
+					l.folderRenameInput.Set(folder.Name)
 					l.folderRenaming.Set(true)
 					l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenLaunchpadFolder, FolderID: folder.ID})
 				},
@@ -788,7 +743,7 @@ func (l *LauncherUI) renderLaunchpadFolderTile(c *ui.Context, uk uikit.Kit, mat 
 				if limit > 4 {
 					limit = 4
 				}
-				miniSz := sz * 0.68
+				miniSz := min(sz*0.68, (tileW*2-60)/float32(max(1, limit)))
 				if miniSz < 24 {
 					miniSz = 24
 				}
@@ -798,39 +753,24 @@ func (l *LauncherUI) renderLaunchpadFolderTile(c *ui.Context, uk uikit.Kit, mat 
 				}
 			})
 		case model.FolderSize2x2:
-			ui.Row().Style(
-				style.Align(style.Center),
-				style.Justify(style.Center),
-				style.Gap(8),
-				style.Padding(4, 8),
-				style.Radius(10),
-				style.Background(mat.RowBg),
-				style.BorderWidth(1),
-				style.BorderColor(sem.Divider),
+			// A real two-row preview. Clicking anywhere opens the folder,
+			// including a child icon, avoiding conflicting nested click handlers.
+			miniSz := min(sz, (tileW*2-42)/2)
+			ui.Column().Key("lp-folder-preview-"+folder.ID).Style(
+				style.Gap(10), style.Padding(8), style.Radius(12), style.Background(mat.RowBg),
+				style.Align(style.Center), style.Justify(style.Center),
 			).Children(func() {
-				limit := len(fv.Apps)
-				if limit > 4 {
-					limit = 4
-				}
-				miniSz := sz * 0.78
-				if miniSz < 26 {
-					miniSz = 26
-				}
-				for i := 0; i < limit; i++ {
-					a := fv.Apps[i]
-					lbl := effectiveLaunchpadLabel(a)
-					ui.ButtonBase().Key("lp-f22-" + folder.ID + "-" + a.Entry.AppID).
-						Label(lbl).
-						Tooltip(lbl).
-						Style(style.Padding(3), style.Radius(7), style.Cursor(style.CursorPointer), style.Hover(style.Background(palette.SurfaceHover))).
-						OnClick(func() {
-							l.core.Dispatch(appcore.Action{
-								Type:       appcore.ActionInvokeItem,
-								ResultID:   a.SearchItem.ResultID,
-								ItemAction: model.ActionLaunch,
-							})
-						}).Children(func() {
-						l.renderAppIconBox(a.SearchItem, lbl, miniSz, palette, sem)
+				for row := 0; row < 2; row++ {
+					ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
+						for col := 0; col < 2; col++ {
+							idx := row*2 + col
+							if idx < len(fv.Apps) {
+								a := fv.Apps[idx]
+								l.renderAppIconBox(a.SearchItem, effectiveLaunchpadLabel(a), miniSz, palette, sem)
+							} else {
+								ui.Box().Style(style.Width(miniSz), style.Height(miniSz))
+							}
+						}
 					})
 				}
 			})
@@ -884,17 +824,13 @@ func (l *LauncherUI) renderLaunchpadFolderTile(c *ui.Context, uk uikit.Kit, mat 
 }
 
 // renderFolderOverlay renders the iPadOS / Tablet-style Folder Overlay (Fix #9):
-// - Rounded centered glass/themed folder card;
-// - Top bar: Click directly on title text -> inline rename input (NO separate form!), compact 1x1/2x1/2x2 switcher,
-//   top-right Dissolve/Ungroup icon button right next to single top-right Close (×) icon button (NO duplicate bottom Close!);
-// - Body: Crisp 4-column APP ICON GRID (click to launch, right-click to remove from folder — NOT a text list!).
+//   - Rounded centered glass/themed folder card;
+//   - Top bar: Click directly on title text -> inline rename input (NO separate form!), compact 1x1/2x1/2x2 switcher,
+//     top-right Dissolve/Ungroup icon button right next to single top-right Close (×) icon button (NO duplicate bottom Close!);
+//   - Body: Crisp 4-column APP ICON GRID (click to launch, right-click to remove from folder — NOT a text list!).
 func (l *LauncherUI) renderFolderOverlay(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
 	openID := vm.Launchpad.OpenFolderID
 	if openID == "" {
-		l.folderRenameID = ""
-		if l.folderRenaming.Peek() {
-			l.folderRenaming.Set(false)
-		}
 		return
 	}
 	var active *appcore.LaunchpadFolderView
@@ -908,12 +844,6 @@ func (l *LauncherUI) renderFolderOverlay(c *ui.Context, uk uikit.Kit, mat Materi
 	if active == nil {
 		return
 	}
-	if l.folderRenameID != openID {
-		l.folderRenameID = openID
-		l.folderRenameInput.Set(active.Folder.Name)
-		l.folderRenaming.Set(false)
-	}
-
 	labelMaxChars := vm.LaunchpadLabelMaxChars
 	if labelMaxChars < 6 || labelMaxChars > 28 {
 		labelMaxChars = 12
@@ -1191,9 +1121,8 @@ func (l *LauncherUI) renderFlatPill(key, label string, active bool, palette *ui.
 	}
 	ui.ButtonBase().
 		Key(key).
-		Role(ui.RoleTab).
+		Role(ui.RoleToggleButton).
 		Label(label).
-		AccessSelected(active).
 		Checked(active).
 		FocusRing(true).
 		Style(

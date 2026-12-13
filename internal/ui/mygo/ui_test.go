@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -53,11 +54,11 @@ func (s *stubDesktop) IconCached(desktop.IconRequest) (desktop.IconData, bool) {
 func (s *stubDesktop) StartHotkeyCapture(model.HotkeyTrigger, int, func(model.HotkeyBinding), func()) error {
 	return nil
 }
-func (s *stubDesktop) StopHotkeyCapture()                                       {}
-func (s *stubDesktop) PickFile(string, []string) (string, error)                { return "", nil }
-func (s *stubDesktop) SaveFile(string, string) (string, error)                  { return "", nil }
-func (s *stubDesktop) LaunchNTFSHelperElevated(string) error { return nil }
-func (s *stubDesktop) TrimWorkingSet() error                 { return nil }
+func (s *stubDesktop) StopHotkeyCapture()                        {}
+func (s *stubDesktop) PickFile(string, []string) (string, error) { return "", nil }
+func (s *stubDesktop) SaveFile(string, string) (string, error)   { return "", nil }
+func (s *stubDesktop) LaunchNTFSHelperElevated(string) error     { return nil }
+func (s *stubDesktop) TrimWorkingSet() error                     { return nil }
 func (s *stubDesktop) ListSystemFonts() []string {
 	return []string{"Segoe UI", "Microsoft YaHei UI", "Inter", "JetBrains Mono"}
 }
@@ -121,15 +122,15 @@ func (s *stubDesktop) CustomShortcutCommandFor(surface model.SurfaceMode) string
 	}
 	return "deziromenu --search"
 }
-func (s *stubDesktop) Close() error                                { return nil }
+func (s *stubDesktop) Close() error                                   { return nil }
 func (s *stubDesktop) AutostartEnabled(context.Context) (bool, error) { return false, nil }
-func (s *stubDesktop) SetAutostart(context.Context, bool) error    { return nil }
+func (s *stubDesktop) SetAutostart(context.Context, bool) error       { return nil }
 func (s *stubDesktop) DefaultSearchRoots(context.Context) []desktop.SuggestedRoot {
 	return []desktop.SuggestedRoot{{Label: "Documents", NativePath: `C:\Users\demo\Documents`, Recommended: true}}
 }
-func (s *stubDesktop) SystemTheme(context.Context) string     { return "light" }
-func (s *stubDesktop) BringWindowToFront(_ uintptr, _ bool)   {}
-func (s *stubDesktop) DispatchMain(fn func())                 { fn() }
+func (s *stubDesktop) SystemTheme(context.Context) string   { return "light" }
+func (s *stubDesktop) BringWindowToFront(_ uintptr, _ bool) {}
+func (s *stubDesktop) DispatchMain(fn func())               { fn() }
 
 func newTestCore(t *testing.T) *appcore.Core {
 	t.Helper()
@@ -251,6 +252,20 @@ func TestLauncherUIViewsSeparatedSurfacesI18nAndIMEGuard(t *testing.T) {
 		t.Fatalf("expected non-empty accessibility tree")
 	}
 
+	group, item := surfaceSwitchRoles()
+	if runtime.GOOS == "linux" && (group != ui.RoleRadioGroup || item != ui.RoleRadio) {
+		t.Fatal("GTK needs a radio group for the custom surface switcher")
+	}
+	var groupFound, searchFound, filesFound bool
+	for _, n := range tt.Access().Nodes {
+		groupFound = groupFound || n.Role == group
+		searchFound = searchFound || n.Role == item && n.Label == "搜索"
+		filesFound = filesFound || n.Role == ui.RoleToggleButton && n.Label == "文件"
+	}
+	if !groupFound || !searchFound || !filesFound || !tt.Checked("搜索") || tt.Checked("文件") {
+		t.Fatalf("wrong surface or scope accessibility group=%t search=%t files=%t", groupFound, searchFound, filesFound)
+	}
+
 	// 2. IME composition guard: while composing, Enter/Down/Escape must NOT hijack composition (Spec QRY-006 / AC-UX-01)
 	lui.composing.Store(true)
 	if !lui.HasActiveOverlay() {
@@ -327,7 +342,13 @@ func TestLauncherUIViewsSeparatedSurfacesI18nAndIMEGuard(t *testing.T) {
 	waitForText(t, tt, "低内存模式")
 
 	lui.SetSettingsTab("sources")
-	waitForText(t, tt, "Windows NTFS 元数据加速助手")
+	waitForText(t, tt, "已配置搜索位置")
+	if runtime.GOOS == "windows" {
+		waitForText(t, tt, "Windows 索引服务")
+		waitForText(t, tt, "退出时停止本应用启动的特权服务")
+	} else if tt.HasText("请求管理员权限") {
+		t.Fatal("Windows UAC settings exposed outside Windows")
+	}
 
 	// Live i18n switch to English (also verifies OnLanguageChanged tray rebuild trigger)
 	if err := core.DispatchSync(appcore.Action{Type: appcore.ActionSetLanguage, Language: model.LangEn}); err != nil {
@@ -447,7 +468,10 @@ func TestSearchSelectLowerItemPreservesScroll(t *testing.T) {
 	// Query matching all 45 apps -> ALL 45 must show directly (NO "展开全部" / "显示所有应用" / "加载更多结果"!)
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetQuery, Query: "AppTool"})
 	waitForCond(t, tt, "45 results loaded", func() bool {
-		return len(core.Snapshot().FlatResults) == 45
+		// The controller receives snapshots asynchronously. The core can
+		// finish before the virtual list has rendered its first result.
+		vm := lui.vm.Peek()
+		return vm != nil && len(vm.FlatResults) == 45 && lui.listState.List != nil
 	})
 	tt.Frame()
 	if tt.HasText("加载更多结果") || tt.HasText("展开全部") || tt.HasText("显示所有应用") {
@@ -488,11 +512,22 @@ func TestSettingsContentIndexingAllControlsInteractive(t *testing.T) {
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionCompleteOnboarding, Onboarding: &appcore.OnboardingInput{}})
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewSettings})
 	lui.SetSettingsTab("sources")
-	waitForText(t, tt, "启用正文内容索引")
+	waitForText(t, tt, "启用正文索引")
 	waitForText(t, tt, "HTML / HTM")
 	waitForText(t, tt, "PDF")
 
-	// Toggle "启用正文内容索引" ON and uncheck PDF & HTML -> verify live signal state & policy builder
+	// With no selected folders a cancelled picker must not enable indexing
+	// on every source. Add an explicit selection before toggling.
+	lui.setContentEnabledSig.Set(true)
+	tt.Frame()
+	if lui.currentContentPolicyFromSignals().Enabled {
+		t.Fatal("enabled indexing with no folder")
+	}
+	vm := core.Snapshot()
+	root := t.TempDir()
+	vm.Sources = []model.Source{{SourceID: "docs", NativeRoot: root, ContentPolicy: model.ContentPolicy{IncludePaths: []string{root}}}}
+	lui.vm.Set(&vm)
+	// Toggle "启用正文索引" ON and uncheck PDF & HTML -> verify live signal state & policy builder
 	lui.setContentEnabledSig.Set(true)
 	lui.setContentFmtSigs["pdf"].Set(false)
 	lui.setContentFmtSigs["html"].Set(false)
@@ -536,8 +571,24 @@ func TestZeroPercentOpacityAlphaAndNoMinimizeButton(t *testing.T) {
 
 	// Verify dragging Opacity slider to 0% does NOT change shellKey (ZERO remount/freeze!) and paints alpha == 0!
 	beforeKey := lui.shellKey.Peek()
-	lui.setOpacityPctSig.Set(0)
-	tt.Frame()
+	slider := func() (uint64, float64) {
+		t.Helper()
+		for _, n := range tt.Access().Nodes {
+			if n.Label == "窗口不透明度" && n.Role == ui.RoleSlider {
+				return n.ID, n.Now
+			}
+		}
+		t.Fatal("opacity slider missing from accessibility tree")
+		return 0, 0
+	}
+	id, _ := slider()
+	for _, v := range []float64{80, 50, 3, 0} {
+		lui.setOpacityPctSig.Set(v)
+		tt.Frame()
+		if after, now := slider(); id != after || now != v {
+			t.Fatalf("opacity slider remounted or stale: id %d -> %d, value %.0f want %.0f", id, after, now, v)
+		}
+	}
 	if afterKey := lui.shellKey.Peek(); afterKey != beforeKey {
 		t.Fatalf("dragging Opacity slider must NOT change shellKey (%q -> %q)", beforeKey, afterKey)
 	}
@@ -1043,4 +1094,23 @@ func TestConfigurableActionShortcutsDynamicDispatch(t *testing.T) {
 		return core.Snapshot().ActionShortcuts[model.ShortcutScopeFiles].Combo == "Ctrl+3" &&
 			vm != nil && vm.ActionShortcuts[model.ShortcutScopeFiles].Combo == "Ctrl+3"
 	})
+}
+
+func TestLiquidGlassSlider(t *testing.T) {
+	for _, mode := range []ThemeMode{ThemeLight, ThemeDark} {
+		_, _, spec := BuildDeziroKit(AppearancePrefs{
+			ThemeMode: mode, Material: model.MaterialLiquidGlass, OpacitySet: true,
+		}, mode == ThemeDark)
+		if spec.CanvasBg.A != 0 || spec.CanvasBgForOpacity(1).A != 255 {
+			t.Fatalf("%v: endpoints should be clear and opaque", mode)
+		}
+		prev := 0
+		for i := 1; i <= 100; i++ {
+			a := int(spec.CanvasBgForOpacity(float64(i) / 100).A)
+			if a < prev || a-prev > 16 {
+				t.Fatalf("%v: discontinuity at %d%%, alpha %d -> %d", mode, i, prev, a)
+			}
+			prev = a
+		}
+	}
 }

@@ -1,97 +1,56 @@
 # DeziroMenu
 
-**DeziroMenu** is a cross-platform native application launchpad and local filename/content search tool for Windows 11 (`amd64` / `arm64`) and Linux (`amd64` / `arm64`), built with **Go 1.27**, **MyGo Native UI** (`-tags mygo_nowebview`, zero WebView2 / WebKitGTK), **deziro-ui Native** (`ui-native` + `ui-presets`), and a zero-copy packed-binary indexing core (`DZN2`) derived from **seekfs v1.12.1**.
+Windows 11 和 Linux 上的原生启动台、文件名与正文搜索。支持 amd64 和 arm64。界面采用 Go、MyGo Native 和 deziro-ui，使用 `mygo_nowebview` 构建。
 
-## Highlights (v0.1.6)
+[v0.1.7 发布页](https://github.com/qiyuanhuakai/deziromenu/releases/tag/v0.1.7) 提供 GitHub Actions 签署的构建证明和 SHA-256 清单。Windows 安装包没有 Authenticode 发布者签名。打包与签名说明见 [安装指南](packaging/README.md)，本次改动和实测数据见 [后端验证记录](docs/backend-verification.md)。
 
-- **Zero Full-Rescan Restarts & Live Scan + Content Extraction Progress:**
-  - Persists `NTFSCheckpoint` (`JournalID`, `NextUSN`, `VolumeSerial`) and serves valid mmap'd `DZN2` disk shards immediately in `SourceStateReady` on startup (catching up offline NTFS deltas via incremental `FSCTL_READ_USN_JOURNAL`, zero unnecessary full-drive rescans!).
-  - Single-pass streaming SHA-256 shard commit (`scanning → committing → ready`) with instant `Ready` broadcast before async GC/trim, plus live content extraction progress (`正在构建正文索引 · 已提取 X / 待提取 Y`) in both the Content tab and Settings.
-- **Zero Full-Tree Rebuilds, Authentic Unfocused Liquid Glass & Themed `uikit.Select`:**
-  - `ViewModel.StructuralRevision` + dedicated leaf signals ensure live scan/content/search number ticks NEVER rebuild the UI shell or close/shift open dropdowns or context menus.
-  - Windows 11 **Liquid Glass** uses `SetWindowCompositionAttribute` translucent blur + `glass.Glass` specular optics so blur stays active even when unfocused; every dropdown uses authentic themed `deziro-ui` `uk.Select` / `uk.SearchSelect` across all materials.
-- **Dynamic Launchpad Grid Resize, Compact Folder Submenu & Native Taskbar Residency:**
-  - Stretching window height/width dynamically grows both Launchpad columns and rows while keeping partial last pages aligned in exact top-left columns; right-click folder assignment lives inside a single compact `Move to Folder ▸` submenu.
-  - Native Windows Taskbar Residency (`SkipTaskbar: false`, `AppUserModelID`, `Left`/`Center` taskbar anchoring — zero fake floating pill) and guaranteed Win32 `BringWindowToFront` Z-order activation on every summon.
-- **Lean Background Memory & Rock-Solid Process Lifecycle:**
-  - Automatic 15 s idle memory trim + `4 MiB` query cache in `deziromenud`, compact `48 px` / `6 MiB` lazy icon cache + `12 MiB` texture cache + hidden-resource release in GUI, Win32 Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) on Tray Quit, and full Windows Auto-Updater process cleanup.
-- **PE Icons (`0.1.6.0`), SHA-256 Authenticode Signing & Permanent GitHub Actions CI (`REG-001`–`REG-046`):**
-  - Pure-Go COFF `.syso` PE icons on all 5 Windows executables (`amd64` & `arm64`) + NSIS installers, signed with SHA-256 Authenticode + DigiCert RFC 3161 timestamps, verified on every push by Windows 11 + Ubuntu 24.04 GTK4 GitHub Actions CI.
-- **Zero Windows Console Flash:** Windows GUI `deziromenu.exe` compiles with `-H=windowsgui` (`IMAGE_SUBSYSTEM_WINDOWS_GUI`) and all background child spawns (`deziromenud`, `deziromenu-extractor`, non-terminal launches) set `CREATE_NO_WINDOW`.
-- **Full Internationalization (`internal/i18n`):** Simplified Chinese (`zh-CN`), English (`en`), and Esperanto (`eo`), with 100% key parity across every screen, modal, and tray menu.
-- **Dual Gesture Hotkeys:** Supports **Double-Tap**, **Long-Press**, and **Key Combo** triggers with configurable thresholds (default: `Double Ctrl` 350 ms for Search, `Double Alt` 350 ms for Launchpad), powered by a non-blocking Win32 `WH_KEYBOARD_LL` hook on Windows (zero false triggers on `Ctrl+C`/`Ctrl+V`/`Ctrl+Shift+C`) and honest Wayland/X11 capability reporting + copyable commands on Linux.
-- **Compact Binary Zero-Copy Index (`DZN2`, `index_format_version = 2`):**
-  - 36-byte fixed-width packed binary record table + deduplicated directory/basename UTF-8 arenas + delta-varint trigram postings mapped directly via OS `MapViewOfFile` / `unix.Mmap`.
-  - **10,449 real NTFS entries:** `0.86 MiB` on disk (**14.8× smaller** than v0.0.1), `17.40 MiB` active Working Set (**lower than Voidtools Everything's `21.62 MiB`**), `10.69 ms` warm IPC p95.
-  - **204,049 real NTFS entries:** `12.56 MiB` `.dzn` shard, `42.72 MiB` active Working Set (within `4.8 MiB` of Everything), `65.15 MiB` active Private Bytes, `2.58 ms` p50 / `17.05 ms` p95 persistent IPC search.
-- **Bounded Content Search (`deziromenu-extractor`):** Explicit user-selected folders (zero automatic Git worktree expansion) supporting plain text/code (UTF-8, BOM UTF-16, explicit directory encodings like GB18030/Shift-JIS), script/network-free HTML, text-layer PDF, and OOXML (`docx`/`xlsx`/`pptx`/`docm`/`xlsm`/`pptm`) inside a killable child process with ZIP/XML bomb guards and handle-bound SHA-256 fingerprinting.
-- **Optional Windows NTFS Privileged Helper (`deziromenu-ntfs-helper`, IDX-005 / AC-SEC-03):** Metadata-only NTFS MFT/USN helper with caller-token impersonation (`ImpersonateNamedPipeClient`), bounded FRN cache, explicit refusal of arbitrary commands / content reads / out-of-scope roots, and transparent fallback to ordinary directory walk mode.
-- **Built-In Auto-Updater (`internal/updater`):** Checks GitHub Releases, selects the matching non-portable platform/arch installer (or AUR guidance on Arch Linux), strictly verifies `SHA256SUMS.txt`, and executes Spec §17.1 checkpoint → stop-engine → install upgrades.
+## 使用
 
-## Binaries & Installers
+- 双击 Ctrl 打开搜索，双击 Alt 打开启动台。可以在设置中改为长按或组合键。Linux 桌面环境未提供全局快捷键时，可绑定 `deziromenu --search` 和 `deziromenu --launchpad`。
+- 搜索框为空时，“综合”和“文件”优先展示最近文件。没有可用记录时会尝试从已索引的个人目录中获取“最近修改”。隐私模式和关闭历史记录都会隐藏这两组结果。
+- 启动台可改变图标大小、标签长度和文件夹尺寸。2×2 文件夹占用四个相邻格。重新排版会把放不下的项目移到后续页。
+- 设置中可选液态玻璃、云母、亚克力和平白，支持跟随系统、浅色、深色，以及简体中文、英文和世界语。材质效果取决于桌面合成器和系统透明设置。
+- Windows 的“启动与快捷键 → 常驻任务栏”支持左侧、中间、右侧、拖动定位和系统排列。固定位置会避开现有按钮，空间不足时退回系统排列。点击图标打开搜索，右键打开启动台。系统排列由 Windows 管理。
+- 登录启动使用 `--background`。关闭面板会保留热键和托盘入口，托盘“退出”会结束应用。
 
-DeziroMenu `v0.1.6` ships **installers only** (no portable ZIP):
-- **Windows (`amd64` & `arm64`):** `deziromenu-0.1.6-windows-amd64-setup.exe`, `deziromenu-0.1.6-windows-arm64-setup.exe` (per-user NSIS installer, zero elevation required, embedded PE icons on all 5 binaries + installer, SHA-256 Authenticode signed + RFC 3161 timestamped, `-H=windowsgui` zero console flash, preserves `%LOCALAPPDATA%\DeziroMenu` on uninstall)
-- **Debian / Ubuntu / Linux Mint (`amd64` & `arm64`):** `deziromenu_0.1.6_amd64.deb`, `deziromenu_0.1.6_arm64.deb` (requires `libgtk-4-1 >= 4.14`, zero WebKitGTK)
-- **Fedora / RHEL / openSUSE (`x86_64` & `aarch64`):** `deziromenu-0.1.6-1.x86_64.rpm`, `deziromenu-0.1.6-1.aarch64.rpm`
-- **Arch Linux (`x86_64` & `aarch64`):** AUR `PKGBUILD` & `.SRCINFO` in [`packaging/linux/aur/`](packaging/linux/aur/)
-- **Windows Code-Signing Public Certificate:** `DeziroMenu-CodeSigning.cer` (public DER certificate — zero private key — attached to releases signed with the project certificate; optional trust via `certutil -user -addstore Root DeziroMenu-CodeSigning.cer` & `certutil -user -addstore TrustedPublisher DeziroMenu-CodeSigning.cer`, or supply a commercial CA/EV cert via `DEZIRO_SIGN_PFX` / `DEZIRO_SIGN_THUMBPRINT` when building with `scripts/sign-windows.ps1`)
+## 索引和权限
 
-| Binary | Role |
-| --- | --- |
-| `deziromenu` | Native GUI launchpad & search (`--search`, `--launchpad`, `--show`, `--toggle`, `--query <text>`, `--version`) |
-| `deziromenud` | Ordinary-user indexing & search daemon (`serve --foreground`, `--owner gui\|daemon`) |
-| `deziromenuctl` | Headless CLI (`search`, `sources`, `index`, `content`, `daemon`, `diagnostics`, `--json`, `--no-start`) |
-| `deziromenu-extractor` | Isolated, killable worker process for PDF/OOXML content extraction |
-| `deziromenu-ntfs-helper` | Optional Windows NTFS MFT/USN metadata helper (Windows only) |
+首次启动默认建立系统盘或 Linux 用户主目录的文件名索引。正文需要选择目录并启用，支持纯文本、HTML、PDF 和 Office Open XML。索引配置支持仅文件名、仅正文或两者并用。暂停位置会隐藏它的命中，恢复时核对期间的文件变化。清除正文索引会关闭相应正文任务，保留目录选择和原文件。
 
-## Building & Testing from Source
+| 选项 | Windows | Linux |
+| --- | --- | --- |
+| 自动 | 固定 NTFS 卷优先使用提权的 seekfs。未授权的整盘位置只搜索可用的个人目录，并显示覆盖范围 | 普通目录扫描 |
+| 普通目录扫描 | 普通用户权限的 seekfs 目录索引和监听。明确选择整盘会扫描整盘 | DZN2 文件名索引、inotify 和增量合并 |
+| NTFS 特权加速 | seekfs 读取卷元数据并跟进 USN 变更。不可用时显示回退原因 | 导入的该选项会回退到目录扫描 |
+| 正文 | 仅普通权限的 seekfs 服务处理所选目录 | 用户进程调度隔离的 `deziromenu-extractor` |
 
-Requires **Go 1.27+**. On Linux GUI runtime, **GTK 4.14+** (`libgtk-4-1 >= 4.14`) is required (no WebKitGTK).
+Windows 主实例启动时先探测特权进程。没有可用进程时请求一次 UAC，取消后本次运行不会自动重试。可在索引设置中手动重试。提权服务默认跨应用退出保留，勾选“退出时停止本应用启动的特权服务”后才随应用退出。外部安装的 seekfs 服务由其所有者管理。
 
-```bash
-# Regenerate Windows PE icons & VERSIONINFO (.syso) for all 5 cmds x amd64/arm64
-make winres
+Windows 首次切换会保留旧配置和 DZN2 文件，导入目录、规则和暂停状态，并由 seekfs 创建自己的缓存。旧版整盘正文没有指定目录时，需在设置中重新选择明确的正文目录。新版不会启动旧版 NTFS 助手。详见 [ADR-007](docs/adr/007-platform-indexing.md)。
 
-# Build all host binaries
-make build
+## 命令行
 
-# Cross-compile multi-arch targets
-make build-windows-amd64
-make build-windows-arm64
-make build-linux-amd64-headless
-make build-linux-arm64-headless
-
-# Sign Windows binaries with Authenticode + RFC 3161 timestamp
-# (Optional: set DEZIRO_SIGN_PFX + DEZIRO_SIGN_PASSWORD, or DEZIRO_SIGN_THUMBPRINT)
-make sign-windows
-
-# Full race test suite on host
-go test -race -tags mygo_nowebview ./internal/... ./cmd/... ./tests/integration/...
-
-# Real Ubuntu 24.04.5 LTS + GTK 4.14.5 + 2nd-user SO_PEERCRED test suite in Docker
-./tests/docker/run-linux-tests.ps1   # Windows PowerShell
-bash ./tests/docker/run-linux-tests.sh
+```sh
+deziromenuctl sources list --json
+deziromenuctl sources add --mode directory_walk --content ./docs
+deziromenuctl search --scope files --query "report ext:pdf"
+deziromenuctl search --scope content --query "design"
+deziromenuctl index status --json
+deziromenuctl diagnostics --json
 ```
 
-## Documentation & Evidence
+可用 `sources update --source <id> --names=false --content=true` 切换到仅正文。`content configure --source <id> --enable=false` 会保留其他正文设置。`content clear --source <id>` 清除该位置的正文，不指定 `--source` 会作用于所有位置。
 
-- [CHANGELOG.md](CHANGELOG.md) — Release notes for `v0.1.6`, `v0.1.5`, `v0.1.4`, `v0.1.3`, `v0.1.2`, `v0.1.1`, `v0.1.0` & `v0.0.1`
-- [docs/ci-regression-policy.md](docs/ci-regression-policy.md) — GitHub Actions CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) & permanent `REG-NNN` regression testing policy
-- [docs/verification-report.md](docs/verification-report.md) — Full Windows 11 + Ubuntu 24.04.5 LTS Docker + 4-arch acceptance evidence
-- [docs/benchmarks/everything-comparison.md](docs/benchmarks/everything-comparison.md) — 10k & 204k real NTFS comparison vs Voidtools Everything 1.4.1.1032 (`AC-REL-04`)
-- [docs/benchmarks/manifest.md](docs/benchmarks/manifest.md) & [docs/benchmarks/resource-budget-lock.md](docs/benchmarks/resource-budget-lock.md) — Datasets & locked budgets
-- [docs/adr/](docs/adr/) — Architecture Decision Records (`001`–`006`)
-- [packaging/README.md](packaging/README.md) — Packaging, shortcuts, and user guide
-- [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) — Attribution and licenses (`seekfs v1.12.1` MIT + `NOTICE.md`, MyGo, deziro-ui)
+## 构建与验证
 
-## Known Limitations (v0.1.6)
+需要 Go 1.27.5 或支持自动下载该工具链的 Go。Linux 图形环境需要 GTK 4.14 以上。Windows 开发构建要把 `seekfs.exe` 放在 `deziromenud.exe` 同一目录，完整打包脚本会自动处理。
 
-- **Linux Physical Desktop Sessions:** Real Linux kernel (`unix.Mmap`, `unix.Flock`, recursive `inotify`, `SO_PEERCRED` 2nd-user rejection, `smaps_rollup` PSS `14.7–15.0 MiB`), GTK 4.14.5 native rendering in Xvfb, and `.deb` `dpkg -i` install are verified in Ubuntu 24.04.5 LTS Docker; interactive multi-compositor Linux desktop sessions (Cinnamon/X11, GNOME/Wayland, KDE/Wayland, GlobalShortcuts portal, `libgtk4-layer-shell.so.0`, IBus/Fcitx5, Orca) remain to be tested on physical hosts.
-- **Linux Global Modifier Hooks:** On Wayland, compositor security restricts raw global modifier tap/hold hooks; DeziroMenu reports honest hotkey status and provides copyable desktop commands (`deziromenu --search`, `deziromenu --launchpad`).
-- **Windows NTFS Privileged Helper:** Optional acceleration requires explicit elevation/service setup; standard-user sessions automatically use ordinary directory walk mode and display active mode + fallback reason in Settings and Diagnostics.
-- **Screen Readers & Multi-Account Windows Pipe:** Live Narrator/NVDA/Orca passes and multi-account Windows Named Pipe tests remain tracked for follow-up releases.
+```sh
+make build
+go vet -tags mygo_nowebview ./internal/... ./cmd/... ./tests/integration/...
+go test -race -count=1 -tags mygo_nowebview ./internal/... ./cmd/... ./tests/integration/...
+```
 
-## License
+[Windows 构建脚本](scripts/build_seekfs.go) 校验 [seekfs v1.12.1](https://github.com/holdfast-labs/seekfs/tree/v1.12.1) 模块摘要，在临时目录加入服务集成代码。Windows 测试会构建并运行隔离的 seekfs 服务。Linux 不需要下载 seekfs。详见 [CI 工作流](.github/workflows/ci.yml) 和 [第三方许可](THIRD_PARTY_NOTICES.md)。
 
-MIT License — see [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+[历史版本](CHANGELOG.md) · [回归测试索引](docs/ci-regression-policy.md) · [设计记录](docs/adr/) · [早期版本验收记录](docs/verification-report.md) · [基准数据集](docs/benchmarks/manifest.md)

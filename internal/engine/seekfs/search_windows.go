@@ -1,0 +1,466 @@
+package seekfs
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/qiyuanhuakai/deziromenu/internal/engine/platform"
+	"github.com/qiyuanhuakai/deziromenu/internal/engine/shared"
+	"github.com/qiyuanhuakai/deziromenu/internal/model"
+	"github.com/qiyuanhuakai/deziromenu/internal/protocol"
+	"github.com/qiyuanhuakai/deziromenu/internal/query"
+)
+
+// Only emit operators from the parsed query. A literal user term such as
+// "content:abc" in filename mode must not switch on document searches.
+func serviceQuery(q model.QueryAST, content bool, order model.SortOrder) (string, error) {
+	var parts []string
+	literal := func(s string, phrase bool) (string, error) {
+		if s == "" || strings.ContainsAny(s, "\"\x00\r\n|") {
+			return "", errors.New("invalid literal in seekfs query")
+		}
+		if phrase || strings.ContainsAny(s, " \t:!~^$'*?[]{}") || strings.HasPrefix(s, "-") {
+			s = "\"" + s + "\""
+		}
+		if content {
+			return "content:" + s, nil
+		}
+		return s, nil
+	}
+	for _, s := range q.Terms {
+		token, err := literal(s, false)
+		if err != nil {
+			return "", err
+		}
+		parts = append(parts, token)
+	}
+	for _, s := range q.Phrases {
+		token, err := literal(s, true)
+		if err != nil {
+			return "", err
+		}
+		parts = append(parts, token)
+	}
+	for _, group := range q.OrGroups {
+		var alternatives []string
+		for _, s := range group {
+			token, err := literal(s, false)
+			if err != nil {
+				return "", err
+			}
+			alternatives = append(alternatives, token)
+		}
+		if len(alternatives) > 0 {
+			parts = append(parts, strings.Join(alternatives, "|"))
+		}
+	}
+	if content && len(parts) == 0 {
+		return "", errors.New("content search requires a word or phrase")
+	}
+	f := q.Filters
+	if len(f.Kinds) == 1 {
+		switch f.Kinds[0] {
+		case model.EntryKindFolder:
+			parts = append(parts, "type:dir")
+		case model.EntryKindFile:
+			parts = append(parts, "type:file")
+		}
+	}
+	if len(f.Extensions) > 0 {
+		var exts []string
+		for _, x := range f.Extensions {
+			x = strings.TrimPrefix(x, ".")
+			if x == "" || strings.ContainsAny(x, " \t\n\r|:\"\\/*?") {
+				return "", errors.New("invalid extension")
+			}
+			// SeekFS uses the last extension. Recheck compound suffixes locally.
+			if i := strings.LastIndexByte(x, '.'); i >= 0 {
+				x = x[i+1:]
+			}
+			exts = append(exts, "ext:"+x)
+		}
+		parts = append(parts, strings.Join(exts, "|"))
+	}
+	if len(f.Sizes) == 1 {
+		sz := f.Sizes[0]
+		if sz.MinBytes != nil {
+			op := ">="
+			if sz.MinExclusive {
+				op = ">"
+			}
+			parts = append(parts, "size:"+op+strconv.FormatInt(*sz.MinBytes, 10))
+		}
+		if sz.MaxBytes != nil {
+			op := "<="
+			if sz.MaxExclusive {
+				op = "<"
+			}
+			parts = append(parts, "size:"+op+strconv.FormatInt(*sz.MaxBytes, 10))
+		}
+	}
+	if len(parts) == 0 {
+		parts = append(parts, "type:file|type:dir")
+	}
+	switch order {
+	case model.SortModifiedDesc:
+		parts = append(parts, "sort:modified")
+	case model.SortSizeAsc:
+		parts = append(parts, "sort:size")
+	}
+	return strings.Join(parts, " "), nil
+}
+
+func matchesFormat(policy model.ContentPolicy, path string) bool {
+	if len(policy.FormatGroups) == 0 {
+		return true
+	}
+	ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(path)), ".")
+	for group, exts := range richFormats {
+		if slices.Contains(exts, ext) {
+			return slices.Contains(policy.FormatGroups, group)
+		}
+	}
+	return slices.Contains(policy.FormatGroups, "text")
+}
+
+func (r route) item(row serviceRow, src model.Source, cfg configuration, protected []string, filters model.QueryFilters, rank int, access directoryAccess) (model.SearchItem, bool) {
+	var it model.SearchItem
+	if !filepath.IsAbs(row.Path) || strings.ContainsRune(row.Path, 0) {
+		return it, false
+	}
+	path := filepath.Clean(row.Path)
+	cs := src.FilesystemIdentity.CaseSensitive
+	if !platform.PathUnderRoot(path, r.root, cs) {
+		return it, false
+	}
+	name := filepath.Base(path)
+	if row.IsDir {
+		row.Size = nil
+	}
+	var modified *time.Time
+	if t, err := time.Parse(time.RFC3339Nano, row.Modified); err == nil {
+		modified = &t
+	}
+	if !query.MatchesFilters(query.FilterCandidate{Name: name, NativePath: path, IsDir: row.IsDir, CaseSensitive: cs, SizeBytes: row.Size, ModTime: modified}, filters) {
+		return it, false
+	}
+	if r.content {
+		if row.IsDir || !matchesFormat(src.ContentPolicy, path) {
+			return it, false
+		}
+		cm := shared.EffectiveContentScope(path, cfg.Sources, cfg.Content, protected)
+		if !cm.Eligible || cm.Source.SourceID != src.SourceID {
+			return it, false
+		}
+	} else if len(shared.EffectiveNameMembership(path, []model.Source{src}, cfg.Names, protected)) == 0 {
+		return it, false
+	}
+	if r.elevated && !access.visible(path) {
+		return it, false
+	}
+	id := platform.ComputeOpaqueEntryID("seekfs", []byte(path), cs)
+	fr := &model.FileRef{IndexDomainID: "seekfs", OpaqueEntryID: id, OpaqueObjectID: id, SourceMemberships: []string{src.SourceID}, CurrentNativePath: path, IsDir: row.IsDir}
+	if row.Size != nil {
+		fr.FileVersion.SizeBytes = *row.Size
+		fr.FileVersion.SizeKnown = true
+	}
+	if modified != nil {
+		fr.FileVersion.ModTimeUnixNano = modified.UnixNano()
+	}
+	kind, provider, prefix, field := model.ItemKindFile, "files", "file:", "name"
+	actions := []model.ActionKind{model.ActionOpen, model.ActionReveal, model.ActionCopyPath}
+	if r.content {
+		kind, provider, prefix, field = model.ItemKindContentHit, "content", "content:", "content"
+	} else if row.IsDir {
+		kind = model.ItemKindFolder
+	} else {
+		actions = append(actions, model.ActionAddToLauncher)
+	}
+	fc := query.ClassifyFile(name, row.IsDir)
+	it = model.SearchItem{ResultID: prefix + id, Provider: provider, Kind: kind, TargetRef: model.TargetRef{Kind: kind, FileRef: fr, OpaqueTargetID: id}, DisplayName: name, DisplayPath: filepath.Dir(path), NativePath: path, Type: fc.TypeGroup, Extension: fc.LastExt,
+		SizeBytes: row.Size, ModTime: modified, AvailableActions: actions, MatchInfo: model.MatchInfo{Score: 100 / float64(rank+1), MatchedField: field}}
+	if r.content {
+		it.MatchInfo.ContentStatus = model.ContentStatusIndexed
+		if row.Snippet != "" {
+			text := []rune(row.Snippet)
+			it.MatchInfo.Snippets = []model.Snippet{{Text: string(text[:min(len(text), 240)]), Truncated: len(text) > 240}}
+		}
+	}
+	return it, true
+}
+
+func compareItems(a, b model.SearchItem, order model.SortOrder) int {
+	var n int
+	switch order {
+	case model.SortNameAsc, model.SortNameDesc:
+		n = cmp.Compare(strings.ToLower(a.DisplayName), strings.ToLower(b.DisplayName))
+	case model.SortModifiedAsc, model.SortModifiedDesc:
+		if a.ModTime == nil && b.ModTime == nil {
+			return strings.Compare(a.NativePath, b.NativePath)
+		}
+		if a.ModTime == nil || b.ModTime == nil {
+			return missing(a.ModTime == nil, b.ModTime == nil)
+		}
+		n = a.ModTime.Compare(*b.ModTime)
+	case model.SortSizeAsc, model.SortSizeDesc:
+		if a.SizeBytes == nil && b.SizeBytes == nil {
+			return strings.Compare(a.NativePath, b.NativePath)
+		}
+		if a.SizeBytes == nil || b.SizeBytes == nil {
+			return missing(a.SizeBytes == nil, b.SizeBytes == nil)
+		}
+		n = cmp.Compare(*a.SizeBytes, *b.SizeBytes)
+	default:
+		n = cmp.Compare(b.MatchInfo.Score, a.MatchInfo.Score)
+	}
+	switch order {
+	case model.SortNameDesc, model.SortSizeDesc, model.SortModifiedDesc:
+		n = -n
+	}
+	if n == 0 {
+		return strings.Compare(a.NativePath, b.NativePath)
+	}
+	return n
+}
+func missing(a, b bool) int {
+	if a == b {
+		return 0
+	}
+	if a {
+		return 1
+	}
+	return -1
+}
+
+const candidateBudget = 10000
+
+func (e *Engine) Search(parent context.Context, req model.SearchRequest) model.SearchBatch {
+	e.mu.RLock()
+	cfg, routes, gen := e.cfg, e.routes, e.generation
+	stats := e.statusesLocked("")
+	e.mu.RUnlock()
+	content := req.Scope == model.ScopeContent
+	b := model.SearchBatch{RequestID: req.RequestID, QuerySequence: req.QuerySequence, Provider: "files", SnapshotGeneration: gen, EffectivePolicyRevision: cfg.Revision, ContentEpoch: cfg.Epoch, Items: []model.SearchItem{}, Completion: model.CompletionComplete, Coverage: model.Coverage{State: model.CoverageComplete, Complete: true}, Count: model.ResultCount{Kind: model.CountUnknown}}
+	if content {
+		b.Provider = "content"
+	}
+	fail := func(err *model.AppError) model.SearchBatch {
+		b.Error = err
+		b.Completion = model.CompletionError
+		b.Coverage.Complete = false
+		b.Items = nil
+		b.NextCursor = ""
+		return b
+	}
+	if len(cfg.Sources) == 0 || content && !slices.ContainsFunc(cfg.Sources, func(s model.Source) bool { return s.ContentPolicy.Enabled }) {
+		b.Coverage = model.Coverage{State: model.CoverageUnconfigured}
+		if content {
+			return fail(model.NewError(model.ErrContentNotConfigured, "choose a content directory first"))
+		}
+		return b
+	}
+	if req.Limit <= 0 {
+		req.Limit = protocol.DefaultBatchLimit
+	}
+	req.Limit = min(req.Limit, protocol.MaxBatchLimit)
+	if req.DeadlineMS <= 0 {
+		limits := model.DefaultResourceLimits()
+		req.DeadlineMS = limits.FileQueryDeadlineMS
+		if content {
+			req.DeadlineMS = limits.ContentQueryDeadlineMS
+		}
+	}
+	ctx, cancel := context.WithTimeout(parent, time.Duration(min(req.DeadlineMS, 30000))*time.Millisecond)
+	defer cancel()
+	if req.Query.IsEmpty() && req.RawQuery != "" {
+		ast, err := query.Parse(req.RawQuery)
+		if err != nil {
+			return fail(model.NewError(model.ErrInvalidQuery, err.Error()))
+		}
+		req.Query = ast
+	}
+	if req.Query.IsEmpty() {
+		zero := int64(0)
+		b.Count = model.ResultCount{Kind: model.CountExact, Matched: &zero}
+		return b
+	}
+	q, err := serviceQuery(req.Query, content, req.Sort)
+	if err != nil {
+		return fail(model.NewError(model.ErrInvalidQuery, err.Error()))
+	}
+	offset := 0
+	if req.Cursor != "" {
+		cur, appErr := shared.DecodeAndValidateCursor(req.Cursor, req, gen, cfg.Revision, cfg.Epoch, time.Minute, time.Now())
+		if appErr != nil {
+			return fail(appErr)
+		}
+		if cur.Offset >= candidateBudget {
+			return fail(model.NewError(model.ErrCursorExpired, "refine the search to see more matches"))
+		}
+		offset = cur.Offset
+	}
+	end := min(offset+req.Limit, candidateBudget)
+	access := make(directoryAccess)
+	// Paused sources must not win the most-specific content rule.
+	visible := cfg
+	if content && len(cfg.Paused) > 0 {
+		visible.Sources = slices.DeleteFunc(slices.Clone(cfg.Sources), func(s model.Source) bool { return cfg.Paused[s.SourceID] })
+	}
+	seen := make(map[string]bool)
+	var items []model.SearchItem
+	more, partial, capped := false, false, false
+	for i, s := range cfg.Sources {
+		if !active(s, cfg) || content && !s.ContentPolicy.Enabled || !content && !s.NamePolicy.Enabled {
+			continue
+		}
+		st := stats[i]
+		if st.Coverage.Building || content && st.Counts.PendingExtract > 0 {
+			b.Coverage.Complete = false
+			b.Coverage.Building = true
+			b.Coverage.State = model.CoverageBuilding
+			b.Coverage.BuildingSources = append(b.Coverage.BuildingSources, s.SourceID)
+		} else if st.Coverage.Partial {
+			b.Coverage.Complete = false
+			b.Coverage.Partial = true
+			b.Coverage.State = model.CoveragePartialSourceError
+			b.Coverage.Hint = st.Coverage.Hint
+		}
+	}
+	deadline, _ := ctx.Deadline()
+	// SeekFS orders relevance and two metadata sorts on the service. The
+	// other directions require a bounded merge across all candidate pages.
+	localOrder := req.Sort != "" && req.Sort != model.SortRelevance && req.Sort != model.SortModifiedDesc && req.Sort != model.SortSizeAsc
+	for _, r := range routes {
+		if r.content != content {
+			continue
+		}
+		i := cfg.index(r.sourceID)
+		if i < 0 || !active(cfg.Sources[i], cfg) {
+			continue
+		}
+		src := cfg.Sources[i]
+		in := request{Command: "search", Query: q, Under: r.root, Limit: min(500, max(64, end+1)), MatchPath: req.IncludePathMatch && !content, Fuzzy: req.EnableFuzzy && !content, DeadlineUnix: deadline.UnixNano()}
+		if localOrder {
+			in.Limit = 500
+		}
+		if len(req.Query.Filters.InPaths) == 1 {
+			dir := req.Query.Filters.InPaths[0]
+			if platform.PathUnderRoot(dir, r.root, false) {
+				in.Under = dir
+			} else if !platform.PathUnderRoot(r.root, dir, false) {
+				continue
+			}
+		}
+		accepted := 0
+		for ctx.Err() == nil {
+			if b.Coverage.CheckedCandidates >= candidateBudget {
+				capped = true
+				partial = true
+				b.Coverage.BudgetExhausted = true
+				break
+			}
+			in.Limit = min(in.Limit, candidateBudget-b.Coverage.CheckedCandidates)
+			in.ClientTimeoutMS = max(1, int(time.Until(deadline).Milliseconds()))
+			in.BudgetMS = in.ClientTimeoutMS
+			resp, err := r.ep.call(ctx, in)
+			if err != nil {
+				partial = true
+				b.Coverage.FailedSources = append(b.Coverage.FailedSources, r.sourceID)
+				b.Coverage.Hint = err.Error()
+				break
+			}
+			if resp.CursorRestarted {
+				return fail(model.NewError(model.ErrCursorExpired, "seekfs index changed during search"))
+			}
+			if len(resp.Rows) == 0 {
+				for _, p := range resp.Results {
+					resp.Rows = append(resp.Rows, serviceRow{Path: p})
+				}
+			}
+			for _, row := range resp.Rows {
+				if ctx.Err() != nil {
+					break
+				}
+				if b.Coverage.CheckedCandidates >= candidateBudget {
+					capped, partial, b.Coverage.BudgetExhausted = true, true, true
+					break
+				}
+				b.Coverage.CheckedCandidates++
+				item, ok := r.item(row, src, visible, e.protected, req.Query.Filters, accepted, access)
+				if !ok || seen[item.ResultID] {
+					continue
+				}
+				seen[item.ResultID] = true
+				accepted++
+				item.MatchInfo.ContentStale = resp.ContentStale
+				items = append(items, item)
+			}
+			if resp.BudgetExceeded || resp.Complete != nil && !*resp.Complete {
+				partial = true
+				b.Coverage.BudgetExhausted = resp.BudgetExceeded
+				break
+			}
+			if resp.NextCursor == "" {
+				break
+			}
+			if !localOrder && accepted > end {
+				more = true
+				break
+			}
+			if resp.NextCursor == in.Cursor || len(resp.Rows) == 0 {
+				partial = true
+				break
+			}
+			in.Cursor = resp.NextCursor
+		}
+	}
+	e.mu.RLock()
+	revoked := e.cfg.Revision != cfg.Revision || gen != e.generation
+	e.mu.RUnlock()
+	if revoked {
+		return fail(model.NewError(model.ErrCursorExpired, "search scope changed during search"))
+	}
+	slices.SortStableFunc(items, func(a, b model.SearchItem) int { return compareItems(a, b, req.Sort) })
+	// Only the returned page may outlive this call. A subslice would pin
+	// every candidate, including snippets and references from discarded pages.
+	b.Items = slices.Clone(items[min(offset, len(items)):min(end, len(items))])
+	b.Count.Shown = len(b.Items)
+	switch {
+	case ctx.Err() != nil:
+		b.Completion = model.CompletionDeadlineExceeded
+		b.Coverage.Complete = false
+		b.Coverage.BudgetExhausted = true
+		b.Coverage.State = model.CoverageBudgetExhausted
+		if errors.Is(ctx.Err(), context.Canceled) {
+			b.Completion = model.CompletionCancelled
+			b.Items = nil
+			b.Count.Shown = 0
+		}
+	case partial:
+		b.Coverage.Complete = false
+		b.Coverage.Partial = true
+		b.Coverage.State = model.CoveragePartialSourceError
+		b.Completion = model.CompletionPartial
+		if b.Coverage.BudgetExhausted {
+			b.Coverage.State = model.CoverageBudgetExhausted
+		}
+	default:
+		if !more && b.Coverage.Complete {
+			total := int64(len(items))
+			b.Count.Kind = model.CountExact
+			b.Count.Matched = &total
+		}
+	}
+	// A deterministic, locally sorted window can still have many pages
+	// even if the service has more matches than our candidate ceiling.
+	if ctx.Err() == nil && end < candidateBudget && (!partial || localOrder && capped && len(b.Coverage.FailedSources) == 0) && (end < len(items) || more) {
+		b.NextCursor = shared.EncodeCursor(shared.SearchCursor{QueryHash: shared.ComputeQueryHash(req), SnapshotGeneration: gen, PolicyRevision: cfg.Revision, ContentEpoch: cfg.Epoch, Offset: end, IssuedAtUnix: time.Now().Unix()})
+	}
+	return b
+}

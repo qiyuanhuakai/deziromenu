@@ -859,30 +859,28 @@ X-GNOME-Autostart-enabled=true
 }
 
 // DefaultSearchRoots returns accessible standard user folders on Linux for onboarding (Spec §3.2).
-func (p *Port) DefaultSearchRoots(_ context.Context) []desktop.SuggestedRoot {
+func (p *Port) DefaultSearchRoots(ctx context.Context) []desktop.SuggestedRoot {
 	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
+	if err != nil || !filepath.IsAbs(home) {
 		return nil
 	}
-	candidates := []struct {
-		label       string
-		sub         string
-		recommended bool
-	}{
-		{"Documents", "Documents", true},
-		{"Desktop", "Desktop", true},
-		{"Downloads", "Downloads", true},
-		{"Pictures", "Pictures", false},
-	}
+	dirs := personalDirs(home)
+	seen := map[string]bool{}
 	var out []desktop.SuggestedRoot
-	for _, c := range candidates {
-		full := filepath.Join(home, c.sub)
-		if info, statErr := os.Stat(full); statErr == nil && info.IsDir() {
-			out = append(out, desktop.SuggestedRoot{
-				Label:       c.label,
-				NativePath:  full,
-				Recommended: c.recommended,
-			})
+	for _, c := range []struct {
+		label       string
+		recommended bool
+	}{{"Documents", true}, {"Desktop", true}, {"Downloads", true}, {"Pictures", false}} {
+		if ctx.Err() != nil {
+			break
+		}
+		full := dirs[c.label]
+		if full == "" || seen[full] {
+			continue
+		}
+		seen[full] = true
+		if info, err := os.Stat(full); err == nil && info.IsDir() {
+			out = append(out, desktop.SuggestedRoot{Label: c.label, NativePath: full, Recommended: c.recommended})
 		}
 	}
 	return out

@@ -1,5 +1,5 @@
 Name:           deziromenu
-Version:        %{?_version}%{!?_version:0.1.6}
+Version:        %{?_version}%{!?_version:0.1.7}
 Release:        1%{?dist}
 Summary:        Native cross-platform application launchpad and local search
 License:        MIT
@@ -9,7 +9,7 @@ Recommends:     gtk4-layer-shell, xdg-desktop-portal
 
 %description
 DeziroMenu is a native GTK4 application launchpad and local filename/content
-search tool powered by a user-owned seekfs-derived engine. Built with MyGo
+search tool using a local Linux index and inotify. Built with MyGo
 Native UI (-tags mygo_nowebview) and deziro-ui themes without WebKitGTK.
 
 %install

@@ -140,6 +140,73 @@ func DefaultLaunchpadHotkey() HotkeyBinding {
 	}
 }
 
+// Configurable in-app action shortcut identifiers (v0.1.5).
+const (
+	ShortcutFocusSearch  = "focus_search"
+	ShortcutScopeAll     = "scope_all"
+	ShortcutScopeApps    = "scope_apps"
+	ShortcutScopeFiles   = "scope_files"
+	ShortcutScopeContent = "scope_content"
+	ShortcutRevealItem   = "reveal_item"
+	ShortcutCopyPath     = "copy_path"
+	ShortcutOpenSettings = "open_settings"
+	ShortcutTogglePin    = "toggle_pin"
+	ShortcutNextScope    = "next_scope"
+)
+
+// ActionShortcutOrder returns all configurable in-app shortcut IDs in deterministic UI display order.
+func ActionShortcutOrder() []string {
+	return []string{
+		ShortcutFocusSearch,
+		ShortcutScopeAll,
+		ShortcutScopeApps,
+		ShortcutScopeFiles,
+		ShortcutScopeContent,
+		ShortcutRevealItem,
+		ShortcutCopyPath,
+		ShortcutOpenSettings,
+		ShortcutTogglePin,
+		ShortcutNextScope,
+	}
+}
+
+// DefaultActionShortcuts returns the default configurable in-app action shortcut map (v0.1.5).
+func DefaultActionShortcuts() map[string]HotkeyBinding {
+	combo := func(c string) HotkeyBinding {
+		return HotkeyBinding{Trigger: HotkeyTriggerCombo, Combo: c}
+	}
+	return map[string]HotkeyBinding{
+		ShortcutFocusSearch:  combo("Ctrl+L"),
+		ShortcutScopeAll:     combo("Ctrl+1"),
+		ShortcutScopeApps:    combo("Ctrl+2"),
+		ShortcutScopeFiles:   combo("Ctrl+3"),
+		ShortcutScopeContent: combo("Ctrl+4"),
+		ShortcutRevealItem:   combo("Ctrl+Enter"),
+		ShortcutCopyPath:     combo("Ctrl+Shift+C"),
+		ShortcutOpenSettings: combo("Ctrl+,"),
+		ShortcutTogglePin:    combo("Ctrl+Shift+P"),
+		ShortcutNextScope:    combo("Ctrl+Tab"),
+	}
+}
+
+// NormalizeActionShortcuts merges user-configured bindings with DefaultActionShortcuts,
+// ensuring every known shortcut ID is present and valid.
+func NormalizeActionShortcuts(in map[string]HotkeyBinding) map[string]HotkeyBinding {
+	out := DefaultActionShortcuts()
+	for id, b := range in {
+		if _, known := out[id]; !known {
+			continue
+		}
+		if b.Trigger == "" && strings.TrimSpace(b.Combo) != "" {
+			b.Trigger = HotkeyTriggerCombo
+		}
+		if err := b.Validate(); err == nil {
+			out[id] = b
+		}
+	}
+	return out
+}
+
 // Validate checks structural validity and sensible timing bounds for HotkeyBinding.
 func (h HotkeyBinding) Validate() error {
 	switch h.Trigger {

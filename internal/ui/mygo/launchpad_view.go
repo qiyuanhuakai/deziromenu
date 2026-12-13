@@ -20,20 +20,43 @@ type lpDragApp struct {
 	AppID string
 }
 
-// launchpadGridDims returns exact non-scrolling (cols, rows) fitting cleanly inside the 920x640 viewport
-// for any Launchpad icon size (28..64px) with ZERO vertical scrollbar!
-func launchpadGridDims(iconSize int) (cols, rows int) {
-	if iconSize <= 0 {
+// launchpadGridDims dynamically computes (cols, rows, tileW) from BOTH LaunchpadIconSize AND
+// LaunchpadLabelMaxChars (v0.1.5 REG-028): shortening label length shrinks tile box width and fits
+// more columns per page, while lengthening widens tiles smoothly with ZERO vertical scrollbar!
+func launchpadGridDims(iconSize, labelMaxChars int) (cols, rows int, tileW float32) {
+	if iconSize < 28 || iconSize > 64 {
 		iconSize = 40
 	}
-	switch {
-	case iconSize <= 34:
-		return 7, 4
-	case iconSize <= 48:
-		return 6, 4
-	default:
-		return 5, 3
+	if labelMaxChars < 6 || labelMaxChars > 28 {
+		labelMaxChars = 12
 	}
+	minIconW := float32(iconSize) + 44
+	labelW := float32(labelMaxChars)*8.5 + 24
+	tileW = minIconW
+	if labelW > tileW {
+		tileW = labelW
+	}
+	if tileW < 78 {
+		tileW = 78
+	}
+	if tileW > 240 {
+		tileW = 240
+	}
+
+	const usableW float32 = 884 // 920px window - 2*18px horizontal padding
+	const gap float32 = 6
+	cols = int((usableW + gap) / (tileW + gap))
+	if cols < 3 {
+		cols = 3
+	}
+	if cols > 9 {
+		cols = 9
+	}
+	rows = 4
+	if iconSize > 48 {
+		rows = 3
+	}
+	return cols, rows, tileW
 }
 
 // truncateLabelRunes trims s to at most maxRunes Unicode runes with a clean "…" ellipsis (Fix #2).
@@ -107,7 +130,7 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 	if labelMaxChars < 6 || labelMaxChars > 28 {
 		labelMaxChars = 12
 	}
-	cols, maxRows := launchpadGridDims(iconSize)
+	cols, maxRows, tileW := launchpadGridDims(iconSize, labelMaxChars)
 	multiSelect := l.lpMultiSelect.Get()
 	selMap := *l.lpSelectedIDs.Get()
 
@@ -121,7 +144,8 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 		}
 	}
 
-	// Build ONE unified filter dropdown options list
+	// Build ONE unified filter dropdown options list (v0.1.5 REG-029: NO separate "手动" tab —
+	// manual apps live naturally inside Windows or WSL based on their target!).
 	filterOpts := []uikit.SelectOption{
 		{Value: "all", Label: loc.T("launchpad.category.all")},
 		{Value: "pinned", Label: loc.T("launchpad.category.pinned")},
@@ -130,7 +154,6 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 		filterOpts = append(filterOpts,
 			uikit.SelectOption{Value: "origin:" + string(model.AppOriginWindows), Label: loc.T("category.windows")},
 			uikit.SelectOption{Value: "origin:" + string(model.AppOriginWSL), Label: loc.T("category.wsl")},
-			uikit.SelectOption{Value: "origin:" + string(model.AppOriginManual), Label: loc.T("launchpad.origin.manual")},
 		)
 	}
 	for _, cat := range vm.Categories {
@@ -190,32 +213,32 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 				})
 			})
 
-			ui.Box().Key("lp-unified-filter").Style(style.Width(160), style.Shrink(0)).Children(func() {
-				uk.Select(c, l.lpFilterModeSig, loc.T("launchpad.category.all"), filterOpts, false)
+			ui.Box().Key("lp-unified-filter").Style(style.Width(180), style.Shrink(0)).Children(func() {
+				renderNoWrapSelect(c, mat, l.lpFilterModeSig, loc.T("launchpad.category.all"), filterOpts, 180, false)
 			})
 
-			// Fix #3 Image 5: ALL 4 toolbar icon buttons use the EXACT SAME uniform 32x32 bordered renderToolbarIconBtn!
+			// Authentic deziro-ui Liquid Glass uikit.IconButton toolbar controls (v0.1.5 REG-026: ZERO flat white boxes!)
 			ui.Row().Key("lp-toolbar-icons").Style(style.Align(style.Center), style.Gap(5), style.Shrink(0)).Children(func() {
-				renderToolbarIconBtn("lp-multi-toggle", svgMore, loc.T("launchpad.multiselect.toggle"), multiSelect, false, palette, sem, func() {
+				uk.IconButton(c, "more", loc.T("launchpad.multiselect.toggle"), multiSelect, false).Key("lp-multi-toggle").OnClick(func() {
 					l.ToggleLaunchpadMultiSelect(!multiSelect)
 				})
-				renderToolbarIconBtn("lp-hidden-mgr", svgRestoreEye, loc.T("hidden.title"), false, false, palette, sem, func() {
+				uk.IconButton(c, "reveal", loc.T("hidden.title"), false, false).Key("lp-hidden-mgr").OnClick(func() {
 					l.hiddenFilterText.Set("")
 					l.hiddenOriginFilt.Set("")
 					empty := make(map[string]bool)
 					l.hiddenSelectedIDs.Set(&empty)
 					l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenModal, Modal: appcore.ModalHiddenApps})
 				})
-				renderToolbarIconBtn("lp-manage-cats", svgTags, loc.T("launchpad.manage_categories"), false, false, palette, sem, func() {
+				uk.IconButton(c, "tag", loc.T("launchpad.manage_categories"), false, false).Key("lp-manage-cats").OnClick(func() {
 					l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenModal, Modal: appcore.ModalManageCategories})
 				})
-				renderToolbarIconBtn("lp-add-app", svgAdd, loc.T("launchpad.add_app"), false, false, palette, sem, func() {
+				uk.IconButton(c, "add", loc.T("launchpad.add_app"), false, false).Key("lp-add-app").OnClick(func() {
 					l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenModal, Modal: appcore.ModalAddApp})
 				})
 			})
 		})
 
-		// 2. Slim Multi-Select Batch Action Bar (Fix #3 Image 4: ALL 3 buttons exact uniform 32px height, ZERO giant white box!)
+		// 2. Slim Multi-Select Batch Action Bar (v0.1.5 REG-026: authentic deziro-ui Liquid Glass secondary buttons, uniform 32px!)
 		if multiSelect {
 			count := len(selMap)
 			ui.Row().Key("lp-multiselect-bar").
@@ -236,9 +259,7 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 					style.FontWeight(style.Weight(500)),
 				)
 				ui.Box().Style(style.Grow(1))
-				uk.Button(c, uikit.ButtonOptions{
-					Label: loc.T("launchpad.multiselect.select_page"),
-				}).Key("lp-batch-select-page").Style(style.Height(32)).OnClick(func() {
+				renderSecondaryButton(c, uk, loc.T("launchpad.multiselect.select_page"), 32, false).Key("lp-batch-select-page").OnClick(func() {
 					next := make(map[string]bool, len(selMap)+len(lp.PageApps))
 					for k, v := range selMap {
 						next[k] = v
@@ -248,25 +269,26 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 					}
 					l.lpSelectedIDs.Set(&next)
 				})
-				uk.Button(c, uikit.ButtonOptions{
-					Label:    loc.Tf("launchpad.multiselect.hide_selected", count),
-					Primary:  count > 0,
-					Disabled: count == 0,
-				}).Key("lp-batch-hide-selected").Style(style.Height(32)).OnClick(func() {
-					ids := make([]string, 0, len(selMap))
-					for id, ok := range selMap {
-						if ok {
-							ids = append(ids, id)
+				if count > 0 {
+					uk.Button(c, uikit.ButtonOptions{
+						Label:   loc.Tf("launchpad.multiselect.hide_selected", count),
+						Primary: true,
+					}).Key("lp-batch-hide-selected").Style(style.Height(32)).OnClick(func() {
+						ids := make([]string, 0, len(selMap))
+						for id, ok := range selMap {
+							if ok {
+								ids = append(ids, id)
+							}
 						}
-					}
-					if len(ids) > 0 {
-						l.core.Dispatch(appcore.Action{Type: appcore.ActionBatchHideApps, AppIDs: ids})
-					}
-					l.ToggleLaunchpadMultiSelect(false)
-				})
-				uk.Button(c, uikit.ButtonOptions{
-					Label: loc.T("launchpad.multiselect.cancel"),
-				}).Key("lp-batch-cancel").Style(style.Height(32)).OnClick(func() {
+						if len(ids) > 0 {
+							l.core.Dispatch(appcore.Action{Type: appcore.ActionBatchHideApps, AppIDs: ids})
+						}
+						l.ToggleLaunchpadMultiSelect(false)
+					})
+				} else {
+					renderSecondaryButton(c, uk, loc.Tf("launchpad.multiselect.hide_selected", count), 32, true).Key("lp-batch-hide-selected")
+				}
+				renderSecondaryButton(c, uk, loc.T("launchpad.multiselect.cancel"), 32, false).Key("lp-batch-cancel").OnClick(func() {
 					l.ToggleLaunchpadMultiSelect(false)
 				})
 			})
@@ -300,7 +322,8 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 			}
 
 			rows := packLaunchpadRows(gridItems, cols, maxRows)
-			ui.Column().Key(fmt.Sprintf("lp-grid-p%d-s%d", lp.Page, iconSize)).
+			gridW := float32(cols)*tileW + float32(cols-1)*6
+			ui.Column().Key(fmt.Sprintf("lp-grid-p%d-s%d-l%d", lp.Page, iconSize, labelMaxChars)).
 				Role(ui.RoleList).
 				Label(loc.T("launchpad.title")).
 				Style(
@@ -308,6 +331,7 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 					style.Width(style.Percent(100)),
 					style.MinHeight(0),
 					style.Gap(6),
+					style.Align(style.Center),
 					style.Justify(style.Start),
 				).Children(func() {
 				for rowIdx, rowItems := range rows {
@@ -316,22 +340,24 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 					usedCols := 0
 					ui.Row().Key(fmt.Sprintf("lp-row-%d-%d", lp.Page, rowIdx)).
 						Style(
-							style.Width(style.Percent(100)),
+							style.Width(gridW),
+							style.MaxWidth(style.Percent(100)),
 							style.Grow(1),
 							style.MinHeight(0),
 							style.Gap(6),
+							style.Justify(style.Start),
 						).Children(func() {
 						for _, gi := range rowItems {
 							span := launchpadItemColSpan(gi)
 							usedCols += span
 							if gi.Kind == "folder" && gi.Folder != nil {
-								l.renderLaunchpadFolderTile(c, uk, mat, sem, loc, *gi.Folder, iconSize, labelMaxChars, span)
+								l.renderLaunchpadFolderTile(c, uk, mat, sem, loc, *gi.Folder, iconSize, labelMaxChars, span, tileW)
 							} else if gi.App != nil {
-								l.renderLaunchpadTile(c, uk, mat, sem, loc, *gi.App, iconSize, labelMaxChars, multiSelect, selMap[gi.App.Entry.AppID])
+								l.renderLaunchpadTile(c, uk, mat, sem, loc, *gi.App, iconSize, labelMaxChars, tileW, multiSelect, selMap[gi.App.Entry.AppID])
 							}
 						}
 						for pad := usedCols; pad < cols; pad++ {
-							ui.Box().Key(fmt.Sprintf("lp-pad-%d-%d", rowIdx, pad)).Style(style.Grow(1), style.MinWidth(0))
+							ui.Box().Key(fmt.Sprintf("lp-pad-%d-%d", rowIdx, pad)).Style(style.Width(tileW), style.Shrink(0))
 						}
 					})
 				}
@@ -469,7 +495,7 @@ func effectiveLaunchpadLabel(app appcore.AppItemView) string {
 	return app.Entry.DisplayName
 }
 
-func (l *LauncherUI) renderLaunchpadTile(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, app appcore.AppItemView, iconSize int, labelMaxChars int, multiSelect bool, checked bool) {
+func (l *LauncherUI) renderLaunchpadTile(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, app appcore.AppItemView, iconSize int, labelMaxChars int, tileW float32, multiSelect bool, checked bool) {
 	palette := c.Theme()
 	item := app.SearchItem
 	menuKey := "lp:" + app.Entry.AppID
@@ -513,8 +539,8 @@ func (l *LauncherUI) renderLaunchpadTile(c *ui.Context, uk uikit.Kit, mat Materi
 			})
 		}).
 		Style(
-			style.Grow(1),
-			style.MinWidth(0),
+			style.Width(tileW),
+			style.Shrink(0),
 			style.Height(style.Percent(100)),
 			style.Padding(6, 6),
 			style.Align(style.Center),
@@ -616,7 +642,7 @@ func (l *LauncherUI) renderLaunchpadTile(c *ui.Context, uk uikit.Kit, mat Materi
 }
 
 // renderLaunchpadFolderTile renders a macOS/iPadOS Launchpad Folder in 1x1, 2x1, or 2x2 size.
-func (l *LauncherUI) renderLaunchpadFolderTile(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, fv appcore.LaunchpadFolderView, iconSize int, labelMaxChars int, colSpan int) {
+func (l *LauncherUI) renderLaunchpadFolderTile(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, fv appcore.LaunchpadFolderView, iconSize int, labelMaxChars int, colSpan int, tileW float32) {
 	palette := c.Theme()
 	folder := fv.Folder
 	dropKey := "folder:" + folder.ID
@@ -650,8 +676,8 @@ func (l *LauncherUI) renderLaunchpadFolderTile(c *ui.Context, uk uikit.Kit, mat 
 			})
 		}).
 		Style(
-			style.Grow(float32(colSpan)),
-			style.MinWidth(0),
+			style.Width(tileW*float32(colSpan)+6*float32(colSpan-1)),
+			style.Shrink(0),
 			style.Height(style.Percent(100)),
 			style.Padding(6, 8),
 			style.Align(style.Center),
@@ -892,12 +918,7 @@ func (l *LauncherUI) renderFolderOverlay(c *ui.Context, uk uikit.Kit, mat Materi
 			).OnClick(func() {
 			l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenLaunchpadFolder, FolderID: ""})
 		}).Children(func() {
-			cardBg := palette.Surface
-			if mat.Dark {
-				cardBg = style.Hex("#20232e")
-			} else {
-				cardBg = style.Hex("#ffffff")
-			}
+			cardBg := mat.OverlayCardBg()
 			cardBorder := palette.Border
 			if mat.Material == model.MaterialLiquidGlass && mat.SpecularRim.A > 0 {
 				cardBorder = mat.SpecularRim
@@ -975,32 +996,29 @@ func (l *LauncherUI) renderFolderOverlay(c *ui.Context, uk uikit.Kit, mat Materi
 							}
 						})
 
-						// Compact 1x1 / 2x1 / 2x2 size switcher pills
-						ui.Row().Key("tablet-folder-sizes").Style(style.Align(style.Center), style.Gap(4), style.Shrink(0)).Children(func() {
-							for _, opt := range []struct {
-								sz  model.FolderSize
-								key string
-							}{
-								{model.FolderSize1x1, "folder.size.1x1"},
-								{model.FolderSize2x1, "folder.size.2x1"},
-								{model.FolderSize2x2, "folder.size.2x2"},
-							} {
-								opt := opt
-								l.renderCompactChip("fsize-"+string(opt.sz), loc.T(opt.key), active.Folder.Size == opt.sz, palette, sem, func() {
-									l.core.Dispatch(appcore.Action{
-										Type:       appcore.ActionResizeLaunchpadFolder,
-										FolderID:   active.Folder.ID,
-										FolderSize: opt.sz,
-									})
-								})
+						// Authentic deziro-ui segmented 1x1 / 2x1 / 2x2 size switcher (v0.1.5 REG-026)
+						ui.Box().Key("tablet-folder-sizes").Style(style.Shrink(0)).Children(func() {
+							sizeOpts := []uikit.SelectOption{
+								{Value: string(model.FolderSize1x1), Label: loc.T("folder.size.1x1")},
+								{Value: string(model.FolderSize2x1), Label: loc.T("folder.size.2x1")},
+								{Value: string(model.FolderSize2x2), Label: loc.T("folder.size.2x2")},
 							}
+							uk.SettingsChoices(c, loc.T("folder.size"), func() string {
+								return string(active.Folder.Size)
+							}, sizeOpts, true, nil, func(val string) {
+								l.core.Dispatch(appcore.Action{
+									Type:       appcore.ActionResizeLaunchpadFolder,
+									FolderID:   active.Folder.ID,
+									FolderSize: model.FolderSize(val),
+								})
+							})
 						})
 
-						// Top-right Dissolve/Ungroup icon button right next to single Close (×) icon button!
-						renderToolbarIconBtn("folder-ungroup-btn", svgUngroup, loc.T("folder.ungroup"), false, true, palette, sem, func() {
+						// Authentic deziro-ui Liquid Glass top-right Dissolve & single Close icon buttons!
+						uk.IconButton(c, "clear", loc.T("folder.ungroup"), false, false).Key("folder-ungroup-btn").OnClick(func() {
 							l.core.Dispatch(appcore.Action{Type: appcore.ActionDeleteLaunchpadFolder, FolderID: active.Folder.ID})
 						})
-						renderToolbarIconBtn("folder-close-btn", svgClose, loc.T("nav.close"), false, false, palette, sem, func() {
+						uk.IconButton(c, "hide", loc.T("nav.close"), false, false).Key("folder-close-btn").OnClick(func() {
 							l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenLaunchpadFolder, FolderID: ""})
 						})
 					})

@@ -4,6 +4,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/qiyuanhuakai/deziromenu/internal/desktop"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 	"github.com/qiyuanhuakai/deziromenu/internal/query"
 )
@@ -32,8 +33,8 @@ type LaunchpadGridItem struct {
 type LaunchpadViewModel struct {
 	FilterQuery      string                `json:"filter_query,omitempty"`
 	ActiveCategoryID string                `json:"active_category_id,omitempty"`
-	OriginFilter     model.AppOrigin       `json:"origin_filter,omitempty"`  // "", "windows", "wsl", "manual"
-	UnifiedFilter    string                `json:"unified_filter,omitempty"` // "all", "pinned", "origin:windows", "origin:wsl", "origin:manual", "cat:<id>"
+	OriginFilter     model.AppOrigin       `json:"origin_filter,omitempty"`  // "", "windows", "wsl", "linux"
+	UnifiedFilter    string                `json:"unified_filter,omitempty"` // "all", "pinned", "origin:windows", "origin:wsl", "cat:<id>"
 	Page             int                   `json:"page"`
 	PageSize         int                   `json:"page_size"`
 	TotalPages       int                   `json:"total_pages"`
@@ -326,8 +327,6 @@ func normalizeUnifiedFilter(raw string) (unified string, activeCat string, origi
 		return "origin:windows", "", model.AppOriginWindows
 	case "origin:wsl":
 		return "origin:wsl", "", model.AppOriginWSL
-	case "origin:manual":
-		return "origin:manual", "", model.AppOriginManual
 	case "origin:linux":
 		return "origin:linux", "", model.AppOriginLinux
 	}
@@ -354,10 +353,11 @@ func matchesOriginFilter(ent model.AppEntry, filter model.AppOrigin) bool {
 	if filter == "" {
 		return true
 	}
-	if filter == model.AppOriginManual {
-		return ent.SourceKind == model.AppSourceManual || ent.Origin == model.AppOriginManual
+	origin := ent.Origin
+	if origin == "" || origin == model.AppOriginManual {
+		origin = desktop.ClassifyAppOrigin(ent)
 	}
-	return ent.Origin == filter
+	return origin == filter
 }
 
 func (c *Core) handleLaunchpadReorderLocked(appID string, targetIndex int) error {

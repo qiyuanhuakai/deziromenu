@@ -191,7 +191,7 @@ func (b *WinNTFSVolumeBackend) EnumRoot(
 	}
 
 	// Pass 1: Stream FSCTL_ENUM_USN_DATA with a 256 KiB IOCTL buffer (4x fewer kernel transitions)
-	// and gentle background pacing so MFT scans stay low-CPU and low-I/O (v0.1.4).
+	// and gentle background pacing so MFT scans stay low-CPU and low-I/O (v0.1.5).
 	const ioBufSize = 256 * 1024
 	buf := make([]byte, ioBufSize)
 
@@ -217,13 +217,96 @@ func (b *WinNTFSVolumeBackend) EnumRoot(
 		return false
 	}
 
-	// Pass 1a: collect directories first so arbitrary MFT FRN order still resolves full ancestor chains.
+	// Temporary flat directory topology table for this EnumRoot stream (zero container/list node overhead,
+	// handles >16k directories on full C:\ drives without LRU eviction loss, released immediately when EnumRoot returns!).
+	type compactDirNode struct {
+		frn       uint64
+		parentFRN uint64
+		nameOff   uint32
+		nameLen   uint16
+		isReparse bool
+	}
+	dirNodes := make([]compactDirNode, 0, 4096)
+	dirNameArena := make([]byte, 0, 64*1024)
+	dirIndex := make(map[uint64]int32, 4096)
+
+	rootTrim := strings.TrimRight(rootPath, `\`)
+	if len(rootTrim) == 2 && rootTrim[1] == ':' {
+		rootTrim += `\`
+	}
+
+	resolveFromFlat := func(parentFRN uint64, leafName string) (nativePath string, ancestorDirs []string, ancestorFRNs []uint64, underRoot bool, hitReparse bool) {
+		if parentFRN == 0 || rootFRN == 0 {
+			return "", nil, nil, false, false
+		}
+		if parentFRN == rootFRN {
+			return joinWinPath(rootTrim, leafName), []string{rootPath}, []uint64{rootFRN}, true, false
+		}
+		var segIdxs [maxAncestorDepth]int32
+		depth := 0
+		cur := parentFRN
+		for depth < maxAncestorDepth {
+			if cur == rootFRN {
+				ancestors := make([]string, 0, depth+1)
+				frns := make([]uint64, 0, depth+1)
+				acc := rootTrim
+				ancestors = append(ancestors, rootPath)
+				frns = append(frns, rootFRN)
+				for i := depth - 1; i >= 0; i-- {
+					dn := &dirNodes[segIdxs[i]]
+					seg := string(dirNameArena[dn.nameOff : dn.nameOff+uint32(dn.nameLen)])
+					acc = joinWinPath(acc, seg)
+					ancestors = append(ancestors, acc)
+					frns = append(frns, dn.frn)
+				}
+				full := acc
+				if leafName != "" {
+					full = joinWinPath(acc, leafName)
+				}
+				return full, ancestors, frns, true, false
+			}
+			idx, ok := dirIndex[cur]
+			if !ok {
+				return "", nil, nil, false, false
+			}
+			dn := &dirNodes[idx]
+			if dn.isReparse {
+				return "", nil, nil, false, true
+			}
+			if dn.parentFRN == 0 || dn.parentFRN == cur {
+				return "", nil, nil, false, false
+			}
+			segIdxs[depth] = idx
+			depth++
+			cur = dn.parentFRN
+		}
+		return "", nil, nil, false, false
+	}
+
+	// Pass 1a: collect directories into flat slice while streaming live ProgressScanned ticks
+	// every 4,000 MFT records / 250ms so UI NEVER stays stuck at "Scanned 0"! (v0.1.5)
 	med := mftEnumDataV0{
 		StartFileReferenceNumber: 0,
 		LowUsn:                   0,
 		HighUsn:                  jinfo.NextUSN,
 	}
 	var pass1Chunks int
+	var mftScanned int64
+	var lastProgCount int64
+	lastProgAt := time.Now()
+	emitProgressIfDue := func(scanned int64) error {
+		now := time.Now()
+		if scanned-lastProgCount < 4000 && now.Sub(lastProgAt) < 250*time.Millisecond {
+			return nil
+		}
+		lastProgCount = scanned
+		lastProgAt = now
+		return emit(EnumRootBatch{
+			ProgressScanned: scanned,
+			Done:            false,
+		})
+	}
+
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -251,15 +334,36 @@ func (b *WinNTFSVolumeBackend) EnumRoot(
 			return perr
 		}
 		for _, r := range raws {
+			mftScanned++
 			if r.FileAttributes&WinAttrDirectory != 0 {
+				isRep := r.FileAttributes&WinAttrReparsePoint != 0
+				nLen := len(r.FileName)
+				if nLen > 0xFFFF {
+					nLen = 0xFFFF
+				}
+				nOff := uint32(len(dirNameArena))
+				dirNameArena = append(dirNameArena, r.FileName[:nLen]...)
+				idx := int32(len(dirNodes))
+				dirNodes = append(dirNodes, compactDirNode{
+					frn:       r.FRN,
+					parentFRN: r.ParentFRN,
+					nameOff:   nOff,
+					nameLen:   uint16(nLen),
+					isReparse: isRep,
+				})
+				dirIndex[r.FRN] = idx
+				// Also seed bounded LRU cache for subsequent incremental USN journal replay.
 				cache.Put(DirNode{
 					FRN:       r.FRN,
 					ParentFRN: r.ParentFRN,
 					Sequence:  r.Sequence,
 					Name:      r.FileName,
-					IsReparse: r.FileAttributes&WinAttrReparsePoint != 0,
+					IsReparse: isRep,
 				})
 			}
+		}
+		if err := emitProgressIfDue(mftScanned); err != nil {
+			return err
 		}
 		med.StartFileReferenceNumber = uint64(nextFRN)
 		pass1Chunks++
@@ -268,8 +372,11 @@ func (b *WinNTFSVolumeBackend) EnumRoot(
 		}
 	}
 
-	// Memoize caller directory authorization by FRN both in BoundedFRNCache and per-stream map
-	// so every unique non-excluded directory FRN is verified at most ONCE (zero redundant disk I/O!).
+	// Memoize caller directory authorization by FRN both in BoundedFRNCache and per-stream map.
+	// Root + top-level & second-level directories (depth <= 2) are explicitly verified under the
+	// caller's real Windows token; deeper non-reparse subdirectories inherit their verified parent
+	// to avoid 150,000+ redundant CreateFileW disk opens during full-drive MFT enumeration (v0.1.5).
+	const mftExplicitAuthDepth = 2
 	localAuth := make(map[uint64]bool, 512)
 	localAuth[rootFRN] = true
 	cache.SetDirAuth(caller.CallerID(), rootFRN, true)
@@ -283,16 +390,24 @@ func (b *WinNTFSVolumeBackend) EnumRoot(
 	batch := make([]MetadataRecord, 0, batchSize)
 	skippedInacc := 0
 	reparseNotFollowed := 0
+	var pass2Scanned int64
 
 	flushBatch := func(done bool, cp *JournalCheckpoint) error {
+		prog := mftScanned
+		if pass2Scanned > prog {
+			prog = pass2Scanned
+		}
 		err := emit(EnumRootBatch{
 			Records:             batch,
+			ProgressScanned:     prog,
 			Checkpoint:          cp,
 			SkippedInaccessible: skippedInacc,
 			ReparseNotFollowed:  reparseNotFollowed,
 			Done:                done,
 		})
 		batch = batch[:0]
+		lastProgCount = prog
+		lastProgAt = time.Now()
 		return err
 	}
 
@@ -324,7 +439,8 @@ func (b *WinNTFSVolumeBackend) EnumRoot(
 			return perr
 		}
 		for _, r := range raws {
-			nativePath, ancestors, ancestorFRNs, under, hitRep, _ := cache.ResolvePathWithFRNs(r.ParentFRN, r.FileName, rootFRN, rootPath)
+			pass2Scanned++
+			nativePath, ancestors, ancestorFRNs, under, hitRep := resolveFromFlat(r.ParentFRN, r.FileName)
 			if !under {
 				continue
 			}
@@ -336,7 +452,7 @@ func (b *WinNTFSVolumeBackend) EnumRoot(
 			if isExcludedPath(nativePath) {
 				continue
 			}
-			if !AuthorizeDirChain(caller, cache, ancestors, ancestorFRNs, localAuth) {
+			if !AuthorizeDirChainWithDepth(caller, cache, ancestors, ancestorFRNs, localAuth, mftExplicitAuthDepth) {
 				skippedInacc++
 				continue
 			}
@@ -364,6 +480,11 @@ func (b *WinNTFSVolumeBackend) EnumRoot(
 				if err := flushBatch(false, nil); err != nil {
 					return err
 				}
+			}
+		}
+		if len(batch) == 0 && pass2Scanned > mftScanned {
+			if err := emitProgressIfDue(pass2Scanned); err != nil {
+				return err
 			}
 		}
 		med.StartFileReferenceNumber = uint64(nextFRN)

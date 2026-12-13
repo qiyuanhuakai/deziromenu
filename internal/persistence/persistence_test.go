@@ -124,6 +124,8 @@ func TestConfigLoadSaveMigrationAndDowngradeProtection(t *testing.T) {
 		cfg.Appearance.LaunchpadLabelMaxChars != 12 ||
 		cfg.Appearance.FontFamily != "" ||
 		cfg.Startup.TaskbarResident ||
+		cfg.Startup.TaskbarPosition != "center" ||
+		len(cfg.Startup.ActionShortcuts) != 10 ||
 		cfg.LowMemory.Enabled ||
 		!cfg.AutoUpdate.Enabled {
 		t.Fatalf("unexpected default config: %+v err=%v", cfg, err)
@@ -137,6 +139,8 @@ func TestConfigLoadSaveMigrationAndDowngradeProtection(t *testing.T) {
 	cfg.Appearance.FontFamily = "Microsoft YaHei UI"
 	cfg.Appearance.LaunchpadLabelMaxChars = 16
 	cfg.Startup.TaskbarResident = true
+	cfg.Startup.TaskbarPosition = "left"
+	cfg.Startup.ActionShortcuts[model.ShortcutFocusSearch] = model.HotkeyBinding{Trigger: model.HotkeyTriggerCombo, Combo: "Ctrl+K"}
 	cfg.SetupComplete = true
 	if err := persistence.SaveConfig(cfgPath, cfg); err != nil {
 		t.Fatalf("SaveConfig: %v", err)
@@ -150,6 +154,9 @@ func TestConfigLoadSaveMigrationAndDowngradeProtection(t *testing.T) {
 		reloaded.Appearance.FontFamily != "Microsoft YaHei UI" ||
 		reloaded.Appearance.LaunchpadLabelMaxChars != 16 ||
 		!reloaded.Startup.TaskbarResident ||
+		reloaded.Startup.TaskbarPosition != "left" ||
+		reloaded.Startup.ActionShortcuts[model.ShortcutFocusSearch].Combo != "Ctrl+K" ||
+		len(reloaded.Startup.ActionShortcuts) != 10 ||
 		!reloaded.SetupComplete {
 		t.Fatalf("reloaded config mismatch: %+v err=%v", reloaded, err)
 	}

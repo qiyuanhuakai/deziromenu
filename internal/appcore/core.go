@@ -26,6 +26,8 @@ type CoreOptions struct {
 	Engine                    EngineClient
 	Updater                   *updater.Client
 	UpgradeHooks              updater.UpgradeHooks
+	StopAllHelpers            func(context.Context) error
+	OnQuitForUpgrade          func()
 	OnHidePanel               func()
 	OnLocaleChanged           func(model.Language)
 	OnHotkeyActivate          func()
@@ -65,6 +67,7 @@ const (
 	evHotkeyCaptureCancelled
 	evIconsPrewarmed
 	evNTFSHelperOnline
+	evResubscribe
 	evToast
 )
 
@@ -107,6 +110,7 @@ type internalEvent struct {
 	desktopCap      *model.DesktopCapabilities
 	hotkeySt        *desktop.HotkeyStatus
 	hotkeySurface   model.SurfaceMode
+	shortcutID      string
 	capturedBinding *model.HotkeyBinding
 	ntfsHelperInfo  *model.NTFSHelperInfo
 
@@ -164,6 +168,7 @@ type Core struct {
 	reconnectAttempt    int
 	reconnectTimer      *time.Timer
 	ntfsPollCancel      context.CancelFunc
+	scanPollCancel      context.CancelFunc
 	recentErrors        map[model.ErrorCode]int
 	startedAt           time.Time
 	rawFileResults      []model.SearchItem
@@ -179,6 +184,7 @@ type Core struct {
 	nextSubID                 uint64
 	subscribers               map[uint64]*subscriber
 	onHidePanel               func()
+	onQuitForUpgrade          func()
 	onLocaleChanged           func(model.Language)
 	onHotkeyActivate          func()
 	onSearchHotkeyActivate    func()
@@ -252,6 +258,7 @@ func New(opts CoreOptions) (*Core, error) {
 		launchpadCacheDirty:       true,
 		subscribers:               make(map[uint64]*subscriber),
 		onHidePanel:               opts.OnHidePanel,
+		onQuitForUpgrade:          opts.OnQuitForUpgrade,
 		onLocaleChanged:           opts.OnLocaleChanged,
 		onHotkeyActivate:          opts.OnHotkeyActivate,
 		onSearchHotkeyActivate:    opts.OnSearchHotkeyActivate,
@@ -294,16 +301,18 @@ func New(opts CoreOptions) (*Core, error) {
 		FontFamily:             cfg.Appearance.FontFamily,
 		AvailableFonts:         opts.Desktop.ListSystemFonts(),
 		TaskbarResident:        cfg.Startup.TaskbarResident,
+		TaskbarPosition:        normalizeTaskbarPosition(cfg.Startup.TaskbarPosition),
 		LowMemory:              cfg.LowMemory,
-		ColorScheme:           cfg.Appearance.ColorScheme,
-		ResolvedTheme:         resolvedTheme,
-		Language:              cfg.Appearance.Language,
-		ActiveLocale:          activeLocale,
-		HotkeyStatus:          searchHKSt,
-		SearchHotkey:          cfg.Startup.SearchHotkey,
-		SearchHotkeyStatus:    searchHKSt,
-		LaunchpadHotkey:       cfg.Startup.LaunchpadHotkey,
-		LaunchpadHotkeyStatus: launchpadHKSt,
+		ColorScheme:            cfg.Appearance.ColorScheme,
+		ResolvedTheme:          resolvedTheme,
+		Language:               cfg.Appearance.Language,
+		ActiveLocale:           activeLocale,
+		HotkeyStatus:           searchHKSt,
+		SearchHotkey:           cfg.Startup.SearchHotkey,
+		SearchHotkeyStatus:     searchHKSt,
+		LaunchpadHotkey:        cfg.Startup.LaunchpadHotkey,
+		LaunchpadHotkeyStatus:  launchpadHKSt,
+		ActionShortcuts:        model.NormalizeActionShortcuts(cfg.Startup.ActionShortcuts),
 		AutoUpdate:            cfg.AutoUpdate,
 		UpdateStatus: model.UpdateStatus{
 			State:          model.UpdateStateIdle,
@@ -385,6 +394,14 @@ func (c *Core) SetOnLaunchpadHotkeyActivate(fn func()) {
 func (c *Core) SetOnHidePanel(fn func()) {
 	c.subMu.Lock()
 	c.onHidePanel = fn
+	c.subMu.Unlock()
+}
+
+// SetOnQuitForUpgrade sets the callback invoked right after PrepareAndLaunchUpgrade launches a verified installer
+// so the host process exits cleanly and unlocks its executable for overwrite (v0.1.5).
+func (c *Core) SetOnQuitForUpgrade(fn func()) {
+	c.subMu.Lock()
+	c.onQuitForUpgrade = fn
 	c.subMu.Unlock()
 }
 
@@ -544,6 +561,10 @@ func (c *Core) cleanupTimersLocked() {
 	if c.ntfsPollCancel != nil {
 		c.ntfsPollCancel()
 		c.ntfsPollCancel = nil
+	}
+	if c.scanPollCancel != nil {
+		c.scanPollCancel()
+		c.scanPollCancel = nil
 	}
 	if c.subCancel != nil {
 		c.subCancel()
@@ -1077,6 +1098,18 @@ func (c *Core) handleActionLocked(a Action) error {
 	case ActionSetTaskbarResident:
 		return c.handleSetTaskbarResidentLocked(a.TaskbarResident || a.Enabled)
 
+	case ActionSetTaskbarPosition:
+		return c.handleSetTaskbarPositionLocked(a.TaskbarPosition)
+
+	case ActionSetActionShortcut:
+		return c.handleSetActionShortcutLocked(a.ShortcutID, a.HotkeyBinding)
+
+	case ActionResetActionShortcuts:
+		return c.handleResetActionShortcutsLocked()
+
+	case ActionTrimEngineMemoryNow:
+		return c.handleTrimEngineMemoryNowLocked()
+
 	case ActionToggleWindowPin:
 		c.vm.WindowPinned = !c.vm.WindowPinned
 		return nil
@@ -1101,18 +1134,23 @@ func (c *Core) handleActionLocked(a Action) error {
 		return c.handleSetSurfaceHotkeyLocked(a.Surface, a.HotkeyBinding)
 
 	case ActionStartHotkeyCapture:
-		return c.handleStartHotkeyCaptureLocked(a.Surface, a.HotkeyTrigger)
+		return c.handleStartHotkeyCaptureLocked(a.Surface, a.HotkeyTrigger, a.ShortcutID)
 
 	case ActionCancelHotkeyCapture:
 		c.desktop.StopHotkeyCapture()
+		c.vm.RecordingShortcutID = ""
 		c.vm.RecordingHotkeySurface = ""
 		c.vm.RecordingHotkeyTrigger = ""
 		return nil
 
 	case ActionCompleteHotkeyCapture:
 		c.desktop.StopHotkeyCapture()
+		c.vm.RecordingShortcutID = ""
 		c.vm.RecordingHotkeySurface = ""
 		c.vm.RecordingHotkeyTrigger = ""
+		if strings.TrimSpace(a.ShortcutID) != "" {
+			return c.handleSetActionShortcutLocked(a.ShortcutID, a.HotkeyBinding)
+		}
 		return c.handleSetSurfaceHotkeyLocked(a.Surface, a.HotkeyBinding)
 
 	case ActionLaunchNTFSHelperElevated:
@@ -1321,13 +1359,19 @@ func (c *Core) handleInternalEventLocked(ev internalEvent) {
 		}
 
 	case evHotkeyCaptured:
+		c.vm.RecordingShortcutID = ""
 		c.vm.RecordingHotkeySurface = ""
 		c.vm.RecordingHotkeyTrigger = ""
 		if ev.capturedBinding != nil {
-			_ = c.handleSetSurfaceHotkeyLocked(ev.hotkeySurface, ev.capturedBinding)
+			if ev.shortcutID != "" {
+				_ = c.handleSetActionShortcutLocked(ev.shortcutID, ev.capturedBinding)
+			} else {
+				_ = c.handleSetSurfaceHotkeyLocked(ev.hotkeySurface, ev.capturedBinding)
+			}
 		}
 
 	case evHotkeyCaptureCancelled:
+		c.vm.RecordingShortcutID = ""
 		c.vm.RecordingHotkeySurface = ""
 		c.vm.RecordingHotkeyTrigger = ""
 
@@ -1336,6 +1380,11 @@ func (c *Core) handleInternalEventLocked(ev internalEvent) {
 
 	case evNTFSHelperOnline:
 		c.handleNTFSHelperOnlineLocked(ev.ntfsHelperInfo)
+
+	case evResubscribe:
+		if c.vm.BackendConnected && c.engine != nil {
+			c.startEventSubscriptionLocked()
+		}
 
 	case evToast:
 		c.setToastLocked(ev.toastSeverity, ev.toastMsg)
@@ -1651,12 +1700,11 @@ func (c *Core) spawnPrewarmAppIconsLocked() {
 	}()
 }
 
-// triggerLowMemoryOnHideLocked executes opt-in Low-Memory Mode cleanup when the window hides (v0.1.2).
+// triggerLowMemoryOnHideLocked executes Low-Memory Mode cleanup when the window hides (v0.1.2, v0.1.5).
+// Individual toggles (TrimEngineMemoryOnHide, TrimWorkingSetOnHide) take effect immediately when checked,
+// even if the master LowMemory.Enabled switch was not separately toggled.
 func (c *Core) triggerLowMemoryOnHideLocked() {
 	lm := c.config.LowMemory
-	if !lm.Enabled {
-		return
-	}
 	if lm.TrimEngineMemoryOnHide && c.engine != nil && c.vm.BackendConnected {
 		eng := c.engine
 		ctx := c.loopCtx

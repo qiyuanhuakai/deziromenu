@@ -469,7 +469,7 @@ func buildRsrcCOFF(spec archSpec, leaves []resLeaf) []byte {
 }
 
 func main() {
-	version := flag.String("version", "0.1.4", "Product/File version (semver)")
+	version := flag.String("version", "0.1.5", "Product/File version (semver)")
 	iconPath := flag.String("icon", filepath.Join("packaging", "icons", "deziromenu.ico"), "Path to .ico file")
 	flag.Parse()
 

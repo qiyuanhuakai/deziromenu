@@ -365,15 +365,15 @@ func TestV012_AppCoreFeaturesAndDesktopPort(t *testing.T) {
 		t.Errorf("expected default LaunchpadIconSize=40, got %d", vm.LaunchpadIconSize)
 	}
 
-	// 2. Windows vs WSL vs Manual origin filter on Launchpad.
+	// 2. Windows vs WSL origin filter on Launchpad (v0.1.5: manual tool.exe classifies into Windows, no separate Manual tab).
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenLaunchpad})
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionLaunchpadSetOriginFilter, OriginFilter: model.AppOriginWSL})
 	if got := core.Snapshot().Launchpad.TotalApps; got != 1 {
 		t.Errorf("ORIGIN FILTER VIOLATION: expected 1 WSL app, got %d", got)
 	}
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionLaunchpadSetOriginFilter, OriginFilter: model.AppOriginWindows})
-	if got := core.Snapshot().Launchpad.TotalApps; got != 2 {
-		t.Errorf("ORIGIN FILTER VIOLATION: expected 2 Windows apps, got %d", got)
+	if got := core.Snapshot().Launchpad.TotalApps; got != 3 {
+		t.Errorf("ORIGIN FILTER VIOLATION: expected 3 Windows apps (incl. manual tool.exe), got %d", got)
 	}
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionLaunchpadSetOriginFilter, OriginFilter: ""})
 

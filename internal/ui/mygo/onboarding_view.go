@@ -107,7 +107,7 @@ func (l *LauncherUI) renderOnboardingView(c *ui.Context, uk uikit.Kit, kit contr
 
 				// Bottom CTA actions
 				ui.Row().Style(style.Width(style.Percent(100)), style.Justify(style.End), style.Gap(8), style.Padding(6, 0)).Children(func() {
-					uk.Button(c, uikit.ButtonOptions{Label: loc.T("onboarding.skip")}).OnClick(func() {
+					renderSecondaryButton(c, uk, loc.T("onboarding.skip"), 32, false).OnClick(func() {
 						l.core.Dispatch(appcore.Action{
 							Type:       appcore.ActionCompleteOnboarding,
 							Onboarding: &appcore.OnboardingInput{},

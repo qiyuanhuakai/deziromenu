@@ -437,6 +437,81 @@ func (m MaterialSpec) ApplySingleLevelSurface(el ui.Element, selected bool, acce
 	}
 }
 
+// ApplyMaterialPalette overrides MyGo's opaque default Surface palette tokens after uk.Apply(c)
+// so EVERY deziro-ui uikit.Button and control inherits authentic translucent Liquid Glass / Acrylic / Mica
+// surfaces instead of flat opaque #ffffff boxes (v0.1.5 REG-026).
+func ApplyMaterialPalette(pal *ui.Theme, mat MaterialSpec) {
+	if pal == nil {
+		return
+	}
+	if mat.FontStack != "" {
+		pal.Font = mat.FontStack
+	}
+	if mat.Material != model.MaterialFlat {
+		pal.Background = style.Transparent
+	}
+	switch mat.Material {
+	case model.MaterialLiquidGlass:
+		if mat.Dark {
+			pal.Surface = style.RGBA(42, 56, 82, 0.52)
+			pal.SurfaceHover = style.RGBA(62, 82, 118, 0.68)
+			pal.SurfacePressed = style.RGBA(78, 102, 144, 0.78)
+			pal.Border = style.RGBA(200, 228, 255, 0.22)
+		} else {
+			pal.Surface = style.RGBA(255, 255, 255, 0.48)
+			pal.SurfaceHover = style.RGBA(255, 255, 255, 0.72)
+			pal.SurfacePressed = style.RGBA(223, 238, 255, 0.82)
+			pal.Border = style.RGBA(58, 58, 66, 0.14)
+		}
+	case model.MaterialAcrylic:
+		if mat.Dark {
+			pal.Surface = style.RGBA(46, 48, 58, 0.66)
+			pal.SurfaceHover = style.RGBA(62, 65, 78, 0.80)
+			pal.SurfacePressed = style.RGBA(74, 78, 92, 0.88)
+		} else {
+			pal.Surface = style.RGBA(248, 249, 252, 0.70)
+			pal.SurfaceHover = style.RGBA(255, 255, 255, 0.86)
+			pal.SurfacePressed = style.RGBA(230, 236, 246, 0.90)
+		}
+	case model.MaterialMica:
+		if mat.Dark {
+			pal.Surface = style.RGBA(42, 44, 54, 0.72)
+			pal.SurfaceHover = style.RGBA(56, 59, 72, 0.84)
+			pal.SurfacePressed = style.RGBA(68, 72, 88, 0.90)
+		} else {
+			pal.Surface = style.RGBA(252, 253, 255, 0.74)
+			pal.SurfaceHover = style.RGBA(255, 255, 255, 0.88)
+			pal.SurfacePressed = style.RGBA(232, 238, 248, 0.92)
+		}
+	}
+}
+
+// OverlayCardBg returns a material-authentic crisp frosted overlay surface (ZERO hardcoded flat white & ZERO muddy bleed!).
+func (m MaterialSpec) OverlayCardBg() style.Color {
+	switch m.Material {
+	case model.MaterialLiquidGlass:
+		if m.Dark {
+			return style.RGBA(24, 34, 54, 0.94)
+		}
+		return style.RGBA(245, 250, 255, 0.94)
+	case model.MaterialAcrylic:
+		if m.Dark {
+			return style.RGBA(30, 32, 40, 0.94)
+		}
+		return style.RGBA(246, 247, 250, 0.95)
+	case model.MaterialMica:
+		if m.Dark {
+			return style.RGBA(28, 30, 38, 0.95)
+		}
+		return style.RGBA(248, 249, 252, 0.96)
+	default:
+		if m.Dark {
+			return style.Hex("#20232e")
+		}
+		return style.Hex("#f9fafc")
+	}
+}
+
 // SemanticColors holds derived light/dark accessible semantic colors.
 type SemanticColors struct {
 	SurfaceAlt  style.Color

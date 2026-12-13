@@ -691,6 +691,7 @@ func (l *LauncherUI) isAppPinned(appID string) bool {
 
 func (l *LauncherUI) renderResultRowCard(c *ui.Context, uk uikit.Kit, kit controls.Kit, palette *ui.Theme, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, item model.SearchItem) {
 	rightClickOpen := l.contextMenuSignal("rc:" + item.ResultID)
+	moreMenuOpen := l.contextMenuSignal("more:" + item.ResultID)
 	isSelected := func() bool {
 		vm := l.vm.Get()
 		return vm != nil && vm.SelectedResultID == item.ResultID
@@ -886,19 +887,15 @@ func (l *LauncherUI) renderResultRowCard(c *ui.Context, uk uikit.Kit, kit contro
 									)
 								}
 							}
-							// Uniform "More" icon button (opens the same themed uikit context menu — ZERO heavy border!)
-							renderIconBtn(
+							// Anchored "..." More menu (v0.1.5 REG-034: ui.MenuBase anchors directly to clicked "..." button!)
+							renderAnchoredMoreMenu(
 								"act-"+item.ResultID+"-more",
-								svgMore,
 								loc.T("context.menu.more"),
-								28,
+								moreMenuOpen,
 								palette,
-								sem,
-								false,
-								false,
-								false,
-								func() {
-									rightClickOpen.Set(true)
+								mat,
+								func() []uikit.MenuAction {
+									return l.buildItemContextActions(loc, item, l.isAppPinned(item.AppID))
 								},
 							)
 						})

@@ -2,6 +2,37 @@
 
 All notable changes to DeziroMenu are documented in this file.
 
+## [0.1.5] - 2026-12-13
+
+Authentic `deziro-ui` Liquid Glass controls, zero-lag MFT/walk live scan progress & counting-sort `DZN2` low-RAM builds, real `memory.trim` RAM reduction, guaranteed Tray Quit & Auto-Updater process cleanup, synced Search+Launchpad aliases, fully configurable in-app shortcuts, and docked Taskbar Resident Left/Center mode.
+
+### Fixed (Critical Engine, Lifecycle & Auto-Updater)
+- **Live Scan Progress Never Stuck at 0 (`internal/engine/ntfshelper/volume_windows.go`, `internal/engine/core`, `internal/appcore`):**
+  - `ntfshelper` now streams `ProgressScanned` updates during Phase 1 MFT `FSCTL_ENUM_USN_DATA` (every 4,000 records / 250 ms) and `walkDirCompact` emits immediate start & 200 ms progress ticks; `AppCore` pairs persistent IPC subscription with a `500 ms` active-scan poller so scan progress always displays live.
+- **Low-CPU / Low-RAM NTFS Privileged Mode & Counting-Sort `DZN2` (`internal/engine/ntfshelper`, `internal/engine/core/dzn2.go`):**
+  - Checks `excludePaths` BEFORE directory ACL verification and inherits verified parent directory permissions (cutting hundreds of thousands of redundant Win32 handles/Defender hooks on `C:\`).
+  - Replaced `map[uint32][]uint32` trigram slice growth in `WriteDZN2ShardFromCompact` with a 2-pass flat counting-sort slab, slashing peak build RAM and GC CPU.
+- **Effective Engine Memory Trim (`internal/engine/core/engine.go`, `settings_view.go`):**
+  - `Engine.TrimMemoryWithParams` now purges query & snippet caches, drops idle snapshots/entries and idle extractor workers, runs two `runtime.GC()` passes + `debug.FreeOSMemory()` (decommitting heap pages back to Windows) + `TrimProcessWorkingSet()`, plus adds **"立即清理引擎内存" (`Trim Engine Memory Now`)** in Settings.
+- **Tray Quit & Auto-Updater Process Termination (`cmd/deziromenu`, `internal/updater/upgrade_windows.go`, `packaging/windows/deziromenu.nsi`):**
+  - Windows `deziromenu.exe` now binds GUI-spawned `deziromenud.exe` to a Win32 Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) and force-terminates after graceful shutdown timeout so Tray -> Quit leaves ZERO orphaned scanner processes.
+  - Auto-updater `PrepareAndLaunchUpgrade` now runs `StopWrites -> CommitCheckpoint -> StopEngine -> StopAllHelpers` (Toolhelp `TerminateProcess` for sibling binaries with zero console flash) `-> ShellExecuteW` detached NSIS launch `-> QuitSelf`, and `deziromenu.nsi` cleanly closes lingering processes before overwriting files.
+
+### Fixed & Added (UI, Launchpad, Search & Taskbar)
+- **Authentic `deziro-ui` Liquid Glass & Zero Flat White Boxes (`theme.go`, `settings_view.go`, `launchpad_view.go`, `modals.go`):**
+  - Replaced opaque `#ffffff` secondary button surface fills with translucent Liquid Glass surface tokens and authentic `uikit` controls across Settings, Launchpad toolbar, Folder Overlay, Hidden Apps, and Modals.
+  - Fixed mid-word wrapping in `Select` dropdowns (`MinWidth` + `SingleLine(true)`) and switched the UI Font Family picker to scrollable, searchable `uikit.SearchSelect`.
+- **Launchpad & Search Polish (`internal/appcore`, `internal/ui/mygo`):**
+  - **Alias Sync:** Search results and Launchpad tiles now display the exact same primary user Alias (`LaunchpadLabel`) synchronously upon edit.
+  - **No Separate "Manual" Tab:** Manually added apps are classified naturally under **Windows** or **WSL** based on target/origin while preserving Edit/Delete actions.
+  - **Dynamic Tile Width & Layout:** Changing `LaunchpadLabelMaxChars` dynamically recalculates tile width, columns, and `PageSize`.
+  - **Pointer-Anchored Search `...` Menu & Arrow-Key Auto-Scroll:** Search `...` More Actions menu opens anchored to the clicked button/pointer, and `Up`/`Down`/`PageUp`/`PageDown`/`Home`/`End` automatically scroll `VirtualList` to keep the selected item visible.
+- **All In-App Shortcuts Configurable (`internal/model`, `internal/persistence`, `settings_view.go`, `controller.go`):**
+  - Added configurable bindings + live keycap recording + Reset Defaults for all 10 in-app shortcuts (`focus_search`, `scope_all/apps/files/content`, `reveal_item`, `copy_path`, `open_settings`, `toggle_pin`, `next_scope`).
+- **Taskbar Resident Dock Pill & Left/Center Alignment (`cmd/deziromenu`, `settings_view.go`):**
+  - Added `TaskbarPosition` (`left` / `center` / `auto`) and a frameless docked Taskbar Trigger Pill anchored to the selected taskbar position that slides DeziroMenu cleanly out from that exact edge.
+- **CI Regression Coverage (`tests/integration/regression_history_test.go`):** Expanded permanent GitHub Actions CI regression suite to `REG-001`–`REG-036`.
+
 ## [0.1.4] - 2026-12-12
 
 Critical NTFS helper connectivity & low-IO MFT fix, live directory/NTFS scan progress streaming, `DestroyWindowOnHide` process keep-alive fix, Taskbar Resident slide-out panel, UI Font Family selector, Tablet-style Launchpad Folder Overlay, and 12 real-world visual & UX polish fixes.

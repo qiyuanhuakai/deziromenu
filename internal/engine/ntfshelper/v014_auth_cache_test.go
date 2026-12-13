@@ -105,3 +105,56 @@ func TestV014_BoundedFRNCacheMemoizesDirAuthAndInvalidatesOnSecurityChange(t *te
 		t.Fatalf("expected 1 re-check after InvalidateDirAuth(dirB), got %d", got)
 	}
 }
+
+// TestV015_AuthorizeDirChainWithDepthInheritsDeepSubdirs proves that depth <= 2 directories
+// (such as C:\Users and C:\Users\Bob) are explicitly verified under the caller's token while
+// deeper non-reparse subdirectories inherit the verified parent's allow without firing
+// hundreds of thousands of redundant CreateFileW syscalls during MFT enumeration.
+func TestV015_AuthorizeDirChainWithDepthInheritsDeepSubdirs(t *testing.T) {
+	cache := NewBoundedFRNCache(1024)
+	const (
+		rootFRN  uint64 = 5
+		usersFRN uint64 = 10
+		aliceFRN uint64 = 11
+		bobFRN   uint64 = 12
+		projFRN  uint64 = 13
+		deepFRN  uint64 = 14
+		leafFRN  uint64 = 15
+	)
+	cache.Put(DirNode{FRN: usersFRN, ParentFRN: rootFRN, Name: "Users"})
+	cache.Put(DirNode{FRN: aliceFRN, ParentFRN: usersFRN, Name: "Alice"})
+	cache.Put(DirNode{FRN: bobFRN, ParentFRN: usersFRN, Name: "Bob"})
+	cache.Put(DirNode{FRN: projFRN, ParentFRN: aliceFRN, Name: "Projects"})
+	cache.Put(DirNode{FRN: deepFRN, ParentFRN: projFRN, Name: "Repo"})
+	cache.Put(DirNode{FRN: leafFRN, ParentFRN: deepFRN, Name: "Subdir"})
+
+	caller := &countingCaller{
+		id: "S-1-5-21-alice",
+		allowedDirs: map[string]bool{
+			`c:\`:             true,
+			`c:\users`:        true,
+			`c:\users\alice`:  true,
+			`c:\users\bob`:    false,
+		},
+	}
+	localAuth := map[uint64]bool{rootFRN: true}
+	cache.SetDirAuth(caller.CallerID(), rootFRN, true)
+
+	// Deep file under Alice (depth 5): checks ONLY C:\Users (depth 1) and C:\Users\Alice (depth 2) = 2 calls!
+	_, dirs, frns, under, hitRep, _ := cache.ResolvePathWithFRNs(leafFRN, "main.go", rootFRN, `C:\`)
+	if !under || hitRep {
+		t.Fatalf("expected Alice deep file under root")
+	}
+	if !AuthorizeDirChainWithDepth(caller, cache, dirs, frns, localAuth, 2) {
+		t.Fatalf("expected Alice deep subdir to inherit verified C:\\Users\\Alice allow")
+	}
+	if got := caller.calls.Load(); got != 2 {
+		t.Fatalf("expected exactly 2 CanEnumerateDir calls (depth 1+2 only, deep subdirs inherited), got %d", got)
+	}
+
+	// File under Bob (depth 2): MUST still be explicitly checked and DENIED!
+	_, bobDirs, bobFRNs, _, _, _ := cache.ResolvePathWithFRNs(bobFRN, "secret.txt", rootFRN, `C:\`)
+	if AuthorizeDirChainWithDepth(caller, cache, bobDirs, bobFRNs, localAuth, 2) {
+		t.Fatalf("AC-SEC-03 VIOLATION: C:\\Users\\Bob MUST be denied!")
+	}
+}

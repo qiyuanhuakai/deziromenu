@@ -3071,8 +3071,29 @@ func (e *Engine) TrimMemoryWithParams(ctx context.Context, p protocol.MemoryTrim
 			e.oldSnap = nil
 		}
 		e.snapMu.Unlock()
+
+		// Release grown bucket arrays on empty delta overlay maps.
+		e.deltaMu.Lock()
+		if len(e.delta.upserts) == 0 && len(e.delta.maskedDocIDs) == 0 && len(e.delta.deletedPaths) == 0 {
+			e.delta.maskedDocIDs = make(map[uint32]struct{})
+			e.delta.upserts = make(map[string]*IndexedEntry)
+			e.delta.deletedPaths = make(map[string]deletedPathInfo)
+		}
+		e.deltaMu.Unlock()
+
+		// Close idle extractor workers when no content extraction work is queued or running
+		// (ExtractorPoolAdapter transparently re-opens on demand when new extraction arrives; v0.1.5).
+		e.taskMu.Lock()
+		extractorIdle := !e.contentBusy && len(e.taskOrder) == 0
+		e.taskMu.Unlock()
+		if extractorIdle && e.extractor != nil {
+			_ = e.extractor.Close()
+		}
 	}
 
+	// Two full GC cycles + FreeOSMemory force Go's scavenger to MEM_DECOMMIT freed arenas on Windows
+	// so BOTH GoHeap/Private Bytes AND OS Working Set measurably drop (v0.1.5).
+	runtime.GC()
 	runtime.GC()
 	debug.FreeOSMemory()
 

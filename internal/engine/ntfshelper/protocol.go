@@ -189,8 +189,11 @@ type EnumRootParams struct {
 }
 
 // EnumRootBatch carries one bounded batch of authorized metadata records (and final checkpoint on Done=true).
+// ProgressScanned reports cumulative MFT records inspected so far (including during Pass 1 directory discovery)
+// so callers can display live scan progress without waiting for Pass 1 to finish (v0.1.5).
 type EnumRootBatch struct {
 	Records             []MetadataRecord   `json:"records"`
+	ProgressScanned     int64              `json:"progress_scanned,omitempty"`
 	Checkpoint          *JournalCheckpoint `json:"checkpoint,omitempty"`
 	SkippedInaccessible int                `json:"skipped_inaccessible,omitempty"`
 	ReparseNotFollowed  int                `json:"reparse_not_followed,omitempty"`

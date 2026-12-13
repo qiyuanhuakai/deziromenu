@@ -10,13 +10,15 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 )
 
-// StartupConfig maps to Settings Group 2 (Spec §3.4, v0.1.0 gesture hotkeys, v0.1.4 taskbar resident).
+// StartupConfig maps to Settings Group 2 (Spec §3.4, v0.1.0 gesture hotkeys, v0.1.5 taskbar position & action shortcuts).
 type StartupConfig struct {
-	LaunchOnLogin   bool                `toml:"launch_on_login" json:"launch_on_login"`
-	TaskbarResident bool                `toml:"taskbar_resident" json:"taskbar_resident"`
-	Hotkey          string              `toml:"hotkey" json:"hotkey"` // Legacy mirror of SearchHotkey display
-	SearchHotkey    model.HotkeyBinding `toml:"search_hotkey" json:"search_hotkey"`
-	LaunchpadHotkey model.HotkeyBinding `toml:"launchpad_hotkey" json:"launchpad_hotkey"`
+	LaunchOnLogin   bool                           `toml:"launch_on_login" json:"launch_on_login"`
+	TaskbarResident bool                           `toml:"taskbar_resident" json:"taskbar_resident"`
+	TaskbarPosition string                         `toml:"taskbar_position" json:"taskbar_position"` // "left", "center", "auto" (default "center")
+	Hotkey          string                         `toml:"hotkey" json:"hotkey"`                     // Legacy mirror of SearchHotkey display
+	SearchHotkey    model.HotkeyBinding            `toml:"search_hotkey" json:"search_hotkey"`
+	LaunchpadHotkey model.HotkeyBinding            `toml:"launchpad_hotkey" json:"launchpad_hotkey"`
+	ActionShortcuts map[string]model.HotkeyBinding `toml:"action_shortcuts" json:"action_shortcuts"`
 }
 
 // AppearanceConfig maps to Settings Group 3 (Spec §3.4, v0.1.4 materials + opacity + icon size + font + label length + i18n).
@@ -86,9 +88,11 @@ func DefaultConfig() Config {
 		Startup: StartupConfig{
 			LaunchOnLogin:   false,
 			TaskbarResident: false,
+			TaskbarPosition: "center",
 			Hotkey:          searchHK.DisplayString(),
 			SearchHotkey:    searchHK,
 			LaunchpadHotkey: launchpadHK,
+			ActionShortcuts: model.DefaultActionShortcuts(),
 		},
 		Appearance: AppearanceConfig{
 			Theme:                  string(model.ColorSchemeSystem),
@@ -205,6 +209,12 @@ func (c *Config) Validate() error {
 	if c.Startup.Hotkey == "" {
 		c.Startup.Hotkey = c.Startup.SearchHotkey.DisplayString()
 	}
+	switch c.Startup.TaskbarPosition {
+	case "left", "center", "auto":
+	default:
+		c.Startup.TaskbarPosition = "center"
+	}
+	c.Startup.ActionShortcuts = model.NormalizeActionShortcuts(c.Startup.ActionShortcuts)
 
 	if c.AutoUpdate.CheckIntervalHours <= 0 {
 		c.AutoUpdate.CheckIntervalHours = 24

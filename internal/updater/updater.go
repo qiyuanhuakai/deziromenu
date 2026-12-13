@@ -11,7 +11,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"runtime"
@@ -714,15 +713,18 @@ func (c *Client) DownloadAndVerify(ctx context.Context, info *model.UpdateInfo, 
 	return targetPath, nil
 }
 
-// UpgradeHooks enforces Spec §17.1 safe upgrade ordering:
+// UpgradeHooks enforces Spec §17.1 & v0.1.5 safe upgrade ordering:
 // 1. Re-verify installer SHA-256 on disk
-// 2. Commit checkpoints and stop new writes
-// 3. Stop running engine cleanly
-// 4. Launch verified installer binary/package
+// 2. StopWrites (optional) -> CommitCheckpoint -> StopEngine -> StopAllHelpers (terminating lingering siblings)
+// 3. Launch verified installer detached
+// 4. QuitSelf so deziromenu.exe exits immediately and unlocks its binary for overwrite
 type UpgradeHooks struct {
+	StopWrites       func(ctx context.Context) error
 	CommitCheckpoint func(ctx context.Context) error
 	StopEngine       func(ctx context.Context) error
+	StopAllHelpers   func(ctx context.Context) error
 	LaunchInstaller  func(ctx context.Context, installerPath string) error
+	QuitSelf         func()
 }
 
 // VerifyFileSHA256 recomputes SHA-256 of path and verifies it matches expectedHex.
@@ -744,10 +746,16 @@ func VerifyFileSHA256(path, expectedHex string) error {
 	return nil
 }
 
-// PrepareAndLaunchUpgrade runs the Spec §17.1 safe upgrade pipeline in strict order.
+// PrepareAndLaunchUpgrade runs the Spec §17.1 safe upgrade pipeline in strict order:
+// VerifyFileSHA256 -> StopWrites -> CommitCheckpoint -> StopEngine -> StopAllHelpers -> LaunchInstaller -> QuitSelf.
 func PrepareAndLaunchUpgrade(ctx context.Context, installerPath, expectedSHA256 string, hooks UpgradeHooks) error {
 	if err := VerifyFileSHA256(installerPath, expectedSHA256); err != nil {
 		return err
+	}
+	if hooks.StopWrites != nil {
+		if err := hooks.StopWrites(ctx); err != nil {
+			return fmt.Errorf("upgrade stop writes failed: %w", err)
+		}
 	}
 	if hooks.CommitCheckpoint != nil {
 		if err := hooks.CommitCheckpoint(ctx); err != nil {
@@ -759,23 +767,25 @@ func PrepareAndLaunchUpgrade(ctx context.Context, installerPath, expectedSHA256 
 			return fmt.Errorf("upgrade stop engine failed: %w", err)
 		}
 	}
-	if hooks.LaunchInstaller != nil {
-		return hooks.LaunchInstaller(ctx, installerPath)
-	}
-	return defaultLaunchInstaller(installerPath)
-}
-
-func defaultLaunchInstaller(installerPath string) error {
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "windows":
-		if strings.HasSuffix(strings.ToLower(installerPath), ".msi") {
-			cmd = exec.Command("msiexec", "/i", installerPath)
-		} else {
-			cmd = exec.Command(installerPath)
+	if hooks.StopAllHelpers != nil {
+		if err := hooks.StopAllHelpers(ctx); err != nil {
+			return fmt.Errorf("upgrade stop helpers failed: %w", err)
 		}
-	default:
-		cmd = exec.Command("xdg-open", installerPath)
+	} else if hooks.LaunchInstaller == nil {
+		// Real production upgrade path: terminate any lingering sibling binaries before installer overwrites them.
+		_ = StopSiblingProcesses(ctx)
 	}
-	return cmd.Start()
+	var launchErr error
+	if hooks.LaunchInstaller != nil {
+		launchErr = hooks.LaunchInstaller(ctx, installerPath)
+	} else {
+		launchErr = defaultLaunchInstaller(installerPath)
+	}
+	if launchErr != nil {
+		return launchErr
+	}
+	if hooks.QuitSelf != nil {
+		hooks.QuitSelf()
+	}
+	return nil
 }

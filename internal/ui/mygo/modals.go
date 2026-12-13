@@ -46,7 +46,7 @@ func (l *LauncherUI) renderModals(c *ui.Context, uk uikit.Kit, kit controls.Kit,
 			CloseLabel: loc.T("nav.close"),
 			Layout:     uikit.EditorDialog,
 		}, func() {
-			l.renderManualAppForm(c, modalUK, sem, loc, vm)
+			l.renderManualAppForm(c, modalUK, mat, sem, loc, vm)
 		}, nil)
 
 	case appcore.ModalHiddenApps:
@@ -90,7 +90,7 @@ func renderUIKitLabeledTextField(c *ui.Context, uk uikit.Kit, value *ui.Signal[s
 // renderManualAppForm provides an effortless portable-app workflow using 100% authentic uikit widgets:
 // prominent "选择程序 (.exe / .lnk)" button auto-filling Display Name + Path + Working Directory,
 // uikit.TextField inputs, uikit.Checkbox, uikit.Select, and uikit.SettingsDisclosure("高级选项")!
-func (l *LauncherUI) renderManualAppForm(c *ui.Context, uk uikit.Kit, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
+func (l *LauncherUI) renderManualAppForm(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
 	ui.Column().Style(style.Width(style.Percent(100)), style.Gap(10)).Children(func() {
 		// Prominent 1-click native file picker for portable apps (.exe / .lnk / scripts)
 		ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(8)).Children(func() {
@@ -129,8 +129,8 @@ func (l *LauncherUI) renderManualAppForm(c *ui.Context, uk uikit.Kit, sem Semant
 					catOpts = append(catOpts, uikit.SelectOption{Value: cat.ID, Label: cat.Name})
 				}
 				ui.Box().Style(style.Grow(1))
-				ui.Box().Style(style.Width(180), style.Shrink(0)).Children(func() {
-					uk.Select(c, l.appFormCategory, loc.T("modal.manual_app.category"), catOpts, false)
+				ui.Box().Style(style.Width(210), style.Shrink(0)).Children(func() {
+					renderNoWrapSelect(c, mat, l.appFormCategory, loc.T("modal.manual_app.category"), catOpts, 200, false)
 				})
 			}
 		})
@@ -145,7 +145,7 @@ func (l *LauncherUI) renderManualAppForm(c *ui.Context, uk uikit.Kit, sem Semant
 		})
 
 		ui.Row().Style(style.Width(style.Percent(100)), style.Justify(style.End), style.Gap(8), style.Padding(6, 0, 0, 0)).Children(func() {
-			uk.Button(c, uikit.ButtonOptions{Label: loc.T("modal.cancel")}).OnClick(func() {
+			renderSecondaryButton(c, uk, loc.T("modal.cancel"), 32, false).OnClick(func() {
 				l.core.Dispatch(appcore.Action{Type: appcore.ActionCloseModal})
 			})
 			uk.Button(c, uikit.ButtonOptions{Label: loc.T("modal.save"), Primary: true}).OnClick(func() {
@@ -202,7 +202,6 @@ func (l *LauncherUI) renderHiddenAppsManager(c *ui.Context, uk uikit.Kit, sem Se
 					{"", "launchpad.origin.all"},
 					{string(model.AppOriginWindows), "launchpad.origin.windows"},
 					{string(model.AppOriginWSL), "launchpad.origin.wsl"},
-					{string(model.AppOriginManual), "launchpad.origin.manual"},
 				} {
 					opt := opt
 					l.renderCompactChip("hid-orig-"+opt.val, loc.T(opt.key), activeOrig == opt.val, palette, sem, func() {
@@ -283,31 +282,31 @@ func (l *LauncherUI) renderHiddenAppsManager(c *ui.Context, uk uikit.Kit, sem Se
 
 			selCount := len(selMap)
 			ui.Row().Style(style.Width(style.Percent(100)), style.Justify(style.End), style.Gap(8), style.Padding(6, 0, 0, 0)).Children(func() {
-				uk.Button(c, uikit.ButtonOptions{
-					Label:    loc.T("hidden.restore_all"),
-					Disabled: len(vm.HiddenApps) == 0,
-				}).OnClick(func() {
+				renderSecondaryButton(c, uk, loc.T("hidden.restore_all"), 32, len(vm.HiddenApps) == 0).OnClick(func() {
 					l.core.Dispatch(appcore.Action{Type: appcore.ActionBatchRestoreApps})
 					empty := make(map[string]bool)
 					l.hiddenSelectedIDs.Set(&empty)
 				})
-				uk.Button(c, uikit.ButtonOptions{
-					Label:    loc.Tf("hidden.restore_selected", selCount),
-					Primary:  selCount > 0,
-					Disabled: selCount == 0,
-				}).OnClick(func() {
-					ids := make([]string, 0, selCount)
-					for id, ok := range selMap {
-						if ok {
-							ids = append(ids, id)
+				if selCount > 0 {
+					uk.Button(c, uikit.ButtonOptions{
+						Label:   loc.Tf("hidden.restore_selected", selCount),
+						Primary: true,
+					}).Style(style.Height(32)).OnClick(func() {
+						ids := make([]string, 0, selCount)
+						for id, ok := range selMap {
+							if ok {
+								ids = append(ids, id)
+							}
 						}
-					}
-					if len(ids) > 0 {
-						l.core.Dispatch(appcore.Action{Type: appcore.ActionBatchRestoreApps, AppIDs: ids})
-					}
-					empty := make(map[string]bool)
-					l.hiddenSelectedIDs.Set(&empty)
-				})
+						if len(ids) > 0 {
+							l.core.Dispatch(appcore.Action{Type: appcore.ActionBatchRestoreApps, AppIDs: ids})
+						}
+						empty := make(map[string]bool)
+						l.hiddenSelectedIDs.Set(&empty)
+					})
+				} else {
+					renderSecondaryButton(c, uk, loc.Tf("hidden.restore_selected", selCount), 32, true)
+				}
 			})
 		})
 	})
@@ -332,7 +331,7 @@ func (l *LauncherUI) renderAliasModal(c *ui.Context, uk uikit.Kit, kit controls.
 			)
 			renderUIKitLabeledTextField(c, uk, l.aliasModalInput, loc.T("modal.alias.label"), loc.T("modal.alias.placeholder"))
 			ui.Row().Style(style.Width(style.Percent(100)), style.Justify(style.End), style.Gap(8), style.Padding(4, 0, 0, 0)).Children(func() {
-				uk.Button(c, uikit.ButtonOptions{Label: loc.T("modal.cancel")}).OnClick(func() {
+				renderSecondaryButton(c, uk, loc.T("modal.cancel"), 32, false).OnClick(func() {
 					l.aliasModalOpen.Set(false)
 				})
 				uk.Button(c, uikit.ButtonOptions{Label: loc.T("modal.save"), Primary: true}).OnClick(func() {

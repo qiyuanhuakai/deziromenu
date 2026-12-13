@@ -1,12 +1,12 @@
-; NSIS Per-User Installer for DeziroMenu v0.1.4 (Windows amd64 & arm64, zero elevation required).
+; NSIS Per-User Installer for DeziroMenu v0.1.5 (Windows amd64 & arm64, zero elevation required).
 ; Built with makensis (native or via Docker):
-;   makensis -DVERSION=0.1.4 -DARCH=amd64 -DSTAGE_DIR=... -DICON_PATH=... -DOUT_FILE=... deziromenu.nsi
+;   makensis -DVERSION=0.1.5 -DARCH=amd64 -DSTAGE_DIR=... -DICON_PATH=... -DOUT_FILE=... deziromenu.nsi
 
 Unicode True
 !include "MUI2.nsh"
 
 !ifndef VERSION
-  !define VERSION "0.1.4"
+  !define VERSION "0.1.5"
 !endif
 !ifndef ARCH
   !define ARCH "amd64"
@@ -47,6 +47,45 @@ UninstallIcon "${ICON_PATH}"
 
 !insertmacro MUI_LANGUAGE "English"
 !insertmacro MUI_LANGUAGE "SimpChinese"
+
+; Cleanly stop any running DeziroMenu processes before upgrading or overwriting binaries (v0.1.5 REG-032).
+Function .onInit
+  nsExec::ExecToStack 'taskkill /F /IM deziromenu.exe'
+  Pop $0
+  Pop $1
+  nsExec::ExecToStack 'taskkill /F /IM deziromenud.exe'
+  Pop $0
+  Pop $1
+  nsExec::ExecToStack 'taskkill /F /IM deziromenu-extractor.exe'
+  Pop $0
+  Pop $1
+  nsExec::ExecToStack 'taskkill /F /IM deziromenuctl.exe'
+  Pop $0
+  Pop $1
+  nsExec::ExecToStack 'taskkill /F /IM deziromenu-ntfs-helper.exe'
+  Pop $0
+  Pop $1
+  Sleep 400
+FunctionEnd
+
+Function un.onInit
+  nsExec::ExecToStack 'taskkill /F /IM deziromenu.exe'
+  Pop $0
+  Pop $1
+  nsExec::ExecToStack 'taskkill /F /IM deziromenud.exe'
+  Pop $0
+  Pop $1
+  nsExec::ExecToStack 'taskkill /F /IM deziromenu-extractor.exe'
+  Pop $0
+  Pop $1
+  nsExec::ExecToStack 'taskkill /F /IM deziromenuctl.exe'
+  Pop $0
+  Pop $1
+  nsExec::ExecToStack 'taskkill /F /IM deziromenu-ntfs-helper.exe'
+  Pop $0
+  Pop $1
+  Sleep 400
+FunctionEnd
 
 Section "DeziroMenu Core (Required)" SecCore
   SectionIn RO

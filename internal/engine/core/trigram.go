@@ -2,8 +2,10 @@ package core
 
 import (
 	"encoding/binary"
+	"slices"
 	"sort"
 	"strings"
+	"unsafe"
 )
 
 // TrigramIndex is a seekfs-derived compressed trigram inverted index.
@@ -96,6 +98,175 @@ func (b *TrigramBuilder) Build() *TrigramIndex {
 		ti.counts[g] = len(ids)
 	}
 	return ti
+}
+
+// foldNameInto folds s into dst without heap allocations for ASCII filenames (the common case).
+func foldNameInto(s string, dst []byte) []byte {
+	dst = dst[:0]
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return append(dst, strings.ToLower(s)...)
+		}
+	}
+	if cap(dst) < len(s) {
+		dst = make([]byte, len(s))
+	} else {
+		dst = dst[:len(s)]
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		dst[i] = c
+	}
+	return dst
+}
+
+// extractUniqueTrigramsInto appends deduplicated 3-byte grams from folded into dst with zero map allocations.
+func extractUniqueTrigramsInto(folded []byte, dst []uint32) []uint32 {
+	dst = dst[:0]
+	if len(folded) < 3 {
+		return dst
+	}
+	nGrams := len(folded) - 2
+	if nGrams <= 32 {
+		// Fast linear dedup on tiny filenames: zero allocations and cache-hot.
+		for i := 0; i < nGrams; i++ {
+			g := uint32(folded[i])<<16 | uint32(folded[i+1])<<8 | uint32(folded[i+2])
+			dup := false
+			for _, prev := range dst {
+				if prev == g {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				dst = append(dst, g)
+			}
+		}
+		return dst
+	}
+	for i := 0; i < nGrams; i++ {
+		dst = append(dst, uint32(folded[i])<<16|uint32(folded[i+1])<<8|uint32(folded[i+2]))
+	}
+	slices.Sort(dst)
+	return slices.Compact(dst)
+}
+
+// BuildSerializedTrigramsFlat constructs a wire-identical "DZTG" binary trigram section directly
+// using a 2-pass flat counting-sort slab (v0.1.5):
+//   - Pass 1: count postings per trigram in a pointer-free map[uint32]uint32 (zero per-file map allocs).
+//   - Pass 2: fill ONE single flat []uint32 slab in ascending docID order (already sorted!).
+//   - Encode directly to a single "DZTG" []byte buffer without allocating TrigramIndex or fragmented slices.
+func BuildSerializedTrigramsFlat(count int, getName func(docID uint32) string) []byte {
+	if count <= 0 {
+		buf := make([]byte, 16)
+		copy(buf[0:4], "DZTG")
+		binary.LittleEndian.PutUint32(buf[4:8], 1)
+		return buf
+	}
+
+	gramCounts := make(map[uint32]uint32, min(count*2, 65536))
+	foldBuf := make([]byte, 0, 128)
+	gramBuf := make([]uint32, 0, 128)
+
+	// Pass 1: count unique trigrams per docID.
+	for i := 0; i < count; i++ {
+		foldBuf = foldNameInto(getName(uint32(i)), foldBuf)
+		gramBuf = extractUniqueTrigramsInto(foldBuf, gramBuf)
+		for _, g := range gramBuf {
+			gramCounts[g]++
+		}
+	}
+
+	numGrams := len(gramCounts)
+	if numGrams == 0 {
+		buf := make([]byte, 16)
+		copy(buf[0:4], "DZTG")
+		binary.LittleEndian.PutUint32(buf[4:8], 1)
+		binary.LittleEndian.PutUint32(buf[12:16], uint32(count-1))
+		return buf
+	}
+
+	grams := make([]uint32, 0, numGrams)
+	for g := range gramCounts {
+		grams = append(grams, g)
+	}
+	slices.Sort(grams)
+
+	gramToSlot := make(map[uint32]uint32, numGrams)
+	offsets := make([]uint32, numGrams+1)
+	cursors := make([]uint32, numGrams)
+	var totalPostings uint64
+	for i, g := range grams {
+		gramToSlot[g] = uint32(i)
+		offsets[i] = uint32(totalPostings)
+		cursors[i] = uint32(totalPostings)
+		totalPostings += uint64(gramCounts[g])
+	}
+	offsets[numGrams] = uint32(totalPostings)
+	gramCounts = nil
+
+	// Pass 2: scatter docIDs into ONE contiguous pointer-free uint32 slab (strictly ascending!).
+	slab := make([]uint32, totalPostings)
+	for i := 0; i < count; i++ {
+		docID := uint32(i)
+		foldBuf = foldNameInto(getName(docID), foldBuf)
+		gramBuf = extractUniqueTrigramsInto(foldBuf, gramBuf)
+		for _, g := range gramBuf {
+			slot := gramToSlot[g]
+			pos := cursors[slot]
+			slab[pos] = docID
+			cursors[slot] = pos + 1
+		}
+	}
+	gramToSlot = nil
+	cursors = nil
+
+	// Direct single-buffer "DZTG" serialization.
+	const headerSize = 16
+	tableSize := numGrams * 20
+	estBlob := int(totalPostings) * 2
+	if estBlob < 64 {
+		estBlob = 64
+	}
+	out := make([]byte, headerSize+tableSize, headerSize+tableSize+estBlob)
+	copy(out[0:4], "DZTG")
+	binary.LittleEndian.PutUint32(out[4:8], 1)
+	binary.LittleEndian.PutUint32(out[8:12], uint32(numGrams))
+	binary.LittleEndian.PutUint32(out[12:16], uint32(count-1))
+
+	blobStart := headerSize + tableSize
+	var tmp [binary.MaxVarintLen64]byte
+	for i, g := range grams {
+		start := offsets[i]
+		end := offsets[i+1]
+		dataOff := uint64(len(out) - blobStart)
+
+		var prev uint32
+		for idx := start; idx < end; idx++ {
+			id := slab[idx]
+			var delta uint64
+			if idx == start {
+				delta = uint64(id)
+			} else {
+				delta = uint64(id - prev)
+			}
+			n := binary.PutUvarint(tmp[:], delta)
+			out = append(out, tmp[:n]...)
+			prev = id
+		}
+		dataLen := uint32(len(out) - blobStart - int(dataOff))
+
+		off := headerSize + i*20
+		binary.LittleEndian.PutUint32(out[off:off+4], g)
+		binary.LittleEndian.PutUint32(out[off+4:off+8], end-start)
+		binary.LittleEndian.PutUint64(out[off+8:off+16], dataOff)
+		binary.LittleEndian.PutUint32(out[off+16:off+20], dataLen)
+	}
+	_ = unsafe.Sizeof(uint32(0))
+	return out
 }
 
 // EncodeDeltaVarints encodes a sorted ascending slice of uint32 IDs into delta-varints.

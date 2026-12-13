@@ -176,11 +176,8 @@ func WriteDZN2Shard(
 	recBuf := make([]byte, len(entries)*dzn2RecBytes)
 	var largeSizes []int64
 
-	tgBuilder := NewTrigramBuilder()
-
 	for i := range entries {
 		e := &entries[i]
-		docID := uint32(i)
 		dirIdx := internDir(e.ParentPath)
 		extIdx := internExt(e.Extension)
 
@@ -247,20 +244,20 @@ func WriteDZN2Shard(
 		recBuf[base+32] = tgByte
 		recBuf[base+33] = flags
 		binary.LittleEndian.PutUint16(recBuf[base+34:base+36], modMS)
-
-		// Add folded name trigrams for zero-copy inverted index.
-		tgBuilder.Add(docID, FoldMatchKey(e.Name))
 	}
 
-	// Release temporary interning maps immediately before building trigram blob.
+	// Release temporary interning maps immediately before 2-pass flat counting-sort trigram build (v0.1.5).
 	dirMap = nil
 	nameMap = nil
 	extMap = nil
 
-	tgIdx := tgBuilder.Build()
-	tgBuilder = nil
-	tgBytes := tgIdx.Serialize()
-	tgIdx = nil
+	tgBytes := BuildSerializedTrigramsFlat(len(entries), func(docID uint32) string {
+		base := int(docID) * dzn2RecBytes
+		off := binary.LittleEndian.Uint32(recBuf[base+12 : base+16])
+		ln := binary.LittleEndian.Uint16(recBuf[base+16 : base+18])
+		nb := nameArena[off : off+uint32(ln)]
+		return unsafe.String(unsafe.SliceData(nb), len(nb))
+	})
 
 	// Encode compact string tables.
 	srcBytes := encodeStringTable(sources)

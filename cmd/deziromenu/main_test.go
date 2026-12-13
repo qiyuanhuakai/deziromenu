@@ -1,6 +1,9 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"sync/atomic"
 	"testing"
 
 	"github.com/egoist/mygo"
@@ -71,24 +74,93 @@ func TestMaterialToVibrancyAndLocalizedTrayMenu(t *testing.T) {
 }
 
 func TestComputeTaskbarAnchorAllEdges(t *testing.T) {
-	tb := desktop.TaskbarInfo{Edge: "bottom", WorkX: 0, WorkY: 0, WorkW: 1920, WorkH: 1032, ScreenW: 1920, ScreenH: 1080, Scale: 1.0}
-	tx, ty, sx, sy := computeTaskbarAnchor(tb, 920, 640)
-	if tx != 500 || ty != 1032-640-12 || sx != tx || sy <= ty {
-		t.Fatalf("bottom taskbar anchor mismatch: target=(%d,%d) start=(%d,%d)", tx, ty, sx, sy)
+	tb := desktop.TaskbarInfo{
+		Edge: "bottom", WorkX: 0, WorkY: 0, WorkW: 1920, WorkH: 1032,
+		ScreenW: 1920, ScreenH: 1080, Scale: 1.0,
 	}
+	// Center alignment
+	tx, ty, sx, sy := computeTaskbarAnchor(tb, "center", 920, 640)
+	if tx != 500 || ty != 1032-640-12 || sx != tx || sy <= ty {
+		t.Fatalf("bottom-center taskbar anchor mismatch: target=(%d,%d) start=(%d,%d)", tx, ty, sx, sy)
+	}
+	// Left alignment (v0.1.5)
+	ltx, lty, _, _ := computeTaskbarAnchor(tb, "left", 920, 640)
+	if ltx != 12 || lty != ty {
+		t.Fatalf("bottom-left taskbar anchor mismatch: target=(%d,%d) want x=12, y=%d", ltx, lty, ty)
+	}
+	// Taskbar Dock Pill coordinates (Left vs Center)
+	pxLeft, pyLeft := computeTaskbarDockPillPos(tb, "left", 38, 38)
+	pxCenter, pyCenter := computeTaskbarDockPillPos(tb, "center", 38, 38)
+	if pxLeft != 12 || pxCenter != (1920-38)/2 || pyLeft != pyCenter || pyLeft < 1032 {
+		t.Fatalf("dock pill coords mismatch: left=(%d,%d) center=(%d,%d)", pxLeft, pyLeft, pxCenter, pyCenter)
+	}
+
 	tb.Edge = "top"
-	tx, ty, sx, sy = computeTaskbarAnchor(tb, 920, 640)
+	tx, ty, sx, sy = computeTaskbarAnchor(tb, "center", 920, 640)
 	if ty != 12 || sy >= ty {
 		t.Fatalf("top taskbar anchor mismatch: target=(%d,%d) start=(%d,%d)", tx, ty, sx, sy)
 	}
 	tb.Edge = "left"
-	tx, ty, sx, sy = computeTaskbarAnchor(tb, 920, 640)
+	tx, ty, sx, sy = computeTaskbarAnchor(tb, "center", 920, 640)
 	if tx != 12 || sx >= tx {
 		t.Fatalf("left taskbar anchor mismatch: target=(%d,%d) start=(%d,%d)", tx, ty, sx, sy)
 	}
 	tb.Edge = "right"
-	tx, ty, sx, sy = computeTaskbarAnchor(tb, 920, 640)
+	tx, ty, sx, sy = computeTaskbarAnchor(tb, "center", 920, 640)
 	if tx != 1920-920-12 || sx <= tx {
 		t.Fatalf("right taskbar anchor mismatch: target=(%d,%d) start=(%d,%d)", tx, ty, sx, sy)
+	}
+}
+
+func TestDaemonSupervisorJobObject(t *testing.T) {
+	sup := newDaemonSupervisor()
+	if !sup.JobActive() {
+		t.Fatalf("expected daemonSupervisor Win32 Job Object / supervisor to be active")
+	}
+	sup.TerminateAndClose(0)
+}
+
+func TestUpgradeHooksSingleStopAndOfflineTolerance(t *testing.T) {
+	var quitting atomic.Bool
+	stopCalls := 0
+	siblingCalls := 0
+	sup := newDaemonSupervisor()
+
+	hooks := buildUpgradeHooks(
+		&quitting,
+		func(ctx context.Context, reason string) error {
+			stopCalls++
+			if !quitting.Load() {
+				t.Errorf("quitting must be true BEFORE DaemonStop to prevent AutoStart respawn")
+			}
+			return errors.New("ipc disconnected / already stopped")
+		},
+		sup,
+		func(ctx context.Context) error {
+			siblingCalls++
+			return nil
+		},
+	)
+
+	if hooks.CommitCheckpoint != nil {
+		t.Fatalf("CommitCheckpoint must be nil so DaemonStop is never called twice")
+	}
+	if err := hooks.StopWrites(context.Background()); err != nil {
+		t.Fatalf("StopWrites failed: %v", err)
+	}
+	if !quitting.Load() {
+		t.Fatalf("StopWrites must set quitting=true")
+	}
+	if err := hooks.StopEngine(context.Background()); err != nil {
+		t.Fatalf("StopEngine must tolerate offline/already-stopped daemon error, got: %v", err)
+	}
+	if stopCalls != 1 {
+		t.Fatalf("expected exactly 1 DaemonStop call, got %d", stopCalls)
+	}
+	if err := hooks.StopAllHelpers(context.Background()); err != nil {
+		t.Fatalf("StopAllHelpers failed: %v", err)
+	}
+	if siblingCalls != 1 {
+		t.Fatalf("expected StopAllHelpers to invoke sibling killer once, got %d", siblingCalls)
 	}
 }

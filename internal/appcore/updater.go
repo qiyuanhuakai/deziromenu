@@ -100,18 +100,37 @@ func (c *Core) handleInstallUpdateLocked() error {
 	}
 
 	ctx := c.loopCtx
+	locale := c.vm.ActiveLocale
 	hooks := c.opts.UpgradeHooks
-	// Default Spec §17.1 safe upgrade hooks if caller didn't override them.
+	// Default Spec §17.1 + v0.1.5 safe upgrade hooks: StopWrites -> CommitCheckpoint -> StopEngine -> StopAllHelpers -> LaunchInstaller -> QuitSelf.
+	if hooks.StopWrites == nil {
+		hooks.StopWrites = func(context.Context) error {
+			return nil
+		}
+	}
 	if hooks.CommitCheckpoint == nil {
 		hooks.CommitCheckpoint = func(context.Context) error {
 			return nil
 		}
 	}
-	if hooks.StopEngine == nil && c.engine != nil && c.vm.BackendConnected && c.vm.BackendOwnerMode == model.OwnerModeGUI {
+	if hooks.StopEngine == nil && c.engine != nil && c.vm.BackendConnected {
 		eng := c.engine
 		hooks.StopEngine = func(sCtx context.Context) error {
-			_, err := eng.DaemonStop(sCtx, "upgrading to "+infoCopy.Version)
+			stopCtx, cancel := context.WithTimeout(sCtx, 3*time.Second)
+			defer cancel()
+			_, err := eng.DaemonStop(stopCtx, "upgrading to "+infoCopy.Version)
 			return err
+		}
+	}
+	if hooks.StopAllHelpers == nil && c.opts.StopAllHelpers != nil {
+		hooks.StopAllHelpers = c.opts.StopAllHelpers
+	}
+	if hooks.QuitSelf == nil {
+		c.subMu.RLock()
+		quitFn := c.onQuitForUpgrade
+		c.subMu.RUnlock()
+		if quitFn != nil {
+			hooks.QuitSelf = quitFn
 		}
 	}
 
@@ -121,9 +140,9 @@ func (c *Core) handleInstallUpdateLocked() error {
 
 		path, err := c.updater.DownloadAndVerify(dlCtx, &infoCopy, destDir, func(pct int) {
 			c.emitInternal(internalEvent{
-				kind:            evUpdateProgress,
-				updateState:     model.UpdateStateDownloading,
-				updateProgress:  pct,
+				kind:           evUpdateProgress,
+				updateState:    model.UpdateStateDownloading,
+				updateProgress: pct,
 			})
 		})
 		if err != nil {
@@ -140,6 +159,11 @@ func (c *Core) handleInstallUpdateLocked() error {
 			updateState:    model.UpdateStateInstalling,
 			updateProgress: 100,
 			updatePath:     path,
+		})
+		c.emitInternal(internalEvent{
+			kind:          evToast,
+			toastSeverity: "info",
+			toastMsg:      i18n.T(locale, "update.closing_processes"),
 		})
 
 		if err := updater.PrepareAndLaunchUpgrade(dlCtx, path, infoCopy.ExpectedSHA256, hooks); err != nil {

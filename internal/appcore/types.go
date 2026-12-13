@@ -156,22 +156,25 @@ type ViewModel struct {
 	LaunchpadLabelMaxChars int                    `json:"launchpad_label_max_chars"`
 	FontFamily             string                 `json:"font_family,omitempty"`
 	AvailableFonts         []string               `json:"available_fonts,omitempty"`
-	WindowPinned           bool                   `json:"window_pinned"`
-	TaskbarResident        bool                   `json:"taskbar_resident"`
-	LowMemory              model.LowMemoryConfig  `json:"low_memory"`
-	ColorScheme            model.ColorScheme      `json:"color_scheme"`
-	ResolvedTheme          string                 `json:"resolved_theme"` // "light" or "dark"
-	Language               model.Language         `json:"language"`
-	ActiveLocale           model.Language         `json:"active_locale"` // concrete "zh-CN", "en", or "eo"
-	Incognito              bool                   `json:"incognito"`
-	AutostartEnabled       bool                   `json:"autostart_enabled"`
-	HotkeyStatus           desktop.HotkeyStatus   `json:"hotkey_status"`
-	SearchHotkey           model.HotkeyBinding    `json:"search_hotkey"`
-	SearchHotkeyStatus     desktop.HotkeyStatus   `json:"search_hotkey_status"`
-	LaunchpadHotkey        model.HotkeyBinding    `json:"launchpad_hotkey"`
-	LaunchpadHotkeyStatus  desktop.HotkeyStatus   `json:"launchpad_hotkey_status"`
-	RecordingHotkeySurface model.SurfaceMode      `json:"recording_hotkey_surface,omitempty"`
-	RecordingHotkeyTrigger model.HotkeyTrigger    `json:"recording_hotkey_trigger,omitempty"`
+	WindowPinned           bool                           `json:"window_pinned"`
+	TaskbarResident        bool                           `json:"taskbar_resident"`
+	TaskbarPosition        string                         `json:"taskbar_position,omitempty"` // "left", "center", "auto"
+	LowMemory              model.LowMemoryConfig          `json:"low_memory"`
+	ColorScheme            model.ColorScheme              `json:"color_scheme"`
+	ResolvedTheme          string                         `json:"resolved_theme"` // "light" or "dark"
+	Language               model.Language                 `json:"language"`
+	ActiveLocale           model.Language                 `json:"active_locale"` // concrete "zh-CN", "en", or "eo"
+	Incognito              bool                           `json:"incognito"`
+	AutostartEnabled       bool                           `json:"autostart_enabled"`
+	HotkeyStatus           desktop.HotkeyStatus           `json:"hotkey_status"`
+	SearchHotkey           model.HotkeyBinding            `json:"search_hotkey"`
+	SearchHotkeyStatus     desktop.HotkeyStatus           `json:"search_hotkey_status"`
+	LaunchpadHotkey        model.HotkeyBinding            `json:"launchpad_hotkey"`
+	LaunchpadHotkeyStatus  desktop.HotkeyStatus           `json:"launchpad_hotkey_status"`
+	ActionShortcuts        map[string]model.HotkeyBinding `json:"action_shortcuts,omitempty"`
+	RecordingHotkeySurface model.SurfaceMode              `json:"recording_hotkey_surface,omitempty"`
+	RecordingHotkeyTrigger model.HotkeyTrigger            `json:"recording_hotkey_trigger,omitempty"`
+	RecordingShortcutID    string                         `json:"recording_shortcut_id,omitempty"`
 	IconsReadySeq          uint64                 `json:"icons_ready_seq"`
 	AutoUpdate             model.AutoUpdateConfig `json:"auto_update"`
 	UpdateStatus           model.UpdateStatus     `json:"update_status"`
@@ -278,6 +281,10 @@ const (
 	ActionSetLaunchpadLabelMaxChars ActionType = "set_launchpad_label_max_chars"
 	ActionSetFontFamily             ActionType = "set_font_family"
 	ActionSetTaskbarResident        ActionType = "set_taskbar_resident"
+	ActionSetTaskbarPosition        ActionType = "set_taskbar_position"
+	ActionSetActionShortcut         ActionType = "set_action_shortcut"
+	ActionResetActionShortcuts      ActionType = "reset_action_shortcuts"
+	ActionTrimEngineMemoryNow       ActionType = "trim_engine_memory_now"
 	ActionToggleWindowPin           ActionType = "toggle_window_pin"
 	ActionSetWindowPin             ActionType = "set_window_pin"
 	ActionSetLowMemoryConfig       ActionType = "set_low_memory_config"
@@ -397,6 +404,8 @@ type Action struct {
 	LabelMaxChars      int
 	FontFamily         string
 	TaskbarResident    bool
+	TaskbarPosition    string
+	ShortcutID         string
 	LowMemory          *model.LowMemoryConfig
 	ColorScheme        model.ColorScheme
 	Language           model.Language
@@ -482,6 +491,13 @@ func (vm *ViewModel) Clone() ViewModel {
 	out.SourceModeViews = append([]SourceModeView(nil), vm.SourceModeViews...)
 	out.SuggestedRoots = append([]desktop.SuggestedRoot(nil), vm.SuggestedRoots...)
 	out.AvailableFonts = append([]string(nil), vm.AvailableFonts...)
+	if len(vm.ActionShortcuts) > 0 {
+		sc := make(map[string]model.HotkeyBinding, len(vm.ActionShortcuts))
+		for k, v := range vm.ActionShortcuts {
+			sc[k] = v
+		}
+		out.ActionShortcuts = sc
+	}
 
 	return out
 }

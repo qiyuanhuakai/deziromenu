@@ -254,3 +254,74 @@ func TestNormalizeVersionNoDoubleV(t *testing.T) {
 		t.Fatalf("NormalizeVersion(0.1.2) = %q", got)
 	}
 }
+
+func TestPrepareAndLaunchUpgradeFullHookOrderAndAbortGuards(t *testing.T) {
+	dir := t.TempDir()
+	installer := filepath.Join(dir, "deziromenu-0.1.5-windows-amd64-setup.exe")
+	payload := []byte("verified-nsis-installer-0.1.5")
+	if err := os.WriteFile(installer, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(payload)
+	sumHex := hex.EncodeToString(sum[:])
+
+	var steps []string
+	err := updater.PrepareAndLaunchUpgrade(context.Background(), installer, sumHex, updater.UpgradeHooks{
+		StopWrites: func(context.Context) error {
+			steps = append(steps, "stop_writes")
+			return nil
+		},
+		CommitCheckpoint: func(context.Context) error {
+			steps = append(steps, "checkpoint")
+			return nil
+		},
+		StopEngine: func(context.Context) error {
+			steps = append(steps, "stop_engine")
+			return nil
+		},
+		StopAllHelpers: func(context.Context) error {
+			steps = append(steps, "stop_all_helpers")
+			return nil
+		},
+		LaunchInstaller: func(_ context.Context, p string) error {
+			if p != installer {
+				t.Errorf("unexpected installer path: %q", p)
+			}
+			steps = append(steps, "launch")
+			return nil
+		},
+		QuitSelf: func() {
+			steps = append(steps, "quit_self")
+		},
+	})
+	if err != nil {
+		t.Fatalf("PrepareAndLaunchUpgrade failed: %v", err)
+	}
+	want := "stop_writes->checkpoint->stop_engine->stop_all_helpers->launch->quit_self"
+	if got := strings.Join(steps, "->"); got != want {
+		t.Fatalf("hook order = %q, want %q", got, want)
+	}
+
+	// If LaunchInstaller fails, QuitSelf MUST NOT be invoked.
+	quitCalled := false
+	err = updater.PrepareAndLaunchUpgrade(context.Background(), installer, sumHex, updater.UpgradeHooks{
+		StopAllHelpers:  func(context.Context) error { return nil },
+		LaunchInstaller: func(context.Context, string) error { return fmt.Errorf("launch boom") },
+		QuitSelf:        func() { quitCalled = true },
+	})
+	if err == nil || quitCalled {
+		t.Fatalf("expected error without QuitSelf on launch failure: err=%v quitCalled=%v", err, quitCalled)
+	}
+
+	// If SHA-256 mismatches, NO hook (not even StopWrites or QuitSelf) may run.
+	anyRan := false
+	err = updater.PrepareAndLaunchUpgrade(context.Background(), installer, strings.Repeat("0", 64), updater.UpgradeHooks{
+		StopWrites:      func(context.Context) error { anyRan = true; return nil },
+		StopAllHelpers:  func(context.Context) error { anyRan = true; return nil },
+		LaunchInstaller: func(context.Context, string) error { anyRan = true; return nil },
+		QuitSelf:        func() { anyRan = true },
+	})
+	if err == nil || anyRan {
+		t.Fatalf("SHA mismatch must abort before any hook runs: err=%v anyRan=%v", err, anyRan)
+	}
+}

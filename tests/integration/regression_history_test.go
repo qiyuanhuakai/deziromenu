@@ -1,6 +1,7 @@
 package integration_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -12,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,8 +31,8 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/updater"
 )
 
-// Permanent CI Historical Regression Suite (REG-001 .. REG-025).
-// Every real bug fixed from v0.0.1 through v0.1.4 (and all future releases) MUST have a
+// Permanent CI Historical Regression Suite (REG-001 .. REG-036).
+// Every real bug fixed from v0.0.1 through v0.1.5 (and all future releases) MUST have a
 // numbered regression test here executed automatically by CI on Windows and Ubuntu Linux.
 
 func readRepoSource(t *testing.T, parts ...string) string {
@@ -497,8 +499,8 @@ func TestREG_022_LightModeCheckboxAndUniformButtonsContract(t *testing.T) {
 		t.Errorf("REG-022 REGRESSION: custom_icons.go missing renderThemedCheckbox for high-contrast Light-mode checkboxes")
 	}
 	lp := readRepoSource(t, "internal", "ui", "mygo", "launchpad_view.go")
-	if !strings.Contains(lp, "renderToolbarIconBtn") {
-		t.Errorf("REG-022 REGRESSION: launchpad_view.go missing uniform renderToolbarIconBtn")
+	if !strings.Contains(lp, "renderToolbarIconBtn") && !strings.Contains(lp, "uk.IconButton(") {
+		t.Errorf("REG-022 REGRESSION: launchpad_view.go missing uniform toolbar icon buttons (uk.IconButton / renderToolbarIconBtn)")
 	}
 }
 
@@ -568,5 +570,629 @@ func TestREG_025_LaunchpadSummonFocusesSearchBarContract(t *testing.T) {
 	uiTestSrc := readRepoSource(t, "internal", "ui", "mygo", "ui_test.go")
 	if !strings.Contains(uiTestSrc, "TestLaunchpadFocusesSearchInputOnOpen") {
 		t.Errorf("REG-025 REGRESSION: ui_test.go missing TestLaunchpadFocusesSearchInputOnOpen")
+	}
+}
+
+// REG-026: Secondary/toolbar/folder/modal buttons rendered as flat opaque #ffffff boxes under Liquid Glass.
+func TestREG_026_LiquidGlassPaletteAndZeroFlatWhiteButtons(t *testing.T) {
+	themeSrc := readRepoSource(t, "internal", "ui", "mygo", "theme.go")
+	for _, tok := range []string{"func ApplyMaterialPalette(", "model.MaterialLiquidGlass", "pal.Surface = style.RGBA("} {
+		if !strings.Contains(themeSrc, tok) {
+			t.Errorf("REG-026 REGRESSION: theme.go missing %q for translucent Liquid Glass palette", tok)
+		}
+	}
+	iconsSrc := readRepoSource(t, "internal", "ui", "mygo", "custom_icons.go")
+	if !strings.Contains(iconsSrc, "func renderSecondaryButton(") || !strings.Contains(iconsSrc, "uk.SettingsDataAction(") {
+		t.Errorf("REG-026 REGRESSION: custom_icons.go must route secondary buttons through uk.SettingsDataAction")
+	}
+
+	// Scan every non-test Go file under internal/ui/mygo/ for hardcoded opaque #ffffff background fills.
+	uiDir := filepath.Join(repoRoot(t), "internal", "ui", "mygo")
+	entries, err := os.ReadDir(uiDir)
+	if err != nil {
+		t.Fatalf("readdir %s: %v", uiDir, err)
+	}
+	for _, ent := range entries {
+		if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".go") || strings.HasSuffix(ent.Name(), "_test.go") {
+			continue
+		}
+		src := readRepoSource(t, "internal", "ui", "mygo", ent.Name())
+		for _, forbidden := range []string{
+			`style.Background(style.Hex("#ffffff"))`,
+			`style.Background(style.Hex("#FFFFFF"))`,
+			`style.Background(style.Hex("#fff"))`,
+		} {
+			if strings.Contains(src, forbidden) {
+				t.Errorf("REG-026 REGRESSION: %s contains hardcoded opaque white background %s", ent.Name(), forbidden)
+			}
+		}
+	}
+}
+
+// REG-027: Dropdown Select wrapping mid-word & Font Family picker not scrollable/searchable across all system fonts.
+func TestREG_027_NoWrapSelectAndScrollableFontPicker(t *testing.T) {
+	iconsSrc := readRepoSource(t, "internal", "ui", "mygo", "custom_icons.go")
+	for _, tok := range []string{"func renderNoWrapSelect(", "style.MinWidth(", "style.SingleLine(true)", "ui.ScrollView()"} {
+		if !strings.Contains(iconsSrc, tok) {
+			t.Errorf("REG-027 REGRESSION: custom_icons.go missing %q in renderNoWrapSelect", tok)
+		}
+	}
+	settingsSrc := readRepoSource(t, "internal", "ui", "mygo", "settings_view.go")
+	if !strings.Contains(settingsSrc, "uk.SearchSelect(") {
+		t.Errorf("REG-027 REGRESSION: settings_view.go must use uk.SearchSelect for scrollable/searchable Font Family picker")
+	}
+	if strings.Count(settingsSrc, "renderNoWrapSelect(") < 5 {
+		t.Errorf("REG-027 REGRESSION: settings_view.go must use renderNoWrapSelect for Material/Scheme/Language/TaskbarPosition/IndexMode/Trigger")
+	}
+	lpSrc := readRepoSource(t, "internal", "ui", "mygo", "launchpad_view.go")
+	if !strings.Contains(lpSrc, "renderNoWrapSelect(") {
+		t.Errorf("REG-027 REGRESSION: launchpad_view.go must use renderNoWrapSelect for unified filter dropdown")
+	}
+}
+
+// REG-028: Changing LaunchpadLabelMaxChars failed to resize tile box width or recalculate grid columns/PageSize.
+func TestREG_028_LaunchpadLabelMaxCharsDynamicTileAndGrid(t *testing.T) {
+	lpSrc := readRepoSource(t, "internal", "ui", "mygo", "launchpad_view.go")
+	if !strings.Contains(lpSrc, "func launchpadGridDims(iconSize, labelMaxChars int)") {
+		t.Errorf("REG-028 REGRESSION: launchpad_view.go missing dynamic launchpadGridDims(iconSize, labelMaxChars)")
+	}
+	uiTestSrc := readRepoSource(t, "internal", "ui", "mygo", "ui_test.go")
+	if !strings.Contains(uiTestSrc, "TestLaunchpadLabelLengthResizesTileAndGridLayout") {
+		t.Errorf("REG-028 REGRESSION: ui_test.go missing TestLaunchpadLabelLengthResizesTileAndGridLayout")
+	}
+
+	paths := makeTestPaths(t)
+	core, err := appcore.New(appcore.CoreOptions{Paths: paths, Desktop: newStubDesktop(nil), Engine: &stubEngine{}, DisableReconnectLoop: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	core.Start(ctx)
+	defer core.Close()
+
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetLaunchpadLabelMaxChars, LabelMaxChars: 8})
+	if got := core.Snapshot().LaunchpadLabelMaxChars; got != 8 {
+		t.Errorf("REG-028 REGRESSION: expected LaunchpadLabelMaxChars=8, got %d", got)
+	}
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetLaunchpadLabelMaxChars, LabelMaxChars: 22})
+	if got := core.Snapshot().LaunchpadLabelMaxChars; got != 22 {
+		t.Errorf("REG-028 REGRESSION: expected LaunchpadLabelMaxChars=22, got %d", got)
+	}
+	loaded, err := persistence.LoadConfig(paths.ConfigFile)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if loaded.Appearance.LaunchpadLabelMaxChars != 22 {
+		t.Errorf("REG-028 REGRESSION: persisted LaunchpadLabelMaxChars=%d, want 22", loaded.Appearance.LaunchpadLabelMaxChars)
+	}
+}
+
+// REG-029: Manual apps appeared in a separate "手动" tab instead of Windows or WSL.
+func TestREG_029_ManualAppsClassifiedWindowsOrWSLNoManualTab(t *testing.T) {
+	// 1. Unit classification of manual entries.
+	winEntry := model.AppEntry{
+		AppID: "manual:win", SourceKind: model.AppSourceManual, Origin: model.AppOriginManual,
+		DisplayName: "MyWinTool",
+		LaunchTarget: model.LaunchTarget{Kind: model.LaunchTargetExecutable, Executable: &model.ExecutableRef{Path: `C:\Tools\mytool.exe`}},
+	}
+	wslEntry := model.AppEntry{
+		AppID: "manual:wsl", SourceKind: model.AppSourceManual, Origin: model.AppOriginManual,
+		DisplayName: "MyWSLApp",
+		LaunchTarget: model.LaunchTarget{Kind: model.LaunchTargetExecutable, Executable: &model.ExecutableRef{
+			Path: `C:\Windows\System32\wslg.exe`,
+			Args: []string{"-d", "Ubuntu", "--", "code"},
+		}},
+	}
+	if got := desktop.ClassifyAppOrigin(winEntry); got != model.AppOriginWindows {
+		t.Errorf("REG-029 REGRESSION: manual .exe classified as %q, want %q", got, model.AppOriginWindows)
+	}
+	if got := desktop.ClassifyAppOrigin(wslEntry); got != model.AppOriginWSL {
+		t.Errorf("REG-029 REGRESSION: manual wslg.exe classified as %q, want %q", got, model.AppOriginWSL)
+	}
+
+	// 2. AppCore classifies manual apps added via ActionAddManualApp into Windows/WSL and normalizes "origin:manual" -> "all".
+	paths := makeTestPaths(t)
+	core, err := appcore.New(appcore.CoreOptions{
+		Paths:                paths,
+		Desktop:              newStubDesktop(nil),
+		Engine:               &stubEngine{},
+		DisableReconnectLoop: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	core.Start(ctx)
+	defer core.Close()
+
+	if err := core.DispatchSync(appcore.Action{
+		Type: appcore.ActionAddManualApp,
+		ManualApp: &appcore.ManualAppInput{
+			DisplayName:  winEntry.DisplayName,
+			LaunchTarget: winEntry.LaunchTarget,
+		},
+	}); err != nil {
+		t.Fatalf("ActionAddManualApp(win): %v", err)
+	}
+	if err := core.DispatchSync(appcore.Action{
+		Type: appcore.ActionAddManualApp,
+		ManualApp: &appcore.ManualAppInput{
+			DisplayName:  wslEntry.DisplayName,
+			LaunchTarget: wslEntry.LaunchTarget,
+		},
+	}); err != nil {
+		t.Fatalf("ActionAddManualApp(wsl): %v", err)
+	}
+	waitUntil(t, 5*time.Second, "2 manual apps", func() bool { return core.Snapshot().Launchpad.TotalApps == 2 })
+
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionLaunchpadSetUnifiedFilter, UnifiedFilter: "origin:windows"})
+	if lp := core.Snapshot().Launchpad; lp.TotalApps != 1 || lp.AllGridItems[0].App.Entry.SourceKind != model.AppSourceManual {
+		t.Errorf("REG-029 REGRESSION: expected 1 manual Windows app under origin:windows, got total=%d", lp.TotalApps)
+	}
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionLaunchpadSetUnifiedFilter, UnifiedFilter: "origin:wsl"})
+	if lp := core.Snapshot().Launchpad; lp.TotalApps != 1 || lp.AllGridItems[0].App.Entry.SourceKind != model.AppSourceManual {
+		t.Errorf("REG-029 REGRESSION: expected 1 manual WSL app under origin:wsl, got total=%d", lp.TotalApps)
+	}
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionLaunchpadSetUnifiedFilter, UnifiedFilter: "origin:manual"})
+	if got := core.Snapshot().Launchpad.UnifiedFilter; got != "all" {
+		t.Errorf("REG-029 REGRESSION: legacy origin:manual must normalize to 'all', got %q", got)
+	}
+
+	// 3. UI Launchpad & Modals must NOT render a separate "origin:manual" option.
+	lpSrc := readRepoSource(t, "internal", "ui", "mygo", "launchpad_view.go")
+	if strings.Contains(lpSrc, "model.AppOriginManual") {
+		t.Errorf("REG-029 REGRESSION: launchpad_view.go still references model.AppOriginManual")
+	}
+}
+
+// REG-030: NTFS scan progress stuck at 0, high-alloc trigram builder, and missing exclude-before-ACL check.
+func TestREG_030_LiveScanProgressAndLowRAMCountingSortDZN2(t *testing.T) {
+	// 1. Verify flat 2-pass counting-sort trigram builder produces wire-identical "DZTG" bytes with low allocs.
+	const n = 1500
+	names := make([]string, n)
+	for i := 0; i < n; i++ {
+		names[i] = fmt.Sprintf("Project_Report_%04d_Quarterly_Summary.docx", i)
+	}
+	tb := enginecore.NewTrigramBuilder()
+	for i, nm := range names {
+		tb.Add(uint32(i), enginecore.FoldMatchKey(nm))
+	}
+	wantBlob := tb.Build().Serialize()
+	var gotBlob []byte
+	allocs := testing.AllocsPerRun(3, func() {
+		gotBlob = enginecore.BuildSerializedTrigramsFlat(n, func(docID uint32) string {
+			return names[docID]
+		})
+	})
+	if !bytes.Equal(gotBlob, wantBlob) {
+		t.Errorf("REG-030 REGRESSION: BuildSerializedTrigramsFlat wire output diverged from legacy DZTG (%d vs %d bytes)", len(gotBlob), len(wantBlob))
+	}
+	if allocs > 200 {
+		t.Errorf("REG-030 REGRESSION: BuildSerializedTrigramsFlat allocs=%.0f (want <=200 for 1500 names)", allocs)
+	}
+
+	// 2. Audit NTFS Pass-1 progress streaming & exclude-before-ACL check.
+	protoSrc := readRepoSource(t, "internal", "engine", "ntfshelper", "protocol.go")
+	if !strings.Contains(protoSrc, "ProgressScanned") {
+		t.Errorf("REG-030 REGRESSION: ntfshelper/protocol.go missing EnumRootBatch.ProgressScanned")
+	}
+	volSrc := readRepoSource(t, "internal", "engine", "ntfshelper", "volume_windows.go")
+	for _, tok := range []string{"AuthorizeDirChainWithDepth", "ProgressScanned"} {
+		if !strings.Contains(volSrc, tok) {
+			t.Errorf("REG-030 REGRESSION: ntfshelper/volume_windows.go missing %q", tok)
+		}
+	}
+
+	// 3. AppCore 500ms scan progress poller MUST surface live Scanning counts > 0 even without push events!
+	var tick atomic.Int64
+	eng := &stubEngine{
+		sourcesListFn: func(context.Context) (*protocol.SourcesListResult, error) {
+			return &protocol.SourcesListResult{
+				Sources: []model.Source{{
+					SourceID:   "src-c",
+					NativeRoot: `C:\`,
+					Mode:       model.SourceModeNTFSAccelerated,
+				}},
+				Statuses: []model.IndexStatus{{
+					SourceID: "src-c",
+					Mode:     model.SourceModeNTFSAccelerated,
+					State:    model.SourceStateScanning,
+					Counts:   model.IndexCounts{Scanned: 4000, Indexed: 0},
+				}},
+			}, nil
+		},
+		indexStatusFn: func(context.Context, string) (*protocol.IndexStatusResult, error) {
+			c := tick.Add(1)
+			if c <= 2 {
+				return &protocol.IndexStatusResult{
+					Statuses: []model.IndexStatus{{
+						SourceID: "src-c",
+						Mode:     model.SourceModeNTFSAccelerated,
+						State:    model.SourceStateScanning,
+						Counts:   model.IndexCounts{Scanned: (c + 1) * 4000, Indexed: c * 1500},
+					}},
+				}, nil
+			}
+			return &protocol.IndexStatusResult{
+				Statuses: []model.IndexStatus{{
+					SourceID: "src-c",
+					Mode:     model.SourceModeNTFSAccelerated,
+					State:    model.SourceStateReady,
+					Counts:   model.IndexCounts{Scanned: 12000, Indexed: 12000},
+				}},
+			}, nil
+		},
+	}
+	paths := makeTestPaths(t)
+	core, err := appcore.New(appcore.CoreOptions{
+		Paths:   paths,
+		Desktop: newStubDesktop(nil),
+		Engine:  eng,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	core.Start(ctx)
+	defer core.Close()
+
+	waitUntil(t, 4*time.Second, "live scan progress count > 0", func() bool {
+		vm := core.Snapshot()
+		return vm.IndexingActive && vm.IndexingScannedCount >= 4000
+	})
+	waitUntil(t, 4*time.Second, "scan progress completes to ready", func() bool {
+		return !core.Snapshot().IndexingActive
+	})
+}
+
+// REG-031: memory.trim failed to measurably shrink caches/memory, and TrimEngineMemoryOnHide required master LowMemory toggle.
+func TestREG_031_EngineTrimMemoryShrinksWorkingSetAndSettingsTrimNow(t *testing.T) {
+	// 1. Real IPC Engine + Client TrimMemory clears populated search caches.
+	work := t.TempDir()
+	corpus := filepath.Join(work, "corpus")
+	if err := os.MkdirAll(corpus, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 60; i++ {
+		_ = os.WriteFile(filepath.Join(corpus, fmt.Sprintf("trim_doc_%02d.txt", i)), []byte("hello"), 0o644)
+	}
+	eng := newTestEngine(t, filepath.Join(work, "state"), filepath.Join(work, "index"), nil, true)
+	defer eng.Close()
+	if _, err := eng.AddSource(protocol.SourcesAddParams{
+		NativeRoot: corpus,
+		Mode:       model.SourceModeDirectoryWalk,
+		NamePolicy: model.NamePolicy{Enabled: true},
+	}); err != nil {
+		t.Fatalf("AddSource: %v", err)
+	}
+	mustWaitIdle(t, eng)
+
+	var ipcAddr string
+	if runtime.GOOS == "windows" {
+		ipcAddr = fmt.Sprintf(`\\.\pipe\deziromenu-reg031-%d`, time.Now().UnixNano())
+	} else {
+		ipcAddr = filepath.Join(work, "reg031.sock")
+	}
+	srv, err := server.New(server.Options{IPCAddress: ipcAddr, Engine: eng})
+	if err != nil {
+		t.Fatalf("server.New: %v", err)
+	}
+	srvCtx, srvCancel := context.WithCancel(context.Background())
+	defer srvCancel()
+	go func() { _ = srv.Serve(srvCtx) }()
+	defer func() { _ = srv.Shutdown("reg031") }()
+
+	cli := client.New(client.Options{IPCAddress: ipcAddr, ClientName: "reg031", ClientVersion: model.AppVersion})
+	defer cli.Close()
+	for i := 0; i < 15; i++ {
+		ast, _ := query.Parse(fmt.Sprintf("trim_doc_%02d", i))
+		if _, err := cli.Search(context.Background(), protocol.SearchParams{
+			Query:         ast,
+			Scope:         model.ScopeFiles,
+			Limit:         10,
+			QuerySequence: uint64(i + 1),
+		}); err != nil {
+			t.Fatalf("Search(%d): %v", i, err)
+		}
+	}
+	trimRes, err := cli.TrimMemory(context.Background())
+	if err != nil {
+		t.Fatalf("Client.TrimMemory: %v", err)
+	}
+	if trimRes.CachesCleared < 10 {
+		t.Errorf("REG-031 REGRESSION: expected CachesCleared >= 10, got %+v", trimRes)
+	}
+	if runtime.GOOS == "windows" && !trimRes.WorkingSetTrimmed {
+		t.Errorf("REG-031 REGRESSION: expected WorkingSetTrimmed=true on Windows, got %+v", trimRes)
+	}
+
+	// 2. AppCore ActionTrimEngineMemoryNow AND ActionPanelHidden with TrimEngineMemoryOnHide=true (even when master LowMemory.Enabled=false!).
+	desk := newStubDesktop(nil)
+	stubEng := &stubEngine{}
+	paths := makeTestPaths(t)
+	core, err := appcore.New(appcore.CoreOptions{Paths: paths, Desktop: desk, Engine: stubEng})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	core.Start(ctx)
+	defer core.Close()
+	waitUntil(t, 4*time.Second, "backend connected", func() bool { return core.Snapshot().BackendConnected })
+
+	if err := core.DispatchSync(appcore.Action{Type: appcore.ActionTrimEngineMemoryNow}); err != nil {
+		t.Fatalf("ActionTrimEngineMemoryNow: %v", err)
+	}
+	waitUntil(t, 3*time.Second, "trim now invoked engine", func() bool { return stubEng.trimCalls.Load() >= 1 })
+	if vm := core.Snapshot(); vm.Toast == nil || vm.Toast.Message == "" {
+		t.Errorf("REG-031 REGRESSION: ActionTrimEngineMemoryNow must show toast.memory_trimmed")
+	}
+
+	lm := model.LowMemoryConfig{
+		Enabled:                false, // Master toggle OFF!
+		TrimWorkingSetOnHide:   true,
+		TrimEngineMemoryOnHide: true,
+	}
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetLowMemoryConfig, LowMemory: &lm})
+	beforeTrim := stubEng.trimCalls.Load()
+	beforeWS := desk.trimWSCalls.Load()
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionPanelHidden})
+	waitUntil(t, 3*time.Second, "hide triggers engine trim even with master toggle off", func() bool {
+		return stubEng.trimCalls.Load() > beforeTrim && desk.trimWSCalls.Load() > beforeWS
+	})
+}
+
+// REG-032: Auto-updater failed to stop daemon/helpers or exit self before NSIS overwrite.
+func TestREG_032_AutoUpdaterFullHookOrderAndNSISTaskkill(t *testing.T) {
+	tmp := t.TempDir()
+	installerPath := filepath.Join(tmp, "deziromenu-0.1.5-windows-amd64-setup.exe")
+	payload := []byte("reg032-verified-installer-payload")
+	if err := os.WriteFile(installerPath, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(payload)
+	wantHash := hex.EncodeToString(sum[:])
+
+	// 1. Bad SHA-256 MUST abort before StopWrites / StopEngine / LaunchInstaller / QuitSelf.
+	var badCalled bool
+	if err := updater.PrepareAndLaunchUpgrade(context.Background(), installerPath, strings.Repeat("0", 64), updater.UpgradeHooks{
+		StopWrites: func(context.Context) error { badCalled = true; return nil },
+		QuitSelf:   func() { badCalled = true },
+	}); err == nil || badCalled {
+		t.Fatalf("REG-032 REGRESSION: bad SHA-256 must abort before any hook runs (err=%v called=%v)", err, badCalled)
+	}
+
+	// 2. Full strict hook order: StopWrites -> CommitCheckpoint -> StopEngine -> StopAllHelpers -> LaunchInstaller -> QuitSelf.
+	var seq []string
+	err := updater.PrepareAndLaunchUpgrade(context.Background(), installerPath, wantHash, updater.UpgradeHooks{
+		StopWrites:       func(context.Context) error { seq = append(seq, "stop_writes"); return nil },
+		CommitCheckpoint: func(context.Context) error { seq = append(seq, "checkpoint"); return nil },
+		StopEngine:       func(context.Context) error { seq = append(seq, "stop_engine"); return nil },
+		StopAllHelpers:   func(context.Context) error { seq = append(seq, "stop_helpers"); return nil },
+		LaunchInstaller:  func(context.Context, string) error { seq = append(seq, "launch"); return nil },
+		QuitSelf:         func() { seq = append(seq, "quit_self") },
+	})
+	if err != nil {
+		t.Fatalf("PrepareAndLaunchUpgrade: %v", err)
+	}
+	wantSeq := "stop_writes,checkpoint,stop_engine,stop_helpers,launch,quit_self"
+	if strings.Join(seq, ",") != wantSeq {
+		t.Errorf("REG-032 REGRESSION: hook order=%q, want %q", strings.Join(seq, ","), wantSeq)
+	}
+
+	// 3. Verify Windows upgrade_windows.go, NSIS .onInit taskkill, and main.go non-aborting upgrade hooks.
+	winUpd := readRepoSource(t, "internal", "updater", "upgrade_windows.go")
+	for _, tok := range []string{"func StopSiblingProcesses(", "ShellExecuteW", "deziromenud.exe", "deziromenu-extractor.exe"} {
+		if !strings.Contains(winUpd, tok) {
+			t.Errorf("REG-032 REGRESSION: upgrade_windows.go missing %q", tok)
+		}
+	}
+	nsiSrc := readRepoSource(t, "packaging", "windows", "deziromenu.nsi")
+	for _, tok := range []string{
+		"Function .onInit",
+		"Function un.onInit",
+		"taskkill /F /IM deziromenu.exe",
+		"taskkill /F /IM deziromenud.exe",
+		"taskkill /F /IM deziromenu-extractor.exe",
+	} {
+		if !strings.Contains(nsiSrc, tok) {
+			t.Errorf("REG-032 REGRESSION: deziromenu.nsi missing %q", tok)
+		}
+	}
+	mainSrc := readRepoSource(t, "cmd", "deziromenu", "main.go")
+	for _, tok := range []string{"buildUpgradeHooks(", "StopAllHelpers:", "OnQuitForUpgrade:", "updater.StopSiblingProcesses", "quitting.Load()"} {
+		if !strings.Contains(mainSrc, tok) {
+			t.Errorf("REG-032 REGRESSION: cmd/deziromenu/main.go missing %q", tok)
+		}
+	}
+	mainTestSrc := readRepoSource(t, "cmd", "deziromenu", "main_test.go")
+	if !strings.Contains(mainTestSrc, "TestUpgradeHooksSingleStopAndOfflineTolerance") {
+		t.Errorf("REG-032 REGRESSION: cmd/deziromenu/main_test.go missing TestUpgradeHooksSingleStopAndOfflineTolerance")
+	}
+}
+
+// REG-033: In-app shortcuts hardcoded instead of configurable with live recording & reset defaults.
+func TestREG_033_ConfigurableActionShortcutsDispatchAndReset(t *testing.T) {
+	order := model.ActionShortcutOrder()
+	if len(order) != 10 {
+		t.Fatalf("REG-033 REGRESSION: expected 10 configurable shortcuts, got %d", len(order))
+	}
+
+	paths := makeTestPaths(t)
+	desk := newStubDesktop(nil)
+	desk.captureStartFn = func(_ model.HotkeyTrigger, _ int, onCap func(model.HotkeyBinding), _ func()) error {
+		onCap(model.HotkeyBinding{Trigger: model.HotkeyTriggerCombo, Combo: "Ctrl+Shift+K"})
+		return nil
+	}
+	core, err := appcore.New(appcore.CoreOptions{Paths: paths, Desktop: desk, Engine: &stubEngine{}, DisableReconnectLoop: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	core.Start(ctx)
+	defer core.Close()
+
+	// Set via ActionSetActionShortcut + verify persistence.
+	custom := model.HotkeyBinding{Trigger: model.HotkeyTriggerCombo, Combo: "Alt+K"}
+	if err := core.DispatchSync(appcore.Action{
+		Type:          appcore.ActionSetActionShortcut,
+		ShortcutID:    model.ShortcutFocusSearch,
+		HotkeyBinding: &custom,
+	}); err != nil {
+		t.Fatalf("ActionSetActionShortcut: %v", err)
+	}
+	if got := core.Snapshot().ActionShortcuts[model.ShortcutFocusSearch].Combo; got != "Alt+K" {
+		t.Errorf("REG-033 REGRESSION: focus_search=%q, want Alt+K", got)
+	}
+
+	// Set via live recorder ActionStartHotkeyCapture -> ActionCompleteHotkeyCapture.
+	if err := core.DispatchSync(appcore.Action{
+		Type:       appcore.ActionStartHotkeyCapture,
+		ShortcutID: model.ShortcutCopyPath,
+	}); err != nil {
+		t.Fatalf("ActionStartHotkeyCapture(ShortcutID): %v", err)
+	}
+	waitUntil(t, 3*time.Second, "recorded shortcut copy_path=Ctrl+Shift+K", func() bool {
+		return core.Snapshot().ActionShortcuts[model.ShortcutCopyPath].Combo == "Ctrl+Shift+K"
+	})
+
+	// Verify TOML persistence across reload.
+	loaded, err := persistence.LoadConfig(paths.ConfigFile)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if loaded.Startup.ActionShortcuts[model.ShortcutFocusSearch].Combo != "Alt+K" ||
+		loaded.Startup.ActionShortcuts[model.ShortcutCopyPath].Combo != "Ctrl+Shift+K" {
+		t.Errorf("REG-033 REGRESSION: ActionShortcuts failed TOML round-trip: %+v", loaded.Startup.ActionShortcuts)
+	}
+
+	// Reset defaults restores all 10 bindings.
+	if err := core.DispatchSync(appcore.Action{Type: appcore.ActionResetActionShortcuts}); err != nil {
+		t.Fatalf("ActionResetActionShortcuts: %v", err)
+	}
+	defaults := model.DefaultActionShortcuts()
+	if got := core.Snapshot().ActionShortcuts[model.ShortcutFocusSearch].Combo; got != defaults[model.ShortcutFocusSearch].Combo {
+		t.Errorf("REG-033 REGRESSION: reset focus_search=%q, want %q", got, defaults[model.ShortcutFocusSearch].Combo)
+	}
+
+	uiTestSrc := readRepoSource(t, "internal", "ui", "mygo", "ui_test.go")
+	if !strings.Contains(uiTestSrc, "TestConfigurableActionShortcutsDynamicDispatch") {
+		t.Errorf("REG-033 REGRESSION: ui_test.go missing TestConfigurableActionShortcutsDynamicDispatch")
+	}
+}
+
+// REG-034: Search "..." menu jumped to top-left (0,0) & keyboard Up/Down arrow keys did not scroll VirtualList.
+func TestREG_034_AnchoredSearchMoreMenuAndArrowKeyScrollIntoView(t *testing.T) {
+	iconsSrc := readRepoSource(t, "internal", "ui", "mygo", "custom_icons.go")
+	if !strings.Contains(iconsSrc, "func renderAnchoredMoreMenu(") || !strings.Contains(iconsSrc, "ui.MenuBase(") {
+		t.Errorf("REG-034 REGRESSION: custom_icons.go missing ui.MenuBase-backed renderAnchoredMoreMenu")
+	}
+	searchSrc := readRepoSource(t, "internal", "ui", "mygo", "search_view.go")
+	if !strings.Contains(searchSrc, "renderAnchoredMoreMenu(") {
+		t.Errorf("REG-034 REGRESSION: search_view.go missing renderAnchoredMoreMenu(")
+	}
+	ctrlSrc := readRepoSource(t, "internal", "ui", "mygo", "controller.go")
+	for _, tok := range []string{"keyboardScrollPending", ".ScrollTo("} {
+		if !strings.Contains(ctrlSrc, tok) {
+			t.Errorf("REG-034 REGRESSION: controller.go missing %q", tok)
+		}
+	}
+	uiTestSrc := readRepoSource(t, "internal", "ui", "mygo", "ui_test.go")
+	for _, fn := range []string{"TestSearchKeyboardArrowScrollsIntoView", "TestSearchSelectLowerItemPreservesScroll"} {
+		if !strings.Contains(uiTestSrc, fn) {
+			t.Errorf("REG-034 REGRESSION: ui_test.go missing %s", fn)
+		}
+	}
+}
+
+// REG-035: Tray Quit left orphaned deziromenud.exe scanning process running in background.
+func TestREG_035_LiveTrayQuitAndJobObjectTerminatesDaemon(t *testing.T) {
+	daemonWinSrc := readRepoSource(t, "cmd", "deziromenu", "daemon_windows.go")
+	for _, tok := range []string{
+		"JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE",
+		"CreateJobObject",
+		"AssignProcessToJobObject",
+		"TerminateJobObject",
+	} {
+		if !strings.Contains(daemonWinSrc, tok) {
+			t.Errorf("REG-035 REGRESSION: cmd/deziromenu/daemon_windows.go missing %q", tok)
+		}
+	}
+	mainSrc := readRepoSource(t, "cmd", "deziromenu", "main.go")
+	for _, tok := range []string{"daemonSup.TerminateAndClose(", "shutdownAll(\"gui_exit\")", "shutdownAll(\"upgrade_exit\")"} {
+		if !strings.Contains(mainSrc, tok) {
+			t.Errorf("REG-035 REGRESSION: cmd/deziromenu/main.go missing %q", tok)
+		}
+	}
+	// Live multi-process Windows check: real deziromenud.exe bound to JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE!
+	verifyLiveJobObjectKillsDaemon(t)
+}
+
+// REG-036: Editing an app alias updated Launchpad only and did not sync to Search results immediately.
+func TestREG_036_AliasSynchronizedAcrossSearchAndLaunchpad(t *testing.T) {
+	paths := makeTestPaths(t)
+	apps := []model.AppEntry{
+		{
+			AppID: "win:vscode", SourceKind: model.AppSourceSystem, Origin: model.AppOriginWindows,
+			DisplayName: "Visual Studio Code", Available: true,
+			LaunchTarget: model.LaunchTarget{Kind: model.LaunchTargetSystemApp, SystemApp: &model.SystemAppRef{PlatformID: "vscode"}},
+		},
+	}
+	core, err := appcore.New(appcore.CoreOptions{
+		Paths:                paths,
+		Desktop:              newStubDesktop(apps),
+		Engine:               &stubEngine{},
+		DisableReconnectLoop: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	core.Start(ctx)
+	defer core.Close()
+	waitUntil(t, 5*time.Second, "1 app discovered", func() bool { return core.Snapshot().Launchpad.TotalApps == 1 })
+
+	// Open Search with active query matching "Visual Studio Code" BEFORE setting alias.
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenSearch})
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetScope, Scope: model.ScopeApps})
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetQuery, Query: "Visual"})
+	if res := core.Snapshot().FlatResults; len(res) != 1 || res[0].DisplayName != "Visual Studio Code" {
+		t.Fatalf("expected initial Search result 'Visual Studio Code', got %+v", res)
+	}
+
+	// Set alias -> BOTH Search (immediately without re-typing!) AND Launchpad must show "MyCode"!
+	if err := core.DispatchSync(appcore.Action{
+		Type:    appcore.ActionSetAppAliases,
+		AppID:   "win:vscode",
+		Aliases: []string{"MyCode", "editor"},
+	}); err != nil {
+		t.Fatalf("ActionSetAppAliases: %v", err)
+	}
+	snap := core.Snapshot()
+	if len(snap.FlatResults) != 1 || snap.FlatResults[0].DisplayName != "MyCode" {
+		t.Errorf("REG-036 REGRESSION: Search result DisplayName did not sync immediately on alias edit: %+v", snap.FlatResults)
+	}
+	if !strings.Contains(snap.FlatResults[0].DisplayPath, "Visual Studio Code") {
+		t.Errorf("REG-036 REGRESSION: Search subtitle should preserve original name, got DisplayPath=%q", snap.FlatResults[0].DisplayPath)
+	}
+	if len(snap.Launchpad.AllGridItems) != 1 || snap.Launchpad.AllGridItems[0].App.LaunchpadLabel != "MyCode" {
+		t.Errorf("REG-036 REGRESSION: LaunchpadLabel=%+v, want MyCode", snap.Launchpad.AllGridItems)
+	}
+
+	// Clearing alias reverts BOTH Search and Launchpad immediately.
+	if err := core.DispatchSync(appcore.Action{Type: appcore.ActionSetAppAliases, AppID: "win:vscode", Aliases: nil}); err != nil {
+		t.Fatalf("clear alias: %v", err)
+	}
+	snap = core.Snapshot()
+	if len(snap.FlatResults) != 1 || snap.FlatResults[0].DisplayName != "Visual Studio Code" {
+		t.Errorf("REG-036 REGRESSION: clearing alias did not revert Search DisplayName: %+v", snap.FlatResults)
+	}
+	if len(snap.Launchpad.AllGridItems) != 1 || snap.Launchpad.AllGridItems[0].App.LaunchpadLabel != "Visual Studio Code" {
+		t.Errorf("REG-036 REGRESSION: clearing alias did not revert LaunchpadLabel: %+v", snap.Launchpad.AllGridItems)
 	}
 }

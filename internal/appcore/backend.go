@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -77,6 +78,10 @@ func (c *Core) handleBackendDisconnectedLocked(err error) {
 		c.subCancel()
 		c.subCancel = nil
 	}
+	if c.scanPollCancel != nil {
+		c.scanPollCancel()
+		c.scanPollCancel = nil
+	}
 	// Spec v0.1.2: Do NOT spam top-of-window banners on startup/transient disconnect;
 	// keep status visible inside Settings & Diagnostics while app launchpad remains 100% usable.
 	c.vm.Banner = nil
@@ -127,6 +132,16 @@ func (c *Core) startEventSubscriptionLocked() {
 		}
 		if res != nil && res.ResyncRequired {
 			c.spawnSourcesRefresh()
+		}
+		// Keep event subscription alive if the server ended a stream cleanly while still connected (v0.1.5).
+		if subCtx.Err() == nil && !c.opts.DisableReconnectLoop {
+			timer := time.NewTimer(500 * time.Millisecond)
+			select {
+			case <-subCtx.Done():
+				timer.Stop()
+			case <-timer.C:
+				c.emitInternal(internalEvent{kind: evResubscribe})
+			}
 		}
 	}()
 }
@@ -410,6 +425,7 @@ func (c *Core) refreshIndexingProgressLocked() {
 		c.vm.IndexingScannedCount = scanned
 		c.vm.IndexingMode = activeMode
 		c.vm.IndexingSummaryText = i18n.Tf(locale, "scan.progress.scanning", activeLabel, scanned, localizedMode(locale, activeMode))
+		c.syncScanProgressPollerLocked()
 		return
 	}
 	if pausedLabel != "" {
@@ -417,6 +433,7 @@ func (c *Core) refreshIndexingProgressLocked() {
 		c.vm.IndexingScannedCount = 0
 		c.vm.IndexingMode = ""
 		c.vm.IndexingSummaryText = i18n.Tf(locale, "scan.progress.paused", pausedLabel)
+		c.syncScanProgressPollerLocked()
 		return
 	}
 	if readyLabel != "" {
@@ -424,12 +441,53 @@ func (c *Core) refreshIndexingProgressLocked() {
 		c.vm.IndexingScannedCount = readyCount
 		c.vm.IndexingMode = readyMode
 		c.vm.IndexingSummaryText = i18n.Tf(locale, "scan.progress.ready", readyLabel, readyCount, localizedMode(locale, readyMode))
+		c.syncScanProgressPollerLocked()
 		return
 	}
 	c.vm.IndexingSourceLabel = ""
 	c.vm.IndexingScannedCount = 0
 	c.vm.IndexingMode = ""
 	c.vm.IndexingSummaryText = ""
+	c.syncScanProgressPollerLocked()
+}
+
+// syncScanProgressPollerLocked runs a lightweight 500ms IndexStatus poller ONLY while at least one source
+// is actively Scanning/Rebuilding/CatchingUp so live scan progress never stalls or misses ticks (v0.1.5).
+func (c *Core) syncScanProgressPollerLocked() {
+	needPoll := c.vm.IndexingActive && c.engine != nil && c.vm.BackendConnected && c.loopCtx != nil
+	if !needPoll {
+		if c.scanPollCancel != nil {
+			c.scanPollCancel()
+			c.scanPollCancel = nil
+		}
+		return
+	}
+	if c.scanPollCancel != nil {
+		return
+	}
+	pollCtx, cancel := context.WithCancel(c.loopCtx)
+	c.scanPollCancel = cancel
+	eng := c.engine
+	go func() {
+		ticker := time.NewTicker(500 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-pollCtx.Done():
+				return
+			case <-ticker.C:
+				sCtx, sCancel := context.WithTimeout(pollCtx, 2*time.Second)
+				res, err := eng.IndexStatus(sCtx, "")
+				sCancel()
+				if err == nil && res != nil {
+					c.emitInternal(internalEvent{
+						kind:        evBackendSourcesLoaded,
+						statusesRes: res,
+					})
+				}
+			}
+		}
+	}()
 }
 
 // Onboarding, Sources, Indexing, Content, Settings, Export/Import, Diagnostics handlers
@@ -980,6 +1038,92 @@ func (c *Core) handleSetTaskbarResidentLocked(enabled bool) error {
 	return nil
 }
 
+func normalizeTaskbarPosition(pos string) string {
+	switch strings.ToLower(strings.TrimSpace(pos)) {
+	case "left":
+		return "left"
+	case "auto":
+		return "auto"
+	default:
+		return "center"
+	}
+}
+
+func (c *Core) handleSetTaskbarPositionLocked(pos string) error {
+	norm := normalizeTaskbarPosition(pos)
+	c.config.Startup.TaskbarPosition = norm
+	c.vm.Config = c.config
+	c.vm.TaskbarPosition = norm
+	c.persistConfigLocked()
+	return nil
+}
+
+func (c *Core) handleSetActionShortcutLocked(shortcutID string, binding *model.HotkeyBinding) error {
+	id := strings.TrimSpace(shortcutID)
+	defaults := model.DefaultActionShortcuts()
+	if _, ok := defaults[id]; !ok {
+		err := model.NewError(model.ErrInvalidQuery, fmt.Sprintf("unknown action shortcut %q", id))
+		c.setErrorToastLocked(err)
+		return err
+	}
+	if binding == nil {
+		err := model.NewError(model.ErrInvalidQuery, "hotkey_binding is required")
+		c.setErrorToastLocked(err)
+		return err
+	}
+	b := *binding
+	if b.Trigger == "" && strings.TrimSpace(b.Combo) != "" {
+		b.Trigger = model.HotkeyTriggerCombo
+	}
+	if err := b.Validate(); err != nil {
+		c.setErrorToastLocked(err)
+		return err
+	}
+	cur := model.NormalizeActionShortcuts(c.config.Startup.ActionShortcuts)
+	cur[id] = b
+	c.config.Startup.ActionShortcuts = cur
+	c.vm.ActionShortcuts = model.NormalizeActionShortcuts(cur)
+	c.vm.Config = c.config
+	c.persistConfigLocked()
+	return nil
+}
+
+func (c *Core) handleResetActionShortcutsLocked() error {
+	defaults := model.DefaultActionShortcuts()
+	c.config.Startup.ActionShortcuts = defaults
+	c.vm.ActionShortcuts = model.NormalizeActionShortcuts(defaults)
+	c.vm.Config = c.config
+	c.persistConfigLocked()
+	return nil
+}
+
+func (c *Core) handleTrimEngineMemoryNowLocked() error {
+	locale := c.vm.ActiveLocale
+	eng := c.engine
+	connected := c.vm.BackendConnected
+	desk := c.desktop
+	ctx := c.loopCtx
+	go func() {
+		var trimErr error
+		if eng != nil && connected {
+			tCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			_, trimErr = callEngineTrimMemory(tCtx, eng)
+			cancel()
+		}
+		runtime.GC()
+		debug.FreeOSMemory()
+		if desk != nil {
+			_ = desk.TrimWorkingSet()
+		}
+		if trimErr != nil {
+			c.emitInternal(internalEvent{kind: evToast, toastSeverity: "error", toastMsg: trimErr.Error()})
+			return
+		}
+		c.emitInternal(internalEvent{kind: evToast, toastSeverity: "success", toastMsg: i18n.T(locale, "toast.memory_trimmed")})
+	}()
+	return nil
+}
+
 func (c *Core) handleSetLowMemoryConfigLocked(lm *model.LowMemoryConfig) error {
 	if lm == nil {
 		return nil
@@ -991,7 +1135,41 @@ func (c *Core) handleSetLowMemoryConfigLocked(lm *model.LowMemoryConfig) error {
 	return nil
 }
 
-func (c *Core) handleStartHotkeyCaptureLocked(surface model.SurfaceMode, trigger model.HotkeyTrigger) error {
+func (c *Core) handleStartHotkeyCaptureLocked(surface model.SurfaceMode, trigger model.HotkeyTrigger, shortcutID string) error {
+	id := strings.TrimSpace(shortcutID)
+	if id != "" {
+		defaults := model.DefaultActionShortcuts()
+		if _, ok := defaults[id]; !ok {
+			err := model.NewError(model.ErrInvalidQuery, fmt.Sprintf("unknown action shortcut %q", id))
+			c.setErrorToastLocked(err)
+			return err
+		}
+		if !trigger.IsValid() {
+			trigger = model.HotkeyTriggerCombo
+		}
+		c.vm.RecordingShortcutID = id
+		c.vm.RecordingHotkeySurface = ""
+		c.vm.RecordingHotkeyTrigger = trigger
+		err := c.desktop.StartHotkeyCapture(trigger, 350, func(b model.HotkeyBinding) {
+			cp := b
+			c.emitInternal(internalEvent{
+				kind:            evHotkeyCaptured,
+				shortcutID:      id,
+				capturedBinding: &cp,
+			})
+		}, func() {
+			c.emitInternal(internalEvent{kind: evHotkeyCaptureCancelled})
+		})
+		if err != nil {
+			c.vm.RecordingShortcutID = ""
+			c.vm.RecordingHotkeySurface = ""
+			c.vm.RecordingHotkeyTrigger = ""
+			c.setErrorToastLocked(err)
+			return err
+		}
+		return nil
+	}
+
 	if !surface.IsValid() {
 		surface = model.SurfaceSearch
 	}
@@ -1013,6 +1191,7 @@ func (c *Core) handleStartHotkeyCaptureLocked(surface model.SurfaceMode, trigger
 		}
 	}
 
+	c.vm.RecordingShortcutID = ""
 	c.vm.RecordingHotkeySurface = surface
 	c.vm.RecordingHotkeyTrigger = trigger
 	err := c.desktop.StartHotkeyCapture(trigger, threshold, func(b model.HotkeyBinding) {
@@ -1026,6 +1205,7 @@ func (c *Core) handleStartHotkeyCaptureLocked(surface model.SurfaceMode, trigger
 		c.emitInternal(internalEvent{kind: evHotkeyCaptureCancelled})
 	})
 	if err != nil {
+		c.vm.RecordingShortcutID = ""
 		c.vm.RecordingHotkeySurface = ""
 		c.vm.RecordingHotkeyTrigger = ""
 		c.setErrorToastLocked(err)
@@ -1257,6 +1437,8 @@ func (c *Core) syncAppearanceViewLocked() {
 	c.vm.LaunchpadLabelMaxChars = c.config.Appearance.LaunchpadLabelMaxChars
 	c.vm.FontFamily = c.config.Appearance.FontFamily
 	c.vm.TaskbarResident = c.config.Startup.TaskbarResident
+	c.vm.TaskbarPosition = normalizeTaskbarPosition(c.config.Startup.TaskbarPosition)
+	c.vm.ActionShortcuts = model.NormalizeActionShortcuts(c.config.Startup.ActionShortcuts)
 	c.vm.LowMemory = c.config.LowMemory
 	c.vm.ColorScheme = c.config.Appearance.ColorScheme
 	c.vm.ResolvedTheme = resolveColorScheme(c.config.Appearance.ColorScheme, c.desktop.SystemTheme(c.loopCtx))

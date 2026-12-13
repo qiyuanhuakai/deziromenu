@@ -263,10 +263,27 @@ func (e *Engine) enumRootViaNTFSHelperCompact(
 	}, func(batch ntfshelper.EnumRootBatch) error {
 		if counts != nil {
 			counts.Inaccessible += int64(batch.SkippedInaccessible)
+			if batch.ProgressScanned > counts.Scanned {
+				counts.Scanned = batch.ProgressScanned
+			}
+		}
+		if len(batch.Records) == 0 {
+			if onProgress != nil {
+				onProgress()
+			}
+			if batch.Checkpoint != nil {
+				cpCopy := *batch.Checkpoint
+				checkpoint = &cpCopy
+			}
+			return nil
 		}
 		for _, rec := range batch.Records {
 			if counts != nil {
-				counts.Scanned++
+				if counts.Scanned < batch.ProgressScanned {
+					counts.Scanned = batch.ProgressScanned
+				} else {
+					counts.Scanned++
+				}
 			}
 			var mask uint32
 			if singleSource {

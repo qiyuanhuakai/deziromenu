@@ -223,7 +223,6 @@ func TestV011_UIOverhaulContracts(t *testing.T) {
 	settingsSrc := string(settingsBytes)
 	for _, token := range []string{
 		"uk.SettingsRail(",
-		"uk.Select(",
 		"uk.SettingsToggleField(",
 		"uk.Slider(",
 		"uk.HotkeyBindingWithOptions(",
@@ -231,6 +230,9 @@ func TestV011_UIOverhaulContracts(t *testing.T) {
 		if !strings.Contains(settingsSrc, token) {
 			t.Errorf("UIKIT CONTROLS VIOLATION: settings_view.go missing authentic control %s", token)
 		}
+	}
+	if !strings.Contains(settingsSrc, "uk.Select(") && !strings.Contains(settingsSrc, "renderNoWrapSelect(") {
+		t.Errorf("UIKIT CONTROLS VIOLATION: settings_view.go missing authentic select control (uk.Select / renderNoWrapSelect)")
 	}
 	if !strings.Contains(settingsSrc, "uk.Checkbox(") && !strings.Contains(settingsSrc, "renderThemedCheckbox(") {
 		t.Errorf("UIKIT CONTROLS VIOLATION: settings_view.go missing themed checkbox control")

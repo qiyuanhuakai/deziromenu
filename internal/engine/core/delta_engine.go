@@ -755,8 +755,8 @@ func (e *Engine) swapSnapshotAndPruneDelta(
 }
 
 const (
-	scanProgressEmitInterval = 250 * time.Millisecond
-	scanProgressEmitEntries  = 2000
+	scanProgressEmitInterval = 200 * time.Millisecond
+	scanProgressEmitEntries  = 1000
 )
 
 // newScanProgressReporter returns a throttled callback that updates sr.status.Counts.Scanned
@@ -860,7 +860,7 @@ func (e *Engine) walkDirCompact(
 		}
 		if counts != nil {
 			counts.Scanned++
-			if onProgress != nil && counts.Scanned&255 == 0 {
+			if onProgress != nil && counts.Scanned&127 == 0 {
 				onProgress()
 			}
 		}

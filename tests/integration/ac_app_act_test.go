@@ -174,7 +174,9 @@ func (s *stubDesktop) DispatchMain(fn func())                  { fn() }
 type stubEngine struct {
 	mu           sync.Mutex
 	helloErr     error
-	searchFn     func(ctx context.Context, params protocol.SearchParams) (*model.SearchBatch, error)
+	searchFn      func(ctx context.Context, params protocol.SearchParams) (*model.SearchBatch, error)
+	sourcesListFn func(ctx context.Context) (*protocol.SourcesListResult, error)
+	indexStatusFn func(ctx context.Context, sourceID string) (*protocol.IndexStatusResult, error)
 	cancelledIDs []string
 	searchCalls    atomic.Int32
 	trimCalls      atomic.Int32
@@ -215,7 +217,10 @@ func (e *stubEngine) Cancel(_ context.Context, params protocol.CancelParams) err
 	return nil
 }
 
-func (e *stubEngine) SourcesList(context.Context) (*protocol.SourcesListResult, error) {
+func (e *stubEngine) SourcesList(ctx context.Context) (*protocol.SourcesListResult, error) {
+	if e.sourcesListFn != nil {
+		return e.sourcesListFn(ctx)
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	out := make([]model.Source, 0, len(e.addedSources))
@@ -249,7 +254,10 @@ func (e *stubEngine) SourcesUpdate(_ context.Context, p protocol.SourcesUpdatePa
 func (e *stubEngine) SourcesRemove(context.Context, protocol.SourcesRemoveParams) (*protocol.SourcesRemoveResult, error) {
 	return &protocol.SourcesRemoveResult{}, nil
 }
-func (e *stubEngine) IndexStatus(context.Context, string) (*protocol.IndexStatusResult, error) {
+func (e *stubEngine) IndexStatus(ctx context.Context, sourceID string) (*protocol.IndexStatusResult, error) {
+	if e.indexStatusFn != nil {
+		return e.indexStatusFn(ctx, sourceID)
+	}
 	return &protocol.IndexStatusResult{}, nil
 }
 func (e *stubEngine) IndexPause(context.Context, string) (*protocol.IndexControlResult, error) {

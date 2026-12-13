@@ -127,8 +127,8 @@ func TestDefaultsAndAppError(t *testing.T) {
 	}
 
 	ver := model.CurrentVersionInfo()
-	if ver.AppVersion != "0.1.4" || ver.IndexFormatVersion != 2 {
-		t.Fatalf("expected AppVersion 0.1.4 & IndexFormatVersion 2, got %+v", ver)
+	if ver.AppVersion != "0.1.5" || ver.IndexFormatVersion != 2 {
+		t.Fatalf("expected AppVersion 0.1.5 & IndexFormatVersion 2, got %+v", ver)
 	}
 	if got := model.DefaultSearchHotkey().DisplayLabel(model.LangZhCN); got != "双击 Ctrl" {
 		t.Fatalf("unexpected zh-CN keycap label: %q", got)
@@ -227,5 +227,29 @@ func TestDefaultsAndAppError(t *testing.T) {
 	}
 	if fDec.ID != "folder-1" || fDec.Name != "Utilities" || len(fDec.AppIDs) != 2 || fDec.Size != model.FolderSize2x1 || fDec.Order != 3 {
 		t.Fatalf("unexpected LaunchpadFolder round-trip: %+v", fDec)
+	}
+
+	// Verify v0.1.5 DefaultActionShortcuts & NormalizeActionShortcuts.
+	order := model.ActionShortcutOrder()
+	defs := model.DefaultActionShortcuts()
+	if len(order) != 10 || len(defs) != 10 {
+		t.Fatalf("expected 10 default action shortcuts, got order=%d defs=%d", len(order), len(defs))
+	}
+	for _, id := range order {
+		b, ok := defs[id]
+		if !ok || b.Validate() != nil {
+			t.Fatalf("default action shortcut %q invalid: %+v", id, b)
+		}
+	}
+	norm := model.NormalizeActionShortcuts(map[string]model.HotkeyBinding{
+		model.ShortcutFocusSearch: {Trigger: model.HotkeyTriggerCombo, Combo: "Ctrl+K"},
+		"unknown_id":              {Trigger: model.HotkeyTriggerCombo, Combo: "Ctrl+Z"},
+		model.ShortcutCopyPath:    {Trigger: model.HotkeyTriggerCombo, Combo: ""}, // invalid -> fallback
+	})
+	if norm[model.ShortcutFocusSearch].Combo != "Ctrl+K" || norm[model.ShortcutCopyPath].Combo != "Ctrl+Shift+C" {
+		t.Fatalf("unexpected normalized shortcuts: %+v", norm)
+	}
+	if _, ok := norm["unknown_id"]; ok {
+		t.Fatalf("unknown shortcut id should be stripped")
 	}
 }

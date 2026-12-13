@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/mozillazg/go-pinyin"
+	"github.com/qiyuanhuakai/deziromenu/internal/desktop"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 	"github.com/qiyuanhuakai/deziromenu/internal/persistence"
 )
@@ -64,7 +65,16 @@ func NewAppCatalog(st persistence.AppsState) *AppCatalog {
 		cp := m
 		cp.LaunchTarget = m.LaunchTarget.Clone()
 		cp.SourceKind = model.AppSourceManual
-		cp.Origin = model.AppOriginManual
+		syncDerivedEntryFields(&cp)
+		cp.Origin = desktop.ClassifyAppOrigin(cp)
+		if len(cp.SystemCategories) == 0 {
+			switch cp.Origin {
+			case model.AppOriginWSL:
+				cp.SystemCategories = []string{"WSL"}
+			case model.AppOriginWindows:
+				cp.SystemCategories = []string{"Windows"}
+			}
+		}
 		if cp.AppID == "" {
 			cp.AppID = "manual:" + uuid.NewString()
 		}
@@ -119,12 +129,8 @@ func (c *AppCatalog) MergeDiscovered(discovered []model.AppEntry) {
 	for _, raw := range discovered {
 		ent := raw
 		ent.SourceKind = model.AppSourceSystem
-		if ent.Origin == "" {
-			if runtime.GOOS == "windows" {
-				ent.Origin = model.AppOriginWindows
-			} else {
-				ent.Origin = model.AppOriginLinux
-			}
+		if ent.Origin == "" || ent.Origin == model.AppOriginManual {
+			ent.Origin = desktop.ClassifyAppOrigin(ent)
 		}
 		// Auto-categorize Windows vs WSL entries via SystemCategories (user custom categories always take precedence, v0.1.3).
 		if len(ent.SystemCategories) == 0 {
@@ -260,13 +266,19 @@ func (c *AppCatalog) AddManualApp(in ManualAppInput) (string, bool, error) {
 	ent := model.AppEntry{
 		AppID:             newID,
 		SourceKind:        model.AppSourceManual,
-		Origin:            model.AppOriginManual,
 		DisplayName:       displayName,
 		LaunchTarget:      in.LaunchTarget.Clone(),
 		OriginSystemAppID: in.OriginSystemID,
 		Available:         true,
 	}
 	syncDerivedEntryFields(&ent)
+	ent.Origin = desktop.ClassifyAppOrigin(ent)
+	switch ent.Origin {
+	case model.AppOriginWSL:
+		ent.SystemCategories = []string{"WSL"}
+	case model.AppOriginWindows:
+		ent.SystemCategories = []string{"Windows"}
+	}
 	c.manualApps[newID] = ent
 
 	ov := model.AppOverride{
@@ -305,6 +317,13 @@ func (c *AppCatalog) UpdateManualApp(in ManualAppInput) error {
 	ent.Available = true
 	ent.UnavailableReason = ""
 	syncDerivedEntryFields(&ent)
+	ent.Origin = desktop.ClassifyAppOrigin(ent)
+	switch ent.Origin {
+	case model.AppOriginWSL:
+		ent.SystemCategories = []string{"WSL"}
+	case model.AppOriginWindows:
+		ent.SystemCategories = []string{"Windows"}
+	}
 	c.manualApps[in.AppID] = ent
 
 	ov := c.overrides[in.AppID]
@@ -1102,6 +1121,17 @@ func appEntryToSearchItem(ent model.AppEntry, ov model.AppOverride, match model.
 		iconRef = ent.IconRef
 	}
 
+	// v0.1.5: Synchronize primary user Alias across BOTH Search and Launchpad.
+	// Original DisplayName stays intact on AppEntry and is surfaced in subtitle when aliased.
+	primaryName := computeLaunchpadLabel(ent, ov)
+	if primaryName != ent.DisplayName && ent.DisplayName != "" {
+		if displayPath != "" {
+			displayPath = ent.DisplayName + " · " + displayPath
+		} else {
+			displayPath = ent.DisplayName
+		}
+	}
+
 	return model.SearchItem{
 		ResultID: "app:" + ent.AppID,
 		Provider: "apps",
@@ -1110,7 +1140,7 @@ func appEntryToSearchItem(ent model.AppEntry, ov model.AppOverride, match model.
 			Kind:  model.ItemKindApp,
 			AppID: ent.AppID,
 		},
-		DisplayName:       ent.DisplayName,
+		DisplayName:       primaryName,
 		DisplayPath:       displayPath,
 		NativePath:        nativePath,
 		AppID:             ent.AppID,

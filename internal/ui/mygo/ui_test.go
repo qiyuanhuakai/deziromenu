@@ -2,6 +2,7 @@ package mygoui
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -316,7 +317,7 @@ func TestLauncherUIViewsSeparatedSurfacesI18nAndIMEGuard(t *testing.T) {
 	}
 
 	lui.SetSettingsTab("updates")
-	waitForText(t, tt, "v0.1.4")
+	waitForText(t, tt, "v"+model.AppVersion)
 	if tt.HasText("vv0.1.4") {
 		t.Fatalf("UpdateVersionRow must NEVER render double-v vv0.1.4")
 	}
@@ -745,4 +746,134 @@ func TestAliasLabelTruncationAndLiquidGlassDistinctFromAcrylic(t *testing.T) {
 	if glassSpec.FontStack[:5] != "Inter" {
 		t.Fatalf("expected custom FontFamily prepended to FontStack, got %q", glassSpec.FontStack)
 	}
+
+	// Verify ApplyMaterialPalette overrides opaque #ffffff Surface to translucent Liquid Glass (REG-026)
+	pal := ui.LightTheme()
+	ApplyMaterialPalette(pal, glassSpec)
+	if pal.Surface.A >= 200 {
+		t.Fatalf("Liquid Glass light Surface.A = %d, want translucent (<200, NOT opaque white!)", pal.Surface.A)
+	}
+}
+
+func TestLaunchpadLabelLengthResizesTileAndGridLayout(t *testing.T) {
+	shortCols, shortRows, shortW := launchpadGridDims(40, 8)
+	defCols, _, defW := launchpadGridDims(40, 12)
+	longCols, longRows, longW := launchpadGridDims(40, 22)
+
+	if !(shortW < defW && defW < longW) {
+		t.Fatalf("expected tile width to scale strictly with label length: short=%v def=%v long=%v", shortW, defW, longW)
+	}
+	if !(shortCols > defCols && defCols > longCols) {
+		t.Fatalf("expected column count to increase when label length shrinks: short=%d def=%d long=%d", shortCols, defCols, longCols)
+	}
+	if shortCols*shortRows <= longCols*longRows {
+		t.Fatalf("expected PageSize to increase for shorter labels: short=%d long=%d", shortCols*shortRows, longCols*longRows)
+	}
+}
+
+func TestSearchKeyboardArrowScrollsIntoView(t *testing.T) {
+	// Seed 35 apps matching "Item" so Search VirtualList overflows the 640px viewport!
+	apps := make([]model.AppEntry, 35)
+	for i := 0; i < 35; i++ {
+		apps[i] = model.AppEntry{
+			AppID:       fmt.Sprintf("app:win:scroll-%02d", i),
+			DisplayName: fmt.Sprintf("Item App %02d", i),
+			Origin:      model.AppOriginWindows,
+			SourceKind:  model.AppSourceSystem,
+			LaunchTarget: model.LaunchTarget{
+				Kind:       model.LaunchTargetExecutable,
+				Executable: &model.ExecutableRef{Path: fmt.Sprintf(`C:\Apps\item%02d.exe`, i)},
+			},
+		}
+	}
+	desk := &stubDesktop{apps: apps}
+	paths, err := persistence.ResolvePaths(persistence.PathOptions{PortableDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("ResolvePaths: %v", err)
+	}
+	core, err := appcore.New(appcore.CoreOptions{
+		Paths:                paths,
+		Desktop:              desk,
+		DisableReconnectLoop: true,
+	})
+	if err != nil {
+		t.Fatalf("appcore.New: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() { cancel(); core.Close() })
+	core.Start(ctx)
+
+	lui := NewLauncherUI(core, HostHooks{})
+	t.Cleanup(lui.Close)
+	tt := ui.NewTester(lui.Render, 920, 640)
+	t.Cleanup(tt.Close)
+
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionCompleteOnboarding, Onboarding: &appcore.OnboardingInput{}})
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenSearch})
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetScope, Scope: model.ScopeApps})
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetQuery, Query: "Item"})
+
+	waitForCond(t, tt, "35 search results rendered", func() bool {
+		return len(core.Snapshot().FlatResults) >= 35 && lui.listState.List != nil
+	})
+	tt.Frame()
+	initFirst, _ := lui.listState.List.Visible()
+
+	// Press Down arrow key 25 times -> SelectedResultID advances to index 25 AND VirtualList MUST scroll!
+	for i := 0; i < 25; i++ {
+		if !lui.handleSearchTextKey(ui.TextKey{Key: ui.KeyDown}) {
+			t.Fatalf("Down key %d was not handled", i)
+		}
+		wantID := core.Snapshot().FlatResults[i+1].ResultID
+		waitForCond(t, tt, fmt.Sprintf("selection moved to %d", i+1), func() bool {
+			return core.Snapshot().SelectedResultID == wantID
+		})
+		tt.Frame()
+	}
+
+	waitForCond(t, tt, "VirtualList scrolled down to keep index 25 visible", func() bool {
+		first, last := lui.listState.List.Visible()
+		return first > initFirst && 25 >= first && 25 <= last
+	})
+}
+
+func TestConfigurableActionShortcutsDynamicDispatch(t *testing.T) {
+	core := newTestCore(t)
+	lui := NewLauncherUI(core, HostHooks{})
+	t.Cleanup(lui.Close)
+	tt := ui.NewTester(lui.Render, 920, 640)
+	t.Cleanup(tt.Close)
+
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionCompleteOnboarding, Onboarding: &appcore.OnboardingInput{}})
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenSearch})
+	tt.Frame()
+
+	// Rebind scope_files from Ctrl+3 -> Ctrl+K and dispatch via dynamic shortcut lookup!
+	custom := model.HotkeyBinding{Trigger: model.HotkeyTriggerCombo, Combo: "Ctrl+K"}
+	_ = core.DispatchSync(appcore.Action{
+		Type:          appcore.ActionSetActionShortcut,
+		ShortcutID:    model.ShortcutScopeFiles,
+		HotkeyBinding: &custom,
+	})
+	waitForCond(t, tt, "UI ViewModel synced with ActionShortcuts Ctrl+K", func() bool {
+		vm := lui.vm.Peek()
+		return vm != nil &&
+			vm.ActiveView == appcore.ViewLauncher &&
+			vm.ActionShortcuts[model.ShortcutScopeFiles].Combo == "Ctrl+K"
+	})
+	if !lui.tryDispatchActionShortcut(ui.Ctrl, ui.KeyK) {
+		t.Fatalf("expected custom Ctrl+K shortcut to dispatch scope_files")
+	}
+	waitForCond(t, tt, "scope switched to files via custom shortcut", func() bool {
+		vm := lui.vm.Peek()
+		return core.Snapshot().Scope == model.ScopeFiles && vm != nil && vm.Scope == model.ScopeFiles
+	})
+
+	// Reset defaults -> Ctrl+3 restores scope_files
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionResetActionShortcuts})
+	waitForCond(t, tt, "UI ViewModel synced with default Ctrl+3", func() bool {
+		vm := lui.vm.Peek()
+		return core.Snapshot().ActionShortcuts[model.ShortcutScopeFiles].Combo == "Ctrl+3" &&
+			vm != nil && vm.ActionShortcuts[model.ShortcutScopeFiles].Combo == "Ctrl+3"
+	})
 }

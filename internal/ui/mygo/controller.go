@@ -33,6 +33,7 @@ type HostHooks struct {
 	OnLanguageChanged        func(model.Language)
 	OnPinChanged             func(bool)
 	OnTaskbarResidentChanged func(bool)
+	OnTaskbarPositionChanged func(string)
 	PickDirectory            func(title string) (string, bool)
 	PickFile          func(title string) (string, bool)
 	SaveFile          func(title, defaultName string) (string, bool)
@@ -70,10 +71,13 @@ type LauncherUI struct {
 	folderRenameID    string
 	syncingLPFilter   bool
 
-	// Search hover action bar state (shows uniform action buttons on hover WITHOUT remounting VirtualList!)
-	hoveredResultID *ui.Signal[string]
-	lastQuerySeq    uint64
-	lastQueryScope  model.SearchScope
+	// Search hover action bar & keyboard scroll tracking (v0.1.5 REG-034)
+	hoveredResultID       *ui.Signal[string]
+	shortcutsKey          *ui.Signal[string]
+	lastQuerySeq          uint64
+	lastQueryScope        model.SearchScope
+	lastSelectedResultID  string
+	keyboardScrollPending atomic.Bool
 
 	// Debounced slider persistence timers (prevents UI freeze & disk SaveConfig spam during continuous drag!)
 	sliderTimersMu   sync.Mutex
@@ -105,7 +109,8 @@ type LauncherUI struct {
 	setReducedMotionSig   *ui.Signal[bool]
 	setAutostartSig       *ui.Signal[bool]
 	setTaskbarResidentSig *ui.Signal[bool]
-	setSearchTrigSig     *ui.Signal[string]
+	setTaskbarPosSig      *ui.Signal[string]
+	setSearchTrigSig      *ui.Signal[string]
 	setSearchMsSig       *ui.Signal[float64]
 	setLPTrigSig         *ui.Signal[string]
 	setLPMsSig           *ui.Signal[float64]
@@ -159,6 +164,7 @@ type LauncherUI struct {
 	lastAppliedLocale          model.Language
 	lastAppliedPinned          bool
 	lastAppliedTaskbarResident bool
+	lastAppliedTaskbarPosition string
 	lastIconsReadySeq          uint64
 	lastThemeKey        string
 
@@ -266,6 +272,7 @@ func NewLauncherUI(core *appcore.Core, hooks HostHooks) *LauncherUI {
 		folderRenameInput:     ui.NewSignal(""),
 		folderRenaming:        ui.NewSignal(false),
 		hoveredResultID:       ui.NewSignal(""),
+		shortcutsKey:          ui.NewSignal(actionShortcutsKey(initial.ActionShortcuts)),
 		sliderTimers:          make(map[string]*time.Timer),
 		sliderGuardUntil:      make(map[string]time.Time),
 		hiddenFilterText:      ui.NewSignal(""),
@@ -286,7 +293,8 @@ func NewLauncherUI(core *appcore.Core, hooks HostHooks) *LauncherUI {
 		setReducedMotionSig:   ui.NewSignal(initial.Config.Appearance.ReducedMotion),
 		setAutostartSig:       ui.NewSignal(initial.AutostartEnabled),
 		setTaskbarResidentSig: ui.NewSignal(initial.TaskbarResident),
-		setSearchTrigSig:     ui.NewSignal(string(searchTrig)),
+		setTaskbarPosSig:      ui.NewSignal(defaultTaskbarPos(initial.TaskbarPosition)),
+		setSearchTrigSig:      ui.NewSignal(string(searchTrig)),
 		setSearchMsSig:       ui.NewSignal(float64(searchMs)),
 		setLPTrigSig:         ui.NewSignal(string(lpTrig)),
 		setLPMsSig:           ui.NewSignal(float64(lpMs)),
@@ -465,7 +473,7 @@ func (l *LauncherUI) HasActiveOverlay() bool {
 		return true
 	}
 	snap := l.core.Snapshot()
-	if snap.WindowPinned || snap.RecordingHotkeySurface != "" {
+	if snap.WindowPinned || snap.RecordingHotkeySurface != "" || snap.RecordingShortcutID != "" {
 		return true
 	}
 	if snap.Modal != appcore.ModalNone || snap.Launchpad.OpenFolderID != "" {
@@ -569,8 +577,12 @@ func (l *LauncherUI) Render() {
 	// Bind persistent Settings watches ONCE per mount so toggling switches/checkboxes NEVER rebuilds the ScrollView!
 	l.bindSettingsWatches()
 
-	// Register window-level §9.1 shortcuts + Launchpad paging + in-window hotkey recording fallback
+	// Register window-level shortcuts (dynamically driven from vm.ActionShortcuts, v0.1.5 REG-033!)
 	l.registerShortcuts()
+	ui.Dynamic(func() {
+		_ = l.shortcutsKey.Get()
+		l.registerActionShortcuts()
+	})
 
 	// Outer shell ONLY re-renders when ActiveView / Surface / Theme / Material / Locale / Density / FontScale changes!
 	// Inside Search, VirtualList stays STABLE across ActionSelectResult & hover -> ZERO scroll jump!
@@ -589,19 +601,13 @@ func (l *LauncherUI) Render() {
 		})
 		loc := i18n.New(vm.ActiveLocale, "")
 
-		// Apply authentic deziro-ui theme tokens ONLY when material/dark/scale/fontFamily changes
+		// Apply authentic deziro-ui theme tokens + translucent material surface palette (v0.1.5 REG-026)
 		themeKey := fmt.Sprintf("%s:%v:%d:%s", mat.Material, mat.Dark, mat.Tokens.FontSize, prefs.FontFamily)
 		if l.lastThemeKey != themeKey {
 			l.lastThemeKey = themeKey
 			uk.Apply(c)
 			pal := *c.Theme()
-			if mat.FontStack != "" {
-				pal.Font = mat.FontStack
-			}
-			if mat.Material != model.MaterialFlat {
-				// Keep MyGo's base window palette transparent so 0% opacity paints pure OS vibrancy with ZERO opaque veil!
-				pal.Background = style.Transparent
-			}
+			ApplyMaterialPalette(&pal, mat)
 			c.SetTheme(&pal)
 		}
 		palette := kit.Theme(c)
@@ -630,7 +636,13 @@ func (l *LauncherUI) Render() {
 		root := ui.Column().Key("deziromenu-root").
 			Role(ui.RoleRegion).
 			Label(loc.T("app.name")).
-			Style(rootAttrs...)
+			Style(rootAttrs...).
+			OnKey(func(ev ui.KeyEvent) bool {
+				if l.tryCaptureRecordedCombo(ev.Mods, ev.Key) {
+					return true
+				}
+				return false
+			})
 
 		root.Children(func() {
 			// 1. Custom dezirclip-style frameless top bar (dynamically tracks Surface / WindowPinned)
@@ -807,6 +819,7 @@ func (l *LauncherUI) applySnapshotOnUI(snap appcore.ViewModel) {
 		}
 		l.lastQuerySeq = snap.QuerySequence
 		l.lastQueryScope = snap.Scope
+		l.lastSelectedResultID = ""
 	}
 
 	// Sync unified Launchpad filter dropdown signal from ViewModel
@@ -820,12 +833,24 @@ func (l *LauncherUI) applySnapshotOnUI(snap appcore.ViewModel) {
 		}
 	}
 
-	// Notify host when TaskbarResident changes -> updates SkipTaskbar & window anchoring!
+	// Notify host when TaskbarResident or TaskbarPosition changes -> updates SkipTaskbar, Dock Pill & anchoring!
 	if snap.TaskbarResident != l.lastAppliedTaskbarResident {
 		l.lastAppliedTaskbarResident = snap.TaskbarResident
 		if l.hooks.OnTaskbarResidentChanged != nil {
 			l.hooks.OnTaskbarResidentChanged(snap.TaskbarResident)
 		}
+	}
+	tbPos := defaultTaskbarPos(snap.TaskbarPosition)
+	if tbPos != l.lastAppliedTaskbarPosition {
+		l.lastAppliedTaskbarPosition = tbPos
+		if l.hooks.OnTaskbarPositionChanged != nil {
+			l.hooks.OnTaskbarPositionChanged(tbPos)
+		}
+	}
+
+	// Update dynamic in-app shortcut registrations whenever ActionShortcuts changes (v0.1.5 REG-033)
+	if sk := actionShortcutsKey(snap.ActionShortcuts); sk != l.shortcutsKey.Peek() {
+		l.shortcutsKey.Set(sk)
 	}
 
 	// Notify host when active surface tab changes AND auto-focus active surface's search input (#169)!
@@ -846,9 +871,9 @@ func (l *LauncherUI) applySnapshotOnUI(snap appcore.ViewModel) {
 		}
 	}
 
-	// Sync Launchpad non-scrolling PageSize whenever LaunchpadIconSize changes
+	// Sync Launchpad non-scrolling PageSize whenever LaunchpadIconSize OR LaunchpadLabelMaxChars changes (v0.1.5 REG-028)
 	if snap.Surface == model.SurfaceLaunchpad {
-		cols, rows := launchpadGridDims(snap.LaunchpadIconSize)
+		cols, rows, _ := launchpadGridDims(snap.LaunchpadIconSize, snap.LaunchpadLabelMaxChars)
 		wantPageSize := cols * rows
 		if snap.Launchpad.PageSize != wantPageSize {
 			l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPageSize, PageSize: wantPageSize})
@@ -878,6 +903,15 @@ func (l *LauncherUI) applySnapshotOnUI(snap appcore.ViewModel) {
 	cp := snap
 	l.vm.Set(&cp)
 	l.updateShellKey(cp, l.systemDark.Peek())
+
+	// Auto-scroll Search VirtualList into view ONLY when keyboard navigation moved SelectedResultID
+	// (preserves manual scroll offset on mouse click per REG-014, while scrolling on Up/Down/PageUp/PageDown per REG-034)!
+	if cp.SelectedResultID != "" && cp.SelectedResultID != l.lastSelectedResultID {
+		l.lastSelectedResultID = cp.SelectedResultID
+		if l.keyboardScrollPending.Swap(false) {
+			l.ensureSelectedResultVisible(cp)
+		}
+	}
 
 	// Focus the newly mounted surface's search input on the next UI frame (#169)!
 	if surfaceChangedTo == model.SurfaceLaunchpad {
@@ -958,6 +992,7 @@ func (l *LauncherUI) syncSettingsSignalsFromVM(vm appcore.ViewModel) {
 	setBool(l.setReducedMotionSig, vm.Config.Appearance.ReducedMotion)
 	setBool(l.setAutostartSig, vm.AutostartEnabled)
 	setBool(l.setTaskbarResidentSig, vm.TaskbarResident)
+	setStr(l.setTaskbarPosSig, defaultTaskbarPos(vm.TaskbarPosition))
 
 	if vm.SearchHotkey.Trigger != "" {
 		setStr(l.setSearchTrigSig, string(vm.SearchHotkey.Trigger))
@@ -1005,26 +1040,7 @@ func (l *LauncherUI) focusSearchAndSelect() {
 }
 
 func (l *LauncherUI) registerShortcuts() {
-	// Ctrl+L: focus & select active input (Spec §9.1)
-	ui.Shortcut(ui.Ctrl, ui.KeyL, func() {
-		if l.tryCaptureRecordedCombo(ui.Ctrl, ui.KeyL) {
-			return
-		}
-		vm := l.vm.Peek()
-		if vm.ActiveView != appcore.ViewLauncher {
-			l.core.Dispatch(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewLauncher})
-		}
-		if vm.Surface == model.SurfaceLaunchpad {
-			l.focusLP.Set(true)
-			if l.lpInput != nil {
-				l.lpInput.Focus()
-			}
-			return
-		}
-		l.focusSearchAndSelect()
-	})
-
-	// In-window combo recording fallback (Linux/Wayland where global WH_KEYBOARD_LL isn't available)
+	// In-window combo recording fallback (Linux/Wayland & headless tests)
 	for _, pair := range []struct {
 		mods ui.Modifiers
 		key  ui.Key
@@ -1044,49 +1060,37 @@ func (l *LauncherUI) registerShortcuts() {
 		})
 	}
 
-	// Ctrl+1..4: switch scope on Search tab (Spec §9.1)
-	ui.Shortcut(ui.Ctrl, ui.Key1, func() {
-		if l.tryCaptureRecordedCombo(ui.Ctrl, ui.Key1) {
-			return
-		}
-		l.core.Dispatch(appcore.Action{Type: appcore.ActionSetScope, Scope: model.ScopeAll})
-	})
-	ui.Shortcut(ui.Ctrl, ui.Key2, func() {
-		if l.tryCaptureRecordedCombo(ui.Ctrl, ui.Key2) {
-			return
-		}
-		l.core.Dispatch(appcore.Action{Type: appcore.ActionSetScope, Scope: model.ScopeApps})
-	})
-	ui.Shortcut(ui.Ctrl, ui.Key3, func() {
-		if l.tryCaptureRecordedCombo(ui.Ctrl, ui.Key3) {
-			return
-		}
-		l.core.Dispatch(appcore.Action{Type: appcore.ActionSetScope, Scope: model.ScopeFiles})
-	})
-	ui.Shortcut(ui.Ctrl, ui.Key4, func() {
-		if l.tryCaptureRecordedCombo(ui.Ctrl, ui.Key4) {
-			return
-		}
-		l.core.Dispatch(appcore.Action{Type: appcore.ActionSetScope, Scope: model.ScopeContent})
-	})
-
-	// Ctrl+Tab / Ctrl+Shift+Tab: cycle scope (Spec §9.1)
-	ui.Shortcut(ui.Ctrl, ui.KeyTab, func() {
-		l.core.Dispatch(appcore.Action{Type: appcore.ActionCycleScope, CycleDelta: 1})
-	})
+	// Reverse scope cycle (Ctrl+Shift+Tab)
 	ui.Shortcut(ui.Ctrl|ui.Shift, ui.KeyTab, func() {
+		if l.tryCaptureRecordedCombo(ui.Ctrl|ui.Shift, ui.KeyTab) {
+			return
+		}
 		l.core.Dispatch(appcore.Action{Type: appcore.ActionCycleScope, CycleDelta: -1})
 	})
 
-	// Launchpad instant paging via Left/Right/PageUp/PageDown
+	// Launchpad instant paging via Left/Right/PageUp/PageDown + Search PageUp/PageDown
 	ui.Shortcut(0, ui.KeyPageUp, func() {
-		if l.vm.Peek().Surface == model.SurfaceLaunchpad {
+		vm := l.vm.Peek()
+		if vm == nil {
+			return
+		}
+		if vm.Surface == model.SurfaceLaunchpad {
 			l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPage, MoveDelta: -1})
+		} else if vm.ActiveView == appcore.ViewLauncher && !vm.IsEmptyInput {
+			l.keyboardScrollPending.Store(true)
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionMoveSelection, MoveDelta: -6})
 		}
 	})
 	ui.Shortcut(0, ui.KeyPageDown, func() {
-		if l.vm.Peek().Surface == model.SurfaceLaunchpad {
+		vm := l.vm.Peek()
+		if vm == nil {
+			return
+		}
+		if vm.Surface == model.SurfaceLaunchpad {
 			l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPage, MoveDelta: 1})
+		} else if vm.ActiveView == appcore.ViewLauncher && !vm.IsEmptyInput {
+			l.keyboardScrollPending.Store(true)
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionMoveSelection, MoveDelta: 6})
 		}
 	})
 	ui.Shortcut(0, ui.KeyLeft, func() {
@@ -1100,25 +1104,12 @@ func (l *LauncherUI) registerShortcuts() {
 		}
 	})
 
-	// Ctrl+Enter: reveal selected file/entry (Spec §9.1)
-	ui.Shortcut(ui.Ctrl, ui.KeyEnter, func() {
-		if l.composing.Load() {
-			return
-		}
-		l.executeSelected(model.ActionReveal)
-	})
-
-	// Ctrl+Shift+C: copy path or explicit App ID (Spec §9.1, ACT-002)
-	ui.Shortcut(ui.Ctrl|ui.Shift, ui.KeyC, func() {
-		l.executeSelectedCopy()
-	})
-
-	// Escape: cancel live hotkey capture / alias modal / context menu / IME first / modal / secondary view / hide panel
+	// Escape: cancel live hotkey/shortcut capture / alias modal / context menu / IME first / modal / secondary view / hide panel
 	ui.Shortcut(0, ui.KeyEscape, func() {
 		if l.composing.Load() {
 			return
 		}
-		if l.vm.Peek().RecordingHotkeySurface != "" {
+		if snap := l.vm.Peek(); snap != nil && (snap.RecordingHotkeySurface != "" || snap.RecordingShortcutID != "") {
 			l.core.Dispatch(appcore.Action{Type: appcore.ActionCancelHotkeyCapture})
 			return
 		}
@@ -1134,9 +1125,123 @@ func (l *LauncherUI) registerShortcuts() {
 	})
 }
 
+// registerActionShortcuts binds ALL configurable in-app shortcuts dynamically from vm.ActionShortcuts
+// inside a lightweight reactive ui.Dynamic scope (v0.1.5 REG-033).
+func (l *LauncherUI) registerActionShortcuts() {
+	snap := l.vm.Peek()
+	var shortcuts map[string]model.HotkeyBinding
+	if snap != nil {
+		shortcuts = snap.ActionShortcuts
+	}
+	normalized := model.NormalizeActionShortcuts(shortcuts)
+	for _, id := range model.ActionShortcutOrder() {
+		shortcutID := id
+		b := normalized[shortcutID]
+		mods, key, ok := parseComboToUI(b.Combo)
+		if !ok {
+			continue
+		}
+		ui.Shortcut(mods, key, func() {
+			if l.tryCaptureRecordedCombo(mods, key) {
+				return
+			}
+			l.dispatchConfiguredShortcut(shortcutID)
+		})
+	}
+}
+
+func (l *LauncherUI) dispatchConfiguredShortcut(shortcutID string) {
+	if l.composing.Load() {
+		return
+	}
+	vm := l.vm.Peek()
+	if vm == nil {
+		return
+	}
+	switch shortcutID {
+	case model.ShortcutFocusSearch:
+		if vm.ActiveView != appcore.ViewLauncher {
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewLauncher})
+		}
+		if vm.Surface == model.SurfaceLaunchpad {
+			l.focusLP.Set(true)
+			if l.lpInput != nil {
+				l.lpInput.Focus()
+			}
+			return
+		}
+		l.focusSearchAndSelect()
+	case model.ShortcutScopeAll:
+		l.core.Dispatch(appcore.Action{Type: appcore.ActionSetScope, Scope: model.ScopeAll})
+	case model.ShortcutScopeApps:
+		l.core.Dispatch(appcore.Action{Type: appcore.ActionSetScope, Scope: model.ScopeApps})
+	case model.ShortcutScopeFiles:
+		l.core.Dispatch(appcore.Action{Type: appcore.ActionSetScope, Scope: model.ScopeFiles})
+	case model.ShortcutScopeContent:
+		l.core.Dispatch(appcore.Action{Type: appcore.ActionSetScope, Scope: model.ScopeContent})
+	case model.ShortcutRevealItem:
+		l.executeSelected(model.ActionReveal)
+	case model.ShortcutCopyPath:
+		l.executeSelectedCopy()
+	case model.ShortcutOpenSettings:
+		if vm.ActiveView == appcore.ViewSettings {
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewLauncher})
+		} else {
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewSettings})
+		}
+	case model.ShortcutTogglePin:
+		l.core.Dispatch(appcore.Action{Type: appcore.ActionToggleWindowPin})
+	case model.ShortcutNextScope:
+		l.core.Dispatch(appcore.Action{Type: appcore.ActionCycleScope, CycleDelta: 1})
+	}
+}
+
+func (l *LauncherUI) tryDispatchActionShortcut(mods ui.Modifiers, key ui.Key) bool {
+	snap := l.vm.Peek()
+	if snap == nil {
+		return false
+	}
+	normalized := model.NormalizeActionShortcuts(snap.ActionShortcuts)
+	for _, id := range model.ActionShortcutOrder() {
+		m, k, ok := parseComboToUI(normalized[id].Combo)
+		if ok && m == mods && k == key {
+			l.dispatchConfiguredShortcut(id)
+			return true
+		}
+	}
+	return false
+}
+
+// ensureSelectedResultVisible scrolls patterns.VirtualList automatically whenever keyboard navigation
+// moves SelectedResultID outside the currently visible row window (v0.1.5 REG-034).
+func (l *LauncherUI) ensureSelectedResultVisible(vm appcore.ViewModel) {
+	if vm.ActiveView != appcore.ViewLauncher || vm.Surface == model.SurfaceLaunchpad || vm.IsEmptyInput {
+		return
+	}
+	if vm.SelectedResultID == "" || l.listState == nil || l.listState.List == nil {
+		return
+	}
+	idx := -1
+	for i, it := range vm.FlatResults {
+		if it.ResultID == vm.SelectedResultID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return
+	}
+	first, last := l.listState.List.Visible()
+	if idx <= first {
+		l.listState.List.ScrollTo(idx, style.Start)
+	} else if idx >= last {
+		l.listState.List.ScrollTo(idx, style.End)
+	}
+}
+
 func (l *LauncherUI) tryCaptureRecordedCombo(mods ui.Modifiers, k ui.Key) bool {
 	snap := l.vm.Peek()
-	if snap == nil || snap.RecordingHotkeySurface == "" {
+	if snap == nil || (snap.RecordingHotkeySurface == "" && snap.RecordingShortcutID == "") {
 		return false
 	}
 	keyName := uiKeyToAcceleratorName(k)
@@ -1168,9 +1273,183 @@ func (l *LauncherUI) tryCaptureRecordedCombo(mods ui.Modifiers, k ui.Key) bool {
 	l.core.Dispatch(appcore.Action{
 		Type:          appcore.ActionCompleteHotkeyCapture,
 		Surface:       snap.RecordingHotkeySurface,
+		ShortcutID:    snap.RecordingShortcutID,
 		HotkeyBinding: &binding,
 	})
 	return true
+}
+
+func defaultTaskbarPos(pos string) string {
+	switch strings.ToLower(strings.TrimSpace(pos)) {
+	case "left", "center", "auto":
+		return strings.ToLower(strings.TrimSpace(pos))
+	default:
+		return "center"
+	}
+}
+
+func actionShortcutsKey(m map[string]model.HotkeyBinding) string {
+	norm := model.NormalizeActionShortcuts(m)
+	var b strings.Builder
+	for _, id := range model.ActionShortcutOrder() {
+		b.WriteString(id)
+		b.WriteByte('=')
+		b.WriteString(norm[id].Combo)
+		b.WriteByte(';')
+	}
+	return b.String()
+}
+
+func parseComboToUI(combo string) (ui.Modifiers, ui.Key, bool) {
+	combo = strings.TrimSpace(combo)
+	if combo == "" {
+		return 0, ui.KeyUnknown, false
+	}
+	var mods ui.Modifiers
+	var key ui.Key = ui.KeyUnknown
+	for _, part := range strings.Split(combo, "+") {
+		p := strings.TrimSpace(part)
+		switch strings.ToLower(p) {
+		case "ctrl", "control":
+			mods |= ui.Ctrl
+		case "alt", "option":
+			mods |= ui.Alt
+		case "shift":
+			mods |= ui.Shift
+		case "super", "meta", "win", "cmd", "command":
+			mods |= ui.Super
+		default:
+			if k := acceleratorNameToUIKey(p); k != ui.KeyUnknown {
+				key = k
+			}
+		}
+	}
+	if key == ui.KeyUnknown {
+		return 0, ui.KeyUnknown, false
+	}
+	return mods, key, true
+}
+
+func acceleratorNameToUIKey(name string) ui.Key {
+	switch strings.ToUpper(strings.TrimSpace(name)) {
+	case "SPACE":
+		return ui.KeySpace
+	case "TAB":
+		return ui.KeyTab
+	case "ENTER", "RETURN":
+		return ui.KeyEnter
+	case "ESC", "ESCAPE":
+		return ui.KeyEscape
+	case ",", "COMMA":
+		return ui.KeyComma
+	case ".", "PERIOD":
+		return ui.KeyPeriod
+	case "/", "SLASH":
+		return ui.KeySlash
+	case "-", "MINUS":
+		return ui.KeyMinus
+	case "=", "EQUAL":
+		return ui.KeyEqual
+	case ";", "SEMICOLON":
+		return ui.KeySemicolon
+	case "0":
+		return ui.Key0
+	case "1":
+		return ui.Key1
+	case "2":
+		return ui.Key2
+	case "3":
+		return ui.Key3
+	case "4":
+		return ui.Key4
+	case "5":
+		return ui.Key5
+	case "6":
+		return ui.Key6
+	case "7":
+		return ui.Key7
+	case "8":
+		return ui.Key8
+	case "9":
+		return ui.Key9
+	case "A":
+		return ui.KeyA
+	case "B":
+		return ui.KeyB
+	case "C":
+		return ui.KeyC
+	case "D":
+		return ui.KeyD
+	case "E":
+		return ui.KeyE
+	case "F":
+		return ui.KeyF
+	case "G":
+		return ui.KeyG
+	case "H":
+		return ui.KeyH
+	case "I":
+		return ui.KeyI
+	case "J":
+		return ui.KeyJ
+	case "K":
+		return ui.KeyK
+	case "L":
+		return ui.KeyL
+	case "M":
+		return ui.KeyM
+	case "N":
+		return ui.KeyN
+	case "O":
+		return ui.KeyO
+	case "P":
+		return ui.KeyP
+	case "Q":
+		return ui.KeyQ
+	case "R":
+		return ui.KeyR
+	case "S":
+		return ui.KeyS
+	case "T":
+		return ui.KeyT
+	case "U":
+		return ui.KeyU
+	case "V":
+		return ui.KeyV
+	case "W":
+		return ui.KeyW
+	case "X":
+		return ui.KeyX
+	case "Y":
+		return ui.KeyY
+	case "Z":
+		return ui.KeyZ
+	case "F1":
+		return ui.KeyF1
+	case "F2":
+		return ui.KeyF2
+	case "F3":
+		return ui.KeyF3
+	case "F4":
+		return ui.KeyF4
+	case "F5":
+		return ui.KeyF5
+	case "F6":
+		return ui.KeyF6
+	case "F7":
+		return ui.KeyF7
+	case "F8":
+		return ui.KeyF8
+	case "F9":
+		return ui.KeyF9
+	case "F10":
+		return ui.KeyF10
+	case "F11":
+		return ui.KeyF11
+	case "F12":
+		return ui.KeyF12
+	}
+	return ui.KeyUnknown
 }
 
 func uiKeyToAcceleratorName(k ui.Key) string {
@@ -1181,10 +1460,20 @@ func uiKeyToAcceleratorName(k ui.Key) string {
 		return "Tab"
 	case ui.KeyEnter:
 		return "Enter"
-	case ui.KeyK:
-		return "K"
-	case ui.KeyL:
-		return "L"
+	case ui.KeyComma:
+		return ","
+	case ui.KeyPeriod:
+		return "."
+	case ui.KeySlash:
+		return "/"
+	case ui.KeyMinus:
+		return "-"
+	case ui.KeyEqual:
+		return "="
+	case ui.KeySemicolon:
+		return ";"
+	case ui.Key0:
+		return "0"
 	case ui.Key1:
 		return "1"
 	case ui.Key2:
@@ -1193,23 +1482,137 @@ func uiKeyToAcceleratorName(k ui.Key) string {
 		return "3"
 	case ui.Key4:
 		return "4"
+	case ui.Key5:
+		return "5"
+	case ui.Key6:
+		return "6"
+	case ui.Key7:
+		return "7"
+	case ui.Key8:
+		return "8"
+	case ui.Key9:
+		return "9"
+	case ui.KeyA:
+		return "A"
+	case ui.KeyB:
+		return "B"
+	case ui.KeyC:
+		return "C"
+	case ui.KeyD:
+		return "D"
+	case ui.KeyE:
+		return "E"
+	case ui.KeyF:
+		return "F"
+	case ui.KeyG:
+		return "G"
+	case ui.KeyH:
+		return "H"
+	case ui.KeyI:
+		return "I"
+	case ui.KeyJ:
+		return "J"
+	case ui.KeyK:
+		return "K"
+	case ui.KeyL:
+		return "L"
+	case ui.KeyM:
+		return "M"
+	case ui.KeyN:
+		return "N"
+	case ui.KeyO:
+		return "O"
+	case ui.KeyP:
+		return "P"
+	case ui.KeyQ:
+		return "Q"
+	case ui.KeyR:
+		return "R"
+	case ui.KeyS:
+		return "S"
+	case ui.KeyT:
+		return "T"
+	case ui.KeyU:
+		return "U"
+	case ui.KeyV:
+		return "V"
+	case ui.KeyW:
+		return "W"
+	case ui.KeyX:
+		return "X"
+	case ui.KeyY:
+		return "Y"
+	case ui.KeyZ:
+		return "Z"
+	case ui.KeyF1:
+		return "F1"
+	case ui.KeyF2:
+		return "F2"
+	case ui.KeyF3:
+		return "F3"
+	case ui.KeyF4:
+		return "F4"
+	case ui.KeyF5:
+		return "F5"
+	case ui.KeyF6:
+		return "F6"
+	case ui.KeyF7:
+		return "F7"
+	case ui.KeyF8:
+		return "F8"
+	case ui.KeyF9:
+		return "F9"
+	case ui.KeyF10:
+		return "F10"
+	case ui.KeyF11:
+		return "F11"
+	case ui.KeyF12:
+		return "F12"
 	}
 	return ""
 }
 
-// handleSearchTextKey handles navigation & shortcuts inside the SearchField.
+// handleSearchTextKey handles navigation & configurable shortcuts inside the SearchField.
 // CRITICAL (Spec QRY-006 / AC-UX-01): NEVER hijack keys during active IME composition!
 func (l *LauncherUI) handleSearchTextKey(k ui.TextKey) bool {
 	if l.composing.Load() || (l.searchInput != nil && l.searchInput.Composing()) {
 		return false
 	}
+	if l.tryCaptureRecordedCombo(k.Mods, k.Key) {
+		return true
+	}
+	if k.Mods != 0 && l.tryDispatchActionShortcut(k.Mods, k.Key) {
+		return true
+	}
 	switch k.Key {
 	case ui.KeyDown:
+		l.keyboardScrollPending.Store(true)
 		l.core.Dispatch(appcore.Action{Type: appcore.ActionMoveSelection, MoveDelta: 1})
 		return true
 	case ui.KeyUp:
+		l.keyboardScrollPending.Store(true)
 		l.core.Dispatch(appcore.Action{Type: appcore.ActionMoveSelection, MoveDelta: -1})
 		return true
+	case ui.KeyPageDown:
+		l.keyboardScrollPending.Store(true)
+		l.core.Dispatch(appcore.Action{Type: appcore.ActionMoveSelection, MoveDelta: 6})
+		return true
+	case ui.KeyPageUp:
+		l.keyboardScrollPending.Store(true)
+		l.core.Dispatch(appcore.Action{Type: appcore.ActionMoveSelection, MoveDelta: -6})
+		return true
+	case ui.KeyHome:
+		if snap := l.vm.Peek(); snap != nil && len(snap.FlatResults) > 0 && k.Mods == 0 && strings.TrimSpace(l.queryText.Peek()) == "" {
+			l.keyboardScrollPending.Store(true)
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionSelectResult, ResultID: snap.FlatResults[0].ResultID})
+			return true
+		}
+	case ui.KeyEnd:
+		if snap := l.vm.Peek(); snap != nil && len(snap.FlatResults) > 0 && k.Mods == 0 && strings.TrimSpace(l.queryText.Peek()) == "" {
+			l.keyboardScrollPending.Store(true)
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionSelectResult, ResultID: snap.FlatResults[len(snap.FlatResults)-1].ResultID})
+			return true
+		}
 	case ui.KeyEnter:
 		if k.Mods&ui.Ctrl != 0 || k.Mods&ui.Super != 0 {
 			l.executeSelected(model.ActionReveal)
@@ -1221,33 +1624,9 @@ func (l *LauncherUI) handleSearchTextKey(k ui.TextKey) bool {
 		l.handleEscape()
 		return true
 	}
-	if k.Mods&ui.Ctrl != 0 || k.Mods&ui.Super != 0 {
-		switch k.Key {
-		case ui.Key1:
-			l.core.Dispatch(appcore.Action{Type: appcore.ActionSetScope, Scope: model.ScopeAll})
-			return true
-		case ui.Key2:
-			l.core.Dispatch(appcore.Action{Type: appcore.ActionSetScope, Scope: model.ScopeApps})
-			return true
-		case ui.Key3:
-			l.core.Dispatch(appcore.Action{Type: appcore.ActionSetScope, Scope: model.ScopeFiles})
-			return true
-		case ui.Key4:
-			l.core.Dispatch(appcore.Action{Type: appcore.ActionSetScope, Scope: model.ScopeContent})
-			return true
-		case ui.KeyTab:
-			delta := 1
-			if k.Mods&ui.Shift != 0 {
-				delta = -1
-			}
-			l.core.Dispatch(appcore.Action{Type: appcore.ActionCycleScope, CycleDelta: delta})
-			return true
-		case ui.KeyC:
-			if k.Mods&ui.Shift != 0 {
-				l.executeSelectedCopy()
-				return true
-			}
-		}
+	if k.Mods == (ui.Ctrl|ui.Shift) && k.Key == ui.KeyTab {
+		l.core.Dispatch(appcore.Action{Type: appcore.ActionCycleScope, CycleDelta: -1})
+		return true
 	}
 	return false
 }

@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 	"github.com/qiyuanhuakai/deziromenu/internal/appcore"
 	"github.com/qiyuanhuakai/deziromenu/internal/client"
 	"github.com/qiyuanhuakai/deziromenu/internal/desktop"
@@ -84,8 +86,9 @@ func materialToVibrancy(mat model.ThemeMaterial) mygo.Vibrancy {
 }
 
 // computeTaskbarAnchor calculates the DIP target and slide-out start coordinates anchored cleanly
-// flush to the detected OS taskbar edge with a 12px margin (v0.1.4 Taskbar Resident mode).
-func computeTaskbarAnchor(tb desktop.TaskbarInfo, winW, winH int) (targetX, targetY, startX, startY int) {
+// flush to the detected OS taskbar edge with a 12px margin and Left/Center horizontal alignment
+// (v0.1.5 Taskbar Resident mode).
+func computeTaskbarAnchor(tb desktop.TaskbarInfo, position string, winW, winH int) (targetX, targetY, startX, startY int) {
 	scale := tb.Scale
 	if scale <= 0 {
 		scale = 1.0
@@ -102,25 +105,35 @@ func computeTaskbarAnchor(tb desktop.TaskbarInfo, winW, winH int) (targetX, targ
 	}
 	const margin = 12
 	const slideDist = 36
+	pos := strings.ToLower(strings.TrimSpace(position))
+
+	alignX := workX + (workW-winW)/2
+	if pos == "left" {
+		alignX = workX + margin
+	}
+	alignY := workY + (workH-winH)/2
+	if pos == "left" {
+		alignY = workY + margin
+	}
 
 	switch strings.ToLower(strings.TrimSpace(tb.Edge)) {
 	case "top":
-		targetX = workX + (workW-winW)/2
+		targetX = alignX
 		targetY = workY + margin
 		startX = targetX
 		startY = targetY - slideDist
 	case "left":
 		targetX = workX + margin
-		targetY = workY + (workH-winH)/2
+		targetY = alignY
 		startX = targetX - slideDist
 		startY = targetY
 	case "right":
 		targetX = workX + workW - winW - margin
-		targetY = workY + (workH-winH)/2
+		targetY = alignY
 		startX = targetX + slideDist
 		startY = targetY
 	default: // "bottom"
-		targetX = workX + (workW-winW)/2
+		targetX = alignX
 		targetY = workY + workH - winH - margin
 		startX = targetX
 		startY = targetY + slideDist
@@ -132,6 +145,91 @@ func computeTaskbarAnchor(tb desktop.TaskbarInfo, winW, winH int) (targetX, targ
 		targetY = workY
 	}
 	return targetX, targetY, startX, startY
+}
+
+// computeTaskbarDockPillPos computes DIP coordinates for the lightweight 38x38 always-on-top
+// Taskbar Dock Pill button positioned cleanly on the OS taskbar at Left or Center (v0.1.5).
+func computeTaskbarDockPillPos(tb desktop.TaskbarInfo, position string, pillW, pillH int) (x, y int) {
+	scale := tb.Scale
+	if scale <= 0 {
+		scale = 1.0
+	}
+	workX := int(float64(tb.WorkX) / scale)
+	workY := int(float64(tb.WorkY) / scale)
+	workW := int(float64(tb.WorkW) / scale)
+	workH := int(float64(tb.WorkH) / scale)
+	screenW := int(float64(tb.ScreenW) / scale)
+	screenH := int(float64(tb.ScreenH) / scale)
+	if workW <= 0 {
+		workW = 1920
+	}
+	if workH <= 0 {
+		workH = 1032
+	}
+	if screenW <= 0 {
+		screenW = workW
+	}
+	if screenH <= 0 {
+		screenH = workH + 48
+	}
+	const margin = 12
+	pos := strings.ToLower(strings.TrimSpace(position))
+
+	switch strings.ToLower(strings.TrimSpace(tb.Edge)) {
+	case "top":
+		barH := workY
+		if barH < pillH {
+			barH = 48
+		}
+		y = (barH - pillH) / 2
+		if pos == "left" {
+			x = margin
+		} else {
+			x = (screenW - pillW) / 2
+		}
+	case "left":
+		barW := workX
+		if barW < pillW {
+			barW = 48
+		}
+		x = (barW - pillW) / 2
+		if pos == "left" {
+			y = margin
+		} else {
+			y = (screenH - pillH) / 2
+		}
+	case "right":
+		barX := workX + workW
+		barW := screenW - barX
+		if barW < pillW {
+			barW = 48
+		}
+		x = barX + (barW-pillW)/2
+		if pos == "left" {
+			y = margin
+		} else {
+			y = (screenH - pillH) / 2
+		}
+	default: // "bottom"
+		barY := workY + workH
+		barH := screenH - barY
+		if barH < pillH {
+			barH = 48
+		}
+		y = barY + (barH-pillH)/2
+		if pos == "left" {
+			x = margin
+		} else {
+			x = (screenW - pillW) / 2
+		}
+	}
+	if x < 0 {
+		x = margin
+	}
+	if y < 0 {
+		y = margin
+	}
+	return x, y
 }
 
 func materialWindowBackground(mat model.ThemeMaterial) string {
@@ -199,6 +297,7 @@ func main() {
 		}
 	}
 
+	setProcessAppUserModelID("Deziro.DeziroMenu")
 	mygo.App.SetName(model.AppName)
 	mygo.App.SetVersion(version)
 
@@ -221,6 +320,8 @@ func main() {
 	var engineClient *client.Client
 	var autoStartMu sync.Mutex
 	var autoStartedGUIEngine atomic.Bool
+	var quitting atomic.Bool
+	daemonSup := newDaemonSupervisor()
 
 	if !flags.noDaemon && flags.smokeCapture == "" {
 		engineClient = client.New(client.Options{
@@ -228,9 +329,15 @@ func main() {
 			ClientName:    "deziromenu-gui",
 			ClientVersion: version,
 			AutoStart: func(ctx context.Context) error {
+				if quitting.Load() {
+					return context.Canceled
+				}
 				autoStartMu.Lock()
 				defer autoStartMu.Unlock()
-				if err := spawnGUIOwnedDaemon(exePath, portableDir, paths.IPCAddress); err != nil {
+				if quitting.Load() {
+					return context.Canceled
+				}
+				if err := spawnGUIOwnedDaemon(exePath, portableDir, paths.IPCAddress, daemonSup); err != nil {
 					return err
 				}
 				autoStartedGUIEngine.Store(true)
@@ -246,13 +353,14 @@ func main() {
 	}
 
 	var (
-		win        *mygo.Window
-		tray       *mygo.Tray
-		launcherUI *mygoui.LauncherUI
-		core       *appcore.Core
-		caps       model.DesktopCapabilities
-		quitting   atomic.Bool
-		dialogOpen atomic.Bool
+		win          *mygo.Window
+		dockWin      *mygo.Window
+		tray         *mygo.Tray
+		launcherUI   *mygoui.LauncherUI
+		core         *appcore.Core
+		caps         model.DesktopCapabilities
+		dialogOpen   atomic.Bool
+		shutdownOnce sync.Once
 	)
 
 	applyMaterialBackdrop := func(mat model.ThemeMaterial) {
@@ -275,7 +383,7 @@ func main() {
 		snap := core.Snapshot()
 		if snap.TaskbarResident && flags.smokeCapture == "" {
 			tb := deskPort.TaskbarBounds()
-			tx, ty, sx, sy := computeTaskbarAnchor(tb, unifiedWindowWidth, unifiedWindowHeight)
+			tx, ty, sx, sy := computeTaskbarAnchor(tb, snap.TaskbarPosition, unifiedWindowWidth, unifiedWindowHeight)
 			if snap.Config.Appearance.ReducedMotion {
 				w.SetPosition(tx, ty)
 				w.Show()
@@ -351,6 +459,128 @@ func main() {
 		} else {
 			showPanelSync()
 		}
+	}
+
+	// syncTaskbarDockPill manages the lightweight frameless 38x38 always-on-top Taskbar Dock Pill
+	// anchored right on the OS taskbar at Left or Center when TaskbarResident is enabled (v0.1.5).
+	syncTaskbarDockPill := func(resident bool, position string) {
+		if flags.smokeCapture != "" || quitting.Load() {
+			return
+		}
+		if !resident {
+			if dockWin != nil {
+				old := dockWin
+				dockWin = nil
+				if !old.IsDestroyed() {
+					old.Hide()
+					old.Destroy()
+				}
+			}
+			return
+		}
+		const pillSize = 38
+		tb := deskPort.TaskbarBounds()
+		px, py := computeTaskbarDockPillPos(tb, position, pillSize, pillSize)
+		if dockWin != nil && !dockWin.IsDestroyed() {
+			dockWin.SetPosition(px, py)
+			dockWin.SetAlwaysOnTop(true)
+			dockWin.Show()
+			return
+		}
+		var dockLogo *ui.Bitmap
+		if bmp, bmpErr := ui.DecodeBitmapScaled(mygoui.AppIconPNG(), 48); bmpErr == nil {
+			dockLogo = bmp
+		}
+		dw := mygo.NewWindow(mygo.WindowOptions{
+			Title:             model.AppName + " Dock",
+			Width:             pillSize,
+			Height:            pillSize,
+			X:                 px,
+			Y:                 py,
+			Frameless:         true,
+			Transparent:       true,
+			TitleBarStyle:     mygo.TitleBarHidden,
+			HideWindowButtons: true,
+			CornerRadius:      10,
+			SkipTaskbar:       true,
+			AlwaysOnTop:       true,
+			Panel:             true,
+			DisableFocus:      true,
+			MinWidth:          pillSize,
+			MinHeight:         pillSize,
+			MaxWidth:          pillSize,
+			MaxHeight:         pillSize,
+			BackgroundColor:   "transparent",
+			Content: ui.View(func() {
+				btn := ui.ButtonBase().
+					Key("taskbar-dock-pill-btn").
+					Label(model.AppName).
+					Tooltip(model.AppName).
+					Style(
+						style.Width(style.Percent(100)),
+						style.Height(style.Percent(100)),
+						style.Radius(10),
+						style.Background(style.RGBA(255, 255, 255, 0.22)),
+						style.BorderWidth(1),
+						style.BorderColor(style.RGBA(255, 255, 255, 0.45)),
+						style.Justify(style.Center),
+						style.Align(style.Center),
+						style.Cursor(style.CursorPointer),
+						style.Hover(style.Background(style.RGBA(255, 255, 255, 0.36))),
+					).OnClick(func() {
+					togglePanelSync()
+				})
+				btn.Children(func() {
+					if dockLogo != nil {
+						ui.Image(dockLogo).Style(style.Width(24), style.Height(24)).PassThrough(true)
+					} else {
+						ui.Text("D").Style(style.FontSize(15), style.FontWeight(style.Weight(700))).PassThrough(true)
+					}
+				})
+			}),
+		})
+		dw.SetAlwaysOnTop(true)
+		dw.SetPosition(px, py)
+		dw.Show()
+		dockWin = dw
+	}
+
+	// shutdownAll guarantees clean checkpoint + Win32 Job Object forced daemon termination so Tray Quit
+	// or Auto-Update NEVER leaves an orphaned deziromenud.exe / deziromenu-extractor.exe scanner (v0.1.5 REG-035).
+	shutdownAll := func(reason string) {
+		shutdownOnce.Do(func() {
+			quitting.Store(true)
+			if dockWin != nil && !dockWin.IsDestroyed() {
+				dockWin.Hide()
+				dockWin.Destroy()
+				dockWin = nil
+			}
+			var ownerMode model.OwnerMode
+			if core != nil {
+				ownerMode = core.Snapshot().BackendOwnerMode
+			}
+			if engineClient != nil && (ownerMode == model.OwnerModeGUI || autoStartedGUIEngine.Load()) {
+				stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				_, _ = engineClient.DaemonStop(stopCtx, reason)
+				cancel()
+			}
+			// Always wait briefly then terminate/close the Win32 Job Object so scanning processes cannot linger!
+			daemonSup.TerminateAndClose(2 * time.Second)
+			if launcherUI != nil {
+				launcherUI.Close()
+			}
+			if core != nil {
+				core.Close()
+			}
+			_ = deskPort.Close()
+			if engineClient != nil {
+				_ = engineClient.Close()
+			}
+			if tray != nil {
+				tray.Destroy()
+				tray = nil
+			}
+		})
 	}
 
 	// openOrToggleSurfaceSync switches tabs inside the SINGLE unified window synchronously (AC-UX-06).
@@ -431,26 +661,31 @@ func main() {
 		CurrentVersion: version,
 	})
 
+	upgradeHooks := buildUpgradeHooks(&quitting, func(ctx context.Context, reason string) error {
+		if engineClient == nil {
+			return nil
+		}
+		_, err := engineClient.DaemonStop(ctx, reason)
+		return err
+	}, daemonSup, updater.StopSiblingProcesses)
+
 	core, err = appcore.New(appcore.CoreOptions{
-		Paths:   paths,
-		Desktop: deskPort,
-		Engine:  engineArg,
-		Updater: updClient,
-		UpgradeHooks: updater.UpgradeHooks{
-			CommitCheckpoint: func(ctx context.Context) error {
-				if engineClient == nil {
-					return nil
-				}
-				_, err := engineClient.DaemonStop(ctx, "pre-upgrade checkpoint")
-				return err
-			},
-			StopEngine: func(ctx context.Context) error {
-				if engineClient == nil {
-					return nil
-				}
-				_, err := engineClient.DaemonStop(ctx, "upgrade stop")
-				return err
-			},
+		Paths:          paths,
+		Desktop:        deskPort,
+		Engine:         engineArg,
+		Updater:        updClient,
+		UpgradeHooks:   upgradeHooks,
+		StopAllHelpers: upgradeHooks.StopAllHelpers,
+		OnQuitForUpgrade: func() {
+			quitting.Store(true)
+			mygo.App.WhenReady(func() {
+				shutdownAll("upgrade_exit")
+				mygo.App.Quit()
+			})
+			// Hard safety net so deziromenu.exe unlocks its own .exe promptly for NSIS even if GUI loop stalls.
+			time.AfterFunc(800*time.Millisecond, func() {
+				os.Exit(0)
+			})
 		},
 		OnHidePanel: func() {
 			mygo.App.WhenReady(hidePanelSync)
@@ -498,6 +733,18 @@ func main() {
 			mygo.App.WhenReady(func() {
 				if win != nil && !win.IsDestroyed() {
 					win.SetSkipTaskbar(!resident)
+				}
+				syncTaskbarDockPill(resident, core.Snapshot().TaskbarPosition)
+			})
+		},
+		OnTaskbarPositionChanged: func(pos string) {
+			mygo.App.WhenReady(func() {
+				snap := core.Snapshot()
+				syncTaskbarDockPill(snap.TaskbarResident, pos)
+				if snap.TaskbarResident && win != nil && !win.IsDestroyed() && win.IsVisible() {
+					tb := deskPort.TaskbarBounds()
+					tx, ty, _, _ := computeTaskbarAnchor(tb, pos, unifiedWindowWidth, unifiedWindowHeight)
+					win.SetPosition(tx, ty)
 				}
 			})
 		},
@@ -645,26 +892,9 @@ func main() {
 		showPanelSync()
 	})
 
-	// Clean quit sequence (Spec §11.1): stop GUI-owned engine with checkpoint; unhook keyboard gesture hooks.
+	// Clean quit sequence (Spec §11.1 + v0.1.5 REG-035): checkpoint + Win32 Job Object forced daemon termination.
 	mygo.App.OnBeforeQuit(func(_ *mygo.QuitEvent) {
-		quitting.Store(true)
-		snap := core.Snapshot()
-		if engineClient != nil && (snap.BackendOwnerMode == model.OwnerModeGUI || autoStartedGUIEngine.Load()) {
-			stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			_, _ = engineClient.DaemonStop(stopCtx, "gui_exit")
-			cancel()
-		}
-		if launcherUI != nil {
-			launcherUI.Close()
-		}
-		core.Close()
-		_ = deskPort.Close()
-		if engineClient != nil {
-			_ = engineClient.Close()
-		}
-		if tray != nil {
-			tray.Destroy()
-		}
+		shutdownAll("gui_exit")
 	})
 
 	// Keep app alive in tray when main window hides or is destroyed in Low-Memory Mode (Spec §11.1).
@@ -729,6 +959,10 @@ func main() {
 			}
 		}
 
+		if startSnap.TaskbarResident && flags.smokeCapture == "" {
+			syncTaskbarDockPill(true, startSnap.TaskbarPosition)
+		}
+
 		showPanelSync()
 
 		// Optional live screenshot capture mode for visual verification (captures real GPU-rendered PNGs).
@@ -745,7 +979,54 @@ func main() {
 	}
 }
 
-func spawnGUIOwnedDaemon(guiExePath, portableDir, ipcAddr string) error {
+// buildUpgradeHooks creates crash-safe upgrade hooks (v0.1.5 REG-032):
+// - Sets quitting=true BEFORE stopping the engine so AutoStart NEVER respawns deziromenud during upgrade.
+// - Calls DaemonStop ONCE in StopEngine (CommitCheckpoint is nil) with a 2s timeout, treating already-stopped/offline
+//   IPC errors as nil so upgrades NEVER abort before launching the verified installer.
+// - Always closes the Win32 Job Object and stops sibling helpers in StopAllHelpers.
+func buildUpgradeHooks(
+	quitting *atomic.Bool,
+	stopDaemon func(context.Context, string) error,
+	sup *daemonSupervisor,
+	stopSiblings func(context.Context) error,
+) updater.UpgradeHooks {
+	return updater.UpgradeHooks{
+		StopWrites: func(context.Context) error {
+			if quitting != nil {
+				quitting.Store(true)
+			}
+			return nil
+		},
+		CommitCheckpoint: nil,
+		StopEngine: func(ctx context.Context) error {
+			if quitting != nil {
+				quitting.Store(true)
+			}
+			if stopDaemon == nil {
+				return nil
+			}
+			stopCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			defer cancel()
+			// Ignore already-stopped / offline IPC errors; StopAllHelpers enforces clean process termination next.
+			_ = stopDaemon(stopCtx, "upgrade stop")
+			return nil
+		},
+		StopAllHelpers: func(ctx context.Context) error {
+			if quitting != nil {
+				quitting.Store(true)
+			}
+			if sup != nil {
+				sup.TerminateAndClose(1500 * time.Millisecond)
+			}
+			if stopSiblings != nil {
+				return stopSiblings(ctx)
+			}
+			return nil
+		},
+	}
+}
+
+func spawnGUIOwnedDaemon(guiExePath, portableDir, ipcAddr string, sup *daemonSupervisor) error {
 	daemonName := "deziromenud"
 	if runtime.GOOS == "windows" {
 		daemonName += ".exe"
@@ -776,7 +1057,13 @@ func spawnGUIOwnedDaemon(guiExePath, portableDir, ipcAddr string) error {
 	}
 	cmd := exec.Command(bin, args...)
 	configureDaemonCmd(cmd)
-	return cmd.Start()
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	if sup != nil {
+		sup.Track(cmd)
+	}
+	return nil
 }
 
 func runSmokeCapture(outDir string, win *mygo.Window, core *appcore.Core, uiCtrl *mygoui.LauncherUI, done func()) {
@@ -817,27 +1104,23 @@ func runSmokeCapture(outDir string, win *mygo.Window, core *appcore.Core, uiCtrl
 		Onboarding: &appcore.OnboardingInput{},
 	})
 
-	// 1. Liquid Glass Search (crystal-clear specular glass aesthetic, distinct from Acrylic!)
+	// 1. Authentic deziro-ui Liquid Glass Search (translucent glass cards + anchored "..." menu button!)
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetMaterial, Material: model.MaterialLiquidGlass})
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetTheme, ColorScheme: model.ColorSchemeLight})
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenSearch})
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetScope, Scope: model.ScopeAll})
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetQuery, Query: "a"})
 	if snap := core.Snapshot(); len(snap.FlatResults) > 1 {
 		uiCtrl.SetHoveredResultID(snap.FlatResults[1].ResultID)
 	}
-	capture("01-search-v014-liquid-glass.png")
-
-	// 2. Acrylic Search (matte frosted translucent aesthetic — side-by-side distinct from Liquid Glass!)
-	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetMaterial, Material: model.MaterialAcrylic})
-	capture("02-search-v014-acrylic.png")
+	capture("01-search-v015-liquid-glass.png")
 	uiCtrl.SetHoveredResultID("")
-	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetMaterial, Material: model.MaterialSystem})
 
-	// 3. Launchpad: uniform 32x32 bordered toolbar icons + shorter 12-char labels + Alias displayed + alphabetically sorted folder!
+	// 2. Launchpad (Short label length = 8 -> visibly narrower tiles & MORE columns + authentic Liquid Glass toolbar icons!)
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetLaunchpadLabelMaxChars, LabelMaxChars: 8})
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenLaunchpad})
 	var folderID string
 	if snap := core.Snapshot(); len(snap.Launchpad.PageApps) >= 3 {
-		// Give 3rd app a custom alias so screenshot proves Alias displays as primary label on Launchpad!
 		_ = core.DispatchSync(appcore.Action{
 			Type:    appcore.ActionSetAppAliases,
 			AppID:   snap.Launchpad.PageApps[2].Entry.AppID,
@@ -854,35 +1137,39 @@ func runSmokeCapture(outDir string, win *mygo.Window, core *appcore.Core, uiCtrl
 		}
 		_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenLaunchpadFolder, FolderID: ""})
 	}
-	capture("03-launchpad-v014-uniform-alias-folder.png")
+	capture("02-launchpad-v015-short-label-liquid-glass.png")
 
-	// 4. Launchpad Multi-Select batch bar (100% uniform 32px button heights, ZERO giant white box!)
+	// 3. Launchpad (Long label length = 22 -> visibly WIDER tiles & FEWER columns!)
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetLaunchpadLabelMaxChars, LabelMaxChars: 22})
+	capture("03-launchpad-v015-long-label-dynamic-grid.png")
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetLaunchpadLabelMaxChars, LabelMaxChars: 12})
+
+	// 4. Launchpad Multi-Select batch bar (authentic Liquid Glass translucent secondary buttons, ZERO flat white boxes!)
 	uiCtrl.ToggleLaunchpadMultiSelect(true)
-	capture("04-launchpad-v014-batch-uniform.png")
+	capture("04-launchpad-v015-batch-liquid-glass.png")
 	uiCtrl.ToggleLaunchpadMultiSelect(false)
 
-	// 5. iPadOS / Tablet-Style Folder Overlay (icon grid + clickable title + top-right Dissolve & single Close icon!)
+	// 5. Tablet Folder Overlay (authentic Liquid Glass card + segmented uk.SettingsChoices + uk.IconButton Dissolve & Close!)
 	if folderID != "" {
 		_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenLaunchpadFolder, FolderID: folderID})
-		capture("05-launchpad-v014-tablet-folder-overlay.png")
+		capture("05-launchpad-v015-tablet-folder-liquid-glass.png")
 		_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenLaunchpadFolder, FolderID: ""})
 	}
 
-	// 6. Settings — Appearance (Font Family selector + Launchpad Label Length slider + Opacity/IconSize/FontScale sliders!)
+	// 6. Settings — Appearance (Scrollable & Searchable uk.SearchSelect Font Family picker + single-line nowrap selects!)
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewSettings})
 	uiCtrl.SetSettingsTab("appearance")
-	capture("06-settings-v014-appearance-font-labels.png")
+	capture("06-settings-v015-appearance-font-picker.png")
 
-	// 7. Settings — Startup (Taskbar Resident "常驻任务栏" toggle + clean hotkeys!)
+	// 7. Settings — Startup & Hotkeys (Taskbar Resident + Left/Center Taskbar Position + all 10 configurable shortcuts!)
 	uiCtrl.SetSettingsTab("startup")
-	capture("07-settings-v014-startup-taskbar.png")
+	capture("07-settings-v015-startup-taskbar-shortcuts.png")
 
-	// 8. Settings — Sources (Light Mode uniform 34px NTFS buttons + solid-blue high-contrast checked checkboxes!)
-	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetTheme, ColorScheme: model.ColorSchemeLight})
+	// 8. Settings — Sources (Authentic Liquid Glass 34px NTFS buttons + single-line nowrap NTFS mode dropdown!)
 	uiCtrl.SetSettingsTab("sources")
-	capture("08-settings-v014-sources-uniform-ntfs.png")
+	capture("08-settings-v015-sources-nowrap-liquid-glass.png")
 
-	// 9. Content Indexing Setup Modal in Light Mode (shows all 4 crisp solid-blue checked checkboxes clearly!)
-	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenModal, Modal: appcore.ModalContentSetup})
-	capture("09-modal-v014-light-checkboxes-contrast.png")
+	// 9. Settings — Performance (Low-Memory toggles + explicit "立即清理后端搜索引擎内存" button!)
+	uiCtrl.SetSettingsTab("performance")
+	capture("09-settings-v015-performance-trim-now.png")
 }

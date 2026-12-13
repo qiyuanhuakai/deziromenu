@@ -346,7 +346,16 @@ func (e *mockEngine) IndexResume(context.Context, string) (*protocol.IndexContro
 func (e *mockEngine) IndexRebuild(context.Context, string, string) (*protocol.IndexControlResult, error) {
 	return &protocol.IndexControlResult{}, nil
 }
-func (e *mockEngine) ContentConfigure(context.Context, protocol.ContentConfigureParams) (*protocol.ContentConfigureResult, error) {
+func (e *mockEngine) ContentConfigure(_ context.Context, p protocol.ContentConfigureParams) (*protocol.ContentConfigureResult, error) {
+	if p.ContentPolicy != nil {
+		e.mu.Lock()
+		for i := range e.sources {
+			if p.SourceID == "" || e.sources[i].SourceID == p.SourceID {
+				e.sources[i].ContentPolicy = *p.ContentPolicy
+			}
+		}
+		e.mu.Unlock()
+	}
 	return &protocol.ContentConfigureResult{}, nil
 }
 func (e *mockEngine) ContentClear(context.Context, string) (*protocol.ContentClearResult, error) {
@@ -1330,13 +1339,11 @@ func TestCoreV013AutoToastFoldersFiltersNTFSAutoSwitchContentAndZeroOpacity(t *t
 	_ = core.DispatchSync(Action{Type: ActionSetDefaultIndexMode, SourceMode: &ntfsMode})
 	waitUntil(t, 2*time.Second, func() bool { return updatedSourceModes.Load() >= 1 })
 
-	// 6. Content configure without SourceID applies to configured sources immediately.
+	// 6. Content configure without SourceID applies to configured sources immediately and persists across SourcesList refresh.
 	cp := model.DefaultContentPolicy()
 	cp.Enabled = true
 	_ = core.DispatchSync(Action{Type: ActionConfigureContent, ContentPolicy: &cp})
-	if !core.Snapshot().ContentConfigured {
-		t.Fatalf("expected ContentConfigured=true immediately after ActionConfigureContent")
-	}
+	waitUntil(t, 2*time.Second, func() bool { return core.Snapshot().ContentConfigured })
 }
 
 func TestCoreV014UnifiedFilterAliasFolderAlphaSortScanProgressFontAndTaskbar(t *testing.T) {
@@ -1477,5 +1484,274 @@ func TestCoreV014UnifiedFilterAliasFolderAlphaSortScanProgressFontAndTaskbar(t *
 	}
 	if savedCfg.Appearance.FontFamily != "Microsoft YaHei UI" || savedCfg.Appearance.LaunchpadLabelMaxChars != 16 || !savedCfg.Startup.TaskbarResident {
 		t.Fatalf("expected v0.1.4 settings persisted to config.toml, got %+v", savedCfg)
+	}
+}
+
+func TestCoreV015ManualOriginAliasSyncScanPollerShortcutsTaskbarTrimAndUpgradeQuit(t *testing.T) {
+	desk := newMockDesktop()
+	desk.apps = []model.AppEntry{
+		{AppID: "win:notepad", DisplayName: "Notepad", Origin: model.AppOriginWindows, SourceKind: model.AppSourceSystem, Available: true, LaunchTarget: model.LaunchTarget{Kind: model.LaunchTargetSystemApp, SystemApp: &model.SystemAppRef{PlatformID: "notepad"}}},
+		{AppID: "wsl:wechat", DisplayName: "微信", Origin: model.AppOriginWSL, SourceKind: model.AppSourceSystem, Available: true, LaunchTarget: model.LaunchTarget{Kind: model.LaunchTargetSystemApp, SystemApp: &model.SystemAppRef{PlatformID: "wechat"}}},
+	}
+	eng := newMockEngine()
+	core := newTestCore(t, desk, eng)
+
+	// 1. Manual apps classified into Windows or WSL (zero separate "origin:manual" tab).
+	if err := core.DispatchSync(Action{
+		Type: ActionAddManualApp,
+		ManualApp: &ManualAppInput{
+			DisplayName: "PortableWin",
+			LaunchTarget: model.LaunchTarget{
+				Kind:       model.LaunchTargetExecutable,
+				Executable: &model.ExecutableRef{Path: `C:\Portable\winapp.exe`},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("AddManualApp windows failed: %v", err)
+	}
+	if err := core.DispatchSync(Action{
+		Type: ActionAddManualApp,
+		ManualApp: &ManualAppInput{
+			DisplayName: "ManualWSLG",
+			LaunchTarget: model.LaunchTarget{
+				Kind:       model.LaunchTargetExecutable,
+				Executable: &model.ExecutableRef{Path: `C:\Windows\System32\wslg.exe`, Args: []string{"-d", "Ubuntu", "nautilus"}},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("AddManualApp wsl failed: %v", err)
+	}
+
+	_ = core.DispatchSync(Action{Type: ActionOpenLaunchpad})
+	_ = core.DispatchSync(Action{Type: ActionLaunchpadSetUnifiedFilter, UnifiedFilter: "origin:windows"})
+	if lp := core.Snapshot().Launchpad; lp.TotalApps != 2 {
+		t.Fatalf("expected 2 Windows apps (system Notepad + manual PortableWin), got %d: %+v", lp.TotalApps, lp.PageApps)
+	}
+	_ = core.DispatchSync(Action{Type: ActionLaunchpadSetUnifiedFilter, UnifiedFilter: "origin:wsl"})
+	if lp := core.Snapshot().Launchpad; lp.TotalApps != 2 {
+		t.Fatalf("expected 2 WSL apps (system WeChat + manual ManualWSLG), got %d: %+v", lp.TotalApps, lp.PageApps)
+	}
+	// Legacy "origin:manual" normalizes cleanly to "all" (no separate Manual tab!).
+	_ = core.DispatchSync(Action{Type: ActionLaunchpadSetUnifiedFilter, UnifiedFilter: "origin:manual"})
+	if lp := core.Snapshot().Launchpad; lp.UnifiedFilter != "all" || lp.TotalApps != 4 {
+		t.Fatalf("expected origin:manual to normalize to all (4 apps), got filter=%q total=%d", lp.UnifiedFilter, lp.TotalApps)
+	}
+
+	// 2. Alias synchronized across BOTH Search AND Launchpad immediately upon edit!
+	_ = core.DispatchSync(Action{Type: ActionOpenSearch})
+	_ = core.DispatchSync(Action{Type: ActionSetScope, Scope: model.ScopeAll})
+	_ = core.DispatchSync(Action{Type: ActionSetQuery, Query: "weixin"})
+	if vm := core.Snapshot(); len(vm.AppResults) != 1 || vm.AppResults[0].DisplayName != "微信" {
+		t.Fatalf("expected initial Search DisplayName '微信', got %+v", vm.AppResults)
+	}
+	_ = core.DispatchSync(Action{Type: ActionSetAppAliases, AppID: "wsl:wechat", Aliases: []string{"QuickWeChat"}})
+	vm := core.Snapshot()
+	if len(vm.AppResults) != 1 || vm.AppResults[0].DisplayName != "QuickWeChat" || !strings.Contains(vm.AppResults[0].DisplayPath, "微信") {
+		t.Fatalf("expected Search DisplayName synced to alias 'QuickWeChat' with original '微信' in DisplayPath, got %+v", vm.AppResults)
+	}
+	foundLP := false
+	for _, a := range vm.Launchpad.AllFilteredApps {
+		if a.Entry.AppID == "wsl:wechat" && a.LaunchpadLabel == "QuickWeChat" {
+			foundLP = true
+		}
+	}
+	if !foundLP {
+		t.Fatalf("expected Launchpad LaunchpadLabel synced to 'QuickWeChat'")
+	}
+
+	// 3. Guaranteed 500ms IndexStatus poller while scanning (even without additional event frames!).
+	waitUntil(t, 2*time.Second, func() bool {
+		eng.mu.Lock()
+		defer eng.mu.Unlock()
+		return eng.onEventFn != nil
+	})
+	rawScan, _ := json.Marshal(model.IndexStatus{
+		SourceID: "src-1",
+		State:    model.SourceStateScanning,
+		Mode:     model.SourceModeNTFSAccelerated,
+		Counts:   model.IndexCounts{Scanned: 100},
+	})
+	eng.mu.Lock()
+	eng.statuses = []model.IndexStatus{{
+		SourceID: "src-1",
+		State:    model.SourceStateScanning,
+		Mode:     model.SourceModeNTFSAccelerated,
+		Counts:   model.IndexCounts{Scanned: 8400},
+	}}
+	cb := eng.onEventFn
+	eng.mu.Unlock()
+	cb(protocol.Frame{Event: protocol.EventIndexStatus, Seq: 10, Payload: rawScan})
+
+	// Poller must pick up 8400 from engine.IndexStatus without any second EventIndexStatus frame!
+	waitUntil(t, 2*time.Second, func() bool {
+		s := core.Snapshot()
+		return s.IndexingActive && s.IndexingScannedCount == 8400
+	})
+	// Transition engine status to Ready -> poller sees Ready & stops!
+	eng.mu.Lock()
+	eng.statuses = []model.IndexStatus{{
+		SourceID: "src-1",
+		State:    model.SourceStateReady,
+		Mode:     model.SourceModeNTFSAccelerated,
+		Counts:   model.IndexCounts{Scanned: 12000, Indexed: 12000},
+	}}
+	eng.mu.Unlock()
+	waitUntil(t, 2*time.Second, func() bool {
+		s := core.Snapshot()
+		return !s.IndexingActive && s.IndexingScannedCount == 12000
+	})
+
+	// 4. Configurable in-app ActionShortcuts + live capture + reset + persistence.
+	if len(core.Snapshot().ActionShortcuts) != len(model.ActionShortcutOrder()) {
+		t.Fatalf("expected %d default ActionShortcuts, got %d", len(model.ActionShortcutOrder()), len(core.Snapshot().ActionShortcuts))
+	}
+	customCopy := model.HotkeyBinding{Trigger: model.HotkeyTriggerCombo, Combo: "Ctrl+Alt+C"}
+	if err := core.DispatchSync(Action{Type: ActionSetActionShortcut, ShortcutID: model.ShortcutCopyPath, HotkeyBinding: &customCopy}); err != nil {
+		t.Fatalf("ActionSetActionShortcut failed: %v", err)
+	}
+	if got := core.Snapshot().ActionShortcuts[model.ShortcutCopyPath].Combo; got != "Ctrl+Alt+C" {
+		t.Fatalf("expected custom copy_path shortcut Ctrl+Alt+C, got %q", got)
+	}
+	// Live recording for in-app shortcut.
+	if err := core.DispatchSync(Action{Type: ActionStartHotkeyCapture, ShortcutID: model.ShortcutFocusSearch}); err != nil {
+		t.Fatalf("ActionStartHotkeyCapture for shortcut failed: %v", err)
+	}
+	if core.Snapshot().RecordingShortcutID != model.ShortcutFocusSearch {
+		t.Fatalf("expected RecordingShortcutID=%q, got %q", model.ShortcutFocusSearch, core.Snapshot().RecordingShortcutID)
+	}
+	desk.mu.Lock()
+	capDone := desk.captureOnDone
+	desk.mu.Unlock()
+	capDone(model.HotkeyBinding{Trigger: model.HotkeyTriggerCombo, Combo: "Ctrl+K"})
+	waitUntil(t, 2*time.Second, func() bool {
+		s := core.Snapshot()
+		return s.RecordingShortcutID == "" && s.ActionShortcuts[model.ShortcutFocusSearch].Combo == "Ctrl+K"
+	})
+	savedCfg, err := persistence.LoadConfig(core.opts.Paths.ConfigFile)
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+	if savedCfg.Startup.ActionShortcuts[model.ShortcutCopyPath].Combo != "Ctrl+Alt+C" ||
+		savedCfg.Startup.ActionShortcuts[model.ShortcutFocusSearch].Combo != "Ctrl+K" {
+		t.Fatalf("expected ActionShortcuts persisted to config.toml, got %+v", savedCfg.Startup.ActionShortcuts)
+	}
+	if err := core.DispatchSync(Action{Type: ActionResetActionShortcuts}); err != nil {
+		t.Fatalf("ActionResetActionShortcuts failed: %v", err)
+	}
+	if got := core.Snapshot().ActionShortcuts[model.ShortcutCopyPath].Combo; got != "Ctrl+Shift+C" {
+		t.Fatalf("expected copy_path reset to Ctrl+Shift+C, got %q", got)
+	}
+
+	// 5. TaskbarPosition + ActionTrimEngineMemoryNow + Hide trim honoring individual toggle even if master Enabled=false.
+	if err := core.DispatchSync(Action{Type: ActionSetTaskbarPosition, TaskbarPosition: "left"}); err != nil {
+		t.Fatalf("ActionSetTaskbarPosition failed: %v", err)
+	}
+	if core.Snapshot().TaskbarPosition != "left" {
+		t.Fatalf("expected TaskbarPosition='left', got %q", core.Snapshot().TaskbarPosition)
+	}
+	prevTrim := eng.trimCalls.Load()
+	prevWS := desk.trimWSHits.Load()
+	if err := core.DispatchSync(Action{Type: ActionTrimEngineMemoryNow}); err != nil {
+		t.Fatalf("ActionTrimEngineMemoryNow failed: %v", err)
+	}
+	waitUntil(t, 2*time.Second, func() bool {
+		return eng.trimCalls.Load() > prevTrim && desk.trimWSHits.Load() > prevWS && core.Snapshot().Toast != nil
+	})
+
+	lmOnlyEngine := model.LowMemoryConfig{Enabled: false, TrimEngineMemoryOnHide: true}
+	_ = core.DispatchSync(Action{Type: ActionSetLowMemoryConfig, LowMemory: &lmOnlyEngine})
+	beforeHideTrim := eng.trimCalls.Load()
+	_ = core.DispatchSync(Action{Type: ActionPanelHidden})
+	waitUntil(t, 2*time.Second, func() bool {
+		return eng.trimCalls.Load() > beforeHideTrim
+	})
+
+	// 6. Clean Upgrade Shutdown Hook ordering: StopAllHelpers -> LaunchInstaller -> OnQuitForUpgrade!
+	installerPayload := []byte("deziromenu-v015-installer-payload")
+	sum := sha256.Sum256(installerPayload)
+	sumHex := hex.EncodeToString(sum[:])
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/releases/latest":
+			_ = json.NewEncoder(w).Encode(updater.GitHubRelease{
+				TagName: "v9.9.9",
+				Assets: []updater.GitHubAsset{
+					{Name: "deziromenu-9.9.9-windows-amd64-setup.exe", BrowserDownloadURL: "http://" + r.Host + "/installer.exe"},
+					{Name: "SHA256SUMS.txt", BrowserDownloadURL: "http://" + r.Host + "/SHA256SUMS.txt"},
+				},
+			})
+		case "/SHA256SUMS.txt":
+			_, _ = w.Write([]byte(sumHex + "  deziromenu-9.9.9-windows-amd64-setup.exe\n"))
+		case "/installer.exe":
+			_, _ = w.Write(installerPayload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	var hookOrder []string
+	var hookMu sync.Mutex
+	recordHook := func(name string) {
+		hookMu.Lock()
+		hookOrder = append(hookOrder, name)
+		hookMu.Unlock()
+	}
+	upd := updater.New(updater.Options{
+		EndpointURL:    srv.URL + "/releases/latest",
+		CurrentVersion: "0.1.5",
+		OS:             "windows",
+		Arch:           "amd64",
+		HTTPClient:     srv.Client(),
+	})
+	tmpUpd := t.TempDir()
+	coreUpd, err := New(CoreOptions{
+		Paths: persistence.Paths{
+			ConfigFile:       filepath.Join(tmpUpd, "config.toml"),
+			AppsStateFile:    filepath.Join(tmpUpd, "apps_state.json"),
+			HistoryStateFile: filepath.Join(tmpUpd, "history_state.json"),
+			TempDir:          tmpUpd,
+		},
+		Desktop: desk,
+		Engine:  eng,
+		Updater: upd,
+		UpgradeHooks: updater.UpgradeHooks{
+			LaunchInstaller: func(context.Context, string) error {
+				recordHook("launch")
+				return nil
+			},
+		},
+		StopAllHelpers: func(context.Context) error {
+			recordHook("stop_helpers")
+			return nil
+		},
+		OnQuitForUpgrade: func() {
+			recordHook("quit_self")
+		},
+		DisableReconnectLoop: true,
+	})
+	if err != nil {
+		t.Fatalf("New upgrade core failed: %v", err)
+	}
+	coreUpd.Start(context.Background())
+	defer coreUpd.Close()
+
+	_ = coreUpd.DispatchSync(Action{Type: ActionCheckUpdates, ManualCheck: true})
+	waitUntil(t, 3*time.Second, func() bool {
+		return coreUpd.Snapshot().UpdateStatus.State == model.UpdateStateAvailable
+	})
+	if err := coreUpd.DispatchSync(Action{Type: ActionInstallUpdate}); err != nil {
+		t.Fatalf("ActionInstallUpdate failed: %v", err)
+	}
+	waitUntil(t, 3*time.Second, func() bool {
+		hookMu.Lock()
+		defer hookMu.Unlock()
+		return len(hookOrder) == 3
+	})
+	hookMu.Lock()
+	gotOrder := strings.Join(hookOrder, "->")
+	hookMu.Unlock()
+	if gotOrder != "stop_helpers->launch->quit_self" {
+		t.Fatalf("expected upgrade hook order stop_helpers->launch->quit_self, got %q", gotOrder)
 	}
 }

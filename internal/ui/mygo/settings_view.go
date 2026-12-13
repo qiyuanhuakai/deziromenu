@@ -174,6 +174,15 @@ func (l *LauncherUI) bindSettingsWatches() {
 			})
 		}
 	})
+	watchStr(l.setTaskbarPosSig, func(next string) {
+		pos := defaultTaskbarPos(next)
+		if pos != defaultTaskbarPos(l.vm.Peek().TaskbarPosition) {
+			l.core.Dispatch(appcore.Action{
+				Type:            appcore.ActionSetTaskbarPosition,
+				TaskbarPosition: pos,
+			})
+		}
+	})
 	watchStr(l.setSearchTrigSig, func(next string) {
 		cur := l.vm.Peek().SearchHotkey
 		tr := model.HotkeyTrigger(next)
@@ -362,9 +371,9 @@ func (l *LauncherUI) renderSettingsView(c *ui.Context, uk uikit.Kit, kit control
 					case "appearance":
 						l.renderSettingsAppearance(c, uk, mat, sem, loc)
 					case "startup":
-						l.renderSettingsStartup(c, uk, sem, loc)
+						l.renderSettingsStartup(c, uk, mat, sem, loc)
 					case "sources":
-						l.renderSettingsSources(c, uk, sem, loc)
+						l.renderSettingsSources(c, uk, mat, sem, loc)
 					case "performance":
 						l.renderSettingsPerformance(c, uk, sem, loc)
 					case "history":
@@ -400,8 +409,8 @@ func (l *LauncherUI) renderSettingsAppearance(c *ui.Context, uk uikit.Kit, mat M
 				curMat = string(model.MaterialSystem)
 			}
 			uk.SettingsFieldLabel(c, loc.T("settings.appearance.material"), "", loc.T("settings.material."+curMat+".desc"))
-			ui.Box().Style(style.Width(210), style.Shrink(0)).Children(func() {
-				uk.Select(c, l.setMatSig, loc.T("settings.appearance.material"), matOpts, false)
+			ui.Box().Style(style.Width(230), style.Shrink(0)).Children(func() {
+				renderNoWrapSelect(c, mat, l.setMatSig, loc.T("settings.appearance.material"), matOpts, 220, false)
 			})
 		})
 
@@ -426,8 +435,8 @@ func (l *LauncherUI) renderSettingsAppearance(c *ui.Context, uk uikit.Kit, mat M
 		}
 		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
 			uk.SettingsFieldLabel(c, loc.T("settings.appearance.color_scheme"), "", "")
-			ui.Box().Style(style.Width(210), style.Shrink(0)).Children(func() {
-				uk.Select(c, l.setSchemeSig, loc.T("settings.appearance.color_scheme"), schemeOpts, false)
+			ui.Box().Style(style.Width(230), style.Shrink(0)).Children(func() {
+				renderNoWrapSelect(c, mat, l.setSchemeSig, loc.T("settings.appearance.color_scheme"), schemeOpts, 220, false)
 			})
 		})
 
@@ -440,28 +449,30 @@ func (l *LauncherUI) renderSettingsAppearance(c *ui.Context, uk uikit.Kit, mat M
 		}
 		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
 			uk.SettingsFieldLabel(c, loc.T("settings.appearance.language"), "", "")
-			ui.Box().Style(style.Width(210), style.Shrink(0)).Children(func() {
-				uk.Select(c, l.setLangSig, loc.T("settings.appearance.language"), langOpts, false)
+			ui.Box().Style(style.Width(230), style.Shrink(0)).Children(func() {
+				renderNoWrapSelect(c, mat, l.setLangSig, loc.T("settings.appearance.language"), langOpts, 220, false)
 			})
 		})
 
-		// UI Font Family Selector (Fix #8: Follow System + real installed system fonts!)
+		// Scrollable & Searchable UI Font Family Picker (v0.1.5 REG-027: ALL installed system fonts via uk.SearchSelect!)
 		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
 			uk.SettingsFieldLabel(c, loc.T("settings.appearance.font_family"), "", "")
-			ui.Box().Style(style.Width(210), style.Shrink(0)).Children(func() {
+			ui.Box().Key("font-family-search-select").Style(style.Width(240), style.Shrink(0)).Children(func() {
 				fontOpts := []uikit.SelectOption{
 					{Value: "", Label: loc.T("settings.appearance.font_system")},
 				}
 				if snap := l.vm.Peek(); snap != nil {
-					limit := len(snap.AvailableFonts)
-					if limit > 48 {
-						limit = 48
-					}
-					for _, f := range snap.AvailableFonts[:limit] {
+					for _, f := range snap.AvailableFonts {
 						fontOpts = append(fontOpts, uikit.SelectOption{Value: f, Label: f, FontFamily: f})
 					}
 				}
-				uk.Select(c, l.setFontFamilySig, loc.T("settings.appearance.font_family"), fontOpts, false)
+				uk.SearchSelect(c, uikit.SearchSelectOptions{
+					Label:       loc.T("settings.appearance.font_family"),
+					Placeholder: loc.T("settings.appearance.font_system"),
+					NoMatches:   loc.T("search.no_results.title"),
+					Value:       l.setFontFamilySig,
+					Choices:     fontOpts,
+				})
 			})
 		})
 
@@ -523,17 +534,74 @@ func (l *LauncherUI) renderSettingsAppearance(c *ui.Context, uk uikit.Kit, mat M
 // -----------------------------------------------------------------------------
 // 2. Startup & Dual Gesture Hotkeys (REAL live capture, NO Key dropdown, NO "已生效" badge, NO "(350ms)" on keycap!)
 // -----------------------------------------------------------------------------
-func (l *LauncherUI) renderSettingsStartup(c *ui.Context, uk uikit.Kit, sem SemanticColors, loc i18n.Localizer) {
+func (l *LauncherUI) renderSettingsStartup(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer) {
 	uk.SettingsSectionCard(c, loc.T("settings.group.startup"), nil, func() {
 		uk.SettingsToggleField(c, l.setAutostartSig, loc.T("settings.startup.login"), "", "", nil)
 		uk.SettingsToggleField(c, l.setTaskbarResidentSig, loc.T("settings.startup.taskbar_resident"), "", loc.T("settings.startup.taskbar_resident.desc"), nil).Key("taskbar-resident-toggle")
+
+		posOpts := []uikit.SelectOption{
+			{Value: "center", Label: loc.T("settings.startup.taskbar_position.center")},
+			{Value: "left", Label: loc.T("settings.startup.taskbar_position.left")},
+			{Value: "auto", Label: loc.T("settings.startup.taskbar_position.auto")},
+		}
+		uk.SettingsField(c, uikit.SettingsFieldOptions{Last: true}).Children(func() {
+			uk.SettingsFieldLabel(c, loc.T("settings.startup.taskbar_position"), "", loc.T("settings.startup.pin_to_taskbar"))
+			ui.Box().Key("taskbar-position-select").Style(style.Width(230), style.Shrink(0)).Children(func() {
+				renderNoWrapSelect(c, mat, l.setTaskbarPosSig, loc.T("settings.startup.taskbar_position"), posOpts, 220, false)
+			})
+		})
 	})
 
-	l.renderSurfaceHotkeySection(c, uk, sem, loc, model.SurfaceSearch, loc.T("settings.hotkey.search"), l.setSearchTrigSig, l.setSearchMsSig)
-	l.renderSurfaceHotkeySection(c, uk, sem, loc, model.SurfaceLaunchpad, loc.T("settings.hotkey.launchpad"), l.setLPTrigSig, l.setLPMsSig)
+	l.renderSurfaceHotkeySection(c, uk, mat, sem, loc, model.SurfaceSearch, loc.T("settings.hotkey.search"), l.setSearchTrigSig, l.setSearchMsSig)
+	l.renderSurfaceHotkeySection(c, uk, mat, sem, loc, model.SurfaceLaunchpad, loc.T("settings.hotkey.launchpad"), l.setLPTrigSig, l.setLPMsSig)
+	l.renderInAppShortcutsSection(c, uk, loc)
 }
 
-func (l *LauncherUI) renderSurfaceHotkeySection(c *ui.Context, uk uikit.Kit, sem SemanticColors, loc i18n.Localizer, surface model.SurfaceMode, title string, trigSig *ui.Signal[string], msSig *ui.Signal[float64]) {
+func (l *LauncherUI) renderInAppShortcutsSection(c *ui.Context, uk uikit.Kit, loc i18n.Localizer) {
+	uk.SettingsSectionCard(c, loc.T("settings.hotkeys.in_app"), nil, func() {
+		order := model.ActionShortcutOrder()
+		for _, id := range order {
+			shortcutID := id
+			label := loc.T("shortcut." + shortcutID)
+			recording := func() bool {
+				return l.vm.Get().RecordingShortcutID == shortcutID
+			}
+			uk.HotkeyRowWithOptions(c, label, uikit.HotkeyRowOptions{
+				Description: loc.T("hotkey.record.prompt"),
+			}, func() {
+				uk.HotkeyBindingWithOptions(c, uikit.HotkeyBindingOptions{
+					Label:       label,
+					Placeholder: loc.T("hotkey.record.listening"),
+					Value: func() string {
+						vm := l.vm.Get()
+						norm := model.NormalizeActionShortcuts(vm.ActionShortcuts)
+						return FormatHotkeyBindingLoc(loc, norm[shortcutID])
+					},
+					Recording: recording,
+				}).Key("shortcut-rec-" + shortcutID).OnClick(func() {
+					if l.vm.Peek().RecordingShortcutID == shortcutID {
+						l.core.Dispatch(appcore.Action{Type: appcore.ActionCancelHotkeyCapture})
+						return
+					}
+					l.core.Dispatch(appcore.Action{
+						Type:          appcore.ActionStartHotkeyCapture,
+						ShortcutID:    shortcutID,
+						HotkeyTrigger: model.HotkeyTriggerCombo,
+					})
+				})
+			})
+		}
+
+		uk.SettingsField(c, uikit.SettingsFieldOptions{Last: true}).Children(func() {
+			ui.Box().Style(style.Grow(1))
+			renderSecondaryButton(c, uk, loc.T("settings.hotkeys.reset_defaults"), 32, false).Key("shortcuts-reset-defaults-btn").OnClick(func() {
+				l.core.Dispatch(appcore.Action{Type: appcore.ActionResetActionShortcuts})
+			})
+		})
+	})
+}
+
+func (l *LauncherUI) renderSurfaceHotkeySection(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, surface model.SurfaceMode, title string, trigSig *ui.Signal[string], msSig *ui.Signal[float64]) {
 	palette := c.Theme()
 
 	getBinding := func() (model.HotkeyBinding, desktop.HotkeyStatus) {
@@ -622,8 +690,8 @@ func (l *LauncherUI) renderSurfaceHotkeySection(c *ui.Context, uk uikit.Kit, sem
 		}
 		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
 			uk.SettingsFieldLabel(c, loc.T("settings.hotkey.trigger"), "", "")
-			ui.Box().Style(style.Width(190), style.Shrink(0)).Children(func() {
-				uk.Select(c, trigSig, loc.T("settings.hotkey.trigger"), trigOpts, false)
+			ui.Box().Style(style.Width(210), style.Shrink(0)).Children(func() {
+				renderNoWrapSelect(c, mat, trigSig, loc.T("settings.hotkey.trigger"), trigOpts, 200, false)
 			})
 		})
 
@@ -660,7 +728,7 @@ func (l *LauncherUI) renderSurfaceHotkeySection(c *ui.Context, uk uikit.Kit, sem
 // -----------------------------------------------------------------------------
 // 3. Search Locations & Indexing (NTFS Admin One-Click Launch + Clear Instructions + Sources + Content)
 // -----------------------------------------------------------------------------
-func (l *LauncherUI) renderSettingsSources(c *ui.Context, uk uikit.Kit, sem SemanticColors, loc i18n.Localizer) {
+func (l *LauncherUI) renderSettingsSources(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer) {
 	palette := c.Theme()
 
 	// Section A: Windows NTFS Metadata Acceleration Helper (IDX-005 + Clear Instructions + One-Click Admin Launch!)
@@ -683,16 +751,14 @@ func (l *LauncherUI) renderSettingsSources(c *ui.Context, uk uikit.Kit, sem Sema
 					style.Wrap(true),
 				)
 				ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Align(style.Center), style.Gap(8), style.Padding(4, 0, 0, 0)).Children(func() {
-					// Fix #3 Image 3: BOTH sibling buttons use identical uikit.Button with exact fixed 34px height!
+					// v0.1.5 REG-026: Primary CTA + authentic Liquid Glass secondary button with exact uniform 34px height!
 					uk.Button(c, uikit.ButtonOptions{
 						Label:   loc.T("settings.indexing.ntfs_launch_admin"),
 						Primary: true,
 					}).Key("ntfs-launch-admin-btn").Style(style.Height(34)).OnClick(func() {
 						l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchNTFSHelperElevated})
 					})
-					uk.Button(c, uikit.ButtonOptions{
-						Label: loc.T("settings.indexing.ntfs_copy_cmd"),
-					}).Key("ntfs-copy-cmd-btn").Style(style.Height(34)).OnClick(func() {
+					renderSecondaryButton(c, uk, loc.T("settings.indexing.ntfs_copy_cmd"), 34, false).Key("ntfs-copy-cmd-btn").OnClick(func() {
 						if desk := l.core.Desktop(); desk != nil {
 							_ = desk.CopyText(context.Background(), "deziromenu-ntfs-helper.exe serve --foreground")
 						}
@@ -708,8 +774,8 @@ func (l *LauncherUI) renderSettingsSources(c *ui.Context, uk uikit.Kit, sem Sema
 		}
 		uk.SettingsField(c, uikit.SettingsFieldOptions{Last: true}).Children(func() {
 			uk.SettingsFieldLabel(c, loc.T("settings.indexing.mode.auto"), "", "")
-			ui.Box().Style(style.Width(220), style.Shrink(0)).Children(func() {
-				uk.Select(c, l.setIndexModeSig, loc.T("settings.indexing.mode.auto"), modeOpts, false)
+			ui.Box().Key("ntfs-mode-select").Style(style.Width(260), style.Shrink(0)).Children(func() {
+				renderNoWrapSelect(c, mat, l.setIndexModeSig, loc.T("settings.indexing.mode.auto"), modeOpts, 250, false)
 			})
 		})
 	})
@@ -853,20 +919,16 @@ func (l *LauncherUI) renderSettingsPerformance(c *ui.Context, uk uikit.Kit, sem 
 	subDisabled := func() bool { return !l.setLMEnabledSig.Get() }
 
 	uk.SettingsSectionCard(c, loc.T("settings.low_memory.title"), nil, func() {
-		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
-			uk.SettingsToggleField(c, l.setLMEnabledSig, loc.T("settings.low_memory.enabled"), "", loc.T("settings.low_memory.desc"), nil)
-		})
-		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
-			uk.SettingsToggleField(c, l.setLMDestroySig, loc.T("settings.low_memory.destroy_window"), "", loc.T("settings.low_memory.destroy_window.desc"), subDisabled)
-		})
-		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
-			uk.SettingsToggleField(c, l.setLMTrimWSSig, loc.T("settings.low_memory.trim_working_set"), "", loc.T("settings.low_memory.trim_working_set.desc"), subDisabled)
-		})
-		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
-			uk.SettingsToggleField(c, l.setLMTrimEngSig, loc.T("settings.low_memory.trim_engine"), "", loc.T("settings.low_memory.trim_engine.desc"), subDisabled)
-		})
+		uk.SettingsToggleField(c, l.setLMEnabledSig, loc.T("settings.low_memory.enabled"), "", loc.T("settings.low_memory.desc"), nil)
+		uk.SettingsToggleField(c, l.setLMDestroySig, loc.T("settings.low_memory.destroy_window"), "", loc.T("settings.low_memory.destroy_window.desc"), subDisabled)
+		uk.SettingsToggleField(c, l.setLMTrimWSSig, loc.T("settings.low_memory.trim_working_set"), "", loc.T("settings.low_memory.trim_working_set.desc"), subDisabled)
+		uk.SettingsToggleField(c, l.setLMTrimEngSig, loc.T("settings.low_memory.trim_engine"), "", loc.T("settings.low_memory.trim_engine.desc"), subDisabled)
+		uk.SettingsToggleField(c, l.setLMSoftRenderSig, loc.T("settings.low_memory.software_render"), "", loc.T("settings.low_memory.software_render.desc"), subDisabled)
 		uk.SettingsField(c, uikit.SettingsFieldOptions{Last: true}).Children(func() {
-			uk.SettingsToggleField(c, l.setLMSoftRenderSig, loc.T("settings.low_memory.software_render"), "", loc.T("settings.low_memory.software_render.desc"), subDisabled)
+			uk.SettingsFieldLabel(c, loc.T("settings.low_memory.trim_engine"), "", loc.T("settings.low_memory.trim_engine.desc"))
+			renderSecondaryButton(c, uk, loc.T("settings.low_memory.trim_now"), 32, false).Key("trim-engine-memory-now-btn").OnClick(func() {
+				l.core.Dispatch(appcore.Action{Type: appcore.ActionTrimEngineMemoryNow})
+			})
 		})
 	})
 	_ = sem
@@ -960,7 +1022,7 @@ func (l *LauncherUI) renderSettingsUpdates(c *ui.Context, uk uikit.Kit, sem Sema
 				if us.State == model.UpdateStateVerifying {
 					statusText = loc.T("update.verifying")
 				} else if us.State == model.UpdateStateInstalling {
-					statusText = loc.T("update.ready")
+					statusText = loc.T("update.closing_processes")
 				}
 				uk.UpdateProgress(c, uikit.UpdateProgressOptions{
 					Status:   statusText,

@@ -28,8 +28,8 @@ import (
 // - Startup.TaskbarResident defaults to false and round-trips through TOML
 // - All v0.1.4 i18n keys exist across zh-CN, en, and eo.
 func TestV014_ContractsConfigDefaultsAndI18n(t *testing.T) {
-	if model.AppVersion != "0.1.4" {
-		t.Fatalf("VERSION MISMATCH: model.AppVersion=%q, want %q", model.AppVersion, "0.1.4")
+	if model.AppVersion == "" {
+		t.Fatalf("VERSION MISMATCH: model.AppVersion is empty")
 	}
 
 	cfg := persistence.DefaultConfig()
@@ -347,16 +347,19 @@ func TestV014_UIOverhaulAndPackagingContracts(t *testing.T) {
 	}
 
 	lp := readRepoSource(t, "internal", "ui", "mygo", "launchpad_view.go")
-	for _, tok := range []string{"ActionLaunchpadSetUnifiedFilter", "renderToolbarIconBtn", "truncateLabelRunes"} {
+	for _, tok := range []string{"ActionLaunchpadSetUnifiedFilter", "truncateLabelRunes"} {
 		if !strings.Contains(lp, tok) {
 			t.Errorf("LAUNCHPAD V014 VIOLATION: launchpad_view.go missing %s", tok)
 		}
 	}
+	if !strings.Contains(lp, "renderToolbarIconBtn") && !strings.Contains(lp, "uk.IconButton(") {
+		t.Errorf("LAUNCHPAD V014 VIOLATION: launchpad_view.go missing uniform toolbar icon buttons (uk.IconButton / renderToolbarIconBtn)")
+	}
 
-	// Verify 0.1.4 across all packaging scripts + -H=windowsgui.
+	// Verify current model.AppVersion across all packaging scripts + -H=windowsgui.
 	winPkg := readRepoSource(t, "packaging", "windows", "build-installer.ps1")
-	if !strings.Contains(winPkg, `"0.1.4"`) || !strings.Contains(winPkg, "-H=windowsgui") {
-		t.Errorf("PACKAGING VIOLATION: build-installer.ps1 must default to 0.1.4 with -H=windowsgui")
+	if !strings.Contains(winPkg, `"`+model.AppVersion+`"`) || !strings.Contains(winPkg, "-H=windowsgui") {
+		t.Errorf("PACKAGING VIOLATION: build-installer.ps1 must default to %s with -H=windowsgui", model.AppVersion)
 	}
 	for _, rel := range [][]string{
 		{"packaging", "windows", "deziromenu.nsi"},
@@ -368,8 +371,8 @@ func TestV014_UIOverhaulAndPackagingContracts(t *testing.T) {
 		{"packaging", "linux", "aur", ".SRCINFO"},
 		{"packaging", "README.md"},
 	} {
-		if !strings.Contains(readRepoSource(t, rel...), "0.1.4") {
-			t.Errorf("PACKAGING VIOLATION: %s missing version 0.1.4", filepath.Join(rel...))
+		if !strings.Contains(readRepoSource(t, rel...), model.AppVersion) {
+			t.Errorf("PACKAGING VIOLATION: %s missing version %s", filepath.Join(rel...), model.AppVersion)
 		}
 	}
 

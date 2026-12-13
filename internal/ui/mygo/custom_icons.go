@@ -3,6 +3,8 @@ package mygoui
 import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/uikit"
+	"github.com/qiyuanhuakai/deziromenu/internal/model"
 )
 
 // Crisp custom vector SVG icons (24x24 viewBox, 1.85px round stroke) rendered natively via MyGo ui.Icon,
@@ -19,6 +21,7 @@ var (
 	svgBack         = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>`)
 	svgChevronLeft  = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>`)
 	svgChevronRight = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>`)
+	svgChevronDown  = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>`)
 	svgOpen         = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>`)
 	svgLaunch       = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="6.5 4.5 19.5 12 6.5 19.5 6.5 4.5"/></svg>`)
 	svgReveal       = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4.2l2 2.2H19a2 2 0 0 1 2 2v1H3z"/><path d="M3 10h18l-1.6 8.2A2 2 0 0 1 17.4 20H6.6a2 2 0 0 1-2-1.8z"/></svg>`)
@@ -114,53 +117,233 @@ func renderIconBtn(key string, icon *ui.SVG, label string, size float32, palette
 	return btn
 }
 
-// renderToolbarIconBtn draws a 100% uniform 32x32 bordered toolbar icon button (Fix #3 Image 5:
-// guarantees identical height, width, border, radius, and padding across ALL sibling toolbar icons!).
-func renderToolbarIconBtn(key string, icon *ui.SVG, label string, active, danger bool, palette *ui.Theme, sem SemanticColors, onClick func()) ui.Element {
-	bg := palette.Surface
-	fg := palette.Text
+// renderSecondaryButton renders an authentic deziro-ui Liquid Glass / material secondary action button
+// using uikit.SettingsDataAction (which preserves FillRange, BorderRange, Shadows & BackdropBlur — ZERO flat opaque white box!).
+func renderSecondaryButton(c *ui.Context, uk uikit.Kit, label string, height float32, disabled bool) ui.Element {
+	if height <= 0 {
+		height = 32
+	}
+	return uk.SettingsDataAction(c, label, "", disabled).Style(
+		style.Height(height),
+		style.Padding(0, 12),
+		style.Justify(style.Center),
+		style.Align(style.Center),
+	)
+}
+
+// renderNoWrapSelect renders a single-line, adequate-width, scrollable themed dropdown built on
+// MyGo's accessible ui.SelectBase with authentic translucent Liquid Glass / material surfaces
+// (Fix #2 Image 4: eliminates mid-word wrapping in both trigger and popup!).
+func renderNoWrapSelect(c *ui.Context, mat MaterialSpec, selected *ui.Signal[string], label string, options []uikit.SelectOption, minWidth float32, disabled bool) ui.Element {
+	palette := c.Theme()
+	if minWidth < 150 {
+		minWidth = 220
+	}
+	name := func() string {
+		val := selected.Get()
+		for _, opt := range options {
+			if opt.Value == val {
+				return opt.Label
+			}
+		}
+		return label
+	}
+
+	parts := ui.SelectBase(selected)
+	trigger := parts.Trigger.Label(label).Disabled(disabled).DimDisabled(false).FocusRing(true)
+	bg := style.RGBA(255, 255, 255, 0.78)
+	hoverBg := style.RGBA(255, 255, 255, 0.92)
+	if mat.Dark {
+		bg = style.RGBA(42, 56, 82, 0.72)
+		hoverBg = style.RGBA(62, 82, 118, 0.86)
+	}
+	if mat.Material == model.MaterialFlat {
+		bg = palette.Surface
+		hoverBg = palette.SurfaceHover
+	}
 	border := palette.Border
-	hoverBg := palette.SurfaceHover
-	hoverFg := palette.Text
-	if active {
-		bg = palette.Accent
-		fg = style.Hex("#ffffff")
-		border = palette.Accent
-		hoverBg = palette.Accent
-		hoverFg = style.Hex("#ffffff")
+	trigger.Style(
+		style.Width(style.Percent(100)),
+		style.MinWidth(minWidth),
+		style.Height(32),
+		style.Padding(0, 8, 0, 10),
+		style.Radius(palette.Radius),
+		style.Background(bg),
+		style.BorderWidth(1),
+		style.BorderColor(border),
+		style.Align(style.Center),
+		style.Gap(6),
+		style.Cursor(style.CursorPointer),
+		style.Hover(style.Background(hoverBg), style.BorderColor(palette.Accent.Alpha(0.45))),
+		style.Focused(style.BorderColor(palette.Accent)),
+		style.Disabled(style.Cursor(style.CursorDefault), style.Opacity(0.5)),
+	)
+
+	trigger.Children(func() {
+		ui.Text(name).PassThrough(true).Style(
+			style.Grow(1),
+			style.MinWidth(0),
+			style.SingleLine(true),
+			style.Ellipsis("…"),
+			style.TextColor(palette.Text),
+			style.FontSize(13),
+		)
+		ui.Icon(svgChevronDown).PassThrough(true).Style(
+			style.Width(14),
+			style.Height(14),
+			style.Shrink(0),
+			style.TextColor(palette.TextMuted),
+		)
+	})
+
+	trigSize := trigger.Size()
+	popupBg := style.RGBA(255, 255, 255, 0.94)
+	if mat.Dark {
+		popupBg = style.RGBA(28, 32, 44, 0.95)
 	}
-	if danger {
-		fg = sem.Danger
-		hoverBg = sem.DangerSoft
-		hoverFg = sem.Danger
-	}
-	btn := ui.ButtonBase().
+	parts.Popup(func(panel ui.Element) {
+		panel.Style(
+			style.MinWidth(func() float32 {
+				w := trigSize.Get().Width
+				if w < minWidth {
+					return minWidth
+				}
+				return w
+			}),
+			style.Padding(4),
+			style.Radius(10),
+			style.Background(popupBg),
+			style.BorderWidth(1),
+			style.BorderColor(border),
+			style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 22, Color: style.RGBA(0, 0, 0, 0.16)}),
+			style.MarginTop(4),
+		)
+		ui.ScrollView().Style(style.Width(style.Percent(100)), style.MaxHeight(260)).Children(func() {
+			ui.Column().Style(style.Width(style.Percent(100)), style.Gap(2)).Children(func() {
+				for _, opt := range options {
+					opt := opt
+					item := parts.Item(opt.Value).Key(opt.Value).Label(opt.Label).Disabled(opt.Disabled).DimDisabled(false)
+					item.Style(
+						style.Width(style.Percent(100)),
+						style.MinHeight(30),
+						style.Padding(0, 10),
+						style.Radius(7),
+						style.Align(style.Center),
+						style.Cursor(style.CursorPointer),
+						style.Hover(style.Background(palette.Selection)),
+						style.Focused(style.Background(palette.Selection)),
+						style.Checked(style.Background(palette.Selection)),
+						style.Disabled(style.Cursor(style.CursorDefault), style.Opacity(0.45)),
+					)
+					item.Children(func() {
+						ui.Text(opt.Label).PassThrough(true).Style(
+							style.Grow(1),
+							style.MinWidth(0),
+							style.SingleLine(true),
+							style.Ellipsis("…"),
+							style.FontSize(13),
+							style.TextColor(func() style.Color {
+								if opt.Disabled {
+									return palette.TextMuted
+								}
+								if selected.Get() == opt.Value {
+									return palette.Accent
+								}
+								return palette.Text
+							}),
+						)
+					})
+				}
+			})
+		})
+	})
+	return trigger
+}
+
+// renderAnchoredMoreMenu attaches an accessible ui.MenuBase directly to the clicked "..." trigger button
+// so the dropdown ALWAYS opens anchored right beside the "..." button (clamped inside window bounds!)
+// instead of jumping to (0,0) (v0.1.5 REG-034).
+func renderAnchoredMoreMenu(key, label string, open *ui.Signal[bool], palette *ui.Theme, mat MaterialSpec, actions func() []uikit.MenuAction) ui.Element {
+	m := ui.MenuBase(open)
+	m.Trigger.
 		Key(key).
 		Label(label).
 		Tooltip(label).
-		Checked(active).
 		FocusRing(true).
 		Style(
-			style.Width(32),
-			style.Height(32),
-			style.Radius(8),
+			style.Width(28),
+			style.Height(28),
+			style.Radius(7),
 			style.Justify(style.Center),
 			style.Align(style.Center),
 			style.Shrink(0),
-			style.Background(bg),
+			style.Background(style.Transparent),
+			style.BorderWidth(0),
+			style.TextColor(palette.TextMuted),
+			style.Cursor(style.CursorPointer),
+			style.Hover(style.Background(palette.SurfaceHover), style.TextColor(palette.Text)),
+		).
+		Children(func() {
+			ui.Icon(svgMore).Style(style.Width(15), style.Height(15)).PassThrough(true)
+		})
+
+	popupBg := style.RGBA(255, 255, 255, 0.94)
+	if mat.Dark {
+		popupBg = style.RGBA(28, 32, 44, 0.95)
+	}
+	border := palette.Border
+	if mat.UseGlass {
+		border = mat.RowBorder
+	}
+	m.Popup(func(panel ui.Element) {
+		panel.Style(
+			style.MinWidth(180),
+			style.Padding(4),
+			style.Radius(10),
+			style.Background(popupBg),
 			style.BorderWidth(1),
 			style.BorderColor(border),
-			style.TextColor(fg),
-			style.Cursor(style.CursorPointer),
-			style.Hover(style.Background(hoverBg), style.TextColor(hoverFg)),
+			style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 22, Color: style.RGBA(0, 0, 0, 0.18)}),
 		)
-	if onClick != nil {
-		btn.OnClick(onClick)
-	}
-	btn.Children(func() {
-		ui.Icon(icon).Style(style.Width(15), style.Height(15)).PassThrough(true)
-	})
-	return btn
+		ui.Column().Style(style.Width(style.Percent(100)), style.Gap(2)).Children(func() {
+			for idx, act := range actions() {
+				act := act
+				if act.Label == "" {
+					continue
+				}
+				it := m.Item().
+					Key(key + "-item-" + act.Label).
+					Label(act.Label).
+					Disabled(act.Disabled).
+					Style(
+						style.Width(style.Percent(100)),
+						style.MinHeight(30),
+						style.Padding(0, 10),
+						style.Radius(7),
+						style.Align(style.Center),
+						style.Cursor(style.CursorPointer),
+						style.Hover(style.Background(palette.Selection)),
+						style.Focused(style.Background(palette.Selection)),
+						style.Disabled(style.Cursor(style.CursorDefault), style.Opacity(0.45)),
+					)
+				if act.Run != nil && !act.Disabled {
+					it.OnClick(act.Run)
+				}
+				it.Children(func() {
+					ui.Text(act.Label).PassThrough(true).Style(
+						style.Grow(1),
+						style.MinWidth(0),
+						style.SingleLine(true),
+						style.Ellipsis("…"),
+						style.FontSize(13),
+						style.TextColor(palette.Text),
+					)
+				})
+				_ = idx
+			}
+		})
+	}, ui.Placement{Offset: 4, EdgeMargin: 6})
+	return m.Trigger
 }
 
 // renderThemedCheckbox renders MyGo's native accessible CheckboxBase with guaranteed high-contrast

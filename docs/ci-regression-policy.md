@@ -67,3 +67,14 @@ All regressions from `v0.0.1` through `v0.1.4` are locked permanently in `tests/
 | `REG-023` | Rapid slider dragging freezing UI (`LaunchpadIconSize` / `FontScale` / `Opacity`) | UI / Settings |
 | `REG-024` | Launchpad alias not shown as primary label & folders not sorted alphabetically | AppCore / Launchpad |
 | `REG-025` | Launchpad summon not focusing search bar | UI / Launchpad |
+| `REG-026` | Non-themed opaque `#ffffff` buttons in Liquid Glass | UI / Theme |
+| `REG-027` | Dropdown mid-word wrapping & unscrollable Font picker | UI / Settings |
+| `REG-028` | Changing `LaunchpadLabelMaxChars` not resizing tile box/columns | UI / Launchpad |
+| `REG-029` | Separate `"手动"` tab instead of classifying manual apps into Windows/WSL | AppCore / UI |
+| `REG-030` | Scan progress stuck at 0 during MFT & high MFT/DZN2 build RAM | Engine / NTFS |
+| `REG-031` | `memory.trim` not measurably reducing live `deziromenud` RAM | Engine / Low-Mem |
+| `REG-032` | Auto-updater not terminating sibling processes / quitting self before NSIS overwrite | Updater / NSIS |
+| `REG-033` | In-app shortcuts not configurable or resettable | Model / AppCore / UI |
+| `REG-034` | Search `...` menu not anchored to pointer & arrow keys not scrolling `VirtualList` | UI / Search |
+| `REG-035` | Tray Quit leaving orphaned `deziromenud.exe` scanning process | Windows / Job Object |
+| `REG-036` | Alias out of sync between Search and Launchpad | AppCore / Search |

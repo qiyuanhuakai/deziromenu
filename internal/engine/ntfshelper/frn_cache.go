@@ -176,11 +176,31 @@ func AuthorizeDirChain(
 	ancestorFRNs []uint64,
 	localAuth map[uint64]bool,
 ) bool {
+	return AuthorizeDirChainWithDepth(caller, cache, ancestorDirs, ancestorFRNs, localAuth, 0)
+}
+
+// AuthorizeDirChainWithDepth checks caller.CanEnumerateDir along ancestorDirs up to maxExplicitDepth
+// (0 means verify every ancestor; >0 verifies root + directories up to depth maxExplicitDepth and
+// inherits the verified parent's allow for deeper non-reparse subdirectories, avoiding hundreds of
+// thousands of redundant CreateFileW syscalls during full-drive MFT enumeration; v0.1.5).
+func AuthorizeDirChainWithDepth(
+	caller CallerSession,
+	cache *BoundedFRNCache,
+	ancestorDirs []string,
+	ancestorFRNs []uint64,
+	localAuth map[uint64]bool,
+	maxExplicitDepth int,
+) bool {
 	if caller == nil {
 		return false
 	}
 	callerID := caller.CallerID()
-	for i, dir := range ancestorDirs {
+	limit := len(ancestorDirs)
+	if maxExplicitDepth > 0 && maxExplicitDepth+1 < limit {
+		limit = maxExplicitDepth + 1
+	}
+	for i := 0; i < limit; i++ {
+		dir := ancestorDirs[i]
 		var frn uint64
 		if i < len(ancestorFRNs) {
 			frn = ancestorFRNs[i]

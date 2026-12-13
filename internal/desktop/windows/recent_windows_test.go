@@ -20,8 +20,19 @@ func TestReadLocalRecentShortcut(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeRecentLink(t, filepath.Join(root, "sample.lnk"), path)
-	if list := recentFilesIn(context.Background(), root, 10); len(list) != 1 || !strings.EqualFold(list[0].Path, path) {
-		t.Fatalf("unexpected recent list: %+v", list)
+	// The runner's TEMP can use an 8.3 alias. Shell links return the long
+	// directory name, so compare the actual target as well as its Unicode basename.
+	list := recentFilesIn(context.Background(), root, 10)
+	if len(list) != 1 || !strings.EqualFold(filepath.Base(list[0].Path), filepath.Base(path)) {
+		t.Fatalf("unexpected recent list for %q: %+v", path, list)
+	}
+	want, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.Stat(list[0].Path)
+	if err != nil || !os.SameFile(want, got) {
+		t.Fatalf("shortcut returned %q, want %q (stat: %v)", list[0].Path, path, err)
 	}
 	if localRecentPath(`\\server\share\file.txt`) || localRecentPath(`\\?\C:\file.txt`) {
 		t.Fatal("remote path accepted")

@@ -401,3 +401,16 @@ func TestAppearanceMigration(t *testing.T) {
 		t.Fatalf("settings round-trip: %+v %v", again.Appearance, err)
 	}
 }
+
+func TestIdleSecondsRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	cfg := persistence.DefaultConfig()
+	cfg.LowMemory.IdleSeconds = 27
+	if err := persistence.SaveConfig(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := persistence.LoadConfig(path)
+	if err != nil || loaded.LowMemory.IdleSeconds != 27 {
+		t.Fatalf("idle seconds lost: %v %v", loaded.LowMemory, err)
+	}
+}

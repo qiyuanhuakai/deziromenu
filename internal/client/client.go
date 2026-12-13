@@ -355,7 +355,21 @@ func (c *Client) call(ctx context.Context, method string, params any, dst any) e
 // --- appcore.EngineClient implementation ---
 
 func (c *Client) Hello(ctx context.Context) (*protocol.HelloResult, error) {
-	return c.Connect(ctx)
+	c.mu.Lock()
+	connected := c.conn != nil && c.hello != nil
+	c.mu.Unlock()
+	if !connected {
+		return c.Connect(ctx)
+	}
+	// Connect caches the handshake. Explicit probes must see the current
+	// capabilities, e.g. after UAC, without resetting the event cursor.
+	var hello protocol.HelloResult
+	if err := c.call(ctx, protocol.MethodHello, protocol.HelloParams{
+		ClientName: c.opts.ClientName, ClientVersion: c.opts.ClientVersion, ProtocolVersion: protocol.Version,
+	}, &hello); err != nil {
+		return nil, err
+	}
+	return &hello, nil
 }
 
 func (c *Client) Search(ctx context.Context, params protocol.SearchParams) (*model.SearchBatch, error) {
@@ -460,6 +474,13 @@ func (c *Client) DiagnosticsSummary(ctx context.Context, includeUnsanitized bool
 }
 
 // TrimMemory requests the local engine daemon to clear idle caches and trim its OS working set (v0.1.2).
+// ReleaseIdle asks a private Windows bridge to pause or unload idle workers. A
+// normal memory.trim (including the manual button) never disables watchers.
+func (c *Client) ReleaseIdle(ctx context.Context, unload bool) error {
+	var out protocol.MemoryTrimResult
+	return c.call(ctx, protocol.MethodMemoryTrim, protocol.MemoryTrimParams{PanelHidden: true, UnloadIndexes: unload, ClearCaches: true, TrimWorkingSet: true}, &out)
+}
+
 func (c *Client) TrimMemory(ctx context.Context) (*protocol.MemoryTrimResult, error) {
 	var out protocol.MemoryTrimResult
 	if err := c.call(ctx, protocol.MethodMemoryTrim, protocol.MemoryTrimParams{

@@ -62,15 +62,47 @@ func menuDebounceWalk(delay time.Duration, next time.Time) time.Duration {
 // queries, with only one startup walk active at a time across roots.
 var menuCheckSlot = make(chan struct{}, 1)
 
+// New generations bypass this interval. Keep the fallback for a missed
+// refresh but don't remap the entire document table every minute.
+func menuReconcilePeriod() time.Duration {
+	if menuPrivate {
+		return 30 * time.Minute
+	}
+	return contentWalkReconcilePeriod
+}
+
 func menuCachedWalk(db string) bool {
 	return slices.Contains(filepath.SplitList(os.Getenv("DEZIROMENU_SEEKFS_WALK_CACHED")), filepath.Base(db))
 }
 
 func (s *goSearchService) menuValidateCache(vol *serviceVolumeIndex) {
+	// Let the initial cached search and content integrity checks get
+	// ahead of metadata validation on large roots.
+	delay := 300 * time.Millisecond
+	s.indexMu.RLock()
+	gen := vol.replayGen.Load()
+	if vol.index != nil && vol.index.entryCount() > 50000 {
+		// Very large cached trees can already have an initial content diff.
+		// Avoid a concurrent second scan during short search sessions.
+		delay = 10 * time.Second
+	}
+	s.indexMu.RUnlock()
 	select {
 	case <-s.stop:
 		return
-	case <-time.After(300 * time.Millisecond):
+	case <-time.After(delay):
+	}
+	// Don't enumerate again while the initial loaded generation is
+	// still being checked. The watcher can supersede this job.
+	for delay >= time.Second && (menuReaders.Load() > 0 || menuMaintaining.Load() > 0) {
+		select {
+		case <-s.stop:
+			return
+		case <-time.After(time.Second):
+		}
+		if gen != vol.replayGen.Load() {
+			return
+		}
 	}
 	select {
 	case <-s.stop:
@@ -78,6 +110,9 @@ func (s *goSearchService) menuValidateCache(vol *serviceVolumeIndex) {
 	case menuCheckSlot <- struct{}{}:
 	}
 	defer func() { <-menuCheckSlot }()
+	if gen != vol.replayGen.Load() {
+		return
+	} // watcher already refreshed it
 	if err := s.rebuildWalkVolumeInPlace(vol, "startup"); err != nil {
 		serviceLog("cached walk refresh db=%s err=%v", vol.dbPath, err)
 	}

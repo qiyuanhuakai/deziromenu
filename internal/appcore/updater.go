@@ -8,7 +8,6 @@ import (
 
 	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
-	"github.com/qiyuanhuakai/deziromenu/internal/updater"
 )
 
 func (c *Core) handleCheckUpdatesLocked(manual bool) error {
@@ -17,6 +16,7 @@ func (c *Core) handleCheckUpdatesLocked(manual bool) error {
 	}
 	if c.vm.UpdateStatus.State == model.UpdateStateChecking ||
 		c.vm.UpdateStatus.State == model.UpdateStateDownloading ||
+		c.vm.UpdateStatus.State == model.UpdateStateVerifying ||
 		c.vm.UpdateStatus.State == model.UpdateStateInstalling {
 		return nil
 	}
@@ -72,6 +72,10 @@ func (c *Core) handleInstallUpdateLocked() error {
 	if c.updater == nil {
 		return model.NewError(model.ErrActionUnsupported, "updater not configured")
 	}
+	switch c.vm.UpdateStatus.State {
+	case model.UpdateStateVerifying, model.UpdateStateDownloading, model.UpdateStateInstalling:
+		return nil
+	}
 	avail := c.vm.UpdateStatus.Available
 	if avail == nil {
 		return model.NewError(model.ErrNotFound, "no update available to install")
@@ -103,10 +107,14 @@ func (c *Core) handleInstallUpdateLocked() error {
 	locale := c.vm.ActiveLocale
 	hooks := c.opts.UpgradeHooks
 	// Default Spec §17.1 + v0.1.5 safe upgrade hooks: StopWrites -> CommitCheckpoint -> StopEngine -> StopAllHelpers -> LaunchInstaller -> QuitSelf.
-	if hooks.StopWrites == nil {
-		hooks.StopWrites = func(context.Context) error {
-			return nil
+	beforeStop := hooks.StopWrites
+	hooks.StopWrites = func(ctx context.Context) error {
+		c.emitInternal(internalEvent{kind: evUpdateProgress, updateState: model.UpdateStateInstalling, updateProgress: 100})
+		c.emitInternal(internalEvent{kind: evToast, toastSeverity: "info", toastMsg: i18n.T(locale, "update.closing_processes")})
+		if beforeStop != nil {
+			return beforeStop(ctx)
 		}
+		return nil
 	}
 	if hooks.CommitCheckpoint == nil {
 		hooks.CommitCheckpoint = func(context.Context) error {
@@ -156,17 +164,11 @@ func (c *Core) handleInstallUpdateLocked() error {
 
 		c.emitInternal(internalEvent{
 			kind:           evUpdateProgress,
-			updateState:    model.UpdateStateInstalling,
+			updateState:    model.UpdateStateVerifying,
 			updateProgress: 100,
 			updatePath:     path,
 		})
-		c.emitInternal(internalEvent{
-			kind:          evToast,
-			toastSeverity: "info",
-			toastMsg:      i18n.T(locale, "update.closing_processes"),
-		})
-
-		if err := updater.PrepareAndLaunchUpgrade(dlCtx, path, infoCopy.ExpectedSHA256, hooks); err != nil {
+		if err := c.updater.InstallRelease(dlCtx, path, infoCopy, hooks); err != nil {
 			c.emitInternal(internalEvent{
 				kind:        evUpdateFinished,
 				updateState: model.UpdateStateError,

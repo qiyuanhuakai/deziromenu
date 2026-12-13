@@ -18,6 +18,8 @@ import (
 const DefaultPipe = "\\\\.\\pipe\\seekfs-service"
 
 type request struct {
+	MenuStandby     bool   `json:"menu_standby,omitempty"`
+	MenuResume      bool   `json:"menu_resume,omitempty"`
 	MenuIdle        bool   `json:"menu_idle,omitempty"`
 	Command         string `json:"command"`
 	Query           string `json:"query,omitempty"`
@@ -51,6 +53,10 @@ type contentStatus struct {
 	BuildTotal          int64  `json:"build_total"`
 	BuildError          string `json:"build_error"`
 	Incomplete, Partial bool
+	ScopeReconcile      bool  `json:"scope_reconcile"`
+	ExtractorRefresh    bool  `json:"extractor_refresh"`
+	SidecarBytes        int64 `json:"sidecar_bytes"`
+	SidecarCap          int64 `json:"sidecar_cap"`
 }
 type volumeState struct {
 	Volume, State, Error, FS string
@@ -58,6 +64,8 @@ type volumeState struct {
 	Entries                  int64
 }
 type response struct {
+	MenuStandby                          bool             `json:"menu_standby,omitempty"`
+	MenuBusy                             bool             `json:"menu_busy,omitempty"`
 	MenuTrimCount                        uint64           `json:"menu_trim_count,omitempty"`
 	MenuScanned                          map[string]int64 `json:"menu_scanned,omitempty"`
 	OK, Elevated, Loading                bool

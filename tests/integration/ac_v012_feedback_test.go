@@ -53,6 +53,7 @@ func TestV012_ContractsDefaultsAndHotkeyDisplayLabels(t *testing.T) {
 	cfg.Appearance.Opacity = 0.75
 	cfg.Appearance.LaunchpadIconSize = 36
 	cfg.LowMemory = model.LowMemoryConfig{
+		IdleSeconds:            model.DefaultIdleSeconds,
 		Enabled:                true,
 		DestroyWindowOnHide:    true,
 		TrimWorkingSetOnHide:   true,

@@ -78,7 +78,7 @@ func (o serviceOptions) command(ctx context.Context, args ...string) *exec.Cmd {
 	if len(o.roots) > 0 {
 		enable, scope = "1", "explicit"
 	}
-	cmd.Env = append(cmd.Env, "DEZIROMENU_SEEKFS_PRIVATE=1", "SEEKFS_DIR="+o.dir, "SEEKFS_MEMORY_MODE=lowmem", "SEEKFS_STARTUP_WORKERS=1",
+	cmd.Env = append(cmd.Env, "DEZIROMENU_SEEKFS_PRIVATE=1", "GOMAXPROCS=2", "SEEKFS_DIR="+o.dir, "SEEKFS_MEMORY_MODE=lowmem", "SEEKFS_STARTUP_WORKERS=1",
 		"SEEKFS_GLOBAL_PLANNER=1", "SEEKFS_CONTENT_SEARCH="+enable, "SEEKFS_CONTENT_SCOPE="+scope,
 		"DEZIROMENU_SEEKFS_VOLUMES="+strings.Join(o.volumes, ";"), "DEZIROMENU_SEEKFS_REBUILD="+strings.Join(o.rebuild, ";"),
 		"DEZIROMENU_SEEKFS_WALK_CACHED="+strings.Join(o.cached, ";"),
@@ -86,6 +86,13 @@ func (o serviceOptions) command(ctx context.Context, args ...string) *exec.Cmd {
 		"SEEKFS_CONTENT_WORKTREES=off", "SEEKFS_CONTENT_ROOTS="+strings.Join(o.roots, ";"),
 		"SEEKFS_CONTENT_EXCLUDE="+strings.Join(o.exclude, ";"), "SEEKFS_CONTENT_SKIP="+strings.Join(o.skip, ";"),
 		"SEEKFS_CONTENT_BUDGET_BYTES="+strconv.FormatInt(o.budget, 10))
+	// Soft GC budgets supplement the bounded build buffers. Memory-mapped
+	// pages are outside the Go heap; see the service reader hooks.
+	if len(o.volumes) > 0 {
+		cmd.Env = append(cmd.Env, "GOMEMLIMIT=736MiB")
+	} else if len(o.roots) > 0 {
+		cmd.Env = append(cmd.Env, "GOMEMLIMIT=192MiB")
+	}
 	return cmd
 }
 

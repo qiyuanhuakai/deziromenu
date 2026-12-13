@@ -240,12 +240,67 @@ func missing(a, b bool) int {
 
 const candidateBudget = 10000
 
+// The Windows bridge includes cache attachment in the first content
+// request. Allow the full service deadline, while honoring shorter
+// caller deadlines and immediate cancellation on the next keystroke.
+const maxSeekDeadlineMS = 30000
+
 func (e *Engine) Search(parent context.Context, req model.SearchRequest) model.SearchBatch {
+	content := req.Scope == model.ScopeContent
+	if req.DeadlineMS <= 0 {
+		limits := model.DefaultResourceLimits()
+		req.DeadlineMS = limits.FileQueryDeadlineMS
+		if content {
+			req.DeadlineMS = maxSeekDeadlineMS
+		}
+	}
+	ctx, cancel := context.WithTimeout(parent, time.Duration(min(req.DeadlineMS, maxSeekDeadlineMS))*time.Millisecond)
+	defer cancel()
+	// Opening an empty search panel and canceling a stale request
+	// must not restart journal replay or load the document store.
+	if ctx.Err() != nil {
+		completion := model.CompletionCancelled
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			completion = model.CompletionDeadlineExceeded
+		}
+		return model.SearchBatch{RequestID: req.RequestID, QuerySequence: req.QuerySequence, Completion: completion}
+	}
+	var wait chan struct{}
+	if !req.Query.IsEmpty() || strings.TrimSpace(req.RawQuery) != "" {
+		e.mu.Lock()
+		e.searches++
+		e.idleRequested = false
+		if e.parked || content && e.contentSleeping {
+			e.parked = false
+			if content {
+				e.contentSleeping = false
+			}
+			if e.resuming == nil {
+				e.resuming = make(chan struct{})
+			}
+			e.notifyLocked()
+		}
+		wait = e.resuming
+		e.mu.Unlock()
+		defer func() { e.mu.Lock(); e.searches--; e.mu.Unlock() }()
+	}
+	if wait != nil {
+		select {
+		case <-wait:
+		case <-ctx.Done():
+			completion := model.CompletionCancelled
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				completion = model.CompletionDeadlineExceeded
+			}
+			return model.SearchBatch{RequestID: req.RequestID, QuerySequence: req.QuerySequence, Completion: completion}
+		case <-e.ctx.Done():
+			return model.SearchBatch{RequestID: req.RequestID, QuerySequence: req.QuerySequence, Completion: model.CompletionCancelled}
+		}
+	}
 	e.mu.RLock()
 	cfg, routes, gen := e.cfg, e.routes, e.generation
 	stats := e.statusesLocked("")
 	e.mu.RUnlock()
-	content := req.Scope == model.ScopeContent
 	b := model.SearchBatch{RequestID: req.RequestID, QuerySequence: req.QuerySequence, Provider: "files", SnapshotGeneration: gen, EffectivePolicyRevision: cfg.Revision, ContentEpoch: cfg.Epoch, Items: []model.SearchItem{}, Completion: model.CompletionComplete, Coverage: model.Coverage{State: model.CoverageComplete, Complete: true}, Count: model.ResultCount{Kind: model.CountUnknown}}
 	if content {
 		b.Provider = "content"
@@ -269,15 +324,6 @@ func (e *Engine) Search(parent context.Context, req model.SearchRequest) model.S
 		req.Limit = protocol.DefaultBatchLimit
 	}
 	req.Limit = min(req.Limit, protocol.MaxBatchLimit)
-	if req.DeadlineMS <= 0 {
-		limits := model.DefaultResourceLimits()
-		req.DeadlineMS = limits.FileQueryDeadlineMS
-		if content {
-			req.DeadlineMS = limits.ContentQueryDeadlineMS
-		}
-	}
-	ctx, cancel := context.WithTimeout(parent, time.Duration(min(req.DeadlineMS, 30000))*time.Millisecond)
-	defer cancel()
 	if req.Query.IsEmpty() && req.RawQuery != "" {
 		ast, err := query.Parse(req.RawQuery)
 		if err != nil {
@@ -320,7 +366,12 @@ func (e *Engine) Search(parent context.Context, req model.SearchRequest) model.S
 			continue
 		}
 		st := stats[i]
-		if st.Coverage.Building || content && (st.Counts.PendingExtract > 0 || st.Stage == model.IndexStageLoadingContent) {
+		if content && st.ContentError != "" {
+			b.Coverage.Complete = false
+			b.Coverage.Partial = true
+			b.Coverage.State = model.CoveragePartialSourceError
+			b.Coverage.Hint = st.ContentError
+		} else if st.Coverage.Building || content && (st.Counts.PendingExtract > 0 || st.Stage == model.IndexStageLoadingContent) {
 			b.Coverage.Complete = false
 			b.Coverage.Building = true
 			b.Coverage.State = model.CoverageBuilding
@@ -348,6 +399,11 @@ func (e *Engine) Search(parent context.Context, req model.SearchRequest) model.S
 		in := request{Command: "search", Query: q, Under: r.root, Limit: min(500, max(64, end+1)), MatchPath: req.IncludePathMatch && !content, Fuzzy: req.EnableFuzzy && !content, DeadlineUnix: deadline.UnixNano()}
 		if localOrder {
 			in.Limit = 500
+		} else if content {
+			// Each potential hit can require reading and parsing a document.
+			// Request one extra hit for pagination, then follow the service
+			// cursor if local filtering leaves too few visible results.
+			in.Limit = min(500, max(8, end+1))
 		}
 		if len(req.Query.Filters.InPaths) == 1 {
 			dir := req.Query.Filters.InPaths[0]

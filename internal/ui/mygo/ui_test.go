@@ -343,6 +343,17 @@ func TestLauncherUIViewsSeparatedSurfacesI18nAndIMEGuard(t *testing.T) {
 
 	lui.SetSettingsTab("performance")
 	waitForText(t, tt, "低内存模式")
+	waitForText(t, tt, "后台裁剪时间（秒）")
+	lui.setIdleSeconds.Set("27")
+	waitForCond(t, tt, "idle seconds saved without a button", func() bool { return core.Snapshot().LowMemory.IdleSeconds == 27 })
+	for _, bad := range []string{"", "-1", "0", "1.5", "86401", "abc"} {
+		lui.setIdleSeconds.Set(bad)
+		tt.Frame()
+		if core.Snapshot().LowMemory.IdleSeconds != 27 {
+			t.Fatal("invalid draft saved", bad)
+		}
+	}
+	lui.setIdleSeconds.Set("27")
 
 	lui.SetSettingsTab("sources")
 	waitForText(t, tt, "已配置搜索位置")

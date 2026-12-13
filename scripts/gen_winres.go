@@ -461,7 +461,7 @@ func buildRsrcCOFF(spec archSpec, leaves []resLeaf) []byte {
 }
 
 func main() {
-	version := flag.String("version", "0.1.8", "Product/File version (semver)")
+	version := flag.String("version", "0.1.9", "Product/File version (semver)")
 	iconPath := flag.String("icon", filepath.Join("packaging", "icons", "deziromenu.ico"), "Path to .ico file")
 	seekDir := flag.String("seekfs-dir", "", "generate only seekfs resources in this build directory")
 	flag.Parse()

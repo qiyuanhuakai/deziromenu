@@ -38,6 +38,13 @@ func (e *Engine) run() {
 		case <-timer.C:
 		}
 		e.mu.Lock()
+		if e.parked {
+			// A queued refresh or diagnostics request is not a search.
+			e.mu.Unlock()
+			continue
+		}
+		deferContent := e.contentSleeping
+		resume := e.resuming
 		// Changes during a build cancel that build; the next pass always observes
 		// a complete immutable copy of the most recent configuration.
 		ctx, cancel := context.WithCancel(e.ctx)
@@ -46,7 +53,7 @@ func (e *Engine) run() {
 		jobs := e.rebuild
 		e.rebuild = make(map[string]string)
 		e.mu.Unlock()
-		delay := e.reconcile(ctx, cfg, jobs)
+		delay := e.reconcile(ctx, cfg, jobs, deferContent)
 		cancel()
 		e.mu.Lock()
 		if e.cfg.Revision != cfg.Revision {
@@ -58,9 +65,83 @@ func (e *Engine) run() {
 			}
 		}
 		e.buildCancel = nil
+		if resume != nil && e.resuming == resume && cfg.Revision == e.cfg.Revision && (!deferContent || e.contentSleeping || e.walk != nil) && (!e.loading || e.queryable) {
+			close(e.resuming)
+			e.resuming = nil
+		}
+		if e.idleRequested && cfg.Revision == e.cfg.Revision && e.canParkLocked() {
+			remote, unload := e.remote, e.unloadIdle
+			e.parked = true
+			e.idleRequested = false
+			e.contentSleeping = e.contentSleeping || e.walk != nil && !slices.ContainsFunc(e.routes, func(r route) bool { return !r.content && r.ep == e.walkEndpoint })
+			for _, src := range e.cfg.Sources {
+				if !active(src, e.cfg) || !src.ContentPolicy.Enabled {
+					continue
+				}
+				st := e.status[src.SourceID]
+				st.ContentDormant = true
+				if st.Stage == model.IndexStageExtracting {
+					st.Stage = model.IndexStageReady
+					st.Counts.PendingExtract = 0
+				}
+				e.setStatusLocked(st)
+			}
+			e.routes = nil
+			e.walkEndpoint = endpoint{}
+			if unload {
+				e.remote = endpoint{controller: remote.controller}
+			}
+			e.mu.Unlock()
+			timer.Stop()
+			e.walk.stop()
+			e.walk = nil
+			e.walkKey = ""
+			if remote.controller != 0 {
+				stop, done := context.WithTimeout(e.ctx, 5*time.Second)
+				if !unload {
+					// The mapping stays open. No journal reads, scans or
+					// cache warming until a query or configuration change.
+					res, err := remote.call(stop, request{Command: "info", MenuStandby: true})
+					unload = err != nil || !res.MenuStandby
+				}
+				if unload && e.ctx.Err() == nil {
+					// Older builds may not understand standby. Retain the
+					// UAC session and unload the worker if supported.
+					_ = ParkSession(stop)
+				}
+				done()
+			}
+			continue
+		}
+		if e.resuming != nil && e.loading {
+			delay = min(delay, 250*time.Millisecond)
+		}
+		if e.idleRequested {
+			delay = min(delay, 2*time.Second)
+		}
 		e.mu.Unlock()
 		timer.Reset(delay)
 	}
+}
+
+// Called by run only, after a fresh health probe. Never reap a query,
+// a pending manual job, or an in-progress initial index build.
+func (e *Engine) canParkLocked() bool {
+	if e.searches != 0 || e.resuming != nil || len(e.rebuild) > 0 || e.loading || e.maintaining {
+		return false
+	}
+	for _, src := range e.cfg.Sources {
+		if !active(src, e.cfg) {
+			continue
+		}
+		st := e.status[src.SourceID]
+		// A live walk delta can be regenerated from the persisted base and
+		// filesystem. A full build or a fold publishing it must finish.
+		if st.Coverage.Building || (st.Stage == model.IndexStageExtracting && !e.deltaOnly) || st.Stage == model.IndexStageCommitting || st.Stage == model.IndexStageLoadingContent {
+			return false
+		}
+	}
+	return true
 }
 
 func active(s model.Source, c configuration) bool {
@@ -91,11 +172,53 @@ func seekDB(dir, root string) string {
 	return filepath.Join(dir, fmt.Sprintf("walk-%x.gsi", sha256.Sum256([]byte(strings.ToLower(filepath.Clean(root))))))
 }
 
+// seekfs serves the base plus its delta during a scope or extractor
+// refresh. Its advisory "degraded" may persist until the next fold even
+// after the queue drains. It does not invalidate the NTFS filename DB.
+func (ch contentStatus) servingDelta() bool {
+	return ch.State == "degraded" && (ch.ScopeReconcile || ch.ExtractorRefresh) &&
+		ch.BuildError == "" && !ch.Incomplete && !ch.Partial && (ch.SidecarCap <= 0 || ch.SidecarBytes <= ch.SidecarCap)
+}
+
+func reportContentError(st *model.IndexStatus, names bool, reason string) {
+	if names {
+		st.ContentError = reason
+		return
+	}
+	st.State = model.SourceStateDegraded
+	st.Reason = reason
+	st.Coverage = model.Coverage{Partial: true, State: model.CoveragePartialSourceError, Hint: reason}
+}
+
+func cachedContent(cfg configuration, dir string) bool {
+	var roots []string
+	for _, src := range cfg.Sources {
+		if active(src, cfg) {
+			roots = append(roots, contentRoots(src)...)
+		}
+	}
+	if len(roots) == 0 {
+		return false
+	}
+	for _, r := range compactRoots(roots) {
+		db := seekDB(dir, r)
+		for _, file := range []string{db, strings.TrimSuffix(db, ".gsi") + ".gsx"} {
+			st, err := os.Stat(file)
+			if err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func isTimeout(err error) bool {
 	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded)
 }
 
-func (e *Engine) reconcile(ctx context.Context, cfg configuration, jobs map[string]string) time.Duration {
+func (e *Engine) reconcile(ctx context.Context, cfg configuration, jobs map[string]string, deferContent bool) time.Duration {
+	e.loading = true
+	e.queryable = false
 	var remote endpoint
 	var info response
 	var managed bool
@@ -303,10 +426,30 @@ func (e *Engine) reconcile(ctx context.Context, cfg configuration, jobs map[stri
 		}
 		status = append(status, st)
 	}
+	// A filename query against a managed NTFS volume must not re-open
+	// the document database. Restore it only for content or a changed policy.
+	skipWalk := deferContent && len(jobs) == 0 && !slices.ContainsFunc(pending, func(r route) bool { return r.ep.pipe == "" && !r.content })
+	if skipWalk {
+		pending = slices.DeleteFunc(pending, func(r route) bool { return r.content && r.ep.pipe == "" })
+		e.mu.RLock()
+		for i := range status {
+			prev := e.status[status[i].SourceID]
+			if !active(cfg.Sources[i], cfg) || !cfg.Sources[i].ContentPolicy.Enabled {
+				continue
+			}
+			status[i].ContentDormant = true
+			if !cfg.Sources[i].NamePolicy.Enabled {
+				ready(&status[i], prev.Counts.Indexed)
+			}
+			status[i].Counts.Extracted = prev.Counts.Extracted
+			status[i].ContentError = prev.ContentError
+		}
+		e.mu.RUnlock()
+	}
 	var walkInfo response
 	var walkErr error
 	var online []string
-	if e.override == "" {
+	if e.override == "" && !skipWalk {
 		for _, root := range compactRoots(walkRoots) {
 			if st, err := os.Stat(root); err != nil || !st.IsDir() {
 				offline[root] = fmt.Errorf("seekfs: directory unavailable: %s", root)
@@ -320,6 +463,12 @@ func (e *Engine) reconcile(ctx context.Context, cfg configuration, jobs map[stri
 	if ctx.Err() != nil {
 		return time.Second
 	}
+	// A cached walk can already serve its published base while seekfs
+	// still reports loading for the in-memory delta. Do not treat this
+	// as an initial build or hold a hidden worker open for a read-only diff.
+	ch := walkInfo.Content
+	e.deltaOnly = ch != nil && ch.Docs > 0 && (ch.State == "ready" || ch.State == "degraded") && ch.BuildError == ""
+	walkOpening := walkInfo.Loading && !(e.deltaOnly && len(walkInfo.DBs) == len(online) && len(online) > 0 && walkErr == nil)
 	if walkInfo.Loading || isTimeout(walkErr) {
 		delay = time.Second
 	}
@@ -337,7 +486,11 @@ func (e *Engine) reconcile(ctx context.Context, cfg configuration, jobs map[stri
 				}
 			}
 			if offlineErr != nil {
-				statusError(st, model.ErrSourceOffline, offlineErr.Error())
+				if r.content && cfg.Sources[i].NamePolicy.Enabled {
+					st.ContentError = offlineErr.Error()
+				} else {
+					statusError(st, model.ErrSourceOffline, offlineErr.Error())
+				}
 				continue
 			}
 			root := ""
@@ -368,7 +521,9 @@ func (e *Engine) reconcile(ctx context.Context, cfg configuration, jobs map[stri
 				}
 			}
 			if problem != nil {
-				if r.content && st.State == model.SourceStateReady || !r.content && st.Counts.Indexed > 0 {
+				if r.content && cfg.Sources[i].NamePolicy.Enabled {
+					st.ContentError = problem.Error()
+				} else if st.Counts.Indexed > 0 {
 					st.State = model.SourceStateDegraded
 					st.Reason = problem.Error()
 					st.Coverage = model.Coverage{Partial: true, State: model.CoveragePartialSourceError, Hint: st.Reason}
@@ -381,7 +536,7 @@ func (e *Engine) reconcile(ctx context.Context, cfg configuration, jobs map[stri
 				continue
 			}
 			r.ep = e.walk.endpoint
-			if !walkInfo.Loading && st.State != model.SourceStateError && st.State != model.SourceStateDegraded && (!r.content || !cfg.Sources[i].NamePolicy.Enabled) {
+			if db != nil && !walkOpening && st.State != model.SourceStateError && st.State != model.SourceStateDegraded && (!r.content || !cfg.Sources[i].NamePolicy.Enabled) {
 				// A nested directory shares its parent's DB. Reporting all of the
 				// parent's entries as its own would double count those files.
 				n := st.Counts.Indexed
@@ -396,6 +551,9 @@ func (e *Engine) reconcile(ctx context.Context, cfg configuration, jobs map[stri
 			if e.override != "" {
 				ch = info.Content
 			}
+			if e.override == "" && walkInfo.Loading && ch != nil && ch.Docs == 0 && ch.BuildError == "" && (ch.State == "off" || ch.State == "unavailable" || ch.State == "degraded") {
+				ch = nil
+			}
 			if ch == nil && !contentCounted && e.override == "" && st.State != model.SourceStateError && st.State != model.SourceStateDegraded {
 				contentCounted = true
 				st.Stage = model.IndexStageLoadingContent
@@ -409,21 +567,18 @@ func (e *Engine) reconcile(ctx context.Context, cfg configuration, jobs map[stri
 				// The service reports a single total across all loaded DBs.
 				contentCounted = true
 				st.Counts.Extracted = ch.Docs
-				if ch.State == "reconciling" && ch.BuildError == "" {
+				if ch.BuildError != "" {
+					reportContentError(st, cfg.Sources[i].NamePolicy.Enabled, ch.BuildError)
+				} else if ch.State == "reconciling" {
 					st.Stage = model.IndexStageLoadingContent
 					delay = time.Second
-				} else if ch.State == "indexing" || ch.State == "building" || ch.QueueDepth > 0 || ch.BuildTotal > ch.BuildDone && ch.State != "ready" && ch.BuildError == "" {
+				} else if ch.State == "indexing" || ch.State == "building" || ch.QueueDepth > 0 || ch.BuildTotal > ch.BuildDone && ch.State != "ready" && !ch.servingDelta() {
 					st.Stage = model.IndexStageExtracting
 					st.Counts.PendingExtract = max(1, ch.QueueDepth, ch.BuildTotal-ch.BuildDone)
 					st.Counts.Extracted = max(ch.Docs, ch.BuildDone)
 					delay = time.Second
-				} else if ch.BuildError != "" || ch.State == "unavailable" || ch.State == "degraded" || ch.State == "off" {
-					st.State = model.SourceStateDegraded
-					st.Reason = ch.BuildError
-					if st.Reason == "" {
-						st.Reason = "seekfs content: " + ch.State
-					}
-					st.Coverage = model.Coverage{Partial: true, State: model.CoveragePartialSourceError, Hint: st.Reason}
+				} else if ch.State == "unavailable" || (ch.State == "degraded" && !ch.servingDelta()) || ch.State == "off" || ch.State == "stale" {
+					reportContentError(st, cfg.Sources[i].NamePolicy.Enabled, ch.State)
 				}
 			}
 		}
@@ -438,6 +593,14 @@ func (e *Engine) reconcile(ctx context.Context, cfg configuration, jobs map[stri
 	}
 	if !slices.Equal(e.routes, routes) {
 		e.generation++
+	}
+	e.loading = walkOpening || info.Loading || isTimeout(walkErr) || isTimeout(err)
+	// A published mmap and its searchable content base can serve queries
+	// while seekfs is reconciling metadata in the background.
+	e.queryable = (!info.Loading || len(info.DBs) > 0) && (!walkInfo.Loading || len(walkInfo.DBs) > 0 && (len(options.roots) == 0 || walkInfo.Content != nil && walkInfo.Content.Docs > 0)) && walkErr == nil && (!managed || err == nil)
+	e.maintaining = walkInfo.MenuBusy || info.MenuBusy
+	if !skipWalk {
+		e.contentSleeping = false
 	}
 	e.routes = routes
 	e.remote = remote

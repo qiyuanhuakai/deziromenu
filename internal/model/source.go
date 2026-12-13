@@ -179,6 +179,9 @@ const (
 
 // IndexStatus reports the current indexing state of a single source (Spec §12.1, IDX-002, IDX-005).
 type IndexStatus struct {
+	ContentDormant bool `json:"content_dormant,omitempty"`
+	// ContentError does not invalidate a separately served filename index.
+	ContentError   string      `json:"content_error,omitempty"`
 	SourceID       string      `json:"source_id"`
 	Incarnation    uint64      `json:"incarnation"`
 	State          SourceState `json:"state"`

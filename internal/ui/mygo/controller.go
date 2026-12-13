@@ -165,6 +165,7 @@ type LauncherUI struct {
 	setHistEnabledSig     *ui.Signal[bool]
 	setIncogSig           *ui.Signal[bool]
 	setAutoUpdateSig      *ui.Signal[bool]
+	setIdleSeconds        *ui.Signal[string]
 	setLMEnabledSig       *ui.Signal[bool]
 	setLMDestroySig       *ui.Signal[bool]
 	setLMTrimWSSig        *ui.Signal[bool]
@@ -365,6 +366,7 @@ func NewLauncherUI(core *appcore.Core, hooks HostHooks) *LauncherUI {
 		setHistEnabledSig:     ui.NewSignal(initial.Config.History.Enabled),
 		setIncogSig:           ui.NewSignal(initial.Incognito),
 		setAutoUpdateSig:      ui.NewSignal(initial.AutoUpdate.Enabled),
+		setIdleSeconds:        ui.NewSignal(fmt.Sprint(initial.LowMemory.IdleDelaySeconds())),
 		setLMEnabledSig:       ui.NewSignal(initial.LowMemory.Enabled),
 		setLMDestroySig:       ui.NewSignal(initial.LowMemory.DestroyWindowOnHide),
 		setLMTrimWSSig:        ui.NewSignal(initial.LowMemory.TrimWorkingSetOnHide),
@@ -2359,7 +2361,7 @@ func indexStatusMapsEqual(a, b map[string]model.IndexStatus) bool {
 	}
 	for k, va := range a {
 		vb, ok := b[k]
-		if !ok || va.State != vb.State || va.Stage != vb.Stage || va.Counts != vb.Counts || va.Mode != vb.Mode || va.RequestedMode != vb.RequestedMode || va.FallbackReason != vb.FallbackReason || va.Reason != vb.Reason {
+		if !ok || va.State != vb.State || va.Stage != vb.Stage || va.Counts != vb.Counts || va.Mode != vb.Mode || va.RequestedMode != vb.RequestedMode || va.FallbackReason != vb.FallbackReason || va.Reason != vb.Reason || va.ContentError != vb.ContentError || va.ContentDormant != vb.ContentDormant {
 			return false
 		}
 	}

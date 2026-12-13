@@ -14,6 +14,7 @@ import (
 const (
 	defaultAppsTopNInAll = 5
 	defaultPageSize      = 50
+	contentFirstPage     = 12
 	maxUIResultCap       = 500
 )
 
@@ -399,9 +400,34 @@ func (c *Core) dispatchEngineSearchLocked(
 		EnableFuzzy:      enableFuzzy,
 	}
 
+	// SeekFS verifies candidate documents on demand. Fill the visible rows
+	// first. Complete batches can continue via the ordinary cursor.
+	if caps := c.vm.Capabilities.Engine; caps != nil && caps.Platform == "windows" &&
+		scope == model.ScopeContent && !isLoadMore && cursor == "" && (sortOrder == "" || sortOrder == model.SortRelevance) {
+		params.Limit = contentFirstPage
+	}
+	engine := c.engine
 	go func() {
 		defer cancel()
-		batch, err := c.engine.Search(reqCtx, params)
+		started := time.Now()
+		batch, err := engine.Search(reqCtx, params)
+		// Partial batches cannot expose a cursor. When the index is catching
+		// up, show the preview and retain the original 50-result window.
+		// Both calls share one deadline and cancellation on new input.
+		if params.Limit == contentFirstPage && err == nil && batch != nil && batch.Error == nil &&
+			batch.Completion == model.CompletionPartial && len(batch.Items) == contentFirstPage &&
+			!batch.Coverage.BudgetExhausted && len(batch.Coverage.FailedSources) == 0 && reqCtx.Err() == nil {
+			c.emitInternal(internalEvent{kind: evSearchBatch, querySeq: qSeq, requestID: reqID,
+				instanceID: instanceID, scope: scope, preview: true, batch: batch})
+			remaining := reqDeadline - int(time.Since(started).Milliseconds())
+			if remaining > 0 && reqCtx.Err() == nil {
+				params.Limit, params.DeadlineMS = defaultPageSize, remaining
+				if full, e := engine.Search(reqCtx, params); e == nil && full != nil && full.Error == nil &&
+					(full.Completion == model.CompletionComplete || len(full.Items) >= len(batch.Items)) {
+					batch = full
+				}
+			}
+		}
 		c.emitInternal(internalEvent{
 			kind:       evSearchBatch,
 			querySeq:   qSeq,
@@ -448,6 +474,15 @@ func (c *Core) handleSearchBatchEventLocked(ev internalEvent) {
 		return
 	}
 
+	if ev.preview {
+		if c.activeRequestID == ev.requestID && ev.batch != nil {
+			c.vm.ContentResults = appendBoundedResults(nil, ev.batch.Items, maxUIResultCap)
+			c.vm.Coverage = ev.batch.Coverage
+			c.vm.ResultCount = ev.batch.Count
+			c.rebuildFlatResultsLocked()
+		}
+		return
+	}
 	c.vm.LoadingFiles = false
 	c.vm.LoadingContent = false
 	c.vm.SearchInProgress = false

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build Debian/Ubuntu/Linux Mint .deb package for DeziroMenu v0.1.8 (amd64 & arm64, GTK 4.14+, zero WebKitGTK).
-VERSION="${VERSION:-0.1.8}"
+# Build Debian/Ubuntu/Linux Mint .deb package for DeziroMenu v0.1.9 (amd64 & arm64, GTK 4.14+, zero WebKitGTK).
+VERSION="${VERSION:-0.1.9}"
 ARCH="${ARCH:-amd64}"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DIST_DIR="${ROOT_DIR}/dist"

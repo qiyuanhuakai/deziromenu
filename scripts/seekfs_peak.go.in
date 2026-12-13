@@ -1,0 +1,148 @@
+// Windows private seekfs integration. Keep the reader's mapped sections
+// cold during background verification. The service pins the content index
+// throughout this call, including the underlying file mapping handle.
+package main
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"hash/crc32"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
+
+type menuContentView struct {
+	mapping    windows.Handle
+	base, size uintptr
+}
+
+func (v menuContentView) checksum(data []byte, stopped func() bool) (uint32, error) {
+	const chunk = 2 << 20
+	if v.mapping == 0 || len(data) < 64<<10 {
+		return contentSectionCRC(data), nil
+	}
+	off := uintptr(unsafe.Pointer(unsafe.SliceData(data))) - v.base
+	if off > v.size || uintptr(len(data)) > v.size-off {
+		return contentSectionCRC(data), nil
+	}
+	// A second view of the SAME section still sees the pinned generation
+	// if a concurrent fold replaces the file. Never reopen by path.
+	var sum uint32
+	for left := len(data); left > 0; {
+		if stopped != nil && stopped() {
+			return 0, errContentVerifyAborted
+		}
+		delta := int(off & 65535) // Windows allocation granularity
+		start := uint64(off) - uint64(delta)
+		n := min(chunk-delta, left)
+		addr, err := windows.MapViewOfFile(v.mapping, windows.FILE_MAP_READ, uint32(start>>32), uint32(start), uintptr(delta+n))
+		if err != nil {
+			// Mapping pressure is not corruption. Check the remaining bytes
+			// through the original view instead of triggering a rebuild.
+			return crc32.Update(sum, contentSectionCRCModel, data[len(data)-left:]), nil
+		}
+		sum = crc32.Update(sum, contentSectionCRCModel, mappedViewBytes(addr, delta+n)[delta:])
+		_ = windows.UnmapViewOfFile(addr)
+		left -= n
+		off += uintptr(n)
+	}
+	return sum, nil
+}
+
+// Validation touches the whole encoded dictionary and posting directory.
+// Use a short-lived view for that walk, then bind the query slices back to
+// the long-lived view. No unsafe pointer into the temporary view escapes.
+func (v menuContentView) validationView(sec []byte) ([]byte, func()) {
+	if v.mapping == 0 || len(sec) < 65536 {
+		return sec, func() {}
+	}
+	off := uintptr(unsafe.Pointer(unsafe.SliceData(sec))) - v.base
+	if off > v.size || uintptr(len(sec)) > v.size-off {
+		return sec, func() {}
+	}
+	delta := int(off & 65535)
+	start := uint64(off) - uint64(delta)
+	addr, err := windows.MapViewOfFile(v.mapping, windows.FILE_MAP_READ, uint32(start>>32), uint32(start), uintptr(delta+len(sec)))
+	if err != nil {
+		return sec, func() {}
+	}
+	return mappedViewBytes(addr, delta+len(sec))[delta:], func() { _ = windows.UnmapViewOfFile(addr) }
+}
+
+// The upstream decoders use two-index subslices, retaining capacity up
+// to the end of the section. Bound the input capacity explicitly.
+func menuBind(sec []byte, part []byte) []byte {
+	if part == nil {
+		return nil
+	}
+	off := len(sec) - cap(part)
+	return sec[off : off+len(part)]
+}
+
+func (v menuContentView) terms(sec []byte) (*contentTermDict, error) {
+	tmp, release := v.validationView(sec)
+	defer release()
+	d, err := decodeContentTermDict(tmp[:len(tmp):len(tmp)])
+	if err == nil {
+		d.blob = menuBind(sec, d.blob)
+		d.dfLo = menuBind(sec, d.dfLo)
+		d.menuKeys = menuBind(sec, d.menuKeys)
+	}
+	return d, err
+}
+func (v menuContentView) grams(sec []byte) (*contentPostingIndex, error) {
+	tmp, release := v.validationView(sec)
+	defer release()
+	d, err := decodeContentPostingIndex(tmp[:len(tmp):len(tmp)])
+	if err == nil {
+		d.entryData = menuBind(sec, d.entryData)
+		d.blockData = menuBind(sec, d.blockData)
+		d.blockBlob = menuBind(sec, d.blockBlob)
+	}
+	return d, err
+}
+
+// Store only restart locations in the heap. A search typically reads
+// just log2(restarts) keys; their bytes already exist in the file.
+func (d *contentTermDict) menuRestart(i int) string {
+	if d.menuKeys == nil {
+		return d.restarts[i]
+	}
+	off := int(d.menuOff[i])
+	size := int(binary.LittleEndian.Uint32(d.menuKeys[off:]))
+	return string(d.menuKeys[off+4 : off+4+size])
+}
+
+func (d *contentTermDict) menuVerify() error {
+	var prev []byte
+	pos := 0
+	for i := 0; i < d.numKeys; i++ {
+		shared, n, off, ok := decodeFrontCodedLens(d.blob, pos)
+		if !ok || shared < 0 || shared > len(prev) || n < 0 || n > len(d.blob)-off {
+			return errors.New("content term dict key truncated")
+		}
+		// The omitted prefix equals the previous key's prefix. Only
+		// the two suffixes can affect the order.
+		suffix := d.blob[off : off+n]
+		if i > 0 && bytes.Compare(suffix, prev[shared:]) <= 0 {
+			return errors.New("content term dict keys out of order")
+		}
+		prev = append(prev[:shared], suffix...)
+		if i%d.interval == 0 {
+			r := i / d.interval
+			if d.restartIx[r] != pos {
+				return errors.New("content term dict restart offset mismatch")
+			}
+			if d.menuRestart(r) != string(prev) {
+				return errors.New("content term dict restart key mismatch")
+			}
+		}
+		pos = off + n
+	}
+	if pos != len(d.blob) {
+		return errors.New("content term dict blob length mismatch")
+	}
+	return nil
+}

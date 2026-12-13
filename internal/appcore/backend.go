@@ -49,6 +49,9 @@ func (c *Core) handleBackendConnectedLocked(ev internalEvent) {
 	}
 
 	c.vm.BackendConnected = true
+	if c.panelHidden {
+		c.scheduleIdleReleaseLocked()
+	}
 	c.vm.BackendOwnerMode = ev.hello.OwnerMode
 	ver := ev.hello.Version
 	c.vm.BackendVersion = &ver
@@ -479,9 +482,10 @@ func (c *Core) refreshIndexingProgressLocked() {
 	// Content extraction telemetry (v0.1.6 addendum #221).
 	var contentExtracted int64
 	var contentPending int64
-	contentStageActive, contentCommitting, contentLoading := false, false, false
+	contentStageActive, contentCommitting, contentLoading, contentDormant := false, false, false, false
 
 	for _, st := range c.vm.IndexStatuses {
+		contentDormant = contentDormant || st.ContentDormant
 		contentLoading = contentLoading || st.Stage == model.IndexStageLoadingContent
 		contentExtracted += st.Counts.Extracted
 		contentPending += st.Counts.PendingExtract
@@ -535,6 +539,10 @@ func (c *Core) refreshIndexingProgressLocked() {
 		c.vm.ContentExtractedCount = contentExtracted
 		c.vm.ContentPendingCount = 0
 		c.vm.ContentProgressText = i18n.Tf(locale, "scan.progress.content_committing", contentExtracted)
+	} else if contentDormant {
+		c.vm.ContentIndexingActive = false
+		c.vm.ContentExtractedCount, c.vm.ContentPendingCount = contentExtracted, 0
+		c.vm.ContentProgressText = i18n.T(locale, "scan.progress.content_dormant")
 	} else if contentLoading || c.vm.ContentConfigured && contentExtracted == 0 && (active || len(c.vm.IndexStatuses) == 0) {
 		c.vm.ContentIndexingActive = active || contentLoading
 		c.vm.ContentExtractedCount, c.vm.ContentPendingCount = contentExtracted, 0
@@ -1162,8 +1170,12 @@ func (c *Core) handleSetLowMemoryConfigLocked(lm *model.LowMemoryConfig) error {
 		return nil
 	}
 	c.config.LowMemory = *lm
+	c.config.LowMemory.IdleSeconds = lm.IdleDelaySeconds()
 	c.vm.Config = c.config
-	c.vm.LowMemory = *lm
+	c.vm.LowMemory = c.config.LowMemory
+	if c.panelHidden {
+		c.scheduleIdleReleaseLocked()
+	}
 	c.persistConfigLocked()
 	return nil
 }
@@ -1266,14 +1278,14 @@ func (c *Core) handleLaunchNTFSHelperElevatedLocked(helperPath string) error {
 		}
 		// Hello asks the bridge to re-evaluate the session and returns the
 		// current capabilities. No need to request the full diagnostics here.
-		probe, stop := context.WithTimeout(ctx, 15*time.Second)
+		probe, stop := context.WithTimeout(ctx, 45*time.Second)
 		defer stop()
 		for delay := 150 * time.Millisecond; probe.Err() == nil; delay = min(delay*2, 2*time.Second) {
 			request, done := context.WithTimeout(probe, 2*time.Second)
 			hello, err := eng.Hello(request)
 			done()
 			if err == nil && hello != nil {
-				if h := hello.Capabilities.NTFSHelper; h != nil && (h.Running || h.Available) {
+				if h := hello.Capabilities.NTFSHelper; h != nil && h.Available {
 					cp := *h
 					result.ntfsHelperInfo = &cp
 					return
@@ -1281,6 +1293,7 @@ func (c *Core) handleLaunchNTFSHelperElevatedLocked(helperPath string) error {
 			}
 			select {
 			case <-probe.Done():
+				result.err = probe.Err()
 				return
 			case <-time.After(delay):
 			}

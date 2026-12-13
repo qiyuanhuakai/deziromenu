@@ -237,6 +237,38 @@ func TestRealSeekFSWalkService(t *testing.T) {
 	eventually(t, "offline content search", func() bool {
 		return len(search("offlinecontent", model.ScopeContent, 1, "").Items) == 1
 	})
+	e.mu.RLock()
+	stopped := e.walkEndpoint
+	e.mu.RUnlock()
+	if _, err := e.TrimMemoryWithParams(t.Context(), protocol.MemoryTrimParams{PanelHidden: true, TrimWorkingSet: true}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "hidden worker exits", func() bool {
+		e.mu.RLock()
+		asleep := e.parked && e.walkEndpoint.pid == 0
+		e.mu.RUnlock()
+		if !asleep {
+			return false
+		}
+		_, err := stopped.info(t.Context())
+		return err != nil
+	})
+	_ = e.DiagnosticsSummary(false)
+	_ = e.ListSources()
+	e.Search(t.Context(), model.SearchRequest{Scope: model.ScopeFiles})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	e.Search(ctx, model.SearchRequest{RawQuery: "stale", Scope: model.ScopeContent})
+	e.mu.RLock()
+	asleep := e.parked
+	e.mu.RUnlock()
+	if !asleep {
+		t.Fatal("status request woke sleeping index")
+	}
+	if b := search("report_001", model.ScopeFiles, 1, ""); len(b.Items) != 1 {
+		t.Fatalf("first filename query after idle: %+v", b)
+	}
+	eventually(t, "content after idle", func() bool { return len(search("seekneedle", model.ScopeContent, 1, "").Items) == 1 })
 	if _, err = e.RemoveSource(id); err != nil {
 		t.Fatal(err)
 	}
@@ -367,6 +399,21 @@ func checkPrivateService(t *testing.T, exe string) {
 	if r, stop := call("search"); stop || r.Error == "" {
 		t.Fatal("unexpected elevated search")
 	}
+	if r, stop := call("park"); stop || r.Error != "" || !r.Parked || r.PID != 0 {
+		t.Fatalf("park: %+v", r)
+	}
+	select {
+	case <-p.done:
+	default:
+		t.Fatal("park left a seekfs worker running")
+	}
+	if r, stop := call("status"); stop || !r.Parked || session.p != nil {
+		t.Fatal("status woke dormant service")
+	}
+	if r, stop := call("resume"); stop || r.Error != "" || r.Parked || r.PID <= 0 {
+		t.Fatalf("resume: %+v", r)
+	}
+	p = session.p
 	if r, stop := call("stop"); !stop || r.Error != "" {
 		t.Fatal("stop failed")
 	}
@@ -517,7 +564,8 @@ func checkSeparatePolicies(t *testing.T, exe string) {
 	writeDoc(t, filepath.Join(web, "story.txt"), "blockedplain")
 	writeDoc(t, filepath.Join(web, "page.html"), "<html><body>ordinaryhtml</body></html>")
 	writeDoc(t, filepath.Join(web, "private.html"), "<html><body>restrictedword</body></html>")
-	e, err := openWithService(tempPaths(t, t.TempDir()), "test", model.OwnerModeDaemon, "", exe)
+	paths := tempPaths(t, t.TempDir())
+	e, err := openWithService(paths, "test", model.OwnerModeDaemon, "", exe)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -571,4 +619,58 @@ func checkSeparatePolicies(t *testing.T, exe string) {
 	eventually(t, "changed policy", func() bool {
 		return search("blockedhtml") == 1 && search("ordinarydoc") == 0 && search("ordinaryhtml") == 1
 	})
+	_ = e.Close()
+	e, err = openWithService(paths, "lazy", model.OwnerModeDaemon, "", exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	eventually(t, "content-only databases stay closed on restart", func() bool {
+		st := e.IndexStatus("").Statuses
+		return len(st) == 2 && st[0].ContentDormant && st[1].ContentDormant
+	})
+	e.Search(t.Context(), model.SearchRequest{RawQuery: "story", Scope: model.ScopeFiles, Limit: 1})
+	e.mu.RLock()
+	sleeping := e.contentSleeping && e.walkEndpoint.pid == 0
+	e.mu.RUnlock()
+	if !sleeping {
+		t.Fatal("filename search reopened document databases")
+	}
+	if search("ordinaryhtml") != 1 {
+		t.Fatal("first content search did not resume cached database")
+	}
+}
+
+func TestContentDeltaHealth(t *testing.T) {
+	for _, ch := range []contentStatus{{State: "degraded", ScopeReconcile: true, Docs: 139760}, {State: "degraded", ExtractorRefresh: true}} {
+		if !ch.servingDelta() {
+			t.Fatal("searchable delta mislabeled as index failure")
+		}
+		for _, fail := range []func(*contentStatus){
+			func(c *contentStatus) { c.Incomplete = true }, func(c *contentStatus) { c.Partial = true },
+			func(c *contentStatus) { c.BuildError = "disk full" }, func(c *contentStatus) { c.State = "stale" },
+			func(c *contentStatus) { c.SidecarBytes = 2; c.SidecarCap = 1 },
+			func(c *contentStatus) { c.ScopeReconcile = false; c.ExtractorRefresh = false },
+		} {
+			bad := ch
+			fail(&bad)
+			if bad.servingDelta() {
+				t.Fatalf("masked content failure %+v", bad)
+			}
+		}
+	}
+}
+
+func TestIndependentContentFailure(t *testing.T) {
+	var st model.IndexStatus
+	ready(&st, 5846627)
+	reportContentError(&st, true, "disk full")
+	if st.State != model.SourceStateReady || st.Counts.Indexed != 5846627 || !st.Coverage.Complete || st.ContentError != "disk full" || st.Reason != "" {
+		t.Fatalf("content overwrote file status: %+v", st)
+	}
+	var content model.IndexStatus
+	reportContentError(&content, false, "unavailable")
+	if !content.Coverage.Partial || content.State != model.SourceStateDegraded {
+		t.Fatal("hidden content-only failure")
+	}
 }

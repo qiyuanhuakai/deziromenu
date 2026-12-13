@@ -5,6 +5,7 @@ import (
 	"math"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -315,7 +316,12 @@ func (l *LauncherUI) bindSettingsWatches() {
 	})
 
 	dispatchLowMem := func() {
+		seconds, ok := parseIdleSeconds(l.setIdleSeconds.Peek())
+		if !ok {
+			seconds = l.vm.Peek().LowMemory.IdleDelaySeconds()
+		}
 		cfg := model.LowMemoryConfig{
+			IdleSeconds:            seconds,
 			Enabled:                l.setLMEnabledSig.Peek(),
 			DestroyWindowOnHide:    l.setLMDestroySig.Peek(),
 			TrimWorkingSetOnHide:   l.setLMTrimWSSig.Peek(),
@@ -324,6 +330,11 @@ func (l *LauncherUI) bindSettingsWatches() {
 		}
 		l.core.Dispatch(appcore.Action{Type: appcore.ActionSetLowMemoryConfig, LowMemory: &cfg})
 	}
+	watchStr(l.setIdleSeconds, func(next string) {
+		if _, ok := parseIdleSeconds(next); ok {
+			dispatchLowMem()
+		}
+	})
 	watchBool(l.setLMEnabledSig, func(bool) { dispatchLowMem() })
 	watchBool(l.setLMDestroySig, func(bool) { dispatchLowMem() })
 	watchBool(l.setLMTrimWSSig, func(bool) { dispatchLowMem() })
@@ -852,6 +863,9 @@ func (l *LauncherUI) renderSettingsSources(c *ui.Context, uk uikit.Kit, mat Mate
 							}
 							sub := fmt.Sprintf("%s · %s · %d", src.NativeRoot, SourceModeLabelLoc(loc, mv.EffectiveMode), countVal)
 							ui.Text(sub).Style(style.TextColor(palette.TextMuted), style.FontSize(11), style.MaxLines(1), style.Ellipsis("…"))
+							if st.ContentError != "" {
+								ui.Text(loc.Tf("settings.indexing.content_error", st.ContentError)).Style(style.TextColor(sem.Warning), style.FontSize(11), style.Wrap(true))
+							}
 							reason := st.Reason
 							if reason == "" {
 								reason = st.FallbackReason
@@ -972,10 +986,24 @@ func (l *LauncherUI) renderSettingsSources(c *ui.Context, uk uikit.Kit, mat Mate
 // -----------------------------------------------------------------------------
 // 4. Performance & Low-Memory Mode (Master switch + 4 granular switches!)
 // -----------------------------------------------------------------------------
+func parseIdleSeconds(text string) (int, bool) {
+	n, err := strconv.ParseUint(strings.TrimSpace(text), 10, 32)
+	return int(n), err == nil && n > 0 && n <= model.MaxIdleSeconds
+}
+
 func (l *LauncherUI) renderSettingsPerformance(c *ui.Context, uk uikit.Kit, sem SemanticColors, loc i18n.Localizer) {
 	subDisabled := func() bool { return !l.setLMEnabledSig.Get() }
 
 	uk.SettingsSectionCard(c, loc.T("settings.group.performance"), nil, func() {
+		l.settingsField(c, uk).Children(func() {
+			label := loc.T("settings.performance.idle")
+			uk.SettingsFieldLabel(c, label, "", loc.T("settings.performance.idle.desc"))
+			uk.TextField(c, l.setIdleSeconds, label).Keyboard(ui.KeyboardNumber).Key("idle-release-seconds").Style(style.Width(100), style.Shrink(0)).OnFocusLeave(func() {
+				if _, ok := parseIdleSeconds(l.setIdleSeconds.Peek()); !ok {
+					l.setIdleSeconds.Set(strconv.Itoa(l.vm.Peek().LowMemory.IdleDelaySeconds()))
+				}
+			})
+		})
 		uk.SettingsToggleField(c, l.setLowPerformanceSig, loc.T("settings.performance.low"), "", loc.T("settings.performance.low.desc"), nil).Key("low-performance-toggle")
 	})
 	uk.SettingsSectionCard(c, loc.T("settings.low_memory.title"), nil, func() {

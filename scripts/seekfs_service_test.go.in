@@ -9,9 +9,12 @@ import (
 	"fmt"
 	"golang.org/x/sys/windows"
 	"os"
+	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 	"unsafe"
@@ -25,6 +28,7 @@ func menuProbeCPU() float64 {
 	return (float64(k.LowDateTime) + float64(u.LowDateTime) + (float64(k.HighDateTime)+float64(u.HighDateTime))*4294967296) * 1e-7
 }
 func TestDeziroMenuService(t *testing.T) {
+	defer debug.SetMemoryLimit(debug.SetMemoryLimit(736 << 20))
 	useSyntheticSettingsVolumes(t)
 	t.Setenv("SEEKFS_DIR", t.TempDir())
 	t.Setenv("SEEKFS_MEMORY_MODE", "lowmem")
@@ -40,8 +44,8 @@ func TestDeziroMenuService(t *testing.T) {
 	if n < 1000 {
 		n = 20000
 	}
-	if n > 5000000 {
-		t.Fatal("test accepts up to 5 million records")
+	if n > 6000000 {
+		t.Fatal("test accepts up to 6 million records")
 	}
 	s := settingsTestService(t, settingsTestConfig(t, "[content]\nmode=\"off\"\ngit=false\n"), nil)
 	defer close(s.stop)
@@ -51,9 +55,9 @@ func TestDeziroMenuService(t *testing.T) {
 		idx.BuiltAt = time.Now()
 		idx.Version = indexVersion
 		idx.CompactAttrs = true
-		items := make([]CompactRecord, 1, n)
-		items[0] = idx.Records[0]
-		items[0].Mode = uint32(os.ModeDir)
+		var rows menuMFT
+		rows.add(mftEntry{frn: 1, parentFRN: 1, name: idx.Records[0].Name, attr: uint32(os.ModeDir)})
+		idx.Records = nil
 		for i := 1; i < n; i++ {
 			parent := int32(0)
 			if i > n/100 {
@@ -65,9 +69,11 @@ func TestDeziroMenuService(t *testing.T) {
 				item.Name = fmt.Sprintf("group_%07d", i)
 				item.Mode = uint32(os.ModeDir)
 			}
-			items = append(items, item)
+			rows.add(mftEntry{frn: item.FRN, parentFRN: item.ParentFRN, name: item.Name, attr: item.Mode, size: item.Size, modUnix: item.ModUnix})
 		}
-		idx.Records = items
+		if err := rows.pack(idx, nil); err != nil {
+			return nil, err
+		}
 		return idx, nil
 	})
 	proc := windows.NewLazySystemDLL("psapi.dll").NewProc("GetProcessMemoryInfo")
@@ -133,10 +139,32 @@ func TestDeziroMenuService(t *testing.T) {
 	query()
 	idle, _ := strconv.Atoi(os.Getenv("DEZIROMENU_TEST_IDLE_SECONDS"))
 	if idle > 0 {
+		var buf bytes.Buffer
+		s.serviceCommandInfo(&buf, &serviceRequest{MenuStandby: true})
+		var res serviceResponse
+		if err := json.Unmarshal(buf.Bytes(), &res); err != nil || !res.MenuStandby {
+			t.Fatalf("standby not acknowledged: %v", err)
+		}
+		resumed := make(chan struct{})
+		go func() {
+			if s.menuAwaitReplay() {
+				close(resumed)
+			}
+		}()
 		check("start idle")
 		time.Sleep(time.Duration(idle) * time.Second)
 		check("end idle")
+		select {
+		case <-resumed:
+			t.Fatal("replay resumed without a query")
+		default:
+		}
 		query()
+		select {
+		case <-resumed:
+		case <-time.After(time.Second):
+			t.Fatal("replay did not resume")
+		}
 		check("first query after idle")
 	}
 	runtime.KeepAlive(s)
@@ -217,5 +245,168 @@ func TestDeziroMenuPrivateCommands(t *testing.T) {
 	}
 	if h := menuImageHash(); h == "" || h != menuImageHash() {
 		t.Fatal("missing image hash")
+	}
+}
+
+func TestDeziroMenuReplayCursor(t *testing.T) {
+	rows := []usnChange{{USN: 40}, {USN: 144}, {USN: 248}}
+	for _, tc := range []struct {
+		n, limit int
+		want     int64
+	}{{0, 2, 352}, {1, 1, 352}, {3, 3, 352}, {3, 2, 248}, {3, 1, 144}} {
+		if got := menuResumeUSN(352, rows[:tc.n], tc.limit); got != tc.want {
+			t.Errorf("resume after %d/%d: %d want %d", tc.limit, tc.n, got, tc.want)
+		}
+	}
+}
+
+func TestDeziroMenuPackedVolume(t *testing.T) {
+	// Include a supplement before and between MFT records, sequence numbers,
+	// orphan, mixed case, repeated token, non-ASCII name, and 64-bit size.
+	var rows menuMFT
+	entries := map[uint64]mftEntry{}
+	for _, e := range []mftEntry{
+		{frn: 5, parentFRN: 5, name: ".", attr: fileAttributeDir, seq: 3},
+		{frn: 8, parentFRN: 5, name: "AB", attr: fileAttributeDir},
+		{frn: 9, parentFRN: 5, name: "A", attr: fileAttributeDir},
+		{frn: 11, parentFRN: 8, name: "Hello.TXT", size: 1 << 38, seq: 7, modUnix: 123},
+		{frn: 12, parentFRN: 9, name: "Hello.TXT", size: 38},
+		{frn: 13, parentFRN: 5, name: "Kelvin"},
+		{frn: 14, parentFRN: 99, name: "orphan"},
+	} {
+		rows.add(e)
+		entries[e.frn] = e
+	}
+	missing := map[uint64]usnNode{1: {frn: 1, name: "first", parentFRN: 5}, 10: {frn: 10, name: "文件", parentFRN: 9, seq: 8}}
+	mergeUSNNodesIntoMFT(entries, missing)
+	base := Index{Compact: true, CompactAttrs: true, Version: indexVersion, Source: "usn", Volume: "F:", Roots: []string{"F:\\"}, BuiltAt: time.Now()}
+	got, want := base, base
+	buildRecordsFromMFT(&want, entries)
+	if err := rows.pack(&got, missing); err != nil {
+		t.Fatal(err)
+	}
+	_, rank := buildCompactNameOrderRank(&got)
+	verify := func(key string, order []uint32, expected []uint32) {
+		t.Helper()
+		if !slices.Equal(order, expected) {
+			t.Fatalf("%s: order %v vs %v", key, order, expected)
+		}
+	}
+	o, _ := menuSizeOrderRankWithDirBytes(&got, nil, rank)
+	expect, _ := buildCompactSizeOrderRank(&want)
+	verify("size", o, expect)
+	o, _ = menuModifiedOrderRank(&got, rank)
+	expect, _ = buildCompactModifiedOrderRank(&want)
+	verify("modified", o, expect)
+	o, _ = menuExtensionOrderRank(&got, rank)
+	expect, _ = buildCompactExtensionOrderRank(&want)
+	verify("extension", o, expect)
+	o, _ = menuTypeOrderRank(&got, rank)
+	expect, _ = buildCompactTypeOrderRank(&want)
+	verify("type", o, expect)
+	a, b := menuPathRanks(&got)
+	x, y := buildCompactPathOrderRank(&want)
+	if !slices.Equal(a, x) || !slices.Equal(b, y) {
+		t.Fatalf("path order %v vs %v", a, x)
+	}
+	db := filepath.Join(t.TempDir(), "packed.gsi")
+	if err := saveIndex(db, &got); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := loadIndexForService(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeIndexMMapRecords(loaded)
+	if loaded.entryCount() != len(want.Records) {
+		t.Fatal("record count changed")
+	}
+	for i, r := range want.Records {
+		a := loaded.compactRecord(i)
+		if a.Name != r.Name || a.FRN != r.FRN || a.Parent != r.Parent || a.ParentFRN != r.ParentFRN || a.Size != r.Size || a.Mode != r.Mode || a.ModUnix != r.ModUnix || loaded.recordSeq(i) != r.Seq || loaded.compactLowerNameAt(i) != want.compactLowerNameAt(i) {
+			t.Fatalf("record %d: %+v vs %+v seq %d", i, a, r, loaded.recordSeq(i))
+		}
+	}
+}
+
+func TestDeziroMenuSectionViews(t *testing.T) {
+	var keys []string
+	df := map[string]uint32{}
+	postings := map[string][]contentDocFreq{}
+	for i := 0; i < 10000; i++ {
+		k := fmt.Sprintf("name-%08d-%08x", i, uint32(i)*2654435761)
+		keys = append(keys, k)
+		df[k] = uint32(i%400 + 1)
+		postings[fmt.Sprintf("%03x", i%4096)] = []contentDocFreq{{docID: 1, tf: 2}, {docID: 7, tf: 1}}
+	}
+	terms, grams := encodeContentTermDict(keys, df), encodeContentPostingSection(postings)
+	off := 123
+	raw := append(make([]byte, off), terms...)
+	raw = append(raw, grams...)
+	raw = append(raw, make([]byte, 5<<20)...)
+	path := filepath.Join(t.TempDir(), "probe")
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var view menuContentView
+	data, release, err := menuMapContent(path, &view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	got, err := view.checksum(data[off:], nil)
+	if err != nil || got != contentSectionCRC(raw[off:]) {
+		t.Fatalf("streaming CRC %v", err)
+	}
+	if _, err := view.checksum(data, func() bool { return true }); err != errContentVerifyAborted {
+		t.Fatal("checksum cancellation lost")
+	}
+	d, err := view.terms(data[off : off+len(terms)])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, key := range keys {
+		k, ok := d.keyAt(i)
+		n, found := d.count(key)
+		if !ok || k != key || !found || n != int(df[key]) {
+			t.Fatalf("incorrect mapped term %d", i)
+		}
+	}
+	g, err := view.grams(data[off+len(terms) : off+len(terms)+len(grams)])
+	if err != nil || g.entryCount() != 4096 || g.key(g.entryAt(1)) != "001" || g.blockAt(1).count != 2 {
+		t.Fatalf("incorrect mapped postings: %v", err)
+	}
+	if _, err := view.terms(data[off : off+len(terms)-1]); err == nil {
+		t.Fatal("accepted truncated dictionary")
+	}
+}
+
+func TestDeziroMenuExclusions(t *testing.T) {
+	patterns := []string{"**/.git/**", "**/build/**", "**/目录/**", "**/a?c/**", "**/[xy]/**", "docs/*.txt", "bad[", "**/foo*/**", "c:/root/private", "**/x/y/**", "**/target/**"}
+	source := contentScopePrefix(contentNormPath("c:/root"))
+	for _, group := range append([]string{""}, patterns...) {
+		list := patterns
+		if group != "" {
+			list = []string{group}
+		}
+		rules := contentNormalizeSkipPatterns(list)
+		matcher := menuCompileExclusions(rules)
+		for _, item := range []string{"c:/root/.Git", "c:/root/.git/config", "c:/root/.gitlab/x", "C:/root/BUILD/a", "C:/root/rebuild/y", "C:/root/目录/b", "C:/root/private/f", "c:/root/docs/a.txt", "c:/root/foo/x", "c:/other/target", "c:/root/abc/b", "c:/root/x/y/1", "c:/root/foo", "c:/root/build.txt", "//server/share/build/doc"} {
+			path := contentNormPath(item)
+			rel := strings.TrimPrefix(path, source)
+			want := false
+			for _, pat := range rules {
+				for _, p := range []string{path, rel} {
+					if contentSkipHasMagic(pat) {
+						want = want || contentSkipGlobMatch(pat, p)
+					} else {
+						want = want || p == pat || strings.HasPrefix(p, contentScopePrefix(pat))
+					}
+				}
+			}
+			if got := matcher.excludes(path, source); got != want || (contentUserSkipMatch(path, rules) || contentUserSkipMatch(rel, rules)) != want {
+				t.Fatalf("pattern %q path %q: %v want %v", list, path, got, want)
+			}
+		}
 	}
 }

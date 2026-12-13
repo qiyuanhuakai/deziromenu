@@ -281,6 +281,7 @@ func (h HotkeyBinding) DisplayLabel(locale Language) string {
 
 // LowMemoryConfig controls opt-in aggressive memory reduction behaviors (v0.1.2).
 type LowMemoryConfig struct {
+	IdleSeconds            int  `json:"idle_seconds" toml:"idle_seconds"`
 	Enabled                bool `json:"enabled" toml:"enabled"`
 	DestroyWindowOnHide    bool `json:"destroy_window_on_hide" toml:"destroy_window_on_hide"`
 	TrimWorkingSetOnHide   bool `json:"trim_working_set_on_hide" toml:"trim_working_set_on_hide"`
@@ -288,9 +289,17 @@ type LowMemoryConfig struct {
 	SoftwareRendering      bool `json:"software_rendering" toml:"software_rendering"`
 }
 
-// DefaultLowMemoryConfig returns the default opt-in LowMemoryConfig (all disabled by default).
+const DefaultIdleSeconds = 15
+const MaxIdleSeconds = 86400
+
+func (c LowMemoryConfig) IdleDelaySeconds() int {
+	if c.IdleSeconds < 1 || c.IdleSeconds > MaxIdleSeconds {
+		return DefaultIdleSeconds
+	}
+	return c.IdleSeconds
+}
 func DefaultLowMemoryConfig() LowMemoryConfig {
-	return LowMemoryConfig{}
+	return LowMemoryConfig{IdleSeconds: DefaultIdleSeconds}
 }
 
 // AutoUpdateConfig persists user preferences for GitHub Releases update checking (v0.1.0).

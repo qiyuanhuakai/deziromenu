@@ -21,17 +21,30 @@ var (
 
 // Hold a read-only shared handle across hashing, signature verification and
 // ShellExecute. Windows will reject writes, delete and rename during this time.
-func verifyInstaller(path, expectedSHA256 string) (func(), error) {
+func pinInstaller(path, expectedSHA256 string) (windows.Handle, func(), error) {
 	p, err := windows.UTF16PtrFromString(path)
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	h, err := windows.CreateFile(p, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
 	if err != nil {
-		return nil, fmt.Errorf("open update for verification: %w", err)
+		return 0, nil, fmt.Errorf("open update for verification: %w", err)
 	}
 	release := func() { _ = windows.CloseHandle(h) }
 	if err := VerifyFileSHA256(path, expectedSHA256); err != nil {
+		release()
+		return 0, nil, err
+	}
+	return h, release, nil
+}
+
+func verifyInstaller(path, expectedSHA256 string) (func(), error) {
+	h, release, err := pinInstaller(path, expectedSHA256)
+	if err != nil {
+		return nil, err
+	}
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
 		release()
 		return nil, err
 	}

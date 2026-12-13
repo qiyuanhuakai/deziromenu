@@ -2,6 +2,14 @@
 
 All notable changes to DeziroMenu are documented in this file.
 
+## [0.1.9] - 2026-12-14
+
+- Reduce Windows indexing memory by packing NTFS records in batches, sharing directory prefixes and reusing name ranks. Existing disk indexes remain compatible.
+- Speed up document searches by grouping common directory exclusions, validating mapped dictionaries in temporary views and checking large sections in chunks. Windows content search shows the first 12 relevance results early and allows up to 30 seconds for a cold start.
+- Add an autosaved background release delay in Performance settings. On Windows, pause NTFS replay and unload idle document and directory workers. Low memory mode also unloads the NTFS worker while keeping the elevated session available.
+- Refresh NTFS status after elevation and distinguish a usable content delta from a failed file index. Avoid replaying the last journal record repeatedly.
+- Verify official Windows updates against the GitHub Actions Sigstore bundle before shutting down. Users on v0.1.8 should install this release manually once.
+
 ## [0.1.8] - 2026-12-13
 
 - On Windows, release idle seekfs working sets while keeping incremental updates active. Avoid repeatedly subscribing to index events on both platforms.

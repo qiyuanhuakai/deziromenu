@@ -220,6 +220,7 @@ func (c *Config) Validate() error {
 		c.AutoUpdate.CheckIntervalHours = 24
 	}
 
+	c.LowMemory.IdleSeconds = c.LowMemory.IdleDelaySeconds()
 	switch c.Appearance.Density {
 	case "", "comfortable", "compact":
 		if c.Appearance.Density == "" {

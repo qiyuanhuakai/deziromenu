@@ -42,6 +42,7 @@ func (s *goSearchService) menuLoadVolumes() ([]*Index, []*serviceVolumeIndex, in
 		}
 		if err != nil || vol == nil || !vol.needsBackgroundCatchUp() || !strings.EqualFold(vol.volume, drive) {
 			_ = closeIndexMMapRecords(idx)
+			menuCounter[drive[0]-'A'].Store(0)
 			menuBuilding.Store(&menuCounter[drive[0]-'A'])
 			vol, err = rebuildServiceVolumeIndex(&serviceVolumeIndex{dbPath: db, volume: drive})
 			menuBuilding.Store(nil)
@@ -96,3 +97,12 @@ var menuImageHash = sync.OnceValue(func() string {
 	}
 	return executableContentHash(exe)
 })
+
+// The journal's next cursor covers a complete read. On a bounded drain,
+// changes[limit] is the first record which has not reached the overlay.
+func menuResumeUSN(next int64, changes []usnChange, limit int) int64 {
+	if len(changes) > limit {
+		return changes[limit].USN
+	}
+	return next
+}

@@ -1,8 +1,8 @@
-# DeziroMenu 0.1.8 安装与验证
+# DeziroMenu 安装与验证
 
 ## Windows 11
 
-根据设备架构选择 `deziromenu-0.1.8-windows-amd64-setup.exe` 或 `deziromenu-0.1.8-windows-arm64-setup.exe`。安装到当前用户目录。开始菜单提供搜索和启动台两个入口。旧版仍在运行时，建议先从托盘退出旧版再安装。卸载保留 `%LOCALAPPDATA%\DeziroMenu` 的配置和数据。
+根据设备架构选择 `deziromenu-0.1.9-windows-amd64-setup.exe` 或 `deziromenu-0.1.9-windows-arm64-setup.exe`。安装到当前用户目录。开始菜单提供搜索和启动台两个入口。旧版仍在运行时，建议先从托盘退出旧版再安装。卸载保留 `%LOCALAPPDATA%\DeziroMenu` 的配置和数据。
 
 | 文件 | 用途 |
 | --- | --- |
@@ -13,20 +13,26 @@
 
 首次正常启动会检查提权服务。没有可用进程时会请求一次管理员授权。取消后可在“索引”中手动重试。自动模式未获授权时只在系统盘个人目录中搜索。选择普通扫描可以指定其他目录。正文仅在所选目录内以普通权限索引。
 
-提权进程默认保留到当前登录会话结束。若需要随应用退出，打开“退出时停止本应用启动的特权服务”，再通过托盘退出。隐藏面板不会停止服务。升级时可以继续复用当前会话，下次启动服务才会载入新版镜像。外部安装的 seekfs 由其管理员维护。
+v0.1.9 会在托盘退出时结束本应用的索引工作进程，默认只保留轻量的提权会话供下次启动复用。勾选“退出时停止本应用启动的特权服务”后也会结束该会话。独立安装的 seekfs 由其管理员维护。
+
+在“性能与低内存”中输入“后台裁剪时间（秒）”，有效整数会自动保存。默认 15 秒，范围 1–86400。隐藏面板后开始计时，提前打开可取消。倒计时结束后，应用会暂停自带 NTFS 服务读取变更日志，保留磁盘索引映射并释放缓存。普通扫描和正文工作进程会在空闲时退出。打开“低内存模式”还会卸载 NTFS 工作进程，保留提权会话。初次构建和正在写入的索引会延后释放。休眠期间暂停监听，下次搜索时复用磁盘索引。NTFS 会补读变更，普通目录异步校验，刚修改的文件可能稍后才出现。已有独立正文缓存时，仅在搜索正文时加载，首次查询可能较慢。
+
+从 v0.1.8 升级时，请先在旧版启用上述选项并从托盘退出，或在升级后注销并重新登录，让新版提权会话加载新的索引程序。
 
 ### 验证来源
 
-v0.1.8 的安装包和 SHA256SUMS.txt 由 GitHub Actions 使用 Sigstore 签署构建证明。Windows 版本没有 Authenticode 签名，系统可能显示未知发布者。建议从 Release 下载并验证后手动安装。
+v0.1.9 的安装包和 SHA256SUMS.txt 由 GitHub Actions 使用 Sigstore 签署构建证明。Windows 版本没有 Authenticode 签名，系统可能显示未知发布者。建议从 Release 下载并验证后手动安装。
 
 ```powershell
-$file = '.\deziromenu-0.1.8-windows-amd64-setup.exe'
+$file = '.\deziromenu-0.1.9-windows-amd64-setup.exe'
 Get-FileHash -LiteralPath $file -Algorithm SHA256
-gh attestation verify $file --repo qiyuanhuakai/deziromenu --source-ref refs/tags/v0.1.8
-gh attestation verify .\SHA256SUMS.txt --repo qiyuanhuakai/deziromenu --source-ref refs/tags/v0.1.8 --bundle .\deziromenu-0.1.8.sigstore.json
+gh attestation verify $file --repo qiyuanhuakai/deziromenu --source-ref refs/tags/v0.1.9
+gh attestation verify .\SHA256SUMS.txt --repo qiyuanhuakai/deziromenu --source-ref refs/tags/v0.1.9 --bundle .\deziromenu-0.1.9.sigstore.json
 ```
 
-最后一条命令需要 GitHub CLI 和工作流为该文件生成的[构建证明](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations)。证明用于核对仓库与构建来源。Windows 对发布者的信任由代码签名证书链决定。遇到旧版自签证书不受信任，请核对来源并获取受信任的签名版本，避免将随包提供的证书加入根信任库。应用内 Windows 更新会在停止后台前复核 SHA-256 和系统签名信任。
+最后一条命令需要 GitHub CLI 和工作流为该文件生成的[构建证明](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations)。证明用于核对仓库与构建来源。Windows 对发布者的信任由代码签名证书链决定。遇到旧版自签证书不受信任，请核对来源并获取受信任的签名版本，避免将随包提供的证书加入根信任库。v0.1.8 的应用内更新要求系统信任 EXE 签名，升级到修复版需要先手动安装一次。v0.1.9 会先用内置的 Sigstore 公共信任根验证 GitHub Actions 构建证明，核对仓库、发布工作流、标签、架构、文件名和 SHA-256，再停掉后台并启动安装程序。验证失败时保留正在运行的应用。用户无需安装 GitHub CLI。
+
+维护者更新信任根时，使用 `gh attestation trusted-root` 获取已验证的根，选取包含 `https://rekor.sigstore.dev` 的公共实例并更新 `internal/updater/sigstore-public-root.json`，再运行 Windows 更新验签测试。
 
 ### 在源代码目录构建
 
@@ -47,7 +53,7 @@ GitHub Actions 的 `v*` 标签构建要求标签匹配版本，签署全部发�
 
 ```sh
 ARCH=amd64 bash packaging/linux/build-deb.sh
-sudo apt install ./dist/deziromenu_0.1.8_amd64.deb
+sudo apt install ./dist/deziromenu_0.1.9_amd64.deb
 ```
 
 RPM 构建说明见 `packaging/linux/deziromenu.spec`，Arch 构建文件在 `packaging/linux/aur/`。Linux 使用用户权限扫描、inotify 监听和本地索引。若桌面限制全局快捷键，可将 `deziromenu --search` 和 `deziromenu --launchpad` 绑定到系统快捷键。Wayland 面板集成还取决于桌面环境和 `libgtk4-layer-shell.so.0`。

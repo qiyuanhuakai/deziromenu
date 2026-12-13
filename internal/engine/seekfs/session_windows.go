@@ -26,6 +26,7 @@ type sessionRequest struct {
 	Rebuild []string
 }
 type sessionReply struct {
+	Parked        bool
 	ControllerPID int
 	Pipe          string
 	PID           int
@@ -51,6 +52,9 @@ func sessionCall(ctx context.Context, req sessionRequest) (endpoint, error) {
 	if r.Error != "" {
 		return endpoint{}, errors.New(r.Error)
 	}
+	if r.Parked && r.ControllerPID > 0 && (req.Action == "status" || req.Action == "park" || req.Action == "stop") {
+		return endpoint{controller: r.ControllerPID}, nil
+	}
 	if !validPipe(r.Pipe) || r.PID <= 0 {
 		return endpoint{}, errors.New("invalid seekfs session endpoint")
 	}
@@ -59,7 +63,15 @@ func sessionCall(ctx context.Context, req sessionRequest) (endpoint, error) {
 
 // Never stop or reconfigure a third-party/SCM service.
 func StopSession(ctx context.Context) error {
-	_, err := sessionCall(ctx, sessionRequest{Action: "stop"})
+	return endSession(ctx, "stop")
+}
+
+// ParkSession releases the private index worker on GUI exit. The small
+// elevated controller retains its token and can resume without a UAC prompt.
+func ParkSession(ctx context.Context) error { return endSession(ctx, "park") }
+
+func endSession(ctx context.Context, action string) error {
+	_, err := sessionCall(ctx, sessionRequest{Action: action})
 	if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
 		return nil
 	}
@@ -69,7 +81,15 @@ func StopSession(ctx context.Context) error {
 func findService(ctx context.Context, override string) (endpoint, bool, response, error) {
 	if override == "" {
 		if ep, err := sessionCall(ctx, sessionRequest{Action: "status"}); err == nil {
-			res, err := ep.info(ctx)
+			if ep.pipe == "" {
+				ep, err = sessionCall(ctx, sessionRequest{Action: "resume"})
+				if err != nil {
+					return ep, true, response{}, err
+				}
+			}
+			// Only the active bridge asks our own supervised worker to
+			// replay changes. Diagnostics never resume a sleeping session.
+			res, err := ep.call(ctx, request{Command: "info", MenuResume: true})
 			return ep, true, res, err
 		} else if isTimeout(err) {
 			return endpoint{}, true, response{}, err
@@ -256,6 +276,7 @@ func (s *volumeSession) stop() {
 		s.retire = nil
 	}
 	s.p.stop()
+	s.p = nil
 }
 
 func (s *volumeSession) launch(opts serviceOptions) error {
@@ -307,7 +328,7 @@ func (s *volumeSession) sync(req sessionRequest) error {
 	if err != nil {
 		return err
 	}
-	if len(next.rebuild) == 0 && slices.Equal(next.volumes, s.opts.volumes) {
+	if s.p != nil && len(next.rebuild) == 0 && slices.Equal(next.volumes, s.opts.volumes) {
 		return nil
 	}
 	if err := os.MkdirAll(filepath.Join(next.dir, "indexes"), 0700); err != nil {
@@ -334,8 +355,15 @@ func serveControl(conn net.Conn, s *volumeSession) bool {
 	var reply sessionReply
 	switch req.Action {
 	case "status":
-	case "stop":
+	case "stop", "park":
 		s.stop()
+	case "resume":
+		if s.p == nil {
+			// Start empty. Only the current configuration may select drives.
+			if err := s.sync(sessionRequest{}); err != nil {
+				reply.Error = err.Error()
+			}
+		}
 	case "sync":
 		if err := s.sync(req); err != nil {
 			reply.Error = err.Error()
@@ -343,7 +371,10 @@ func serveControl(conn net.Conn, s *volumeSession) bool {
 	default:
 		reply.Error = "unsupported session operation"
 	}
-	reply.Pipe, reply.PID = s.p.pipe, s.p.pid
+	reply.Parked = s.p == nil
+	if s.p != nil {
+		reply.Pipe, reply.PID = s.p.pipe, s.p.pid
+	}
 	reply.ControllerPID = os.Getpid()
 	_ = conn.SetWriteDeadline(time.Now().Add(time.Second))
 	if json.NewEncoder(conn).Encode(reply) == nil {

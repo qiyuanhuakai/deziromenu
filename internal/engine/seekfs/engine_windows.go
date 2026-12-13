@@ -57,13 +57,20 @@ type Engine struct {
 	done                     chan struct{}
 	buildCancel              context.CancelFunc
 	rebuild                  map[string]string
+	idleRequested            bool
+	unloadIdle               bool
+	parked                   bool
+	contentSleeping          bool
+	resuming                 chan struct{}
+	searches                 int
 	// Process ownership is confined to the reconciliation goroutine.
-	walk          *serviceProcess
-	walkKey       string
-	walkFailures  map[string]error
-	walkChecked   bool
-	probeTimeouts int
-	managedKey    string
+	loading, maintaining, queryable, deltaOnly bool
+	walk                                       *serviceProcess
+	walkKey                                    string
+	walkFailures                               map[string]error
+	walkChecked                                bool
+	probeTimeouts                              int
+	managedKey                                 string
 }
 
 func Open(paths persistence.Paths, id string, owner model.OwnerMode, override string) (*Engine, error) {
@@ -91,6 +98,9 @@ func openWithService(paths persistence.Paths, id string, owner model.OwnerMode, 
 		return nil, err
 	}
 	e.scheduleLocked()
+	// Do not open a committed document database during a login or a
+	// filename-only session. New roots and incomplete caches still build.
+	e.contentSleeping = e.override == "" && cachedContent(e.cfg, e.dir)
 	go e.run()
 	return e, nil
 }
@@ -234,6 +244,7 @@ func (e *Engine) Capabilities() model.EngineCapabilities {
 	}
 	limits := model.DefaultResourceLimits()
 	limits.ContentDiskBudgetBytes = e.cfg.Budget
+	limits.ContentQueryDeadlineMS = maxSeekDeadlineMS
 	e.mu.RUnlock()
 	if !h.Available && !e.isolated && e.override == "" {
 		// A settings action can start the session after the last status
@@ -242,10 +253,10 @@ func (e *Engine) Capabilities() model.EngineCapabilities {
 		_, err := sessionCall(ctx, sessionRequest{Action: "status"})
 		cancel()
 		if err == nil {
-			select {
-			case e.wake <- struct{}{}:
-			default:
-			}
+			e.mu.Lock()
+			e.parked = false
+			e.notifyLocked()
+			e.mu.Unlock()
 		}
 	}
 	formats := []model.FormatCapability{{FormatID: "text", Group: "text", Supported: true, ExtractorID: "seekfs"}}
@@ -288,6 +299,9 @@ func (e *Engine) DiagnosticsSummary(unsanitized bool) model.DiagnosticsSummary {
 	}
 	if !unsanitized {
 		for i := range statuses {
+			if statuses[i].ContentError != "" {
+				statuses[i].ContentError = string(model.ErrBackendUnavailable)
+			}
 			if statuses[i].ErrorCode != "" {
 				statuses[i].Reason = string(statuses[i].ErrorCode)
 			}
@@ -300,6 +314,15 @@ func (e *Engine) DiagnosticsSummary(unsanitized bool) model.DiagnosticsSummary {
 func (e *Engine) TrimMemoryWithParams(ctx context.Context, p protocol.MemoryTrimParams) (*protocol.MemoryTrimResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if p.PanelHidden && e.override == "" {
+		e.mu.Lock()
+		if !e.parked {
+			e.idleRequested = true
+			e.unloadIdle = p.UnloadIndexes
+			e.notifyLocked()
+		}
+		e.mu.Unlock()
 	}
 	// Trim each private process from inside its own privilege boundary.
 	// A PID or a third-party service alone is never a trim target.
@@ -340,17 +363,23 @@ func initialStatus(s model.Source, paused bool) model.IndexStatus {
 	}
 	return st
 }
+func (e *Engine) notifyLocked() {
+	select {
+	case e.wake <- struct{}{}:
+	default:
+	}
+}
+
 func (e *Engine) scheduleLocked() {
+	e.parked = false
+	e.contentSleeping = false
 	if e.buildCancel != nil {
 		e.buildCancel()
 	}
 	for _, s := range e.cfg.Sources {
 		e.setStatusLocked(initialStatus(s, e.cfg.Paused[s.SourceID]))
 	}
-	select {
-	case e.wake <- struct{}{}:
-	default:
-	}
+	e.notifyLocked()
 }
 func (e *Engine) commitLocked(cfg configuration) error {
 	cfg.Revision++

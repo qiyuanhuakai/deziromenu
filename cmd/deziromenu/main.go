@@ -433,10 +433,14 @@ func main() {
 	// external service is never controlled through this private channel.
 	var stopOnce sync.Once
 	stopSessionOnExit := func(context.Context) error {
-		if core != nil && shouldStopSession(flags, core.Snapshot().Config.Indexing.StopPrivilegedServiceOnExit) {
+		if core != nil && ownsSession(flags) {
+			stop := shouldStopSession(flags, core.Snapshot().Config.Indexing.StopPrivilegedServiceOnExit)
+			if !stop && !autoStartedGUIEngine.Load() && core.Snapshot().BackendOwnerMode != model.OwnerModeGUI {
+				return nil
+			}
 			stopOnce.Do(func() {
-				if err := stopManagedSeekFS(); err != nil {
-					log.Printf("deziromenu: stop seekfs session: %v", err)
+				if err := endManagedSeekFS(stop); err != nil {
+					log.Printf("deziromenu: release seekfs session: %v", err)
 				}
 			})
 		}
@@ -1012,7 +1016,10 @@ func main() {
 }
 
 func shouldStopSession(flags cliFlags, optedIn bool) bool {
-	return optedIn && !flags.noDaemon && flags.smokeCapture == "" && flags.ipcOverride == ""
+	return optedIn && ownsSession(flags)
+}
+func ownsSession(flags cliFlags) bool {
+	return !flags.noDaemon && flags.smokeCapture == "" && flags.ipcOverride == ""
 }
 
 // buildUpgradeHooks creates crash-safe upgrade hooks (v0.1.5 REG-032):

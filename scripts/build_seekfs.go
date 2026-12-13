@@ -31,6 +31,12 @@ var walkIntegration []byte
 //go:embed seekfs_content.go.in
 var contentIntegration []byte
 
+//go:embed seekfs_build.go.in
+var buildIntegration []byte
+
+//go:embed seekfs_peak.go.in
+var peakIntegration []byte
+
 //go:embed seekfs_memory.go.in
 var memoryIntegration []byte
 
@@ -42,6 +48,42 @@ var serviceTest []byte
 
 //go:embed gen_winres.go
 var resourceTool []byte
+
+// The four secondary sorts use the exact same final key (lowercase name,
+// then record ID) as the name rank already in memory. Keep upstream's
+// primary comparisons and public entry points unchanged.
+func reuseNameRanks(src string) (string, error) {
+	for _, name := range []string{"SizeOrderRankWithDirBytes", "ModifiedOrderRank", "ExtensionOrderRank", "TypeOrderRank"} {
+		signature := "func buildCompact" + name + "(idx *Index"
+		args := "idx"
+		if name == "SizeOrderRankWithDirBytes" {
+			signature += ", dirBytes []uint64"
+			args += ",dirBytes"
+		}
+		i := strings.Index(src, signature+")")
+		if i < 0 {
+			return "", fmt.Errorf("missing rank builder %s", name)
+		}
+		j := strings.Index(src[i:], "\n}")
+		if j < 0 {
+			return "", fmt.Errorf("unterminated rank builder %s", name)
+		}
+		fn := src[i : i+j]
+		for _, p := range [][2]string{
+			{signature + ")", signature + ") ([]uint32,[]uint32){return menu" + name + "(" + args + ",nil)}\n" + strings.Replace(signature, "buildCompact", "menu", 1) + ", nameRank []uint32)"},
+			{"lower := make([]string, recordCount)", "var lower []string; if len(nameRank)!=recordCount {lower=make([]string,recordCount)}"},
+			{"lower[id] = idx.compactLowerNameOf(id, rec)", "if lower!=nil {lower[id]=idx.compactLowerNameOf(id,rec)}"},
+			{"if lower[a] != lower[b] {", "if lower==nil{return nameRank[a]<nameRank[b]}\n if lower[a]!=lower[b] {"},
+		} {
+			if strings.Count(fn, p[0]) != 1 {
+				return "", fmt.Errorf("unexpected rank builder %s", name)
+			}
+			fn = strings.Replace(fn, p[0], p[1], 1)
+		}
+		src = src[:i] + fn + src[i+j:]
+	}
+	return src, nil
+}
 
 // Build a private copy. The module cache stays read-only. Every hook must
 // match exactly once, so an upstream change cannot silently drop a guard.
@@ -58,6 +100,8 @@ func prepareSource(dest, source string) error {
 	for name, hook := range map[string][]byte{
 		"deziromenu_content.go":      contentIntegration,
 		"deziromenu_walk.go":         walkIntegration,
+		"deziromenu_build.go":        buildIntegration,
+		"deziromenu_peak.go":         peakIntegration,
 		"deziromenu_memory.go":       memoryIntegration,
 		"deziromenu_volumes.go":      volumeIntegration,
 		"deziromenu_service_test.go": serviceTest,
@@ -71,6 +115,9 @@ func prepareSource(dest, source string) error {
 		}
 	}
 	for file, edits := range map[string][][2]string{
+		"content_inclusion.go": {
+			{"if contentSkipGlobMatch(pat, normPath) {", "if menuPrivate { if literal:=menuLiteralSegment(pat); literal!=\"\" {if menuContainsSegment(normPath,literal,nil){return true};continue} }\n if contentSkipGlobMatch(pat, normPath) {"},
+		},
 		"content_scope_allows.go": {
 			{"ext := contentPathExtension(p)", "ext := contentPathExtension(p)\n if !menuContentAllowed(p,ext){return \"\",\"\",\"exclude\",false}"},
 		},
@@ -80,47 +127,127 @@ func prepareSource(dest, source string) error {
 		"content_scope_identity.go": {
 			{"return sha256.Sum256(b)", "if menuPrivate {b=append(b,menuProfileJSON...)}\n return sha256.Sum256(b)"},
 		},
+		"content_service_fold.go": {
+			{"func (s *goSearchService) runContentFold(vol *serviceVolumeIndex) {", "func (s *goSearchService) runContentFold(vol *serviceVolumeIndex) {\n defer s.menuMaintenance()()"},
+		},
 		"content_service_build.go": {
+			{"func (s *goSearchService) runContentBuild(vol *serviceVolumeIndex, reuseSidecar bool) {", "func (s *goSearchService) runContentBuild(vol *serviceVolumeIndex, reuseSidecar bool) {\n defer s.menuMaintenance()()"},
 			{"contentFileExtractContext(ctx, item.inRepo)", "menuFileContext(ctx, item.inRepo,item.path)"},
 		},
+		"content_walk.go": {
+			// The first drain tick can otherwise start a second full walk
+			// while the initial document table is still being compared.
+			{"lastGen, lastRun := vol.content.walkReconcileMark()", `if menuPrivate {
+				if force { vol.content.menuWalkMu.Lock() } else if !vol.content.menuWalkMu.TryLock(){return}
+				defer vol.content.menuWalkMu.Unlock()
+			}
+			lastGen, lastRun := vol.content.walkReconcileMark()`},
+			// For an unchanged walk generation the same record table and
+			// the same document base would be compared every minute.
+			{"if !force && time.Since(lastRun) < contentWalkReconcilePeriod {", "if !force && time.Since(lastRun) < menuReconcilePeriod() {"},
+			{"// Scope resolution takes indexMu itself,", "defer s.menuReading()()\n // Scope resolution takes indexMu itself,"},
+		},
+		"content_mmap_windows.go": {
+			{"func contentMapFile(path string) (data []byte, release func(), err error) {", `func contentMapFile(path string) (data []byte, release func(), err error) {
+                return menuMapContent(path,nil)
+            }
+            func menuMapContent(path string, view *menuContentView) (data []byte, release func(), err error) {`},
+			{"data = mappedViewBytes(addr, int(info.Size()))", "data = mappedViewBytes(addr, int(info.Size()))\n if view!=nil {*view=menuContentView{mapping,addr,uintptr(len(data))}}"},
+		},
+		"content_index.go": {
+			{"type contentIndex struct {", "type contentIndex struct {\n menuView menuContentView"},
+			{"data, release, err := contentMapFileFn(path)", "var view menuContentView\n load:=contentMapFileFn\n if menuPrivate {load=func(path string)([]byte,func(),error){return menuMapContent(path,&view)}}\n data, release, err := load(path)"},
+			{"idx.attachRelease(release)", "idx.menuView=view\n idx.attachRelease(release)"},
+		},
+		"content_read.go": {
+			{"t, err := decodeContentTermDict(sec)", "t, err := idx.menuView.terms(sec)"},
+			{"g, err := decodeContentPostingIndex(sec)", "g, err := idx.menuView.grams(sec)"},
+		},
+		"content_termsdict.go": {
+			{"type contentTermDict struct {", "type contentTermDict struct {\n menuKeys []byte\n menuOff []uint32"},
+			{"restarts:  make([]string, 0, restartCount),", ""},
+			{"for r := 0; r < restartCount; r++ {\n\t\tif off+8 > len(data) {", "if menuPrivate && uint64(len(data))<=uint64(^uint32(0)) {d.menuKeys=data;d.menuOff=make([]uint32,0,restartCount)}else{d.restarts=make([]string,0,restartCount)}\n for r := 0; r < restartCount; r++ {\n if off+8 > len(data) {"},
+			{"d.restarts = append(d.restarts, string(data[off:off+keyLen]))", "if d.menuKeys!=nil {d.menuOff=append(d.menuOff,uint32(off-4))}else{d.restarts = append(d.restarts, string(data[off:off+keyLen]))}"},
+			{"func (d *contentTermDict) verify() error {", "func (d *contentTermDict) verify() error {\n if menuPrivate {return d.menuVerify()}"},
+			{"sort.Search(len(d.restarts), func(i int) bool { return d.restarts[i] > term })", "sort.Search(len(d.restartIx), func(i int) bool { return d.menuRestart(i) > term })"},
+		},
+		"content_integrity.go": {
+			{"if got := contentSectionCRC(payload); got != want {", "got,err:=idx.menuView.checksum(payload,stopped)\n if err!=nil{return err}\n if got != want {"},
+			{"stopped := func() bool { return s.contentStopped(vol) }", "defer s.menuReading()()\n stopped := func() bool { return s.contentStopped(vol) }"},
+		},
 		"content_service.go": {
+			{"type contentVolumeState struct {", "type contentVolumeState struct {\n menuWalkMu sync.Mutex"},
 			{"contentFileExtractContext(ctx, inRepo)", "menuFileContext(ctx, inRepo,path)"},
 		},
 		"content_filter.go": {
 			{"contentFileExtractContext(ctx, inRepo)", "menuFileContext(ctx, inRepo,path)"},
 		},
 		"index_format.go": {
-			{"encodeUint32Section(nameOrder)", "menuRankSection(nameOrder,nameRank)"},
-			{"indexSectionSRNK, encodeUint32Section(order)", "indexSectionSRNK, menuRankSection(order,rank)"},
-			{"indexSectionMRNK, encodeUint32Section(order)", "indexSectionMRNK, menuRankSection(order,rank)"},
-			{"indexSectionERNK, encodeUint32Section(order)", "indexSectionERNK, menuRankSection(order,rank)"},
-			{"indexSectionTRNK, encodeUint32Section(order)", "indexSectionTRNK, menuRankSection(order,rank)"},
-			{"indexSectionPRNK, encodeUint32Section(order)", "indexSectionPRNK, menuRankSection(order,rank)"},
-			{"emitSubtree := func(parts ...[]uint32) error {", "emitSubtree := func(parts ...[]uint32) error {\n if menuPrivate && len(vol.subtreeStart)>0 {parts=append([][]uint32{vol.subtreeStart},parts...)}"},
+			{"buildCompactSizeOrderRankWithDirBytes(idx, vol.subtreeBytes)", "menuSizeOrderRankWithDirBytes(idx,vol.subtreeBytes,nameRank)"},
+			{"buildCompactModifiedOrderRank(idx)", "menuModifiedOrderRank(idx,nameRank)"},
+			{"buildCompactExtensionOrderRank(idx)", "menuExtensionOrderRank(idx,nameRank)"},
+			{"buildCompactTypeOrderRank(idx)", "menuTypeOrderRank(idx,nameRank)"},
+			{"order, rank = buildCompactPathOrderRank(idx)", "order,rank=menuPathRanks(idx)"},
+			{"func encodeFRNSection(frns []uint64, ids []uint32) []byte {", "func encodeFRNSection(frns []uint64, ids []uint32) []byte {\n if menuPrivate{return menuFRNs(frns,ids)}"},
+			{"if err := emitSection(indexSectionLOWR, encodeLowerSection(nameTokens)); err != nil {", "if !menuPrivate {if err := emitSection(indexSectionLOWR, encodeLowerSection(nameTokens)); err != nil {"},
+			{"buildPersistencePostingFamily(vol, \"attrs\")", "}\n buildPersistencePostingFamily(vol, \"attrs\")"},
+			{"nameOrder, nameRank := vol.queryIndex.nameOrder, vol.queryIndex.nameRank", "if menuPrivate {if err:=emitSection(indexSectionLOWR,menuLower(nameTokens));err!=nil{return err};nameTokens=nil}\n nameOrder, nameRank := vol.queryIndex.nameOrder, vol.queryIndex.nameRank"},
+			{"populatePersistenceFRNs(vol, idx)\n\tif err := emitSection", "if menuPrivate {vol.subtreeBytes=nil};populatePersistenceFRNs(vol, idx)\n if err := emitSection"},
+			{"func encodeUint32Section(parts ...[]uint32) []byte {", "func encodeUint32Section(parts ...[]uint32) []byte {\n if menuPrivate{return menuEncode32(parts...)}"},
+			{"nameBlob := make([]byte, 0, recordCount*16)", "direct:=menuPrivate && idx.PackedRecords!=nil && idx.MMapRecords==nil\n capacity:=recordCount; if direct {capacity=0}\n nameBlob := make([]byte, 0, capacity*16)"},
+			{"nameOffs := make([]uint32, 0, recordCount)", "nameOffs := make([]uint32, 0, capacity)"},
+			{"nameLens := make([]uint16, 0, recordCount)", "nameLens := make([]uint16, 0, capacity)"},
+			{"nameTokens := make([]string, 0, recordCount)", "nameTokens := make([]string, 0, capacity)"},
+			{"if recs := idx.MMapRecords; recs != nil && len(recs.tokenTable) > 0 {", "if direct {nameTokens,header.NameBlobLen=menuNameTable(idx,nameIDForRecord)}else if recs := idx.MMapRecords; recs != nil && len(recs.tokenTable) > 0 {"},
+			{"header.NameBlobLen = uint64(len(nameBlob))\n\theader.TokenCount = uint64(len(nameOffs))\n\tif compactNeedsWideDiskRecords(recordCount, len(nameOffs)) {", "if !direct {header.NameBlobLen=uint64(len(nameBlob))}; header.TokenCount=uint64(len(nameTokens))\n if compactNeedsWideDiskRecords(recordCount,len(nameTokens)) {"},
+			{"if _, err := cw.Write(nameBlob); err != nil {", "if direct {if err:=menuWriteNames(cw,nameTokens);err!=nil{return err}}\n if _, err := cw.Write(nameBlob); err != nil {"},
+			{"emitSubtree := func(parts ...[]uint32) error {", `// Stream directly from the sorted columns, including inverse
+            // ranks in the private v9 format, without a full encoded copy.
+            emitRank:=func(tag uint32,order,rank []uint32)error{
+                parts:=[][]uint32{order}
+                if menuPrivate && len(rank)>0 {parts=append(parts,rank)}
+                return emit(indexSectionBlob{tag:tag,subtree:&subtreeSectionBlob{parts:parts}})
+            }
+            emitSubtree := func(parts ...[]uint32) error {
+                if menuPrivate && len(vol.subtreeStart)>0 {parts=append([][]uint32{vol.subtreeStart},parts...)}`},
+			{"emitSection(indexSectionCHLD, encodeUint32Section(vol.childOffsets, vol.childIDs, vol.rootIDs))", "emit(indexSectionBlob{tag:indexSectionCHLD,subtree:&subtreeSectionBlob{parts:[][]uint32{vol.childOffsets,vol.childIDs,vol.rootIDs}}})"},
+			{"emitSection(indexSectionRANK, encodeUint32Section(nameOrder))", "emitRank(indexSectionRANK,nameOrder,nameRank)"},
+			{"emitSection(indexSectionSRNK, encodeUint32Section(order))", "emitRank(indexSectionSRNK,order,rank)"},
+			{"emitSection(indexSectionMRNK, encodeUint32Section(order))", "emitRank(indexSectionMRNK,order,rank)"},
+			{"emitSection(indexSectionERNK, encodeUint32Section(order))", "emitRank(indexSectionERNK,order,rank)"},
+			{"emitSection(indexSectionTRNK, encodeUint32Section(order))", "emitRank(indexSectionTRNK,order,rank)"},
+			{"emitSection(indexSectionPRNK, encodeUint32Section(order))", "emitRank(indexSectionPRNK,order,rank)"},
 		},
 		"service_state.go": {
 			{"if idle > 0 {\n\t\t\tgo serviceIdleMemoryReleaseLoop(s, idle)", "if menuPrivate {s.menuAfterActivity()} else if idle > 0 {\n go serviceIdleMemoryReleaseLoop(s, idle)"},
 			{"func (s *goSearchService) startBackgroundNameTrigramBuilds(volumes []*serviceVolumeIndex) {", "func (s *goSearchService) startBackgroundNameTrigramBuilds(volumes []*serviceVolumeIndex) {\n s.menuAfterActivity()"},
 		},
 		"service_protocol.go": {
-			{"type serviceResponse struct {", "type serviceResponse struct {\n MenuTrimCount uint64 `json:\"menu_trim_count,omitempty\"`\n MenuScanned map[string]int64 `json:\"menu_scanned,omitempty\"`"},
-			{"resp.ExecutableHash = executableContentHash(exe)", "if menuPrivate {resp.ExecutableHash=menuImageHash();resp.MenuScanned=menuProgress();resp.MenuTrimCount=menuTrimCount.Load()}else{resp.ExecutableHash = executableContentHash(exe)}"},
+			{"type serviceResponse struct {", "type serviceResponse struct {\n MenuStandby bool `json:\"menu_standby,omitempty\"`\n MenuBusy bool `json:\"menu_busy,omitempty\"`\n MenuTrimCount uint64 `json:\"menu_trim_count,omitempty\"`\n MenuScanned map[string]int64 `json:\"menu_scanned,omitempty\"`"},
+			{"resp.ExecutableHash = executableContentHash(exe)", "if menuPrivate {resp.ExecutableHash=menuImageHash();resp.MenuScanned=menuProgress();resp.MenuStandby=menuWakeChannel()!=nil;resp.MenuTrimCount=menuTrimCount.Load();resp.MenuBusy=menuMaintaining.Load()>0||serviceActiveQueries.Load()>0}else{resp.ExecutableHash = executableContentHash(exe)}"},
 			{"func serviceLog(format string, args ...any) {", "func serviceLog(format string, args ...any) {\n if menuPrivate{return}"},
 		},
 		"bench.go": {
-			{"type serviceRequest struct {", "type serviceRequest struct {\n MenuIdle bool `json:\"menu_idle,omitempty\"`"},
+			{"type serviceRequest struct {", "type serviceRequest struct {\n MenuStandby bool `json:\"menu_standby,omitempty\"`\n MenuResume bool `json:\"menu_resume,omitempty\"`\n MenuIdle bool `json:\"menu_idle,omitempty\"`"},
 		},
 		"service_server.go": {
-			{"func (s *goSearchService) serviceCommandInfo(w io.Writer, req *serviceRequest) {", "func (s *goSearchService) serviceCommandInfo(w io.Writer, req *serviceRequest) {\n if menuPrivate && req!=nil && req.MenuIdle {s.menuScheduleRelease(true)}"},
+			{"func (s *goSearchService) serviceCommandInfo(w io.Writer, req *serviceRequest) {", "func (s *goSearchService) serviceCommandInfo(w io.Writer, req *serviceRequest) {\n s.menuInfo(req)"},
 			{"info.Memory = vol.residentMemoryInfo()", "if !menuPrivate {info.Memory = vol.residentMemoryInfo()}"},
 			{"func serviceCommandAllowed(command string, caps serviceCapabilities) bool {", "func serviceCommandAllowed(command string, caps serviceCapabilities) bool {\n if menuPrivate && classifyServiceCommand(command)!=serviceCommandReadOnly{return false}"},
 
-			{"func (s *goSearchService) serviceCommandSearch(w io.Writer, caps serviceCapabilities, principal servicePrincipal, req *serviceRequest) {", "func (s *goSearchService) serviceCommandSearch(w io.Writer, caps serviceCapabilities, principal servicePrincipal, req *serviceRequest) {\n defer s.menuAfterActivity()"},
+			{"func (s *goSearchService) serviceCommandSearch(w io.Writer, caps serviceCapabilities, principal servicePrincipal, req *serviceRequest) {", "func (s *goSearchService) serviceCommandSearch(w io.Writer, caps serviceCapabilities, principal servicePrincipal, req *serviceRequest) {\n menuSetStandby(false)\n defer s.menuAfterActivity()"},
 		},
 		"mft_windows.go": {
-			{"consumed += int64(n)", "consumed += int64(n)\n menuScanned(len(nodes))"},
+			{"func enumMFT(handle windows.Handle) (map[uint64]mftEntry, error) {", "func enumMFT(handle windows.Handle) (map[uint64]mftEntry, error) { return menuEnumMFT(handle,nil) }\nfunc menuEnumMFT(handle windows.Handle,rows *menuMFT) (map[uint64]mftEntry,error) {"},
+			{"nodes := make(map[uint64]mftEntry, 1<<20)", "var nodes map[uint64]mftEntry\n if rows==nil{nodes=make(map[uint64]mftEntry,1<<20)}"},
+			{"parseMFTRecordInto(buf[off:off+recSize], recordNumber, bytesPerSector, nodes)", "if rows==nil{parseMFTRecordInto(buf[off:off+recSize], recordNumber, bytesPerSector, nodes)}else if entry,ok:=parseMFTRecord(buf[off:off+recSize],recordNumber,bytesPerSector);ok{rows.add(entry)}"},
+			{"if len(nodes) == 0 {", "if len(nodes)==0 && (rows==nil||rows.count==0) {"},
+			{"consumed += int64(n)", "consumed += int64(n)\n if rows==nil {menuScanned(len(nodes))}else{menuScanned(rows.count)}"},
 		},
 		"index_build.go": {
+			{"// Prefer the MFT for the initial build:", "if menuPrivate {if err:=menuReadVolume(idx,handle);err!=nil{return nil,err};return idx,nil}\n // Prefer the MFT for the initial build:"},
+			{"nodes := make(map[uint64]usnNode, 1<<20)", "return menuEnumUSN(handle,highUSN,nil)\n }\n func menuEnumUSN(handle windows.Handle, highUSN int64, present func(uint64)bool)(map[uint64]usnNode,error){\n nodes:=make(map[uint64]usnNode)"},
+			{"if uint32(nameOff)+uint32(nameLen) <= recordLen {\n\t\t\t\t\tnameBytes", "if (present==nil || !present(frn)) && uint32(nameOff)+uint32(nameLen) <= recordLen {\n nameBytes"},
 			{"enumData.StartFileReferenceNumber = binary.LittleEndian.Uint64(buffer[:8])", "menuScanned(len(nodes))\n enumData.StartFileReferenceNumber = binary.LittleEndian.Uint64(buffer[:8])"},
 			{"buildRecordsFromMFT(idx, entries)", "menuScanned(len(entries))\n buildRecordsFromMFT(idx, entries)"},
 
@@ -138,6 +265,21 @@ func prepareSource(dest, source string) error {
                 }`},
 		},
 		"service_runtime.go": {
+			// Stop at a journal batch boundary. Resume from the unchanged
+			// checkpoint; a deliberate pause must not trigger stale recovery.
+			{"if cur := vol.replayGen.Load(); cur != gen {", "if !s.menuAwaitReplay() {return}\n if cur := vol.replayGen.Load(); cur != gen {"},
+			{"cancel := func() bool {\n\t\tif vol.replayGen.Load() != gen {", "cancel := func() bool {\n if menuWakeChannel()!=nil {return true}\n if vol.replayGen.Load() != gen {"},
+			{"for batch := 0; batch < serviceUSNReplayDrainBatches; batch++ {", "for batch := 0; batch < serviceUSNReplayDrainBatches; batch++ {\n if menuWakeChannel()!=nil {return applied,nil}"},
+			{"func (s *goSearchService) checkReplayStall(vol *serviceVolumeIndex) {", "func (s *goSearchService) checkReplayStall(vol *serviceVolumeIndex) {\n if menuWakeChannel()!=nil {return}"},
+			{"s.sweepStaleIndexTempFilesIfDue(time.Now())", "if !s.menuAwaitReplay() {return}\n s.sweepStaleIndexTempFilesIfDue(time.Now())"},
+			{"case <-time.After(delay):\n\t\t}\n\t\ts.indexMu.RLock()", "case <-time.After(delay):\n }\n if !s.menuAwaitReplay(){return}\n s.indexMu.RLock()"},
+			// FSCTL_READ_USN_JOURNAL starts AT the supplied cursor. Commit
+			// the first unread offset, including in the durable WAL frame.
+			{"if len(changes) > serviceUSNReplayBatchMax {", "resumeUSN := menuResumeUSN(nextUSN, changes, serviceUSNReplayBatchMax)\n if len(changes) > serviceUSNReplayBatchMax {"},
+			{"appliedCheckpoint := walCheckpointForApplied(nextUSN, changes)", "appliedCheckpoint := resumeUSN\n if appliedCheckpoint <= fromUSN {return false,errors.New(\"USN cursor did not advance\")}"},
+			{"fromUSN = appliedCheckpoint", "fromUSN = appliedCheckpoint\n if menuPrivate && len(changes)>0 {s.menuAfterReplay(len(changes))}"},
+			{"func (s *goSearchService) backgroundCatchUpVolume(vol *serviceVolumeIndex) {", "func (s *goSearchService) backgroundCatchUpVolume(vol *serviceVolumeIndex) {\n defer s.menuMaintenance()()"},
+			{"// Serialize the persist against the per-volume replay/write path.", "defer s.menuMaintenance()()\n // Serialize the persist against the per-volume replay/write path."},
 			{"indexes, volumes, total, err := loadConfiguredVolumes(s.dbs)", "indexes, volumes, total, err := s.menuLoadVolumes()"},
 		},
 		"service_replay.go": {
@@ -151,7 +293,9 @@ func prepareSource(dest, source string) error {
 	}`, `go s.watchWalkRoot(vol, root)
             }
             if menuCachedWalk(vol.dbPath){go s.menuValidateCache(vol)}`},
-			{"idx, err := rebuildWalkIndex(vol)", `if reason == "startup" && menuWalkUnchanged(vol.index) { return nil }
+			{"tmp, err := stageIndexFile(vol.dbPath, idx)\n\tif err != nil {\n\t\treturn err", "defer s.menuMaintenance()()\n tmp, err := stageIndexFile(vol.dbPath, idx)\n if err != nil {\n return err"},
+			{"idx, err := rebuildWalkIndex(vol)", `defer s.menuReading()()
+            if reason == "startup" && menuWalkUnchanged(vol.index) { return nil }
             idx, err := rebuildWalkIndex(vol)`},
 			{"handle, err := openDirectoryForChanges(root)", "var nextRefresh time.Time\nhandle, err := openDirectoryForChanges(root)"},
 			{`if errors.Is(err, windows.ERROR_NOTIFY_ENUM_DIR) {
@@ -195,6 +339,12 @@ func prepareSource(dest, source string) error {
 				return fmt.Errorf("seekfs %s: unexpected %s for %q", version, file, pair[0])
 			}
 			body = strings.Replace(body, pair[0], pair[1], 1)
+		}
+		if file == "service_state.go" {
+			body, err = reuseNameRanks(body)
+			if err != nil {
+				return err
+			}
 		}
 		compiled, err := format.Source([]byte(body))
 		if err != nil {
@@ -282,7 +432,7 @@ func main() {
 	if err == nil && *check {
 		test := exec.Command("go", "test", "-mod=readonly", "-timeout", "8m", "-v", "-count=1", "-run", "^TestDeziroMenu", "./cmd/seekfs")
 		test.Dir = work
-		test.Env = append(cmd.Env, "DEZIROMENU_SEEKFS_PRIVATE=1", "SEEKFS_MEMORY_MODE=lowmem", "SEEKFS_CONTENT_SEARCH=0", "SEEKFS_CONTENT_SCOPE=off", "SEEKFS_GLOBAL_PLANNER=1")
+		test.Env = append(cmd.Env, "DEZIROMENU_SEEKFS_PRIVATE=1", "GOMAXPROCS=2", "SEEKFS_MEMORY_MODE=lowmem", "SEEKFS_CONTENT_SEARCH=0", "SEEKFS_CONTENT_SCOPE=off", "SEEKFS_GLOBAL_PLANNER=1")
 		test.Stdout, test.Stderr = os.Stdout, os.Stderr
 		err = test.Run()
 	}

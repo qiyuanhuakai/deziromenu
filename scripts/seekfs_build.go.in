@@ -1,0 +1,338 @@
+// Private service builds use seekfs's MFT reader, USN fallback, packed
+// columns, and v9 writer. Keep one ordered set of source records instead
+// of two full-volume hash tables, a parent map and a CompactRecord copy.
+package main
+
+import (
+	"encoding/binary"
+	"errors"
+	"hash/maphash"
+	"runtime"
+	"sort"
+	"strings"
+
+	"golang.org/x/sys/windows"
+)
+
+const menuBatch = 16384
+
+type menuMFT struct {
+	pages               [][]mftEntry
+	count, names, lower int
+}
+
+func (m *menuMFT) add(e mftEntry) {
+	if m.count%menuBatch == 0 {
+		m.pages = append(m.pages, make([]mftEntry, menuBatch))
+	}
+	m.pages[m.count/menuBatch][m.count%menuBatch] = e
+	m.count++
+	m.names += len(e.name)
+	if s := strings.ToLower(e.name); s != e.name && len(s) == len(e.name) {
+		m.lower += len(s)
+	}
+}
+func (m *menuMFT) at(i int) mftEntry { return m.pages[i/menuBatch][i%menuBatch] }
+
+// MFT entries arrive in ascending base FRN order. USN enumeration
+// supplements records absent from the MFT (e.g. a failed chunk read).
+func menuReadVolume(idx *Index, handle windows.Handle) error {
+	var rows menuMFT
+	_, err := menuEnumMFT(handle, &rows)
+	if err != nil {
+		rows = menuMFT{}
+	}
+	// The USN pass emits only missing entries. The cursor advances in
+	// record order, with a binary search for out-of-order FRNs.
+	cursor := 0
+	present := func(frn uint64) bool {
+		if cursor > 0 && rows.at(cursor-1).frn >= frn {
+			cursor = sort.Search(rows.count, func(i int) bool { return rows.at(i).frn >= frn })
+		}
+		for cursor < rows.count && rows.at(cursor).frn < frn {
+			cursor++
+		}
+		return cursor < rows.count && rows.at(cursor).frn == frn
+	}
+	missing, err := menuEnumUSN(handle, idx.Checkpoint, present)
+	if err != nil && rows.count == 0 {
+		return err
+	}
+	return rows.pack(idx, missing)
+}
+
+func (m *menuMFT) pack(idx *Index, missing map[uint64]usnNode) error {
+	extra := make([]uint64, 0, len(missing))
+	for frn, node := range missing {
+		if (frn == 0 && m.count != 0) || node.name == "" {
+			continue
+		}
+		extra = append(extra, frn)
+		m.names += len(node.name)
+	}
+	sort.Slice(extra, func(i, j int) bool { return extra[i] < extra[j] })
+	n := m.count + len(extra)
+	if n == 0 {
+		return errors.New("empty NTFS enumeration")
+	}
+	if uint64(m.names) > uint64(^uint32(0)) || n > 1<<31-1 {
+		return errors.New("NTFS volume exceeds packed record limits")
+	}
+	p := menuNewPacked(n, m.names, m.lower)
+	seq := make([]uint16, n)
+	// Merge once to obtain the final ID column before resolving parents.
+	parents := make([]uint64, n)
+	for i, j, k := 0, 0, 0; i < n; i++ {
+		var e mftEntry
+		if j < m.count && (k == len(extra) || m.at(j).frn < extra[k]) {
+			e = m.at(j)
+			j++
+			if j%menuBatch == 0 || j == m.count {
+				m.pages[(j-1)/menuBatch] = nil
+				if j%(1<<20) == 0 {
+					runtime.GC()
+				}
+			}
+		} else {
+			node := missing[extra[k]]
+			e = mftEntry{frn: extra[k], parentFRN: node.parentFRN, attr: node.attr, seq: node.seq, name: node.name}
+			k++
+		}
+		if i > 0 && p.FRNs[i-1] >= e.frn {
+			return errors.New("non-unique NTFS file reference")
+		}
+		parents[i] = e.parentFRN
+		seq[i] = e.seq
+		menuPutRecord(p, i, e.frn, e.name, modeFromAttrs(e.attr), e.size, e.modUnix)
+	}
+	for i, frn := range parents {
+		j := sort.Search(n, func(k int) bool { return p.FRNs[k] >= frn })
+		p.Parents[i] = -1
+		if j < n && j != i && p.FRNs[j] == frn {
+			p.Parents[i] = int32(j)
+		}
+		p.setParentFRN(i, frn)
+	}
+	idx.Derived.FRNSeq = seq
+	idx.PackedRecords = p
+	menuScanned(n)
+	runtime.GC()
+	return nil
+}
+
+func menuNewPacked(n, names, lower int) *PackedRecords {
+	return &PackedRecords{FRNs: make([]uint64, n), Parents: make([]int32, n), NameOffs: make([]uint32, n), NameLens: make([]uint16, n), LowerOffs: make([]uint32, n), Modes: make([]uint32, n), Size32: make([]uint32, n), ModUnix: make([]int64, n), DeletedBits: make([]uint64, (n+63)/64), NameBlob: make([]byte, 0, names), LowerBlob: make([]byte, 0, lower)}
+}
+
+func menuPutRecord(p *PackedRecords, i int, frn uint64, name string, mode uint32, size, mod int64) {
+	p.FRNs[i] = frn
+	p.setName(i, name)
+	// Packed lower offsets use the original byte length. A Unicode
+	// case mapping may change that length; force the reader's fallback.
+	if len(strings.ToLower(name)) != len(name) {
+		p.LowerOffs[i] = packedLowerSameAsName - 1
+	} else {
+		p.setLowerName(i, name)
+	}
+	p.setMode(i, mode)
+	p.setSize(i, size)
+	p.ModUnix[i] = mod
+}
+
+// Keep only token IDs in the hash table. The original spelling stays in
+// PackedRecords until the last posting family has been written.
+func menuNameTable(idx *Index, ids []uint32) ([]string, uint64) {
+	slots := make([]uint32, len(ids)+len(ids)/2+1)
+	names := make([]string, 0, len(ids))
+	seed := maphash.MakeSeed()
+	var size uint64
+	for i := range ids {
+		name := idx.compactNameAt(i)
+		k := int(maphash.String(seed, name) % uint64(len(slots)))
+		for slots[k] != 0 && names[slots[k]-1] != name {
+			k++
+			if k == len(slots) {
+				k = 0
+			}
+		}
+		if slots[k] == 0 {
+			names = append(names, name)
+			slots[k] = uint32(len(names))
+			size += uint64(len(name))
+		}
+		ids[i] = slots[k] - 1
+	}
+	return names, size
+}
+
+func menuEncode32(parts ...[]uint32) []byte {
+	n := 0
+	for _, a := range parts {
+		n += 4 + len(a)*4
+	}
+	dst := make([]byte, n)
+	off := 0
+	for _, a := range parts {
+		binary.LittleEndian.PutUint32(dst[off:], uint32(len(a)))
+		off += 4
+		for _, v := range a {
+			binary.LittleEndian.PutUint32(dst[off:], v)
+			off += 4
+		}
+	}
+	return dst
+}
+
+func menuWriteNames(cw *countingWriter, names []string) error {
+	for _, s := range names {
+		if _, err := cw.Write([]byte(s)); err != nil {
+			return err
+		}
+	}
+	var buf [6]byte
+	var offset uint32
+	for _, s := range names {
+		binary.LittleEndian.PutUint32(buf[:], offset)
+		binary.LittleEndian.PutUint16(buf[4:], uint16(len(s)))
+		if _, err := cw.Write(buf[:]); err != nil {
+			return err
+		}
+		offset += uint32(len(s))
+	}
+	return nil
+}
+
+// Preserve bytewise path order, including ties, without constructing a
+// separate full path string for every leaf. Keep a shared directory prefix
+// and compare the compact lower-case basename directly from its column.
+func menuPathRanks(idx *Index) ([]uint32, []uint32) {
+	if !menuPrivate || idx.PackedRecords == nil || idx.Source != "usn" {
+		return buildCompactPathOrderRank(idx)
+	}
+	p := idx.PackedRecords
+	n := p.Len()
+	order := liveCompactIDs(idx, n)
+	keys := make([]string, n)
+	done := make([]bool, n)
+	seen := make([]int32, n)
+	var parts []string
+	for i, parent := range p.Parents {
+		j := int(parent)
+		if j < 0 || p.nameAt(i) == "." {
+			j = i
+		}
+		if !done[j] {
+			parts = idx.reconstructLowerPathInto(j, keys, done, seen, int32(i+1), parts[:0])
+		}
+	}
+	// Compute all paths before adding separators, since the upstream
+	// reconstruction also uses this cache for its ancestors.
+	for id, path := range keys {
+		if path != "" {
+			keys[id] = path + "\\"
+		}
+	}
+	key := func(i uint32) (string, string) {
+		if done[i] {
+			path := keys[i]
+			if path == "" {
+				return "", ""
+			}
+			return path[:len(path)-1], ""
+		}
+		dir := keys[p.Parents[i]]
+		if dir == "" {
+			return "", ""
+		}
+		return dir, p.lowerNameAt(int(i))
+	}
+	sort.Slice(order, func(i, j int) bool {
+		a, b := order[i], order[j]
+		dirA, nameA := key(a)
+		dirB, nameB := key(b)
+		if cmp := menuComparePath(dirA, nameA, dirB, nameB); cmp != 0 {
+			return cmp < 0
+		}
+		return a < b
+	})
+	return order, compactRanksFromOrder(order, n)
+}
+
+func menuComparePath(p, a, q, b string) int {
+	n := min(len(p), len(q))
+	if cmp := strings.Compare(p[:n], q[:n]); cmp != 0 {
+		return cmp
+	}
+	p, q = p[n:], q[n:]
+	if len(p) > 0 {
+		k := min(len(p), len(b))
+		if cmp := strings.Compare(p[:k], b[:k]); cmp != 0 {
+			return cmp
+		}
+		if k < len(p) {
+			return 1
+		}
+		b = b[k:]
+	} else if len(q) > 0 {
+		k := min(len(q), len(a))
+		if cmp := strings.Compare(a[:k], q[:k]); cmp != 0 {
+			return cmp
+		}
+		if k < len(q) {
+			return -1
+		}
+		a = a[k:]
+	}
+	return strings.Compare(a, b)
+}
+
+// FRNS is a pair of length-prefixed integer arrays. Encode directly
+// into the final section, avoiding buffer growth plus binary.Write copies.
+func menuFRNs(frns []uint64, ids []uint32) []byte {
+	n := len(frns)
+	if n == 0 || len(ids) != n {
+		return nil
+	}
+	data := make([]byte, 8+n*12)
+	binary.LittleEndian.PutUint32(data, uint32(n))
+	for i, f := range frns {
+		binary.LittleEndian.PutUint64(data[4+i*8:], f)
+	}
+	rest := data[4+n*8:]
+	binary.LittleEndian.PutUint32(rest, uint32(n))
+	for i, id := range ids {
+		binary.LittleEndian.PutUint32(rest[4+i*4:], id)
+	}
+	return data
+}
+
+func menuLower(names []string) []byte {
+	if len(names) == 0 {
+		return nil
+	}
+	// Token IDs are already unique. Only spellings whose lower-case
+	// representation differs consume blob space.
+	size := 0
+	for _, s := range names {
+		if low := strings.ToLower(s); low != s {
+			size += len(low)
+		}
+	}
+	data := make([]byte, 8+len(names)*6+size)
+	binary.LittleEndian.PutUint32(data, uint32(len(names)))
+	binary.LittleEndian.PutUint32(data[4:], uint32(size))
+	lengths := data[8+len(names)*4:]
+	blob := lengths[len(names)*2:]
+	off := 0
+	for i, name := range names {
+		low := strings.ToLower(name)
+		at := uint32(packedLowerSameAsName)
+		if low != name {
+			at = uint32(off)
+			off += copy(blob[off:], low)
+		}
+		binary.LittleEndian.PutUint32(data[8+i*4:], at)
+		binary.LittleEndian.PutUint16(lengths[i*2:], uint16(len(low)))
+	}
+	return data
+}

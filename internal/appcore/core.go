@@ -89,6 +89,7 @@ type internalEvent struct {
 	instanceID string
 	scope      model.SearchScope
 	isLoadMore bool
+	preview    bool
 	batch      *model.SearchBatch
 
 	// Action completion
@@ -189,6 +190,7 @@ type Core struct {
 	panelHidden         bool
 	scanPollCancel      context.CancelFunc
 	idleGCTimer         *time.Timer
+	idleReleaseTimer    *time.Timer
 	recentErrors        map[model.ErrorCode]int
 	startedAt           time.Time
 	rawFileResults      []model.SearchItem
@@ -583,10 +585,7 @@ func (c *Core) cleanupTimersLocked() {
 		c.toastTimer.Stop()
 		c.toastTimer = nil
 	}
-	if c.idleGCTimer != nil {
-		c.idleGCTimer.Stop()
-		c.idleGCTimer = nil
-	}
+	c.cancelIdleGCLocked()
 	if c.searchTimer != nil {
 		c.searchTimer.Stop()
 		c.searchTimer = nil
@@ -1919,29 +1918,53 @@ func (c *Core) triggerLowMemoryOnHideLocked() {
 }
 
 func (c *Core) cancelIdleGCLocked() {
+	if c.idleReleaseTimer != nil {
+		c.idleReleaseTimer.Stop()
+		c.idleReleaseTimer = nil
+	}
 	if c.idleGCTimer != nil {
 		c.idleGCTimer.Stop()
 		c.idleGCTimer = nil
 	}
 }
 
+// A quick reopen cancels the release. Only the private Windows bridge
+// unloads its workers; Linux releases caches through the same trim RPC.
+func (c *Core) scheduleIdleReleaseLocked() {
+	if c.idleReleaseTimer != nil {
+		c.idleReleaseTimer.Stop()
+		c.idleReleaseTimer = nil
+	}
+	eng, ok := c.engine.(interface {
+		ReleaseIdle(context.Context, bool) error
+	})
+	if !ok || !c.vm.BackendConnected || !c.panelHidden || c.loopCtx == nil {
+		return
+	}
+	ctx := c.loopCtx
+	unload := c.config.LowMemory.Enabled
+	delay := time.Duration(c.config.LowMemory.IdleDelaySeconds()) * time.Second
+	c.idleReleaseTimer = time.AfterFunc(delay, func() {
+		if ctx.Err() != nil {
+			return
+		}
+		req, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		_ = eng.ReleaseIdle(req, unload)
+	})
+}
+
 // scheduleIdleGCLocked schedules a gentle background GC + FreeOSMemory 3s after panel hide
 // (even outside Low-Memory Mode) so idle GUI background memory stays compact without slowing rapid reopen (v0.1.6).
 func (c *Core) scheduleIdleGCLocked() {
 	c.cancelIdleGCLocked()
+	c.scheduleIdleReleaseLocked()
 	if c.loopCtx == nil {
 		return
 	}
 	ctx := c.loopCtx
-	eng := c.engine
-	autoTrim := eng != nil && !c.config.LowMemory.TrimEngineMemoryOnHide && !c.config.Appearance.LowPerformance && c.vm.Capabilities.Engine != nil && c.vm.Capabilities.Engine.WatcherBackend == "seekfs service"
 	trimmedGUI := c.config.LowMemory.TrimWorkingSetOnHide
 	c.idleGCTimer = time.AfterFunc(3*time.Second, func() {
-		if autoTrim && ctx.Err() == nil {
-			trimCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-			_, _ = callEngineTrimMemory(trimCtx, eng)
-			cancel()
-		}
 		if trimmedGUI {
 			return
 		}

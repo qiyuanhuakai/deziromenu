@@ -147,8 +147,11 @@ func (s *daemonSupervisor) TerminateAndClose(graceWait time.Duration) {
 	}
 }
 
-func stopManagedSeekFS() error {
+func endManagedSeekFS(stop bool) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	if !stop {
+		return seekfs.ParkSession(ctx)
+	}
 	return seekfs.StopSession(ctx)
 }

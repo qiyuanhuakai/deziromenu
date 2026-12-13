@@ -249,6 +249,8 @@ type mockEngine struct {
 	searchFn    func(ctx context.Context, params protocol.SearchParams) (*model.SearchBatch, error)
 	searchCalls atomic.Int32
 	cancelCalls atomic.Int32
+	idleCalls   atomic.Int32
+	idleUnload  atomic.Bool
 	trimCalls   atomic.Int32
 	onEventFn   func(protocol.Frame)
 }
@@ -375,6 +377,36 @@ func (e *mockEngine) DiagnosticsSummary(context.Context, bool) (*model.Diagnosti
 }
 func (e *mockEngine) DaemonStop(context.Context, string) (*protocol.DaemonStopResult, error) {
 	return &protocol.DaemonStopResult{Accepted: true, CheckpointCommitted: true}, nil
+}
+func (e *mockEngine) ReleaseIdle(_ context.Context, unload bool) error {
+	e.idleUnload.Store(unload)
+	e.idleCalls.Add(1)
+	return nil
+}
+
+func TestHiddenReleaseDelayAndCancellation(t *testing.T) {
+	eng := newMockEngine()
+	c := newTestCore(t, newMockDesktop(), eng)
+	waitUntil(t, 2*time.Second, func() bool { return c.Snapshot().BackendConnected })
+	cfg := model.LowMemoryConfig{IdleSeconds: 1, Enabled: true}
+	if err := c.DispatchSync(Action{Type: ActionSetLowMemoryConfig, LowMemory: &cfg}); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.DispatchSync(Action{Type: ActionPanelHidden})
+	_ = c.DispatchSync(Action{Type: ActionPanelShown})
+	time.Sleep(1150 * time.Millisecond)
+	if eng.idleCalls.Load() != 0 {
+		t.Fatal("release after reopen")
+	}
+	_ = c.DispatchSync(Action{Type: ActionPanelHidden})
+	time.Sleep(200 * time.Millisecond)
+	if eng.idleCalls.Load() != 0 {
+		t.Fatal("released early")
+	}
+	waitUntil(t, 2*time.Second, func() bool { return eng.idleCalls.Load() == 1 })
+	if !eng.idleUnload.Load() {
+		t.Fatal("low memory did not request unloading")
+	}
 }
 func (e *mockEngine) TrimMemory(context.Context) (*protocol.MemoryTrimResult, error) {
 	e.trimCalls.Add(1)
@@ -2052,5 +2084,72 @@ func TestLoadingContentDoesNotReportReadyZero(t *testing.T) {
 	c.refreshIndexingProgressLocked()
 	if c.vm.ContentIndexingActive || !strings.Contains(c.vm.ContentProgressText, "0") {
 		t.Fatalf("empty content: %+v", c.vm.ContentProgressText)
+	}
+}
+
+func TestContentFirstPageAndPartialPreview(t *testing.T) {
+	for _, partial := range []bool{false, true} {
+		eng := newMockEngine()
+		eng.sources[0].ContentPolicy.Enabled = true
+		resume := make(chan struct{})
+		var calls atomic.Int32
+		eng.searchFn = func(ctx context.Context, p protocol.SearchParams) (*model.SearchBatch, error) {
+			b := &model.SearchBatch{Completion: model.CompletionComplete, QuerySequence: p.QuerySequence}
+			if p.Scope != model.ScopeContent {
+				return b, nil
+			}
+			n := calls.Add(1)
+			if n == 1 {
+				if p.Limit != contentFirstPage {
+					t.Errorf("first limit=%d", p.Limit)
+				}
+				if partial {
+					b.Completion = model.CompletionPartial
+				} else {
+					b.NextCursor = "more"
+				}
+			} else {
+				if n != 2 || p.Limit != defaultPageSize || p.DeadlineMS <= 0 || (partial && p.Cursor != "") || (!partial && p.Cursor != "more") {
+					t.Errorf("unexpected continuation %d: %+v", n, p)
+				}
+				select {
+				case <-resume:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+			for i := 0; i < p.Limit; i++ {
+				id := i
+				if p.Cursor != "" {
+					id += contentFirstPage
+				}
+				b.Items = append(b.Items, model.SearchItem{ResultID: string(rune('A' + id))})
+			}
+			return b, nil
+		}
+		c := newTestCore(t, newMockDesktop(), eng)
+		waitUntil(t, 2*time.Second, func() bool { return c.Snapshot().ContentConfigured })
+		for _, a := range []Action{{Type: ActionOpenSearch}, {Type: ActionSetScope, Scope: model.ScopeContent}, {Type: ActionSetQuery, Query: "preview"}} {
+			if err := c.DispatchSync(a); err != nil {
+				t.Fatal(err)
+			}
+		}
+		waitUntil(t, 2*time.Second, func() bool { return len(c.Snapshot().ContentResults) == contentFirstPage })
+		s := c.Snapshot()
+		if s.HasMore == partial || s.LoadingContent != partial {
+			t.Errorf("partial=%t more=%t loading=%t", partial, s.HasMore, s.LoadingContent)
+		}
+		want := defaultPageSize
+		if !partial {
+			want += contentFirstPage
+			if err := c.DispatchSync(Action{Type: ActionLoadMore}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		close(resume)
+		waitUntil(t, 2*time.Second, func() bool { s := c.Snapshot(); return !s.LoadingContent && len(s.ContentResults) == want })
+		if calls.Load() != 2 {
+			t.Fatal(calls.Load())
+		}
 	}
 }

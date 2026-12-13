@@ -98,6 +98,10 @@ func TestIPCServerClientEndToEnd(t *testing.T) {
 	if err := eng.WaitIdle(ctx); err != nil {
 		t.Fatalf("WaitIdle: %v", err)
 	}
+	fresh, err := cli.Hello(ctx)
+	if err != nil || fresh.InstanceID != hello.InstanceID || len(fresh.Sources) != 1 || fresh.Sources[0].SourceID != addRes.Source.SourceID {
+		t.Fatalf("Hello returned stale capabilities or sources on a live connection: %+v %v", fresh, err)
+	}
 	time.Sleep(300 * time.Millisecond)
 
 	ast, _ := query.Parse("quarterly_budget")

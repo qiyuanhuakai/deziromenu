@@ -11,7 +11,80 @@ import (
 	"strings"
 )
 
+// Seekfs normalizes both paths and globs before matching. Compile the
+// common **/literal/** exclusions into one directory lookup, preserving
+// the upstream matcher for arbitrary file masks, prefixes and wildcards.
+type menuExclusions struct {
+	names map[string]struct{}
+	rest  []string
+}
+
+func menuLiteralSegment(pattern string) string {
+	const prefix = "**\\"
+	const suffix = "\\**"
+	if len(pattern) <= len(prefix)+len(suffix) || !strings.HasPrefix(pattern, prefix) || !strings.HasSuffix(pattern, suffix) {
+		return ""
+	}
+	name := pattern[len(prefix) : len(pattern)-len(suffix)]
+	if strings.ContainsAny(name, "\\/*?[") {
+		return ""
+	}
+	return name
+}
+
+func menuCompileExclusions(patterns []string) menuExclusions {
+	var out menuExclusions
+	for _, pat := range patterns {
+		if name := menuLiteralSegment(pat); name != "" {
+			if out.names == nil {
+				out.names = make(map[string]struct{})
+			}
+			out.names[name] = struct{}{}
+		} else {
+			out.rest = append(out.rest, pat)
+		}
+	}
+	return out
+}
+
+func menuContainsSegment(path, literal string, names map[string]struct{}) bool {
+	for len(path) > 0 {
+		i := strings.IndexAny(path, "\\/")
+		if i < 0 {
+			i = len(path)
+		}
+		if literal != "" {
+			if path[:i] == literal {
+				return true
+			}
+		} else if _, ok := names[path[:i]]; ok {
+			return true
+		}
+		if i == len(path) {
+			break
+		}
+		path = path[i+1:]
+	}
+	return false
+}
+
+func (r menuExclusions) excludes(path, source string) bool {
+	// A relative path's segments are a suffix of the absolute path.
+	if len(r.names) > 0 && menuContainsSegment(path, "", r.names) {
+		return true
+	}
+	if len(r.rest) == 0 {
+		return false
+	}
+	if contentUserSkipMatch(path, r.rest) {
+		return true
+	}
+	rel := strings.TrimPrefix(path, source)
+	return len(rel) < len(path) && contentUserSkipMatch(rel, r.rest)
+}
+
 type menuProfile struct {
+	rules                                            menuExclusions
 	Root, Source                                     string
 	Skip, Extensions                                 []string
 	Text                                             bool
@@ -33,7 +106,7 @@ var menuProfiles = func() []menuProfile {
 		r := &rules[i]
 		r.Root = contentScopePrefix(contentNormPath(r.Root))
 		r.Source = contentScopePrefix(contentNormPath(r.Source))
-		r.Skip = contentNormalizeSkipPatterns(r.Skip)
+		r.rules = menuCompileExclusions(contentNormalizeSkipPatterns(r.Skip))
 		r.encoding, _ = parseContentEncoding(r.Encoding)
 	}
 	return rules
@@ -47,7 +120,7 @@ func menuProfileFor(path string) *menuProfile {
 		if !strings.HasPrefix(path, r.Root) {
 			continue
 		}
-		if len(r.Skip) > 0 && (contentUserSkipMatch(path, r.Skip) || contentUserSkipMatch(strings.TrimPrefix(path, r.Source), r.Skip)) {
+		if r.rules.excludes(path, r.Source) {
 			continue
 		}
 		return r

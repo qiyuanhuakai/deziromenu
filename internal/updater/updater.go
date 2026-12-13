@@ -769,6 +769,10 @@ func PrepareAndLaunchUpgrade(ctx context.Context, installerPath, expectedSHA256 
 	} else if err := VerifyFileSHA256(installerPath, expectedSHA256); err != nil {
 		return err
 	}
+	return launchVerified(ctx, installerPath, hooks)
+}
+
+func launchVerified(ctx context.Context, installerPath string, hooks UpgradeHooks) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}

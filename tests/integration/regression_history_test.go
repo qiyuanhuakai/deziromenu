@@ -926,10 +926,10 @@ func TestREG_031_EngineTrimMemoryShrinksWorkingSetAndSettingsTrimNow(t *testing.
 	if err := core.DispatchSync(appcore.Action{Type: appcore.ActionTrimEngineMemoryNow}); err != nil {
 		t.Fatalf("ActionTrimEngineMemoryNow: %v", err)
 	}
-	waitUntil(t, 3*time.Second, "trim now invoked engine", func() bool { return stubEng.trimCalls.Load() >= 1 })
-	if vm := core.Snapshot(); vm.Toast == nil || vm.Toast.Message == "" {
-		t.Errorf("REG-031 REGRESSION: ActionTrimEngineMemoryNow must show toast.memory_trimmed")
-	}
+	waitUntil(t, 3*time.Second, "trim now invoked engine and showed toast.memory_trimmed", func() bool {
+		vm := core.Snapshot()
+		return stubEng.trimCalls.Load() >= 1 && vm.Toast != nil && vm.Toast.Message != ""
+	})
 
 	lm := model.LowMemoryConfig{
 		Enabled:                false, // Master toggle OFF!

@@ -75,6 +75,11 @@ function New-NSISPackage([string]$Arch, [string]$StageDir, [string]$OutputFile) 
 
 Push-Location $RootDir
 try {
+    if (-not $PackageOnly) {
+        # Go embeds the .syso version resources independently of -ldflags.
+        & go run ./scripts/gen_winres.go -version $Version
+        if ($LASTEXITCODE) { throw "Failed to generate Windows resources for $Version" }
+    }
     foreach ($arch in $Arches) {
         $stage = Join-Path $DistDir "win-stage-$arch"
         if (-not $PackageOnly) { New-WindowsStage $arch $stage }
@@ -85,6 +90,12 @@ try {
         if ($invalid) { throw "Unexpected staging files in $stage ($($invalid.Name -join ', '))" }
         & go run ./scripts/verify_winres.go -arch $arch @images
         if ($LASTEXITCODE) { throw "PE validation failed for $arch" }
+        # SeekFS carries its own upstream version.
+        foreach ($image in $images) {
+            if ((Split-Path -Leaf $image) -eq 'seekfs.exe') { continue }
+            $product = (Get-Item -LiteralPath $image).VersionInfo.ProductVersion
+            if ($product -ne $Version) { throw "Expected version $Version in $image, found '$product'" }
+        }
         if ($Sign) { & $Signer -Paths $images }
         elseif ($RequireSigned) { & $Signer -VerifyOnly -Paths $images }
         if ($StageOnly) { continue }

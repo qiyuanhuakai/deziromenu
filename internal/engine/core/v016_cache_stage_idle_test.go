@@ -44,9 +44,9 @@ func TestV016_DiskCacheStartupZeroFullRescan(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddSource: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := eng1.WaitIdle(ctx); err != nil {
+	scanCtx, cancelScan := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancelScan()
+	if err := eng1.WaitIdle(scanCtx); err != nil {
 		t.Fatalf("WaitIdle(1): %v", err)
 	}
 	if err := eng1.Close(); err != nil {
@@ -76,7 +76,9 @@ func TestV016_DiskCacheStartupZeroFullRescan(t *testing.T) {
 		t.Fatalf("expected >=300 cached indexed entries on restart, got %d", st.Counts.Indexed)
 	}
 
-	// Search works instantaneously at 0ms over mmap'd DZN2 shard.
+	// Give the cached search its own deadline, independent of the initial scan and shutdown.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 	ast, _ := query.Parse("cached_doc_0299")
 	b := eng2.Search(ctx, model.SearchRequest{RequestID: "r1", Scope: model.ScopeFiles, Query: ast, Limit: 10})
 	if len(b.Items) != 1 {

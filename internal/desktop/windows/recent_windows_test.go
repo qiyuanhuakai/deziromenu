@@ -3,10 +3,14 @@ package windows
 import (
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 func TestReadLocalRecentShortcut(t *testing.T) {
@@ -15,15 +19,48 @@ func TestReadLocalRecentShortcut(t *testing.T) {
 	if err := os.WriteFile(path, []byte("fixture"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", `$ErrorActionPreference='Stop';$s=New-Object -ComObject WScript.Shell;$l=$s.CreateShortcut($env:DZM_TEST_LINK);$l.TargetPath=$env:DZM_TEST_TARGET;$l.Save()`)
-	cmd.Env = append(os.Environ(), "DZM_TEST_LINK="+filepath.Join(root, "sample.lnk"), "DZM_TEST_TARGET="+path)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("write shortcut: %v %s", err, out)
-	}
+	writeRecentLink(t, filepath.Join(root, "sample.lnk"), path)
 	if list := recentFilesIn(context.Background(), root, 10); len(list) != 1 || !strings.EqualFold(list[0].Path, path) {
 		t.Fatalf("unexpected recent list: %+v", list)
 	}
 	if localRecentPath(`\\server\share\file.txt`) || localRecentPath(`\\?\C:\file.txt`) {
 		t.Fatal("remote path accepted")
 	}
+}
+
+// WScript.Shell rejects targets outside the runner's ANSI code page.
+// Create the fixture with IShellLinkW.SetPath and IPersistFile.Save.
+func writeRecentLink(t *testing.T, path, target string) {
+	t.Helper()
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	check := func(op string, hr uintptr) {
+		t.Helper()
+		if int32(hr) < 0 {
+			t.Fatalf("%s: HRESULT %#x", op, uint32(hr))
+		}
+	}
+	hr, _, _ := recentInit.Call(0, 2)
+	check("CoInitializeEx", hr)
+	defer recentUninit.Call()
+	var link *struct{ methods *[21]uintptr }
+	var file *shellObject
+	hr, _, _ = recentCreate.Call(uintptr(unsafe.Pointer(&shellLinkClass)), 0, 1, uintptr(unsafe.Pointer(&shellLinkInterface)), uintptr(unsafe.Pointer(&link)))
+	check("CoCreateInstance", hr)
+	defer syscall.SyscallN(link.methods[2], uintptr(unsafe.Pointer(link)))
+	name, err := windows.UTF16PtrFromString(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hr, _, _ = syscall.SyscallN(link.methods[20], uintptr(unsafe.Pointer(link)), uintptr(unsafe.Pointer(name)))
+	check("SetPath", hr)
+	hr, _, _ = syscall.SyscallN(link.methods[0], uintptr(unsafe.Pointer(link)), uintptr(unsafe.Pointer(&persistFileInterface)), uintptr(unsafe.Pointer(&file)))
+	check("QueryInterface", hr)
+	defer file.release()
+	dst, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hr, _, _ = syscall.SyscallN(file.methods[6], uintptr(unsafe.Pointer(file)), uintptr(unsafe.Pointer(dst)), 1)
+	check("Save", hr)
 }

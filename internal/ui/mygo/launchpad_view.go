@@ -20,10 +20,17 @@ type lpDragApp struct {
 	AppID string
 }
 
-// launchpadGridDims dynamically computes (cols, rows, tileW) from BOTH LaunchpadIconSize AND
-// LaunchpadLabelMaxChars (v0.1.5 REG-028): shortening label length shrinks tile box width and fits
-// more columns per page, while lengthening widens tiles smoothly with ZERO vertical scrollbar!
-func launchpadGridDims(iconSize, labelMaxChars int) (cols, rows int, tileW float32) {
+// launchpadGridDims dynamically computes (cols, rows, tileW, tileH) from window dimensions (winW, winH),
+// LaunchpadIconSize, AND LaunchpadLabelMaxChars (v0.1.6 REG-028 & REG-039):
+// - Stretching the window taller dynamically grows rows (e.g. 640 -> 960 grows 4 -> 7 rows)!
+// - Shortening/lengthening LaunchpadLabelMaxChars dynamically resizes tileW & cols!
+func launchpadGridDims(winW, winH, iconSize, labelMaxChars int) (cols, rows int, tileW, tileH float32) {
+	if winW < 400 {
+		winW = 920
+	}
+	if winH < 320 {
+		winH = 640
+	}
 	if iconSize < 28 || iconSize > 64 {
 		iconSize = 40
 	}
@@ -42,21 +49,35 @@ func launchpadGridDims(iconSize, labelMaxChars int) (cols, rows int, tileW float
 	if tileW > 240 {
 		tileW = 240
 	}
+	tileH = float32(iconSize) + 54
+	if tileH < 82 {
+		tileH = 82
+	}
 
-	const usableW float32 = 884 // 920px window - 2*18px horizontal padding
+	usableW := float32(winW) - 36
+	if usableW < 400 {
+		usableW = 400
+	}
+	usableH := float32(winH) - 188
+	if usableH < 200 {
+		usableH = 200
+	}
 	const gap float32 = 6
 	cols = int((usableW + gap) / (tileW + gap))
 	if cols < 3 {
 		cols = 3
 	}
-	if cols > 9 {
-		cols = 9
+	if cols > 12 {
+		cols = 12
 	}
-	rows = 4
-	if iconSize > 48 {
-		rows = 3
+	rows = int((usableH + gap) / (tileH + gap))
+	if rows < 2 {
+		rows = 2
 	}
-	return cols, rows, tileW
+	if rows > 10 {
+		rows = 10
+	}
+	return cols, rows, tileW, tileH
 }
 
 // truncateLabelRunes trims s to at most maxRunes Unicode runes with a clean "…" ellipsis (Fix #2).
@@ -130,7 +151,9 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 	if labelMaxChars < 6 || labelMaxChars > 28 {
 		labelMaxChars = 12
 	}
-	cols, maxRows, tileW := launchpadGridDims(iconSize, labelMaxChars)
+	curW := l.winWidth.Get()
+	curH := l.winHeight.Get()
+	cols, maxRows, tileW, tileH := launchpadGridDims(curW, curH, iconSize, labelMaxChars)
 	multiSelect := l.lpMultiSelect.Get()
 	selMap := *l.lpSelectedIDs.Get()
 
@@ -213,8 +236,8 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 				})
 			})
 
-			ui.Box().Key("lp-unified-filter").Style(style.Width(180), style.Shrink(0)).Children(func() {
-				renderNoWrapSelect(c, mat, l.lpFilterModeSig, loc.T("launchpad.category.all"), filterOpts, 180, false)
+			ui.Box().Key("lp-unified-filter").Style(style.Shrink(0)).Children(func() {
+				renderThemedSelect(c, uk, l.lpFilterModeSig, loc.T("launchpad.category.all"), filterOpts, 185, false)
 			})
 
 			// Authentic deziro-ui Liquid Glass uikit.IconButton toolbar controls (v0.1.5 REG-026: ZERO flat white boxes!)
@@ -323,7 +346,7 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 
 			rows := packLaunchpadRows(gridItems, cols, maxRows)
 			gridW := float32(cols)*tileW + float32(cols-1)*6
-			ui.Column().Key(fmt.Sprintf("lp-grid-p%d-s%d-l%d", lp.Page, iconSize, labelMaxChars)).
+			ui.Column().Key(fmt.Sprintf("lp-grid-p%d-s%d-l%d-c%d-r%d", lp.Page, iconSize, labelMaxChars, cols, maxRows)).
 				Role(ui.RoleList).
 				Label(loc.T("launchpad.title")).
 				Style(
@@ -334,6 +357,8 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 					style.Align(style.Center),
 					style.Justify(style.Start),
 				).Children(func() {
+				// Fixed-height top-left-aligned rows (v0.1.6 REG-039): a 3-item or 5-item partial last page
+				// keeps exact identical tileW x tileH boxes aligned cleanly at top-left, NEVER stretching or collapsing!
 				for rowIdx, rowItems := range rows {
 					rowIdx := rowIdx
 					rowItems := rowItems
@@ -342,10 +367,11 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 						Style(
 							style.Width(gridW),
 							style.MaxWidth(style.Percent(100)),
-							style.Grow(1),
-							style.MinHeight(0),
+							style.Height(tileH),
+							style.Shrink(0),
 							style.Gap(6),
 							style.Justify(style.Start),
+							style.Align(style.Center),
 						).Children(func() {
 						for _, gi := range rowItems {
 							span := launchpadItemColSpan(gi)
@@ -357,7 +383,11 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 							}
 						}
 						for pad := usedCols; pad < cols; pad++ {
-							ui.Box().Key(fmt.Sprintf("lp-pad-%d-%d", rowIdx, pad)).Style(style.Width(tileW), style.Shrink(0))
+							ui.Box().Key(fmt.Sprintf("lp-pad-%d-%d", rowIdx, pad)).Style(
+								style.Width(tileW),
+								style.Height(tileH),
+								style.Shrink(0),
+							)
 						}
 					})
 				}

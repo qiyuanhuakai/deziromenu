@@ -1030,6 +1030,9 @@ func (p *Port) TaskbarBounds() desktop.TaskbarInfo {
 	}
 }
 
+// BringWindowToFront is a no-op on Linux where compositor activation tokens govern focus (v0.1.6).
+func (p *Port) BringWindowToFront(_ uintptr, _ bool) {}
+
 func resolveNativeString(nativePath string, nativeBytes []byte) string {
 	if len(nativeBytes) > 0 {
 		return string(nativeBytes)

@@ -52,8 +52,74 @@ func (e *Engine) hasPendingDelta() bool {
 	return e.delta.dirtyCount > 0 || len(e.delta.upserts) > 0 || len(e.delta.maskedDocIDs) > 0
 }
 
+const (
+	defaultIdleTrimDelay            = 15 * time.Second
+	startupSmallReconcileMaxEntries = 256
+)
+
+func (e *Engine) touchActivity() {
+	e.lastActivityUnix.Store(time.Now().UnixNano())
+	e.idleTrimDone.Store(false)
+}
+
+// IdleTrimCount returns the number of automatic idle memory trims executed by this Engine.
+func (e *Engine) IdleTrimCount() uint64 {
+	return e.idleTrimCount.Load()
+}
+
+func (e *Engine) hasActiveContentWork() bool {
+	e.taskMu.Lock()
+	busy := e.contentBusy || e.contentDirtyPublish || len(e.taskOrder) > 0
+	e.taskMu.Unlock()
+	return busy
+}
+
+func (e *Engine) enterScanGCMode() {
+	if os.Getenv("GOGC") == "" {
+		debug.SetGCPercent(100)
+	}
+	if os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(512 << 20)
+	}
+}
+
+func (e *Engine) leaveScanGCMode() {
+	if e.inFlightScans.Load() <= 1 {
+		e.applyIdleGCMode()
+	}
+}
+
+func (e *Engine) applyIdleGCMode() {
+	if os.Getenv("GOGC") == "" {
+		debug.SetGCPercent(35)
+	}
+	if os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(256 << 20)
+	}
+}
+
+func (e *Engine) scheduleAsyncTrim() {
+	if e.closed.Load() || e.ctx.Err() != nil {
+		return
+	}
+	e.wg.Add(1)
+	go func() {
+		defer e.wg.Done()
+		if e.closed.Load() || e.ctx.Err() != nil {
+			return
+		}
+		if e.inFlightScans.Load() == 0 {
+			e.applyIdleGCMode()
+		}
+		runtime.GC()
+		debug.FreeOSMemory()
+		_ = platform.TrimProcessWorkingSet()
+	}()
+}
+
 // deltaCompactionLoop quietly compacts accumulated live watcher deltas into a new base DZN2 shard
-// only after a quiet period (default 5 minutes), avoiding continuous full-shard rewrites on busy drives.
+// only after a quiet period (default 5 minutes), watches for UAC-launched NTFS helpers, and runs
+// automatic idle memory trimming (default 15s after last search/scan) to keep background RAM lean (v0.1.6).
 func (e *Engine) deltaCompactionLoop() {
 	defer e.wg.Done()
 	interval := 30 * time.Second
@@ -84,12 +150,47 @@ func (e *Engine) deltaCompactionLoop() {
 		ntfsTickC = ntfsTicker.C
 	}
 
+	// Automatic idle memory trim ticker (v0.1.6): keeps steady-state deziromenud RAM tiny
+	// even when the user has not explicitly enabled Low-Memory Mode.
+	idleDelay := e.idleTrimDelay
+	if idleDelay <= 0 {
+		idleDelay = defaultIdleTrimDelay
+	}
+	idleCheckInterval := 5 * time.Second
+	if idleDelay/2 < idleCheckInterval {
+		idleCheckInterval = idleDelay / 2
+	}
+	if idleCheckInterval < 25*time.Millisecond {
+		idleCheckInterval = 25 * time.Millisecond
+	}
+	idleTicker := time.NewTicker(idleCheckInterval)
+	defer idleTicker.Stop()
+
 	for {
 		select {
 		case <-e.ctx.Done():
 			return
 		case <-ntfsTickC:
 			_ = e.probeNTFSHelper(e.ctx, false)
+		case <-idleTicker.C:
+			if e.idleTrimDone.Load() || e.inFlightScans.Load() > 0 || e.hasActiveContentWork() {
+				continue
+			}
+			lastAct := e.lastActivityUnix.Load()
+			if lastAct == 0 || time.Since(time.Unix(0, lastAct)) < idleDelay {
+				continue
+			}
+			curR, oldR := e.ActiveSnapshotReaders()
+			if curR > 0 || oldR > 0 {
+				continue
+			}
+			if e.idleTrimDone.CompareAndSwap(false, true) {
+				_, _ = e.TrimMemoryWithParams(e.ctx, protocol.MemoryTrimParams{
+					ClearCaches:    true,
+					TrimWorkingSet: true,
+				})
+				e.idleTrimCount.Add(1)
+			}
 		case <-ticker.C:
 			// 1. Check deferred quiet-period delta compaction.
 			e.deltaMu.RLock()
@@ -119,6 +220,123 @@ func (e *Engine) deltaCompactionLoop() {
 				e.scanAndReconcileSource(item.id, item.inc, "overflow_reconcile_"+item.id, false)
 			}
 		}
+	}
+}
+
+// reconcileSmallCachedSourceDelta performs a lightweight non-destructive startup diff on tiny
+// (< 256 entries) non-drive-root cached directories: does ZERO shard writes if unchanged (preserving
+// instant disk-cache startup), and applies ONLY changed paths via delta overlay if offline edits occurred.
+func (e *Engine) reconcileSmallCachedSourceDelta(sourceID string, inc uint64) {
+	e.mu.RLock()
+	sr, ok := e.sources[sourceID]
+	if !ok || sr.source.Incarnation != inc || sr.status.State == model.SourceStatePaused {
+		e.mu.RUnlock()
+		return
+	}
+	src := sr.source
+	allSources := e.sourceSliceLocked()
+	globalNameEx := append([]string(nil), e.globalNameExcludeGlobs...)
+	e.mu.RUnlock()
+
+	rootStat, err := platform.StatFile(src.NativeRoot)
+	if err != nil {
+		e.markSourceUnavailable(sourceID, inc, err)
+		return
+	}
+
+	snap, rid := e.acquireCurrentSnapshot(nil)
+	if snap == nil || snap.NameIndex == nil {
+		if snap != nil {
+			snap.Release(rid)
+		}
+		return
+	}
+	ni := snap.NameIndex
+	cs := src.FilesystemIdentity.CaseSensitive
+
+	srcIdx := -1
+	for i, sid := range ni.sources {
+		if sid == sourceID {
+			srcIdx = i
+			break
+		}
+	}
+	if srcIdx < 0 || srcIdx >= 32 {
+		snap.Release(rid)
+		return
+	}
+	wantBit := uint32(1) << uint(srcIdx)
+
+	// Index existing cached paths for this tiny source (< 256 entries).
+	type cachedMeta struct {
+		path    string
+		size    int64
+		modNano int64
+		isDir   bool
+	}
+	cached := make(map[string]cachedMeta, 64)
+	scratch := make([]byte, 0, 512)
+	for docID := uint32(0); int(docID) < ni.Count(); docID++ {
+		if ni.SourceMask(docID)&wantBit == 0 {
+			continue
+		}
+		pb := ni.NativePathInto(docID, scratch)
+		scratch = pb
+		pStr := string(pb)
+		canon := platform.CanonicalComparePath(pStr, cs)
+		cached[canon] = cachedMeta{
+			path:    pStr,
+			size:    ni.SizeBytes(docID),
+			modNano: ni.ModTimeUnixNano(docID),
+			isDir:   ni.IsDir(docID),
+		}
+	}
+	snap.Release(rid)
+
+	seen := make(map[string]struct{}, len(cached))
+	var changedPaths []string
+	_ = platform.WalkDirectory(e.ctx, platform.WalkOptions{
+		Root:             src.NativeRoot,
+		RootDeviceID:     rootStat.DeviceID,
+		CrossMountPoints: src.NamePolicy.CrossMountPoints,
+		CaseSensitive:    cs,
+		LowPriority:      true,
+	}, func(we platform.WalkEntry, werr error) error {
+		if werr != nil {
+			return nil
+		}
+		if platform.IsVirtualOrExcludedMount(we.Path) {
+			if we.IsDir {
+				return platform.ErrSkipDir
+			}
+			return nil
+		}
+		m := EffectiveNameMembership(we.Path, allSources, globalNameEx, e.protectedPaths)
+		if len(m) == 0 {
+			if we.IsDir && !hasEnabledChildSourceUnder(we.Path, allSources) {
+				return platform.ErrSkipDir
+			}
+			return nil
+		}
+		canon := platform.CanonicalComparePath(we.Path, cs)
+		seen[canon] = struct{}{}
+		prev, existed := cached[canon]
+		if !existed || prev.isDir != we.IsDir || (!we.IsDir && prev.size != we.SizeBytes) || !modTimeEqualMS(prev.modNano, we.ModTimeUnixNano) {
+			changedPaths = append(changedPaths, we.Path)
+		}
+		if we.IsSymlink && we.IsDir {
+			return platform.ErrSkipDir
+		}
+		return nil
+	})
+
+	for canon, prev := range cached {
+		if _, stillThere := seen[canon]; !stillThere {
+			changedPaths = append(changedPaths, prev.path)
+		}
+	}
+	if len(changedPaths) > 0 {
+		e.applyWatchDelta(sourceID, inc, changedPaths)
 	}
 }
 
@@ -442,6 +660,7 @@ func (e *Engine) applyWatchDelta(sourceID string, inc uint64, paths []string) {
 	for _, t := range toExtract {
 		e.enqueueContentTask(t)
 	}
+	e.touchActivity()
 	if contentRemoved {
 		e.snippetCache.Clear()
 		_ = e.publishSnapshot()
@@ -561,7 +780,8 @@ func (e *Engine) compactDeltaToBase() error {
 	if err != nil {
 		return err
 	}
-	nameIndex, err := OpenDZN2Mapped(filepath.Join(e.indexDir, nameFile), nameSHA)
+	// Open freshly written & Sync()'d shard without redundant full-file SHA-256 re-hash (v0.1.6).
+	nameIndex, err := OpenDZN2Mapped(filepath.Join(e.indexDir, nameFile), "")
 	if err != nil {
 		return err
 	}
@@ -642,11 +862,10 @@ func (e *Engine) compactDeltaToBase() error {
 	e.indexDisk.Store(totalDisk)
 
 	e.pruneOldShardFiles(nextGen, nameFile, contentFile)
+	e.touchActivity()
 
 	if nameCount >= 500 {
-		runtime.GC()
-		debug.FreeOSMemory()
-		_ = platform.TrimProcessWorkingSet()
+		e.scheduleAsyncTrim()
 	}
 	return nil
 }
@@ -791,6 +1010,7 @@ func (e *Engine) newScanProgressReporter(
 			preservedExtracted := sr.status.Counts.Extracted
 			preservedTruncated := sr.status.Counts.Truncated
 			sr.status.State = model.SourceStateScanning
+			sr.status.Stage = model.IndexStageScanning
 			sr.status.Mode = effectiveMode
 			sr.status.RequestedMode = sr.source.Mode
 			sr.status.Counts = *counts
@@ -1139,7 +1359,26 @@ func (e *Engine) publishCompactScan(
 	}
 	counts.Indexed = indexedForSource
 
-	// Write DZN2 shard directly from pointer-free builder!
+	// Broadcast "committing" stage BEFORE writing the DZN2 shard so UI clearly shows
+	// shard commit progress instead of appearing frozen at the final scanned count (v0.1.6).
+	var commitSt model.IndexStatus
+	publishCommit := false
+	e.mu.Lock()
+	if curSR, ok := e.sources[sourceID]; ok && curSR.source.Incarnation == inc && curSR.status.State != model.SourceStatePaused {
+		curSR.status.State = model.SourceStateScanning
+		curSR.status.Stage = model.IndexStageCommitting
+		curSR.status.Mode = effectiveMode
+		curSR.status.Counts.Scanned = counts.Scanned
+		curSR.status.Counts.Indexed = counts.Indexed
+		commitSt = curSR.status
+		publishCommit = true
+	}
+	e.mu.Unlock()
+	if publishCommit {
+		e.publishEvent(protocol.EventIndexStatus, commitSt)
+	}
+
+	// Write DZN2 shard directly from pointer-free builder using single-pass buffered SHA-256!
 	nameFile := fmt.Sprintf("gen_%d_names.dzn", nextGen)
 	nameSHA, nameBytes, pubErr := WriteDZN2ShardFromCompact(e.indexDir, nameFile, sourceList, finalBuilder)
 	nameCount := finalBuilder.Len()
@@ -1148,7 +1387,8 @@ func (e *Engine) publishCompactScan(
 
 	var nameIndex *MappedNameIndex
 	if pubErr == nil {
-		nameIndex, pubErr = OpenDZN2Mapped(filepath.Join(e.indexDir, nameFile), nameSHA)
+		// Skip redundant full-file SHA-256 re-read/page-fault on the shard we just wrote & Sync()'d!
+		nameIndex, pubErr = OpenDZN2Mapped(filepath.Join(e.indexDir, nameFile), "")
 	}
 
 	// Reuse current content shard if present.
@@ -1260,6 +1500,10 @@ func (e *Engine) publishCompactScan(
 		preservedTruncated := curSR.status.Counts.Truncated
 		curSR.lastFullScan = now
 		curSR.overflowPending = false
+		curSR.hasDiskCache = pubErr == nil
+		if pubErr == nil {
+			curSR.lastReadyUnix = now.Unix()
+		}
 		curSR.status.Counts = counts
 		curSR.status.Counts.Extracted = preservedExtracted
 		curSR.status.Counts.Truncated = preservedTruncated
@@ -1272,10 +1516,16 @@ func (e *Engine) publishCompactScan(
 		curSR.status.CheckpointTime = &now
 		if pubErr != nil {
 			curSR.status.State = model.SourceStateError
+			curSR.status.Stage = ""
 			curSR.status.ErrorCode = model.ErrInternal
 			curSR.status.Reason = pubErr.Error()
 		} else if curSR.status.State != model.SourceStateDegraded && curSR.status.State != model.SourceStatePaused {
 			curSR.status.State = model.SourceStateReady
+			if counts.PendingExtract > 0 {
+				curSR.status.Stage = model.IndexStageExtracting
+			} else {
+				curSR.status.Stage = model.IndexStageReady
+			}
 			curSR.status.Reason = ""
 			curSR.status.ErrorCode = ""
 		}
@@ -1285,6 +1535,10 @@ func (e *Engine) publishCompactScan(
 		}
 		if counts.Inaccessible > 0 || curSR.status.State == model.SourceStateDegraded {
 			curSR.status.Coverage.State = model.CoveragePartialSourceError
+		}
+		if pubErr == nil {
+			// Persist NTFSCheckpoint + LastMode + LastIndexedCount + LastReadyUnix for zero-rescan restarts!
+			_ = e.saveStateLocked()
 		}
 		st = curSR.status
 		publishStatus = true
@@ -1301,12 +1555,12 @@ func (e *Engine) publishCompactScan(
 		Done:     true,
 		Counts:   counts,
 	})
+	e.touchActivity()
 
-	// Immediately release transient build heap & trim OS working set after full scan publish!
+	// Run GC + FreeOSMemory + TrimProcessWorkingSet asynchronously AFTER broadcasting Ready
+	// so UI flips to Ready instantaneously without blocking on GC/working-set trim (v0.1.6)!
 	if pubErr == nil && nameCount >= 500 {
-		runtime.GC()
-		debug.FreeOSMemory()
-		_ = platform.TrimProcessWorkingSet()
+		e.scheduleAsyncTrim()
 	}
 }
 

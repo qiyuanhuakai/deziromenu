@@ -168,11 +168,20 @@ type IndexCounts struct {
 	StaleContent        int64 `json:"stale_content"`
 }
 
+// Fine-grained IndexStatus.Stage values distinguishing active phases (v0.1.6).
+const (
+	IndexStageScanning   = "scanning"
+	IndexStageCommitting = "committing"
+	IndexStageExtracting = "extracting"
+	IndexStageReady      = "ready"
+)
+
 // IndexStatus reports the current indexing state of a single source (Spec §12.1, IDX-002, IDX-005).
 type IndexStatus struct {
 	SourceID       string      `json:"source_id"`
 	Incarnation    uint64      `json:"incarnation"`
 	State          SourceState `json:"state"`
+	Stage          string      `json:"stage,omitempty"`
 	Mode           SourceMode  `json:"mode"`
 	RequestedMode  SourceMode  `json:"requested_mode,omitempty"`
 	FallbackReason string      `json:"fallback_reason,omitempty"`

@@ -43,7 +43,7 @@ jobs:
       - name: Run go vet (Windows)
         run: go vet -tags mygo_nowebview ./internal/... ./cmd/... ./tests/integration/...
 
-      - name: Run full -race test suite + i18n AST audit + REG-001..REG-025 regressions
+      - name: Run full -race test suite + i18n AST audit + historical REG regressions
         run: go test -race -count=1 -tags mygo_nowebview ./internal/... ./cmd/... ./tests/integration/...
 
       - name: Cross-compile all 10 Windows binaries (amd64 & arm64) and verify PE icons & GUI subsystem
@@ -92,7 +92,7 @@ jobs:
       - name: Run go vet (Linux)
         run: go vet -tags mygo_nowebview ./internal/... ./cmd/... ./tests/integration/...
 
-      - name: Run full -race test suite + i18n AST audit + REG-001..REG-025 regressions (Xvfb)
+      - name: Run full -race test suite + i18n AST audit + historical REG regressions (Xvfb)
         run: xvfb-run -a go test -race -count=1 -tags mygo_nowebview ./internal/... ./cmd/... ./tests/integration/...
 
       - name: Build linux/amd64 and linux/arm64 .deb packages and verify zero WebKitGTK linkage

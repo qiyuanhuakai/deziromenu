@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"runtime"
 	"sync/atomic"
 	"testing"
 
@@ -44,8 +45,12 @@ func TestMaterialToVibrancyAndLocalizedTrayMenu(t *testing.T) {
 	if got := materialToVibrancy(model.MaterialFlat); got != mygo.VibrancyNone {
 		t.Fatalf("flat vibrancy = %q, want VibrancyNone", got)
 	}
-	if got := materialToVibrancy(model.MaterialLiquidGlass); got != mygo.VibrancyGlassClear {
-		t.Fatalf("liquid_glass vibrancy = %q, want VibrancyGlassClear", got)
+	if got := materialToVibrancy(model.MaterialLiquidGlass); runtime.GOOS == "windows" {
+		if got != mygo.VibrancyNone {
+			t.Fatalf("windows liquid_glass vibrancy = %q, want VibrancyNone (uses WCA SetWindowCompositionAttribute to keep blur active on unfocus)", got)
+		}
+	} else if got != mygo.VibrancyGlassClear {
+		t.Fatalf("non-windows liquid_glass vibrancy = %q, want VibrancyGlassClear", got)
 	}
 	if got := materialToVibrancy(model.MaterialMica); got != mygo.VibrancyMica {
 		t.Fatalf("mica vibrancy = %q, want VibrancyMica", got)
@@ -83,16 +88,10 @@ func TestComputeTaskbarAnchorAllEdges(t *testing.T) {
 	if tx != 500 || ty != 1032-640-12 || sx != tx || sy <= ty {
 		t.Fatalf("bottom-center taskbar anchor mismatch: target=(%d,%d) start=(%d,%d)", tx, ty, sx, sy)
 	}
-	// Left alignment (v0.1.5)
+	// Left alignment (v0.1.5/v0.1.6 Native Taskbar Residency — zero fake floating dock pill!)
 	ltx, lty, _, _ := computeTaskbarAnchor(tb, "left", 920, 640)
 	if ltx != 12 || lty != ty {
 		t.Fatalf("bottom-left taskbar anchor mismatch: target=(%d,%d) want x=12, y=%d", ltx, lty, ty)
-	}
-	// Taskbar Dock Pill coordinates (Left vs Center)
-	pxLeft, pyLeft := computeTaskbarDockPillPos(tb, "left", 38, 38)
-	pxCenter, pyCenter := computeTaskbarDockPillPos(tb, "center", 38, 38)
-	if pxLeft != 12 || pxCenter != (1920-38)/2 || pyLeft != pyCenter || pyLeft < 1032 {
-		t.Fatalf("dock pill coords mismatch: left=(%d,%d) center=(%d,%d)", pxLeft, pyLeft, pxCenter, pyCenter)
 	}
 
 	tb.Edge = "top"

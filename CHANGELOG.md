@@ -2,6 +2,33 @@
 
 All notable changes to DeziroMenu are documented in this file.
 
+## [0.1.6] - 2026-12-13
+
+Zero full-rescan restarts (instant `DZN2` disk cache + incremental USN journal replay), zero UI rebuilds on live scan/content progress updates, authentic unfocused-blur Liquid Glass & `deziro-ui` themed `uikit.Select` dropdowns, dynamic multi-row Launchpad resize, native Windows Taskbar Residency, guaranteed foreground Z-order on summon, and leaner background memory.
+
+### Fixed (Architecture, Engine & Performance)
+- **Instant Disk Cache Startup — Zero Full Rescan on Restart (`internal/engine/core`):**
+  - Persists `NTFSCheckpoint` (`JournalID`, `NextUSN`, `VolumeSerial`), `LastMode`, and `LastIndexedCount` in `engine_state.json`; on restart, immediately serves valid mmap'd `DZN2` shards in `SourceStateReady` (0 ms startup!) and catches up NTFS deltas incrementally via `FSCTL_READ_USN_JOURNAL` instead of re-scanning the entire drive.
+- **Smooth Scan & Content Extraction Progress (`scanning → committing → ready`, `extracting → ready`):**
+  - Added `IndexStatus.Stage`, single-pass streaming SHA-256 while writing `.dzn` v2 shards, immediate `SourceStateReady` broadcast BEFORE async GC/trim, and live throttled content extraction progress (`正在构建正文索引 · 已提取 X / 待提取 Y` → `正文索引就绪 · 已提取 N 篇文档`) across both the Content search tab and Settings.
+- **Zero Full-Tree Rebuilds on Numeric Progress Updates (`internal/appcore`, `internal/ui/mygo`):**
+  - Split `ViewModel.StructuralRevision` from telemetry `Revision` and bound live scan/content/search/toast counts to dedicated leaf `ui.Signal`s so ticking numbers NEVER rebuild the UI shell or close/shift open dropdowns and context menus (`TestNumericScanUpdatesNeverCloseDropdownOrRebuildShell`).
+- **Lean Background Memory Across Engine & GUI (`internal/engine/core`, `cmd/deziromenud`, `internal/desktop`, `internal/ui/mygo`):**
+  - Added automatic 15 s idle memory trim + leaner `GOGC` / `nameQueryCache` (4 MiB) in `deziromenud`, compact `48 px` / `6 MiB` icon cache (lazy 2-page prewarm) + `12 MiB` texture cache, and automatic hidden resource release on GUI hide even outside Low-Memory Mode.
+
+### Fixed & Added (Visuals, Launchpad, Taskbar & Window Activation)
+- **Authentic Liquid Glass (Blur Stays Active When Unfocused) & Themed `uikit.Select` (`theme.go`, `cmd/deziromenu`, `settings_view.go`, `launchpad_view.go`):**
+  - Switched Windows 11 Liquid Glass from DWM `DWMSBT_TRANSIENTWINDOW` (which drops blur on unfocus) to `SetWindowCompositionAttribute` translucent blur + `glass.Glass` specular optics so Liquid Glass stays blurred even when unfocused.
+  - Replaced flat hand-drawn gray select triggers with authentic themed `deziro-ui` `uk.Select` / `uk.SearchSelect` widgets across all materials.
+- **Dynamic Launchpad Rows on Window Resize & Clean Partial Last Page (`launchpad_view.go`, `cmd/deziromenu`):**
+  - Dynamically recalculates both `cols` AND `rows` on window resize (`640 → 960` height grows rows smoothly) and pads partial last pages to exact `cols`-column top-left alignment.
+- **Native Windows Taskbar Residency & Compact Folder Submenu (`cmd/deziromenu`, `launchpad_view.go`):**
+  - Removed the fake floating taskbar pill (`dockPillWin`) in favor of genuine native Windows Taskbar Residency (`SkipTaskbar: false`, `AppUserModelID = "Deziro.DeziroMenu"`, `Left`/`Center` taskbar anchoring, minimize-to-taskbar on hide).
+  - Collapsed per-folder Launchpad right-click items into a single compact `移入文件夹 ▸` (`Move to Folder`) submenu.
+- **Guaranteed Foreground Z-Order on Summon (`internal/desktop/windows/foreground_windows.go`, `cmd/deziromenu`):**
+  - Added Win32 `BringWindowToFront` (`AllowSetForegroundWindow` + `AttachThreadInput` + topmost toggle + `SetForegroundWindow`/`SetFocus`) so hotkey, tray, second-instance `--show`, and taskbar clicks always bring DeziroMenu cleanly to the very front.
+- **Permanent CI Regressions (`tests/integration/regression_history_test.go`):** Expanded GitHub Actions CI suite to `REG-001`–`REG-046`.
+
 ## [0.1.5] - 2026-12-13
 
 Authentic `deziro-ui` Liquid Glass controls, zero-lag MFT/walk live scan progress & counting-sort `DZN2` low-RAM builds, real `memory.trim` RAM reduction, guaranteed Tray Quit & Auto-Updater process cleanup, synced Search+Launchpad aliases, fully configurable in-app shortcuts, and docked Taskbar Resident Left/Center mode.

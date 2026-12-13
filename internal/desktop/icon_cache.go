@@ -8,8 +8,8 @@ import (
 	"sync"
 )
 
-// DefaultIconCacheMaxBytes is the Spec §15.2 16 MiB bounded icon cache budget.
-const DefaultIconCacheMaxBytes int64 = 16 << 20
+// DefaultIconCacheMaxBytes is the compact 6 MiB bounded icon cache budget (v0.1.6 memory discipline).
+const DefaultIconCacheMaxBytes int64 = 6 << 20
 
 type iconCacheEntry struct {
 	key  string

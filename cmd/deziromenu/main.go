@@ -16,8 +16,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
 	"github.com/qiyuanhuakai/deziromenu/internal/appcore"
 	"github.com/qiyuanhuakai/deziromenu/internal/client"
 	"github.com/qiyuanhuakai/deziromenu/internal/desktop"
@@ -73,6 +71,12 @@ func parseFlags(args []string) (cliFlags, error) {
 func materialToVibrancy(mat model.ThemeMaterial) mygo.Vibrancy {
 	switch mygoui.ResolveMaterial(mat) {
 	case model.MaterialLiquidGlass:
+		// On Windows 11, mygo.VibrancyGlassClear maps to DWM DWMSBT_TRANSIENTWINDOW (Acrylic) which
+		// cancels blur whenever unfocused! Use VibrancyNone + Win32 SetWindowCompositionAttribute
+		// (ACCENT_ENABLE_ACRYLICBLURBEHIND) so Liquid Glass stays continuously blurred even when unfocused (REG-043).
+		if runtime.GOOS == "windows" {
+			return mygo.VibrancyNone
+		}
 		return mygo.VibrancyGlassClear
 	case model.MaterialMica:
 		return mygo.VibrancyMica
@@ -145,91 +149,6 @@ func computeTaskbarAnchor(tb desktop.TaskbarInfo, position string, winW, winH in
 		targetY = workY
 	}
 	return targetX, targetY, startX, startY
-}
-
-// computeTaskbarDockPillPos computes DIP coordinates for the lightweight 38x38 always-on-top
-// Taskbar Dock Pill button positioned cleanly on the OS taskbar at Left or Center (v0.1.5).
-func computeTaskbarDockPillPos(tb desktop.TaskbarInfo, position string, pillW, pillH int) (x, y int) {
-	scale := tb.Scale
-	if scale <= 0 {
-		scale = 1.0
-	}
-	workX := int(float64(tb.WorkX) / scale)
-	workY := int(float64(tb.WorkY) / scale)
-	workW := int(float64(tb.WorkW) / scale)
-	workH := int(float64(tb.WorkH) / scale)
-	screenW := int(float64(tb.ScreenW) / scale)
-	screenH := int(float64(tb.ScreenH) / scale)
-	if workW <= 0 {
-		workW = 1920
-	}
-	if workH <= 0 {
-		workH = 1032
-	}
-	if screenW <= 0 {
-		screenW = workW
-	}
-	if screenH <= 0 {
-		screenH = workH + 48
-	}
-	const margin = 12
-	pos := strings.ToLower(strings.TrimSpace(position))
-
-	switch strings.ToLower(strings.TrimSpace(tb.Edge)) {
-	case "top":
-		barH := workY
-		if barH < pillH {
-			barH = 48
-		}
-		y = (barH - pillH) / 2
-		if pos == "left" {
-			x = margin
-		} else {
-			x = (screenW - pillW) / 2
-		}
-	case "left":
-		barW := workX
-		if barW < pillW {
-			barW = 48
-		}
-		x = (barW - pillW) / 2
-		if pos == "left" {
-			y = margin
-		} else {
-			y = (screenH - pillH) / 2
-		}
-	case "right":
-		barX := workX + workW
-		barW := screenW - barX
-		if barW < pillW {
-			barW = 48
-		}
-		x = barX + (barW-pillW)/2
-		if pos == "left" {
-			y = margin
-		} else {
-			y = (screenH - pillH) / 2
-		}
-	default: // "bottom"
-		barY := workY + workH
-		barH := screenH - barY
-		if barH < pillH {
-			barH = 48
-		}
-		y = barY + (barH-pillH)/2
-		if pos == "left" {
-			x = margin
-		} else {
-			x = (screenW - pillW) / 2
-		}
-	}
-	if x < 0 {
-		x = margin
-	}
-	if y < 0 {
-		y = margin
-	}
-	return x, y
 }
 
 func materialWindowBackground(mat model.ThemeMaterial) string {
@@ -354,44 +273,98 @@ func main() {
 
 	var (
 		win          *mygo.Window
-		dockWin      *mygo.Window
 		tray         *mygo.Tray
 		launcherUI   *mygoui.LauncherUI
 		core         *appcore.Core
 		caps         model.DesktopCapabilities
 		dialogOpen   atomic.Bool
 		shutdownOnce sync.Once
+		hideGCMu     sync.Mutex
+		hideGCTimer  *time.Timer
 	)
 
+	cancelHiddenGC := func() {
+		hideGCMu.Lock()
+		if hideGCTimer != nil {
+			hideGCTimer.Stop()
+			hideGCTimer = nil
+		}
+		hideGCMu.Unlock()
+	}
+
+	scheduleHiddenGC := func() {
+		hideGCMu.Lock()
+		if hideGCTimer != nil {
+			hideGCTimer.Stop()
+		}
+		hideGCTimer = time.AfterFunc(3*time.Second, func() {
+			if quitting.Load() {
+				return
+			}
+			mygo.App.WhenReady(func() {
+				if win == nil || win.IsDestroyed() || !win.IsVisible() || win.IsMinimized() {
+					runtime.GC()
+					debug.FreeOSMemory()
+				}
+			})
+		})
+		hideGCMu.Unlock()
+	}
+
 	applyMaterialBackdrop := func(mat model.ThemeMaterial) {
-		if win == nil {
+		if win == nil || win.IsDestroyed() {
 			return
 		}
-		win.SetVibrancy(materialToVibrancy(mat))
-		_ = win.SetBackgroundColor(materialWindowBackground(mat))
+		resolved := mygoui.ResolveMaterial(mat)
+		dark := mygo.Theme.IsDark()
+		if core != nil {
+			dark = mygoui.ResolveDark(core.Snapshot().ColorScheme, dark)
+		}
+		if resolved == model.MaterialLiquidGlass && runtime.GOOS == "windows" {
+			win.SetVibrancy(mygo.VibrancyNone)
+			_ = win.SetBackgroundColor("transparent")
+			applyLiquidGlassBackdrop(win.NativeHandle(), dark)
+			return
+		}
+		clearLiquidGlassBackdrop(win.NativeHandle())
+		win.SetVibrancy(materialToVibrancy(resolved))
+		_ = win.SetBackgroundColor(materialWindowBackground(resolved))
 	}
 
 	var ensureWindow func() *mygo.Window
 
-	// Synchronous window Show/Focus helper executed directly inside native activation callbacks
-	// (hotkey, second-instance, tray) so Wayland activation tokens remain valid (AC-UX-06).
+	// Synchronous window Show/Focus + Win32 Foreground Z-order helper executed directly inside native
+	// activation callbacks (hotkey, second-instance, tray, taskbar restore) (AC-UX-06, REG-046).
 	showPanelSync := func() {
+		cancelHiddenGC()
 		w := ensureWindow()
 		if w == nil {
 			return
 		}
 		snap := core.Snapshot()
+		if w.IsMinimized() {
+			w.Restore()
+		}
+		winW, winH := w.ContentSize()
+		if winW < 400 {
+			winW = unifiedWindowWidth
+		}
+		if winH < 320 {
+			winH = unifiedWindowHeight
+		}
 		if snap.TaskbarResident && flags.smokeCapture == "" {
 			tb := deskPort.TaskbarBounds()
-			tx, ty, sx, sy := computeTaskbarAnchor(tb, snap.TaskbarPosition, unifiedWindowWidth, unifiedWindowHeight)
+			tx, ty, sx, sy := computeTaskbarAnchor(tb, snap.TaskbarPosition, winW, winH)
 			if snap.Config.Appearance.ReducedMotion {
 				w.SetPosition(tx, ty)
 				w.Show()
 				w.Focus()
+				deskPort.BringWindowToFront(w.NativeHandle(), snap.WindowPinned)
 			} else {
 				w.SetPosition(sx, sy)
 				w.Show()
 				w.Focus()
+				deskPort.BringWindowToFront(w.NativeHandle(), snap.WindowPinned)
 				// Smooth 110ms ease-out slide reveal out of the taskbar edge!
 				targetWin := w
 				go func() {
@@ -403,7 +376,7 @@ func main() {
 						cx := sx + int(float64(tx-sx)*ease)
 						cy := sy + int(float64(ty-sy)*ease)
 						mygo.App.WhenReady(func() {
-							if !targetWin.IsDestroyed() && targetWin.IsVisible() {
+							if !targetWin.IsDestroyed() && targetWin.IsVisible() && !targetWin.IsMinimized() {
 								targetWin.SetPosition(cx, cy)
 							}
 						})
@@ -413,6 +386,7 @@ func main() {
 		} else {
 			w.Show()
 			w.Focus()
+			deskPort.BringWindowToFront(w.NativeHandle(), snap.WindowPinned)
 		}
 		if launcherUI != nil {
 			launcherUI.NotifyShown()
@@ -420,11 +394,11 @@ func main() {
 	}
 
 	hidePanelSync := func() {
-		if win == nil {
+		if win == nil || win.IsDestroyed() {
 			return
 		}
 		snap := core.Snapshot()
-		if snap.LowMemory.Enabled && snap.LowMemory.DestroyWindowOnHide && flags.smokeCapture == "" && !snap.WindowPinned {
+		if snap.LowMemory.Enabled && snap.LowMemory.DestroyWindowOnHide && flags.smokeCapture == "" && !snap.WindowPinned && !snap.TaskbarResident {
 			// Low-Memory Mode (#168): hide immediately, unsubscribe & detach UI signals, then destroy
 			// oldWin cleanly AFTER the current Win32 event callback unwinds. OnWindowAllClosed keeps the
 			// main process + system tray + global hotkey hook 100% ALIVE (ZERO process exit)!
@@ -447,102 +421,25 @@ func main() {
 			})
 			return
 		}
-		win.Hide()
+		// Native Windows Taskbar Residency (v0.1.6 REG-041): when TaskbarResident is enabled, minimize cleanly
+		// to the real Windows Taskbar so the native taskbar icon stays resident & clickable without exiting!
+		if snap.TaskbarResident && flags.smokeCapture == "" {
+			win.Minimize()
+		} else {
+			win.Hide()
+		}
 		if launcherUI != nil {
 			launcherUI.NotifyHidden()
 		}
+		scheduleHiddenGC()
 	}
 
 	togglePanelSync := func() {
-		if win != nil && win.IsVisible() {
+		if win != nil && !win.IsDestroyed() && win.IsVisible() && !win.IsMinimized() {
 			hidePanelSync()
 		} else {
 			showPanelSync()
 		}
-	}
-
-	// syncTaskbarDockPill manages the lightweight frameless 38x38 always-on-top Taskbar Dock Pill
-	// anchored right on the OS taskbar at Left or Center when TaskbarResident is enabled (v0.1.5).
-	syncTaskbarDockPill := func(resident bool, position string) {
-		if flags.smokeCapture != "" || quitting.Load() {
-			return
-		}
-		if !resident {
-			if dockWin != nil {
-				old := dockWin
-				dockWin = nil
-				if !old.IsDestroyed() {
-					old.Hide()
-					old.Destroy()
-				}
-			}
-			return
-		}
-		const pillSize = 38
-		tb := deskPort.TaskbarBounds()
-		px, py := computeTaskbarDockPillPos(tb, position, pillSize, pillSize)
-		if dockWin != nil && !dockWin.IsDestroyed() {
-			dockWin.SetPosition(px, py)
-			dockWin.SetAlwaysOnTop(true)
-			dockWin.Show()
-			return
-		}
-		var dockLogo *ui.Bitmap
-		if bmp, bmpErr := ui.DecodeBitmapScaled(mygoui.AppIconPNG(), 48); bmpErr == nil {
-			dockLogo = bmp
-		}
-		dw := mygo.NewWindow(mygo.WindowOptions{
-			Title:             model.AppName + " Dock",
-			Width:             pillSize,
-			Height:            pillSize,
-			X:                 px,
-			Y:                 py,
-			Frameless:         true,
-			Transparent:       true,
-			TitleBarStyle:     mygo.TitleBarHidden,
-			HideWindowButtons: true,
-			CornerRadius:      10,
-			SkipTaskbar:       true,
-			AlwaysOnTop:       true,
-			Panel:             true,
-			DisableFocus:      true,
-			MinWidth:          pillSize,
-			MinHeight:         pillSize,
-			MaxWidth:          pillSize,
-			MaxHeight:         pillSize,
-			BackgroundColor:   "transparent",
-			Content: ui.View(func() {
-				btn := ui.ButtonBase().
-					Key("taskbar-dock-pill-btn").
-					Label(model.AppName).
-					Tooltip(model.AppName).
-					Style(
-						style.Width(style.Percent(100)),
-						style.Height(style.Percent(100)),
-						style.Radius(10),
-						style.Background(style.RGBA(255, 255, 255, 0.22)),
-						style.BorderWidth(1),
-						style.BorderColor(style.RGBA(255, 255, 255, 0.45)),
-						style.Justify(style.Center),
-						style.Align(style.Center),
-						style.Cursor(style.CursorPointer),
-						style.Hover(style.Background(style.RGBA(255, 255, 255, 0.36))),
-					).OnClick(func() {
-					togglePanelSync()
-				})
-				btn.Children(func() {
-					if dockLogo != nil {
-						ui.Image(dockLogo).Style(style.Width(24), style.Height(24)).PassThrough(true)
-					} else {
-						ui.Text("D").Style(style.FontSize(15), style.FontWeight(style.Weight(700))).PassThrough(true)
-					}
-				})
-			}),
-		})
-		dw.SetAlwaysOnTop(true)
-		dw.SetPosition(px, py)
-		dw.Show()
-		dockWin = dw
 	}
 
 	// shutdownAll guarantees clean checkpoint + Win32 Job Object forced daemon termination so Tray Quit
@@ -550,11 +447,7 @@ func main() {
 	shutdownAll := func(reason string) {
 		shutdownOnce.Do(func() {
 			quitting.Store(true)
-			if dockWin != nil && !dockWin.IsDestroyed() {
-				dockWin.Hide()
-				dockWin.Destroy()
-				dockWin = nil
-			}
+			cancelHiddenGC()
 			var ownerMode model.OwnerMode
 			if core != nil {
 				ownerMode = core.Snapshot().BackendOwnerMode
@@ -722,6 +615,13 @@ func main() {
 				applyMaterialBackdrop(mat)
 			})
 		},
+		OnThemeDarkChanged: func(_ bool) {
+			mygo.App.WhenReady(func() {
+				if core != nil {
+					applyMaterialBackdrop(core.Snapshot().Material)
+				}
+			})
+		},
 		OnPinChanged: func(pinned bool) {
 			mygo.App.WhenReady(func() {
 				if win != nil {
@@ -734,16 +634,21 @@ func main() {
 				if win != nil && !win.IsDestroyed() {
 					win.SetSkipTaskbar(!resident)
 				}
-				syncTaskbarDockPill(resident, core.Snapshot().TaskbarPosition)
 			})
 		},
 		OnTaskbarPositionChanged: func(pos string) {
 			mygo.App.WhenReady(func() {
 				snap := core.Snapshot()
-				syncTaskbarDockPill(snap.TaskbarResident, pos)
-				if snap.TaskbarResident && win != nil && !win.IsDestroyed() && win.IsVisible() {
+				if snap.TaskbarResident && win != nil && !win.IsDestroyed() && win.IsVisible() && !win.IsMinimized() {
+					winW, winH := win.ContentSize()
+					if winW < 400 {
+						winW = unifiedWindowWidth
+					}
+					if winH < 320 {
+						winH = unifiedWindowHeight
+					}
 					tb := deskPort.TaskbarBounds()
-					tx, ty, _, _ := computeTaskbarAnchor(tb, pos, unifiedWindowWidth, unifiedWindowHeight)
+					tx, ty, _, _ := computeTaskbarAnchor(tb, pos, winW, winH)
 					win.SetPosition(tx, ty)
 				}
 			})
@@ -829,7 +734,40 @@ func main() {
 			w.SetAlwaysOnTop(true)
 		}
 
-		// Close button hides (or destroys in Low-Memory mode) the panel instead of exiting (Spec §11.1).
+		// Sync viewport resize -> Launchpad dynamically grows BOTH cols and rows (v0.1.6 REG-039)!
+		w.OnResize(func() {
+			if w.IsDestroyed() || w.IsMinimized() {
+				return
+			}
+			cw, ch := w.ContentSize()
+			if launcherUI != nil && cw >= 400 && ch >= 320 {
+				launcherUI.SetWindowSize(cw, ch)
+			}
+		})
+
+		// Native Windows Taskbar click restores minimized resident window cleanly above taskbar (REG-041 & REG-046)!
+		w.OnRestore(func() {
+			cancelHiddenGC()
+			cur := core.Snapshot()
+			if cur.TaskbarResident && flags.smokeCapture == "" {
+				cw, ch := w.ContentSize()
+				if cw < 400 {
+					cw = unifiedWindowWidth
+				}
+				if ch < 320 {
+					ch = unifiedWindowHeight
+				}
+				tb := deskPort.TaskbarBounds()
+				tx, ty, _, _ := computeTaskbarAnchor(tb, cur.TaskbarPosition, cw, ch)
+				w.SetPosition(tx, ty)
+			}
+			deskPort.BringWindowToFront(w.NativeHandle(), cur.WindowPinned)
+			if launcherUI != nil {
+				launcherUI.NotifyShown()
+			}
+		})
+
+		// Close button hides (or minimizes in TaskbarResident mode / destroys in Low-Memory mode) instead of exiting (Spec §11.1).
 		w.OnClose(func(e *mygo.CloseEvent) {
 			if quitting.Load() {
 				return
@@ -853,6 +791,7 @@ func main() {
 		})
 
 		win = w
+		applyMaterialBackdrop(initMat)
 		return win
 	}
 
@@ -914,10 +853,13 @@ func main() {
 		// Create initial unified frameless window
 		ensureWindow()
 
-		// Follow OS light/dark changes live (Spec §9.3).
+		// Follow OS light/dark changes live (Spec §9.3) and refresh Windows Liquid Glass tint!
 		launcherUI.SetSystemDark(mygo.Theme.IsDark())
 		mygo.Theme.OnUpdated(func() {
 			launcherUI.SetSystemDark(mygo.Theme.IsDark())
+			if core != nil {
+				applyMaterialBackdrop(core.Snapshot().Material)
+			}
 		})
 
 		// System tray built in the REAL resolved OS locale (zh-CN on Chinese Windows, NEVER eo by default!)
@@ -957,10 +899,6 @@ func main() {
 			if flags.query != "" {
 				core.Dispatch(appcore.Action{Type: appcore.ActionSetQuery, Query: flags.query})
 			}
-		}
-
-		if startSnap.TaskbarResident && flags.smokeCapture == "" {
-			syncTaskbarDockPill(true, startSnap.TaskbarPosition)
 		}
 
 		showPanelSync()
@@ -1104,7 +1042,7 @@ func runSmokeCapture(outDir string, win *mygo.Window, core *appcore.Core, uiCtrl
 		Onboarding: &appcore.OnboardingInput{},
 	})
 
-	// 1. Authentic deziro-ui Liquid Glass Search (translucent glass cards + anchored "..." menu button!)
+	// 1. Authentic deziro-ui Liquid Glass Search (WCA unfocus-safe blur + translucent glass cards!)
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetMaterial, Material: model.MaterialLiquidGlass})
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetTheme, ColorScheme: model.ColorSchemeLight})
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenSearch})
@@ -1113,19 +1051,13 @@ func runSmokeCapture(outDir string, win *mygo.Window, core *appcore.Core, uiCtrl
 	if snap := core.Snapshot(); len(snap.FlatResults) > 1 {
 		uiCtrl.SetHoveredResultID(snap.FlatResults[1].ResultID)
 	}
-	capture("01-search-v015-liquid-glass.png")
+	capture("01-search-v016-liquid-glass.png")
 	uiCtrl.SetHoveredResultID("")
 
-	// 2. Launchpad (Short label length = 8 -> visibly narrower tiles & MORE columns + authentic Liquid Glass toolbar icons!)
-	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetLaunchpadLabelMaxChars, LabelMaxChars: 8})
+	// 2. Launchpad standard 920x640 with authentic themed uk.SearchSelect filter + folder!
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenLaunchpad})
 	var folderID string
 	if snap := core.Snapshot(); len(snap.Launchpad.PageApps) >= 3 {
-		_ = core.DispatchSync(appcore.Action{
-			Type:    appcore.ActionSetAppAliases,
-			AppID:   snap.Launchpad.PageApps[2].Entry.AppID,
-			Aliases: []string{"快捷别名"},
-		})
 		_ = core.DispatchSync(appcore.Action{
 			Type:         appcore.ActionCreateLaunchpadFolder,
 			TargetAppID:  snap.Launchpad.PageApps[0].Entry.AppID,
@@ -1137,39 +1069,48 @@ func runSmokeCapture(outDir string, win *mygo.Window, core *appcore.Core, uiCtrl
 		}
 		_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenLaunchpadFolder, FolderID: ""})
 	}
-	capture("02-launchpad-v015-short-label-liquid-glass.png")
+	capture("02-launchpad-v016-themed-select-grid.png")
 
-	// 3. Launchpad (Long label length = 22 -> visibly WIDER tiles & FEWER columns!)
-	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetLaunchpadLabelMaxChars, LabelMaxChars: 22})
-	capture("03-launchpad-v015-long-label-dynamic-grid.png")
-	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetLaunchpadLabelMaxChars, LabelMaxChars: 12})
+	// 3. Launchpad partial last page (top-left aligned exact cols-column fixed-height row, NEVER stretched!)
+	if snap := core.Snapshot(); snap.Launchpad.TotalPages > 1 {
+		_ = core.DispatchSync(appcore.Action{Type: appcore.ActionLaunchpadSetPage, Page: snap.Launchpad.TotalPages - 1})
+		capture("03-launchpad-v016-last-page-aligned.png")
+		_ = core.DispatchSync(appcore.Action{Type: appcore.ActionLaunchpadSetPage, Page: 0})
+	}
 
-	// 4. Launchpad Multi-Select batch bar (authentic Liquid Glass translucent secondary buttons, ZERO flat white boxes!)
-	uiCtrl.ToggleLaunchpadMultiSelect(true)
-	capture("04-launchpad-v015-batch-liquid-glass.png")
-	uiCtrl.ToggleLaunchpadMultiSelect(false)
+	// 4. Launchpad resized taller (920x860 -> dynamically grows from 4 rows to 6+ rows!)
+	mygo.App.WhenReady(func() {
+		win.SetContentSize(920, 860)
+		uiCtrl.SetWindowSize(920, 860)
+	})
+	capture("04-launchpad-v016-tall-dynamic-rows.png")
+	mygo.App.WhenReady(func() {
+		win.SetContentSize(unifiedWindowWidth, unifiedWindowHeight)
+		uiCtrl.SetWindowSize(unifiedWindowWidth, unifiedWindowHeight)
+	})
 
-	// 5. Tablet Folder Overlay (authentic Liquid Glass card + segmented uk.SettingsChoices + uk.IconButton Dissolve & Close!)
+	// 5. Tablet Folder Overlay (frosted glass + segmented sizes + authentic uk.IconButton controls!)
 	if folderID != "" {
 		_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenLaunchpadFolder, FolderID: folderID})
-		capture("05-launchpad-v015-tablet-folder-liquid-glass.png")
+		capture("05-launchpad-v016-tablet-folder.png")
 		_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenLaunchpadFolder, FolderID: ""})
 	}
 
-	// 6. Settings — Appearance (Scrollable & Searchable uk.SearchSelect Font Family picker + single-line nowrap selects!)
+	// 6. Settings — Appearance (ALL dropdowns using 100% authentic deziro-ui themed uk.SearchSelect — ZERO flat gray boxes!)
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewSettings})
 	uiCtrl.SetSettingsTab("appearance")
-	capture("06-settings-v015-appearance-font-picker.png")
+	capture("06-settings-v016-authentic-themed-selects.png")
 
-	// 7. Settings — Startup & Hotkeys (Taskbar Resident + Left/Center Taskbar Position + all 10 configurable shortcuts!)
+	// 7. Settings — Startup & Hotkeys (Native Taskbar Residency + Left/Center position + authentic themed selects!)
 	uiCtrl.SetSettingsTab("startup")
-	capture("07-settings-v015-startup-taskbar-shortcuts.png")
+	capture("07-settings-v016-startup-native-taskbar.png")
 
-	// 8. Settings — Sources (Authentic Liquid Glass 34px NTFS buttons + single-line nowrap NTFS mode dropdown!)
+	// 8. Settings — Sources (Authentic themed NTFS mode select + uniform 34px Liquid Glass buttons + content progress!)
 	uiCtrl.SetSettingsTab("sources")
-	capture("08-settings-v015-sources-nowrap-liquid-glass.png")
+	capture("08-settings-v016-sources-themed-select.png")
 
-	// 9. Settings — Performance (Low-Memory toggles + explicit "立即清理后端搜索引擎内存" button!)
-	uiCtrl.SetSettingsTab("performance")
-	capture("09-settings-v015-performance-trim-now.png")
+	// 9. Settings — Appearance in Acrylic theme (proving uk.SearchSelect adopts Acrylic recipe dynamically!)
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetMaterial, Material: model.MaterialAcrylic})
+	uiCtrl.SetSettingsTab("appearance")
+	capture("09-settings-v016-acrylic-themed-selects.png")
 }

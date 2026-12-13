@@ -4,7 +4,6 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/uikit"
-	"github.com/qiyuanhuakai/deziromenu/internal/model"
 )
 
 // Crisp custom vector SVG icons (24x24 viewBox, 1.85px round stroke) rendered natively via MyGo ui.Icon,
@@ -131,133 +130,22 @@ func renderSecondaryButton(c *ui.Context, uk uikit.Kit, label string, height flo
 	)
 }
 
-// renderNoWrapSelect renders a single-line, adequate-width, scrollable themed dropdown built on
-// MyGo's accessible ui.SelectBase with authentic translucent Liquid Glass / material surfaces
-// (Fix #2 Image 4: eliminates mid-word wrapping in both trigger and popup!).
-func renderNoWrapSelect(c *ui.Context, mat MaterialSpec, selected *ui.Signal[string], label string, options []uikit.SelectOption, minWidth float32, disabled bool) ui.Element {
-	palette := c.Theme()
-	if minWidth < 150 {
-		minWidth = 220
+// renderThemedSelect renders an authentic deziro-ui uikit.SearchSelect using the active theme's exact
+// builtin-select-appearance.json recipe (Liquid Glass specular border & translucent fill, Acrylic, Mica, Flat)
+// with guaranteed single-line display, dynamic matching popup width, and bounded ScrollView (v0.1.6 REG-040).
+func renderThemedSelect(c *ui.Context, uk uikit.Kit, selected *ui.Signal[string], label string, options []uikit.SelectOption, width float32, disabled bool) ui.Element {
+	if width < 150 {
+		width = 220
 	}
-	name := func() string {
-		val := selected.Get()
-		for _, opt := range options {
-			if opt.Value == val {
-				return opt.Label
-			}
-		}
-		return label
-	}
-
-	parts := ui.SelectBase(selected)
-	trigger := parts.Trigger.Label(label).Disabled(disabled).DimDisabled(false).FocusRing(true)
-	bg := style.RGBA(255, 255, 255, 0.78)
-	hoverBg := style.RGBA(255, 255, 255, 0.92)
-	if mat.Dark {
-		bg = style.RGBA(42, 56, 82, 0.72)
-		hoverBg = style.RGBA(62, 82, 118, 0.86)
-	}
-	if mat.Material == model.MaterialFlat {
-		bg = palette.Surface
-		hoverBg = palette.SurfaceHover
-	}
-	border := palette.Border
-	trigger.Style(
-		style.Width(style.Percent(100)),
-		style.MinWidth(minWidth),
-		style.Height(32),
-		style.Padding(0, 8, 0, 10),
-		style.Radius(palette.Radius),
-		style.Background(bg),
-		style.BorderWidth(1),
-		style.BorderColor(border),
-		style.Align(style.Center),
-		style.Gap(6),
-		style.Cursor(style.CursorPointer),
-		style.Hover(style.Background(hoverBg), style.BorderColor(palette.Accent.Alpha(0.45))),
-		style.Focused(style.BorderColor(palette.Accent)),
-		style.Disabled(style.Cursor(style.CursorDefault), style.Opacity(0.5)),
-	)
-
-	trigger.Children(func() {
-		ui.Text(name).PassThrough(true).Style(
-			style.Grow(1),
-			style.MinWidth(0),
-			style.SingleLine(true),
-			style.Ellipsis("…"),
-			style.TextColor(palette.Text),
-			style.FontSize(13),
-		)
-		ui.Icon(svgChevronDown).PassThrough(true).Style(
-			style.Width(14),
-			style.Height(14),
-			style.Shrink(0),
-			style.TextColor(palette.TextMuted),
-		)
-	})
-
-	trigSize := trigger.Size()
-	popupBg := style.RGBA(255, 255, 255, 0.94)
-	if mat.Dark {
-		popupBg = style.RGBA(28, 32, 44, 0.95)
-	}
-	parts.Popup(func(panel ui.Element) {
-		panel.Style(
-			style.MinWidth(func() float32 {
-				w := trigSize.Get().Width
-				if w < minWidth {
-					return minWidth
-				}
-				return w
-			}),
-			style.Padding(4),
-			style.Radius(10),
-			style.Background(popupBg),
-			style.BorderWidth(1),
-			style.BorderColor(border),
-			style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 22, Color: style.RGBA(0, 0, 0, 0.16)}),
-			style.MarginTop(4),
-		)
-		ui.ScrollView().Style(style.Width(style.Percent(100)), style.MaxHeight(260)).Children(func() {
-			ui.Column().Style(style.Width(style.Percent(100)), style.Gap(2)).Children(func() {
-				for _, opt := range options {
-					opt := opt
-					item := parts.Item(opt.Value).Key(opt.Value).Label(opt.Label).Disabled(opt.Disabled).DimDisabled(false)
-					item.Style(
-						style.Width(style.Percent(100)),
-						style.MinHeight(30),
-						style.Padding(0, 10),
-						style.Radius(7),
-						style.Align(style.Center),
-						style.Cursor(style.CursorPointer),
-						style.Hover(style.Background(palette.Selection)),
-						style.Focused(style.Background(palette.Selection)),
-						style.Checked(style.Background(palette.Selection)),
-						style.Disabled(style.Cursor(style.CursorDefault), style.Opacity(0.45)),
-					)
-					item.Children(func() {
-						ui.Text(opt.Label).PassThrough(true).Style(
-							style.Grow(1),
-							style.MinWidth(0),
-							style.SingleLine(true),
-							style.Ellipsis("…"),
-							style.FontSize(13),
-							style.TextColor(func() style.Color {
-								if opt.Disabled {
-									return palette.TextMuted
-								}
-								if selected.Get() == opt.Value {
-									return palette.Accent
-								}
-								return palette.Text
-							}),
-						)
-					})
-				}
-			})
+	return ui.Box().Style(style.Width(width), style.Shrink(0)).Children(func() {
+		uk.SearchSelect(c, uikit.SearchSelectOptions{
+			Label:       label,
+			Placeholder: label,
+			Value:       selected,
+			Choices:     options,
+			Disabled:    disabled,
 		})
 	})
-	return trigger
 }
 
 // renderAnchoredMoreMenu attaches an accessible ui.MenuBase directly to the clicked "..." trigger button

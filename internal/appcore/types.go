@@ -76,7 +76,8 @@ type SourceModeView struct {
 // ViewModel is the immutable state snapshot published by AppCore's single-writer reducer to the UI (Spec §11.3).
 // UI components read ViewModel snapshots and dispatch Actions; they never mutate ViewModel fields.
 type ViewModel struct {
-	Revision uint64 `json:"revision"`
+	Revision           uint64 `json:"revision"`
+	StructuralRevision uint64 `json:"structural_revision"` // Increments ONLY on structural UI changes (not live scan/content telemetry ticks, v0.1.6)
 
 	// Navigation & Surface State (v0.1.0 separated Search vs Launchpad)
 	Surface            model.SurfaceMode  `json:"surface"`
@@ -138,12 +139,17 @@ type ViewModel struct {
 	BackendVersion       *model.VersionInfo      `json:"backend_version,omitempty"`
 	Sources              []model.Source          `json:"sources,omitempty"`
 	IndexStatuses        []model.IndexStatus     `json:"index_statuses,omitempty"`
-	IndexingActive       bool                    `json:"indexing_active"`
-	IndexingSourceLabel  string                  `json:"indexing_source_label,omitempty"`
-	IndexingScannedCount int64                   `json:"indexing_scanned_count"`
-	IndexingMode         model.SourceMode        `json:"indexing_mode,omitempty"`
-	IndexingSummaryText  string                  `json:"indexing_summary_text,omitempty"`
-	SourceModeViews      []SourceModeView        `json:"source_mode_views,omitempty"`
+	IndexingActive        bool                    `json:"indexing_active"`
+	IndexingStage         string                  `json:"indexing_stage,omitempty"` // "scanning", "committing", "paused", "ready" (v0.1.6)
+	IndexingSourceLabel   string                  `json:"indexing_source_label,omitempty"`
+	IndexingScannedCount  int64                   `json:"indexing_scanned_count"`
+	IndexingMode          model.SourceMode        `json:"indexing_mode,omitempty"`
+	IndexingSummaryText   string                  `json:"indexing_summary_text,omitempty"`
+	ContentIndexingActive bool                    `json:"content_indexing_active"`
+	ContentExtractedCount int64                   `json:"content_extracted_count"`
+	ContentPendingCount   int64                   `json:"content_pending_count"`
+	ContentProgressText   string                  `json:"content_progress_text,omitempty"`
+	SourceModeViews       []SourceModeView        `json:"source_mode_views,omitempty"`
 	NTFSHelper           *model.NTFSHelperInfo   `json:"ntfs_helper,omitempty"`
 	SuggestedRoots       []desktop.SuggestedRoot `json:"suggested_roots,omitempty"`
 

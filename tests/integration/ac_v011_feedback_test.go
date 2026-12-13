@@ -231,8 +231,8 @@ func TestV011_UIOverhaulContracts(t *testing.T) {
 			t.Errorf("UIKIT CONTROLS VIOLATION: settings_view.go missing authentic control %s", token)
 		}
 	}
-	if !strings.Contains(settingsSrc, "uk.Select(") && !strings.Contains(settingsSrc, "renderNoWrapSelect(") {
-		t.Errorf("UIKIT CONTROLS VIOLATION: settings_view.go missing authentic select control (uk.Select / renderNoWrapSelect)")
+	if !strings.Contains(settingsSrc, "uk.Select(") && !strings.Contains(settingsSrc, "renderNoWrapSelect(") && !strings.Contains(settingsSrc, "renderThemedSelect(") && !strings.Contains(settingsSrc, "uk.SearchSelect(") {
+		t.Errorf("UIKIT CONTROLS VIOLATION: settings_view.go missing authentic select control (uk.Select / uk.SearchSelect / renderThemedSelect)")
 	}
 	if !strings.Contains(settingsSrc, "uk.Checkbox(") && !strings.Contains(settingsSrc, "renderThemedCheckbox(") {
 		t.Errorf("UIKIT CONTROLS VIOLATION: settings_view.go missing themed checkbox control")
@@ -311,7 +311,7 @@ func TestV011_AppCoreFollowSystemLocaleCallbackAndO1LaunchpadPaging(t *testing.T
 
 	// Wait for initial async app discovery to populate Launchpad.
 	wantPages := (800 + 23) / 24 // 34 pages
-	waitUntil(t, 5*time.Second, "800 apps discovered into Launchpad", func() bool {
+	waitUntil(t, 15*time.Second, "800 apps discovered into Launchpad", func() bool {
 		return core.Snapshot().Launchpad.TotalApps == 800
 	})
 

@@ -169,7 +169,8 @@ func (s *stubDesktop) ListSystemFonts() []string               { return []string
 func (s *stubDesktop) TaskbarBounds() desktop.TaskbarInfo {
 	return desktop.TaskbarInfo{Edge: "bottom", WorkW: 1920, WorkH: 1032, ScreenW: 1920, ScreenH: 1080, Scale: 1.0}
 }
-func (s *stubDesktop) DispatchMain(fn func())                  { fn() }
+func (s *stubDesktop) BringWindowToFront(uintptr, bool) {}
+func (s *stubDesktop) DispatchMain(fn func())           { fn() }
 
 type stubEngine struct {
 	mu           sync.Mutex

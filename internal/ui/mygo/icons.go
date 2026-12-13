@@ -76,10 +76,13 @@ type textureEntry struct {
 	bytes int64
 }
 
-// NewTextureCache creates a bounded icon texture cache. Defaults to 32 MiB if maxBytes <= 0.
+// DefaultTextureCacheMaxBytes caps decoded GPU icon bitmaps at 12 MiB (v0.1.6 REG-042).
+const DefaultTextureCacheMaxBytes = 12 * 1024 * 1024
+
+// NewTextureCache creates a bounded icon texture cache. Defaults to 12 MiB if maxBytes <= 0.
 func NewTextureCache(maxBytes int64) *TextureCache {
 	if maxBytes <= 0 {
-		maxBytes = model.DefaultResourceLimits().GPUTextureBudgetBytes
+		maxBytes = DefaultTextureCacheMaxBytes
 	}
 	return &TextureCache{
 		maxBytes: maxBytes,
@@ -99,12 +102,12 @@ func (c *TextureCache) Get(key string) (*ui.Bitmap, bool) {
 	return nil, false
 }
 
-// PutPNG decodes PNG icon bytes into a scaled GPU-ready *ui.Bitmap within the 32 MiB texture budget.
+// PutPNG decodes PNG icon bytes into a compact 48px scaled GPU-ready *ui.Bitmap within the 12 MiB texture budget (v0.1.6 REG-042).
 func (c *TextureCache) PutPNG(key string, data []byte) (*ui.Bitmap, bool) {
 	if len(data) == 0 {
 		return nil, false
 	}
-	bmp, err := ui.DecodeBitmapScaled(data, 64)
+	bmp, err := ui.DecodeBitmapScaled(data, 48)
 	if err != nil || bmp == nil {
 		return nil, false
 	}

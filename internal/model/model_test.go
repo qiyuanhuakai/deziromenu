@@ -127,8 +127,8 @@ func TestDefaultsAndAppError(t *testing.T) {
 	}
 
 	ver := model.CurrentVersionInfo()
-	if ver.AppVersion != "0.1.5" || ver.IndexFormatVersion != 2 {
-		t.Fatalf("expected AppVersion 0.1.5 & IndexFormatVersion 2, got %+v", ver)
+	if ver.AppVersion != "0.1.6" || ver.IndexFormatVersion != 2 {
+		t.Fatalf("expected AppVersion 0.1.6 & IndexFormatVersion 2, got %+v", ver)
 	}
 	if got := model.DefaultSearchHotkey().DisplayLabel(model.LangZhCN); got != "双击 Ctrl" {
 		t.Fatalf("unexpected zh-CN keycap label: %q", got)
@@ -192,6 +192,7 @@ func TestDefaultsAndAppError(t *testing.T) {
 	st := model.IndexStatus{
 		SourceID:       "src-1",
 		State:          model.SourceStateReady,
+		Stage:          model.IndexStageCommitting,
 		Mode:           model.SourceModeDirectoryWalk,
 		RequestedMode:  model.SourceModeAuto,
 		FallbackReason: "helper unavailable",
@@ -199,7 +200,7 @@ func TestDefaultsAndAppError(t *testing.T) {
 	stRaw, _ := json.Marshal(st)
 	var stDec model.IndexStatus
 	_ = json.Unmarshal(stRaw, &stDec)
-	if stDec.RequestedMode != model.SourceModeAuto || stDec.FallbackReason != "helper unavailable" {
+	if stDec.RequestedMode != model.SourceModeAuto || stDec.FallbackReason != "helper unavailable" || stDec.Stage != model.IndexStageCommitting {
 		t.Fatalf("unexpected IndexStatus round-trip: %+v", stDec)
 	}
 

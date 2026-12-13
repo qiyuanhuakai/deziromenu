@@ -34,10 +34,42 @@ type HostHooks struct {
 	OnPinChanged             func(bool)
 	OnTaskbarResidentChanged func(bool)
 	OnTaskbarPositionChanged func(string)
+	OnThemeDarkChanged       func(bool)
 	PickDirectory            func(title string) (string, bool)
 	PickFile          func(title string) (string, bool)
 	SaveFile          func(title, defaultName string) (string, bool)
 	OnDialogActive    func(active bool)
+}
+
+// Leaf telemetry signal structs (v0.1.6 REG-037): live scan/content/search/toast numeric ticks update ONLY
+// these tiny leaf signals without ever calling l.vm.Set() or tearing down open dropdowns/context menus!
+type scanStatusState struct {
+	Active       bool
+	Stage        string
+	SourceLabel  string
+	ScannedCount int64
+	Mode         model.SourceMode
+	SummaryText  string
+}
+
+type contentStatusState struct {
+	Active       bool
+	Extracted    int64
+	Pending      int64
+	ProgressText string
+}
+
+type searchStatusState struct {
+	Searching    bool
+	IsEmptyInput bool
+	ElapsedMs    int64
+	TotalShown   int64
+}
+
+type toastState struct {
+	Seq      uint64
+	Severity string
+	Message  string
 }
 
 // LauncherUI owns all MyGo reactive UI state and renders DeziroMenu using authentic deziro-ui uikit + presets.
@@ -60,6 +92,16 @@ type LauncherUI struct {
 	systemDark   *ui.Signal[bool]
 	iconRev      *ui.Signal[uint64]
 	settingsTab  *ui.Signal[string]
+	winWidth     *ui.Signal[int]
+	winHeight    *ui.Signal[int]
+
+	// Leaf telemetry signals (v0.1.6 REG-037: NEVER trigger structural ViewModel / shell rebuilds!)
+	scanStatusSig    *ui.Signal[scanStatusState]
+	contentStatusSig *ui.Signal[contentStatusState]
+	searchStatusSig  *ui.Signal[searchStatusState]
+	sourceStatusSig  *ui.Signal[*map[string]model.IndexStatus]
+	toastSig         *ui.Signal[toastState]
+	vmStructuralSets atomic.Uint64
 
 	// Launchpad multi-select batch hide, drag-drop folders & unified filter state
 	lpMultiSelect     *ui.Signal[bool]
@@ -165,14 +207,18 @@ type LauncherUI struct {
 	lastAppliedPinned          bool
 	lastAppliedTaskbarResident bool
 	lastAppliedTaskbarPosition string
+	lastAppliedDark            bool
+	lastAppliedDarkInit        bool
 	lastIconsReadySeq          uint64
-	lastThemeKey        string
+	lastThemeKey               string
 
 	// Subscription & icon loading state
-	mu           sync.Mutex
-	uiCtx        *ui.Context
-	lastRev      uint64
-	lastHideSeq  uint64
+	mu                sync.Mutex
+	uiCtx             *ui.Context
+	lastRev           uint64
+	lastStructuralRev uint64
+	vmInitialized     bool
+	lastHideSeq       uint64
 	unsub        func()
 	loadingIcons map[string]struct{}
 	syncingQuery bool
@@ -196,10 +242,8 @@ func NewLauncherUI(core *appcore.Core, hooks HostHooks) *LauncherUI {
 		logoBmp = bmp
 	}
 
-	budget := model.DefaultResourceLimits().GPUTextureBudgetBytes
-	if budget <= 0 {
-		budget = 32 * 1024 * 1024
-	}
+	budget := int64(DefaultTextureCacheMaxBytes)
+	emptySourceStatuses := indexStatusMap(initial.IndexStatuses)
 
 	emptySel1 := make(map[string]bool)
 	emptySel2 := make(map[string]bool)
@@ -262,9 +306,16 @@ func NewLauncherUI(core *appcore.Core, hooks HostHooks) *LauncherUI {
 		lpFilterText:         ui.NewSignal(initial.Launchpad.FilterQuery),
 		focusSearch:          ui.NewSignal(true),
 		focusLP:              ui.NewSignal(false),
-		systemDark:           ui.NewSignal(false),
-		iconRev:              ui.NewSignal(uint64(0)),
-		settingsTab:          ui.NewSignal("appearance"),
+		systemDark:            ui.NewSignal(false),
+		iconRev:               ui.NewSignal(uint64(0)),
+		settingsTab:           ui.NewSignal("appearance"),
+		winWidth:              ui.NewSignal(920),
+		winHeight:             ui.NewSignal(640),
+		scanStatusSig:         ui.NewSignal(scanStatusFromVM(initial)),
+		contentStatusSig:      ui.NewSignal(contentStatusFromVM(initial)),
+		searchStatusSig:       ui.NewSignal(searchStatusFromVM(initial)),
+		sourceStatusSig:       ui.NewSignal(&emptySourceStatuses),
+		toastSig:              ui.NewSignal(toastFromVM(initial)),
 		lpMultiSelect:        ui.NewSignal(false),
 		lpSelectedIDs:        ui.NewSignal(&emptySel1),
 		lpFilterModeSig:       ui.NewSignal("all"),
@@ -458,12 +509,55 @@ func (l *LauncherUI) NotifyShown() {
 	})
 }
 
-// NotifyHidden updates local visibility, stops transient work, and releases GPU icon textures (Spec §9.3).
-func (l *LauncherUI) NotifyHidden() {
-	l.visible.Store(false)
+// ReleaseHiddenResources frees GPU icon bitmaps and transient UI caches immediately when the panel hides
+// (v0.1.6 REG-042 — always runs on hide, even outside explicit Low-Memory Mode!).
+func (l *LauncherUI) ReleaseHiddenResources() {
 	l.CloseAllContextMenus()
 	l.textures.ReleaseAll()
+}
+
+// NotifyHidden updates local visibility, stops transient work, and releases GPU icon textures (Spec §9.3, REG-042).
+func (l *LauncherUI) NotifyHidden() {
+	l.visible.Store(false)
+	l.ReleaseHiddenResources()
 	l.core.Dispatch(appcore.Action{Type: appcore.ActionPanelHidden})
+}
+
+// SetWindowSize updates the tracked viewport dimensions on window resize so Launchpad dynamically grows
+// BOTH columns AND rows and recalculates PageSize (v0.1.6 REG-039).
+func (l *LauncherUI) SetWindowSize(w, h int) {
+	if w < 400 {
+		w = 920
+	}
+	if h < 320 {
+		h = 640
+	}
+	l.postUI(func() {
+		changed := false
+		if l.winWidth.Peek() != w {
+			l.winWidth.Set(w)
+			changed = true
+		}
+		if l.winHeight.Peek() != h {
+			l.winHeight.Set(h)
+			changed = true
+		}
+		if changed {
+			if snap := l.vm.Peek(); snap != nil && snap.Surface == model.SurfaceLaunchpad {
+				cols, rows, _, _ := launchpadGridDims(w, h, snap.LaunchpadIconSize, snap.LaunchpadLabelMaxChars)
+				wantPageSize := cols * rows
+				if snap.Launchpad.PageSize != wantPageSize {
+					l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPageSize, PageSize: wantPageSize})
+				}
+			}
+		}
+	})
+}
+
+// StructuralRebuildCount returns how many times LauncherUI performed a structural ViewModel update
+// (used by REG-037 tests to assert numeric telemetry ticks trigger ZERO structural rebuilds).
+func (l *LauncherUI) StructuralRebuildCount() uint64 {
+	return l.vmStructuralSets.Load()
 }
 
 // HasActiveOverlay reports whether a modal, native file picker, context menu, hotkey recorder, window pin, or IME is active
@@ -698,7 +792,7 @@ func (l *LauncherUI) Render() {
 				}
 			})
 
-			// 3. Modals (Add/Edit Portable App, Hidden Apps Manager, Categories, Content Setup, Set Alias, Folder Overlay) & Toast
+			// 3. Modals (Add/Edit Portable App, Hidden Apps Manager, Categories, Content Setup, Set Alias, Folder Overlay)
 			ui.Dynamic(func() {
 				cur := l.vm.Get()
 				if cur == nil {
@@ -707,7 +801,12 @@ func (l *LauncherUI) Render() {
 				l.renderModals(c, uk, kit, mat, sem, loc, *cur)
 				l.renderAliasModal(c, uk, kit, sem, loc)
 				l.renderFolderOverlay(c, uk, mat, sem, loc, *cur)
-				l.renderToast(c, uk, mat, sem, *cur)
+			})
+
+			// 4. Leaf Toast overlay (reads ONLY l.toastSig so toast pop/dismiss NEVER tears down modals/menus!)
+			ui.Dynamic(func() {
+				ts := l.toastSig.Get()
+				l.renderToast(c, uk, mat, sem, ts)
 			})
 		})
 	})
@@ -772,7 +871,52 @@ func (l *LauncherUI) applySnapshotOnUI(snap appcore.ViewModel) {
 	if snap.Revision < l.lastRev {
 		return
 	}
+	prevRev := l.lastRev
 	l.lastRev = snap.Revision
+
+	// 1. ALWAYS update lightweight leaf telemetry signals first (v0.1.6 REG-037).
+	// These update ONLY 1-line leaf text/badge nodes without EVER tearing down open dropdowns or context menus!
+	if nextScan := scanStatusFromVM(snap); nextScan != l.scanStatusSig.Peek() {
+		l.scanStatusSig.Set(nextScan)
+	}
+	if nextContent := contentStatusFromVM(snap); nextContent != l.contentStatusSig.Peek() {
+		l.contentStatusSig.Set(nextContent)
+	}
+	if nextSearch := searchStatusFromVM(snap); nextSearch != l.searchStatusSig.Peek() {
+		l.searchStatusSig.Set(nextSearch)
+	}
+	if nextToast := toastFromVM(snap); nextToast != l.toastSig.Peek() {
+		l.toastSig.Set(nextToast)
+	}
+	nextSrcStatuses := indexStatusMap(snap.IndexStatuses)
+	if !indexStatusMapsEqual(*l.sourceStatusSig.Peek(), nextSrcStatuses) {
+		l.sourceStatusSig.Set(&nextSrcStatuses)
+	}
+
+	// Single coalesced texture refresh when AppCore's background icon pre-warmer completes a batch!
+	if snap.IconsReadySeq > l.lastIconsReadySeq {
+		l.lastIconsReadySeq = snap.IconsReadySeq
+		l.iconRev.Set(l.iconRev.Peek() + 1)
+	}
+
+	// Honor panel hide signals from AppCore even on non-structural snapshots
+	if snap.PanelHideSeq > l.lastHideSeq {
+		l.lastHideSeq = snap.PanelHideSeq
+		if l.hooks.OnHidePanel != nil {
+			l.hooks.OnHidePanel()
+		}
+	}
+
+	// CRITICAL FIX (v0.1.6 REG-037): If ONLY telemetry changed (StructuralRevision unchanged after initial mount),
+	// STOP HERE — DO NOT call l.vm.Set() or rebuild structural Dynamic trees, keeping all menus & dropdowns rock-solid!
+	structuralChanged := !l.vmInitialized ||
+		snap.StructuralRevision != l.lastStructuralRev ||
+		(snap.StructuralRevision == 0 && prevRev != snap.Revision)
+	if !structuralChanged {
+		return
+	}
+	l.vmInitialized = true
+	l.lastStructuralRev = snap.StructuralRevision
 
 	// Sync Search text input when AppCore updated query externally
 	if snap.RawQuery != l.queryText.Peek() && !l.composing.Load() {
@@ -871,9 +1015,19 @@ func (l *LauncherUI) applySnapshotOnUI(snap appcore.ViewModel) {
 		}
 	}
 
-	// Sync Launchpad non-scrolling PageSize whenever LaunchpadIconSize OR LaunchpadLabelMaxChars changes (v0.1.5 REG-028)
+	// Notify host when resolved Dark/Light mode changes so Windows Liquid Glass tint updates live (v0.1.6 REG-043)
+	resolvedDark := ResolveDark(snap.ColorScheme, l.systemDark.Peek())
+	if !l.lastAppliedDarkInit || resolvedDark != l.lastAppliedDark {
+		l.lastAppliedDarkInit = true
+		l.lastAppliedDark = resolvedDark
+		if l.hooks.OnThemeDarkChanged != nil {
+			l.hooks.OnThemeDarkChanged(resolvedDark)
+		}
+	}
+
+	// Sync Launchpad non-scrolling PageSize whenever window size, IconSize, OR LabelMaxChars changes (v0.1.6 REG-039)
 	if snap.Surface == model.SurfaceLaunchpad {
-		cols, rows, _ := launchpadGridDims(snap.LaunchpadIconSize, snap.LaunchpadLabelMaxChars)
+		cols, rows, _, _ := launchpadGridDims(l.winWidth.Peek(), l.winHeight.Peek(), snap.LaunchpadIconSize, snap.LaunchpadLabelMaxChars)
 		wantPageSize := cols * rows
 		if snap.Launchpad.PageSize != wantPageSize {
 			l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPageSize, PageSize: wantPageSize})
@@ -894,14 +1048,9 @@ func (l *LauncherUI) applySnapshotOnUI(snap appcore.ViewModel) {
 		l.appFormLoadedRev = 0
 	}
 
-	// Single coalesced texture refresh when AppCore's background icon pre-warmer completes a batch!
-	if snap.IconsReadySeq > l.lastIconsReadySeq {
-		l.lastIconsReadySeq = snap.IconsReadySeq
-		l.iconRev.Set(l.iconRev.Peek() + 1)
-	}
-
 	cp := snap
 	l.vm.Set(&cp)
+	l.vmStructuralSets.Add(1)
 	l.updateShellKey(cp, l.systemDark.Peek())
 
 	// Auto-scroll Search VirtualList into view ONLY when keyboard navigation moved SelectedResultID
@@ -927,14 +1076,6 @@ func (l *LauncherUI) applySnapshotOnUI(snap appcore.ViewModel) {
 			l.focusLP.Set(false)
 			l.focusSearchAndSelect()
 		})
-	}
-
-	// Honor panel hide signals from AppCore
-	if snap.PanelHideSeq > l.lastHideSeq {
-		l.lastHideSeq = snap.PanelHideSeq
-		if l.hooks.OnHidePanel != nil {
-			l.hooks.OnHidePanel()
-		}
 	}
 }
 
@@ -1804,23 +1945,24 @@ func (l *LauncherUI) buildAppTileContextActions(loc i18n.Localizer, app appcore.
 			},
 		})
 	}
-	// Folder actions in Launchpad tile right-click menu (v0.1.3)
+	// Compact "移入文件夹 ▸" submenu (v0.1.6 REG-044: NEVER flattens N folders onto the top-level menu!)
 	if snap := l.vm.Peek(); snap != nil {
-		// Create new folder with another app on the page or standalone folder
-		actions = append(actions, uikit.MenuAction{
-			Label: loc.T("folder.create"),
-			Run: func() {
-				l.core.Dispatch(appcore.Action{
-					Type:        appcore.ActionCreateLaunchpadFolder,
-					TargetAppID: app.Entry.AppID,
-					Name:        loc.T("folder.default_name"),
-				})
+		folderChildren := []uikit.MenuAction{
+			{
+				Label: loc.T("folder.new_from_app"),
+				Run: func() {
+					l.core.Dispatch(appcore.Action{
+						Type:        appcore.ActionCreateLaunchpadFolder,
+						TargetAppID: app.Entry.AppID,
+						Name:        loc.T("folder.default_name"),
+					})
+				},
 			},
-		})
+		}
 		for _, fv := range snap.Launchpad.Folders {
 			fv := fv
-			actions = append(actions, uikit.MenuAction{
-				Label: loc.T("folder.add_to") + ": " + fv.Folder.Name,
+			folderChildren = append(folderChildren, uikit.MenuAction{
+				Label: fv.Folder.Name,
 				Run: func() {
 					l.core.Dispatch(appcore.Action{
 						Type:     appcore.ActionAddAppToFolder,
@@ -1830,6 +1972,10 @@ func (l *LauncherUI) buildAppTileContextActions(loc i18n.Localizer, app appcore.
 				},
 			})
 		}
+		actions = append(actions, uikit.MenuAction{
+			Label:    loc.T("folder.move_to_submenu"),
+			Children: folderChildren,
+		})
 	}
 	actions = append(actions, uikit.MenuAction{
 		Label: loc.T("action.hide_app"),
@@ -1997,17 +2143,22 @@ func (l *LauncherUI) resolveItemIcon(item model.SearchItem, size int) *ui.Bitmap
 		return nil
 	}
 
-	// Non-blocking O(1) lookup matching AppCore PrewarmAppIcons's exact IconRequest{Key, Path, Size, DPI: 1.0, Theme}!
+	decodePx := size
+	if decodePx > 48 {
+		decodePx = 48
+	}
+	// Non-blocking O(1) lookup matching AppCore's 48px icon pre-warmer (v0.1.6 REG-042)!
 	candidates := []desktop.IconRequest{
-		{Key: item.AppID, Path: iconPath, Ext: item.Extension, Size: size, DPI: 1.0, Theme: themeName},
+		{Key: item.AppID, Path: iconPath, Ext: item.Extension, Size: 48, DPI: 1.0, Theme: themeName},
+		{Key: item.AppID, Path: iconPath, Ext: item.Extension, Size: 48, DPI: 1.0, Theme: ""},
+		{Key: item.AppID, Path: iconPath, Ext: item.Extension, Size: decodePx, DPI: 1.0, Theme: themeName},
 		{Key: item.AppID, Path: iconPath, Ext: item.Extension, Size: lpSize, DPI: 1.0, Theme: themeName},
-		{Key: item.AppID, Path: iconPath, Ext: item.Extension, Size: lpSize, DPI: 1.0, Theme: ""},
 		{Key: item.AppID, Path: iconPath, Ext: item.Extension, Size: 40, DPI: 1.0, Theme: themeName},
 	}
 	for _, req := range candidates {
 		if data, ok := desk.IconCached(req); ok && len(data.Bytes) > 0 {
-			if bmp, err := ui.DecodeBitmapScaled(data.Bytes, size); err == nil {
-				l.textures.Put(cacheKey, bmp, int64(size*size*4))
+			if bmp, err := ui.DecodeBitmapScaled(data.Bytes, decodePx); err == nil {
+				l.textures.Put(cacheKey, bmp, int64(decodePx*decodePx*4))
 				return bmp
 			}
 		}
@@ -2036,8 +2187,8 @@ func (l *LauncherUI) resolveItemIcon(item model.SearchItem, size int) *ui.Bitmap
 			if err != nil || len(data.Bytes) == 0 {
 				return
 			}
-			if bmp, err := ui.DecodeBitmapScaled(data.Bytes, size); err == nil {
-				l.textures.Put(cacheKey, bmp, int64(size*size*4))
+			if bmp, err := ui.DecodeBitmapScaled(data.Bytes, decodePx); err == nil {
+				l.textures.Put(cacheKey, bmp, int64(decodePx*decodePx*4))
 				l.postUI(func() {
 					l.iconRev.Set(l.iconRev.Peek() + 1)
 				})
@@ -2047,15 +2198,80 @@ func (l *LauncherUI) resolveItemIcon(item model.SearchItem, size int) *ui.Bitmap
 	return nil
 }
 
-func (l *LauncherUI) renderToast(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, vm appcore.ViewModel) {
+func scanStatusFromVM(vm appcore.ViewModel) scanStatusState {
+	return scanStatusState{
+		Active:       vm.IndexingActive,
+		Stage:        vm.IndexingStage,
+		SourceLabel:  vm.IndexingSourceLabel,
+		ScannedCount: vm.IndexingScannedCount,
+		Mode:         vm.IndexingMode,
+		SummaryText:  vm.IndexingSummaryText,
+	}
+}
+
+func contentStatusFromVM(vm appcore.ViewModel) contentStatusState {
+	return contentStatusState{
+		Active:       vm.ContentIndexingActive,
+		Extracted:    vm.ContentExtractedCount,
+		Pending:      vm.ContentPendingCount,
+		ProgressText: vm.ContentProgressText,
+	}
+}
+
+func searchStatusFromVM(vm appcore.ViewModel) searchStatusState {
+	totalShown := int64(len(vm.FlatResults))
+	if vm.ResultCount.Matched != nil && *vm.ResultCount.Matched > totalShown {
+		totalShown = *vm.ResultCount.Matched
+	}
+	return searchStatusState{
+		Searching:    vm.SearchInProgress || vm.LoadingApps || vm.LoadingFiles || vm.LoadingContent,
+		IsEmptyInput: vm.IsEmptyInput,
+		ElapsedMs:    vm.SearchElapsedMs,
+		TotalShown:   totalShown,
+	}
+}
+
+func toastFromVM(vm appcore.ViewModel) toastState {
 	if vm.Toast == nil || vm.Toast.Message == "" {
+		return toastState{}
+	}
+	return toastState{
+		Seq:      vm.ToastSeq,
+		Severity: vm.Toast.Severity,
+		Message:  vm.Toast.Message,
+	}
+}
+
+func indexStatusMap(list []model.IndexStatus) map[string]model.IndexStatus {
+	out := make(map[string]model.IndexStatus, len(list))
+	for _, st := range list {
+		out[st.SourceID] = st
+	}
+	return out
+}
+
+func indexStatusMapsEqual(a, b map[string]model.IndexStatus) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, va := range a {
+		vb, ok := b[k]
+		if !ok || va.State != vb.State || va.Stage != vb.Stage || va.Counts != vb.Counts {
+			return false
+		}
+	}
+	return true
+}
+
+func (l *LauncherUI) renderToast(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, ts toastState) {
+	if ts.Message == "" {
 		return
 	}
 	palette := c.Theme()
 	bg := palette.Surface
 	fg := palette.Text
 	border := sem.Divider
-	switch vm.Toast.Severity {
+	switch ts.Severity {
 	case "error":
 		bg = sem.DangerSoft
 		fg = sem.Danger
@@ -2091,7 +2307,7 @@ func (l *LauncherUI) renderToast(c *ui.Context, uk uikit.Kit, mat MaterialSpec, 
 				style.Align(style.Center),
 				style.MaxWidth(520),
 			).Children(func() {
-				ui.Text(vm.Toast.Message).Style(
+				ui.Text(ts.Message).Style(
 					style.TextColor(fg),
 					style.FontSize(12),
 					style.FontWeight(style.Weight(500)),

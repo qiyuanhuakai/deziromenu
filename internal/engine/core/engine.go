@@ -48,6 +48,7 @@ type Options struct {
 	DeltaCompactThreshold int
 	DeltaCompactQuiet     time.Duration
 	NTFSProbeTTL          time.Duration
+	IdleTrimDelay         time.Duration
 	DisableWatchers       bool
 }
 
@@ -58,16 +59,25 @@ type EngineEvent struct {
 	Payload any
 }
 
+type persistedSourceRuntime struct {
+	SourceID         string                        `json:"source_id"`
+	LastMode         model.SourceMode              `json:"last_mode,omitempty"`
+	LastIndexedCount int64                         `json:"last_indexed_count,omitempty"`
+	LastReadyUnix    int64                         `json:"last_ready_unix,omitempty"`
+	NTFSCheckpoint   *ntfshelper.JournalCheckpoint `json:"ntfs_checkpoint,omitempty"`
+}
+
 type persistedEngineState struct {
-	SchemaVersion             int            `json:"schema_version"`
-	PolicyRevision            uint64         `json:"policy_revision"`
-	ContentEpoch              uint64         `json:"content_epoch"`
-	NextIncarnation           uint64         `json:"next_incarnation"`
-	Sources                   []model.Source `json:"sources"`
-	GlobalNameExcludeGlobs    []string       `json:"global_name_exclude_globs,omitempty"`
-	GlobalContentExcludeGlobs []string       `json:"global_content_exclude_globs,omitempty"`
-	ContentDiskBudgetBytes    int64          `json:"content_disk_budget_bytes"`
-	MaxExtractWorkers         int            `json:"max_extract_workers"`
+	SchemaVersion             int                               `json:"schema_version"`
+	PolicyRevision            uint64                            `json:"policy_revision"`
+	ContentEpoch              uint64                            `json:"content_epoch"`
+	NextIncarnation           uint64                            `json:"next_incarnation"`
+	Sources                   []model.Source                    `json:"sources"`
+	SourceRuntimes            map[string]persistedSourceRuntime `json:"source_runtimes,omitempty"`
+	GlobalNameExcludeGlobs    []string                          `json:"global_name_exclude_globs,omitempty"`
+	GlobalContentExcludeGlobs []string                          `json:"global_content_exclude_globs,omitempty"`
+	ContentDiskBudgetBytes    int64                             `json:"content_disk_budget_bytes"`
+	MaxExtractWorkers         int                               `json:"max_extract_workers"`
 }
 
 type sourceRuntime struct {
@@ -77,6 +87,8 @@ type sourceRuntime struct {
 	watchCancel     context.CancelFunc
 	ntfsCheckpoint  *ntfshelper.JournalCheckpoint
 	ntfsFallbackAt  time.Time
+	hasDiskCache    bool
+	lastReadyUnix   int64
 	scanning        atomic.Bool
 	rescanQueued    atomic.Bool
 	scanCancel      context.CancelFunc
@@ -186,14 +198,18 @@ type Engine struct {
 	subscribers   map[string]chan EngineEvent
 	nextSubID     uint64
 
-	// Service lifecycle.
-	ctx           context.Context
-	cancel        context.CancelFunc
-	wg            sync.WaitGroup
-	inFlightScans atomic.Int32
-	closed        atomic.Bool
-	publishMu     sync.Mutex
-	indexDisk     atomic.Int64
+	// Service lifecycle & automatic idle memory trim (v0.1.6).
+	ctx              context.Context
+	cancel           context.CancelFunc
+	wg               sync.WaitGroup
+	inFlightScans    atomic.Int32
+	closed           atomic.Bool
+	publishMu        sync.Mutex
+	indexDisk        atomic.Int64
+	idleTrimDelay    time.Duration
+	lastActivityUnix atomic.Int64
+	idleTrimDone     atomic.Bool
+	idleTrimCount    atomic.Uint64
 }
 
 // Open initializes the Engine, acquires its exclusive index lock, cleans up ONLY own uncommitted
@@ -220,6 +236,7 @@ func Open(opts Options) (*Engine, error) {
 	limits := opts.Limits
 	if limits.FilenameCacheBytes <= 0 {
 		limits = model.DefaultResourceLimits()
+		limits.FilenameCacheBytes = 4 << 20 // 4 MiB lean default filename query cache (v0.1.6)
 	}
 	if opts.InstanceID == "" {
 		opts.InstanceID = uuid.NewString()
@@ -262,6 +279,10 @@ func Open(opts Options) (*Engine, error) {
 	if ntfsProbeTTL <= 0 {
 		ntfsProbeTTL = defaultNTFSProbeTTL
 	}
+	idleTrimDelay := opts.IdleTrimDelay
+	if idleTrimDelay <= 0 {
+		idleTrimDelay = defaultIdleTrimDelay
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	e := &Engine{
@@ -280,6 +301,7 @@ func Open(opts Options) (*Engine, error) {
 		extractor:                 opts.Extractor,
 		ntfsClient:                ntfsCli,
 		ntfsProbeTTL:              ntfsProbeTTL,
+		idleTrimDelay:             idleTrimDelay,
 		indexLock:                 idxLock,
 		sources:                   make(map[string]*sourceRuntime),
 		globalContentExcludeGlobs: append([]string(nil), model.DefaultContentExcludeGlobs...),
@@ -334,6 +356,7 @@ func Open(opts Options) (*Engine, error) {
 	e.deltaMu.Lock()
 	e.delta.resetLocked(e.generation)
 	e.deltaMu.Unlock()
+	e.lastActivityUnix.Store(time.Now().UnixNano())
 
 	// Start bounded content extraction worker goroutine and deferred quiet-period delta compactor.
 	e.wg.Add(2)
@@ -1337,15 +1360,26 @@ func (e *Engine) sourceSliceLocked() []model.Source {
 }
 
 func (e *Engine) startExistingSources() {
-	e.mu.RLock()
 	type item struct {
-		id  string
-		inc uint64
+		id           string
+		inc          uint64
+		hasDiskCache bool
+		hasNTFSCP    bool
+		isDriveRoot  bool
+		cachedCount  int64
 	}
 	var list []item
+	e.mu.RLock()
 	for id, sr := range e.sources {
 		if sr.status.State != model.SourceStatePaused && sr.status.State != model.SourceStateCorrupt {
-			list = append(list, item{id: id, inc: sr.source.Incarnation})
+			list = append(list, item{
+				id:           id,
+				inc:          sr.source.Incarnation,
+				hasDiskCache: sr.hasDiskCache,
+				hasNTFSCP:    sr.ntfsCheckpoint != nil,
+				isDriveRoot:  platform.IsDriveRoot(sr.source.NativeRoot),
+				cachedCount:  sr.status.Counts.Indexed,
+			})
 		}
 	}
 	e.mu.RUnlock()
@@ -1353,13 +1387,48 @@ func (e *Engine) startExistingSources() {
 	for _, it := range list {
 		e.startWatcherForSource(it.id)
 		it := it
+
+		// v0.1.6 Disk Cache Startup: when a valid DZN2 shard is already cached on disk,
+		// serve it IMMEDIATELY in SourceStateReady instead of forcing a full rescan on every restart!
+		if it.hasDiskCache {
+			// 1. If NTFS helper is online and a persisted USN checkpoint exists: catch up ONLY offline
+			//    changes via incremental PollNTFSJournal (FSCTL_READ_USN_JOURNAL), ZERO full MFT EnumRoot!
+			if it.hasNTFSCP && e.ntfsClient != nil {
+				e.inFlightScans.Add(1)
+				e.wg.Add(1)
+				go func() {
+					defer e.wg.Done()
+					defer e.inFlightScans.Add(-1)
+					st := e.probeNTFSHelper(e.ctx, true)
+					if st.Available {
+						_ = e.PollNTFSJournal(e.ctx, it.id)
+					}
+				}()
+				continue
+			}
+			// 2. For drive roots (C:\, D:\) or cached trees >= 256 entries: ZERO startup walk!
+			//    The mmap'd DZN2 shard is already live and the filesystem watcher tracks all new changes.
+			if it.isDriveRoot || it.cachedCount >= startupSmallReconcileMaxEntries {
+				continue
+			}
+			// 3. For tiny non-drive-root dirs (< 256 entries, e.g. AC-IDX-04 tests): run a fast
+			//    non-destructive delta-only diff that does ZERO shard writes when nothing changed!
+			e.inFlightScans.Add(1)
+			e.wg.Add(1)
+			go func() {
+				defer e.wg.Done()
+				defer e.inFlightScans.Add(-1)
+				e.reconcileSmallCachedSourceDelta(it.id, it.inc)
+			}()
+			continue
+		}
+
+		// Missing shard / newly-added source / legacy v1 upgrade: run initial full scan.
 		e.inFlightScans.Add(1)
 		e.wg.Add(1)
 		go func() {
 			defer e.wg.Done()
 			defer e.inFlightScans.Add(-1)
-			// Startup bounded metadata reconciliation (Spec IDX-004, AC-IDX-04):
-			// walks tree and compares per-file metadata/versions rather than trusting root mtime alone.
 			e.scanAndReconcileSource(it.id, it.inc, "startup_"+it.id, false)
 		}()
 	}
@@ -1813,6 +1882,11 @@ func (e *Engine) runSingleSourceScan(sourceID string, inc uint64, jobID string, 
 				curSR.status.Reason = ""
 				curSR.status.ErrorCode = ""
 			}
+			if pending > 0 {
+				curSR.status.Stage = model.IndexStageExtracting
+			} else {
+				curSR.status.Stage = model.IndexStageReady
+			}
 			st = curSR.status
 			finalCounts = curSR.status.Counts
 			publishStatus = true
@@ -1829,6 +1903,13 @@ func (e *Engine) runSingleSourceScan(sourceID string, inc uint64, jobID string, 
 			Counts:   finalCounts,
 		})
 		return
+	}
+
+	// Temporarily raise GC headroom during full scans so large builds never GC-thrash,
+	// then restore lean idle discipline once publish finishes (v0.1.6).
+	if !contentOnly {
+		e.enterScanGCMode()
+		defer e.leaveScanGCMode()
 	}
 
 	var counts model.IndexCounts
@@ -2337,14 +2418,66 @@ func (e *Engine) contentWorkerLoop() {
 	publishTicker := time.NewTicker(200 * time.Millisecond)
 	defer publishTicker.Stop()
 
+	touchedSources := make(map[string]struct{})
+	processedSinceEmit := 0
+	var lastProgressEmit time.Time
+
+	emitContentProgress := func(sourceID string, force bool) {
+		now := time.Now()
+		if !force && processedSinceEmit < 5 && !lastProgressEmit.IsZero() && now.Sub(lastProgressEmit) < 250*time.Millisecond {
+			return
+		}
+		processedSinceEmit = 0
+		lastProgressEmit = now
+
+		var st model.IndexStatus
+		publish := false
+		e.mu.Lock()
+		if sr, ok := e.sources[sourceID]; ok {
+			if sr.status.Counts.PendingExtract > 0 {
+				sr.status.Stage = model.IndexStageExtracting
+			} else if sr.status.State == model.SourceStateReady {
+				sr.status.Stage = model.IndexStageReady
+			}
+			st = sr.status
+			publish = true
+		}
+		e.mu.Unlock()
+		if publish {
+			e.publishEvent(protocol.EventIndexStatus, st)
+			e.publishEvent(protocol.EventJobProgress, protocol.JobProgressEvent{
+				JobID:    "content_" + sourceID,
+				SourceID: sourceID,
+				Kind:     "content",
+				Done:     st.Counts.PendingExtract == 0,
+				Counts:   st.Counts,
+			})
+		}
+	}
+
 	flushPublish := func() {
 		e.taskMu.Lock()
 		needPub := e.contentDirtyPublish
+		queueEmpty := len(e.taskOrder) == 0
 		if !needPub {
-			if len(e.taskOrder) == 0 {
+			if queueEmpty {
 				e.contentBusy = false
 			}
 			e.taskMu.Unlock()
+			if queueEmpty && len(touchedSources) > 0 {
+				for sid := range touchedSources {
+					e.mu.Lock()
+					if sr, ok := e.sources[sid]; ok {
+						sr.status.Counts.PendingExtract = 0
+						if sr.status.State == model.SourceStateReady {
+							sr.status.Stage = model.IndexStageReady
+						}
+					}
+					e.mu.Unlock()
+					emitContentProgress(sid, true)
+					delete(touchedSources, sid)
+				}
+			}
 			return
 		}
 		e.contentDirtyPublish = false
@@ -2354,16 +2487,35 @@ func (e *Engine) contentWorkerLoop() {
 		_ = e.publishSnapshot()
 
 		e.taskMu.Lock()
-		if len(e.taskOrder) == 0 && !e.contentDirtyPublish {
+		drained := len(e.taskOrder) == 0 && !e.contentDirtyPublish
+		if drained {
 			e.contentBusy = false
 		}
 		e.taskMu.Unlock()
+
+		if drained && len(touchedSources) > 0 {
+			for sid := range touchedSources {
+				e.mu.Lock()
+				if sr, ok := e.sources[sid]; ok {
+					sr.status.Counts.PendingExtract = 0
+					if sr.status.State == model.SourceStateReady {
+						sr.status.Stage = model.IndexStageReady
+					}
+				}
+				e.mu.Unlock()
+				emitContentProgress(sid, true)
+				delete(touchedSources, sid)
+			}
+		}
 	}
 
 	for {
 		t, ok := e.popContentTask()
 		if ok {
 			processed := e.processContentTask(t)
+			touchedSources[t.sourceID] = struct{}{}
+			processedSinceEmit++
+			emitContentProgress(t.sourceID, false)
 			e.taskMu.Lock()
 			if processed {
 				e.contentDirtyPublish = true
@@ -2640,7 +2792,7 @@ func (e *Engine) publishSnapshot() error {
 		if err != nil {
 			return err
 		}
-		nameIndex, err = OpenDZN2Mapped(filepath.Join(e.indexDir, nameFile), nameSHA)
+		nameIndex, err = OpenDZN2Mapped(filepath.Join(e.indexDir, nameFile), "")
 		if err != nil {
 			return err
 		}
@@ -2650,11 +2802,11 @@ func (e *Engine) publishSnapshot() error {
 		e.currentNameCount = nameCount
 		e.mu.Unlock()
 	} else if prevNameFile != "" {
-		// Content-only publish: reuse existing DZN2 binary shard without rewriting!
+		// Content-only publish: reuse already-verified DZN2 binary shard without re-hashing!
 		nameFile = prevNameFile
 		nameSHA = prevNameSHA
 		nameCount = prevNameCount
-		nameIndex, err = OpenDZN2Mapped(filepath.Join(e.indexDir, nameFile), nameSHA)
+		nameIndex, err = OpenDZN2Mapped(filepath.Join(e.indexDir, nameFile), "")
 		if err != nil {
 			return err
 		}
@@ -2765,11 +2917,10 @@ func (e *Engine) publishSnapshot() error {
 	// Prune obsolete shard files from generations older than active current/reused shards.
 	e.pruneOldShardFiles(gen, nameFile, contentFile)
 
-	// Immediately release transient build heap & trim OS working set back to OS (v0.1.2 memory discipline).
+	// Immediately release transient build heap & trim OS working set asynchronously after publish.
+	e.touchActivity()
 	if releasedEntries && nameCount >= 500 {
-		runtime.GC()
-		debug.FreeOSMemory()
-		_ = platform.TrimProcessWorkingSet()
+		e.scheduleAsyncTrim()
 	}
 	return nil
 }
@@ -2890,6 +3041,52 @@ func (e *Engine) loadCommittedGeneration() error {
 	e.snapMu.Lock()
 	e.currentSnap = snap
 	e.snapMu.Unlock()
+
+	// Mark every configured source already represented in the valid cached DZN2 shard as IMMEDIATELY
+	// Ready (0ms startup, zero full rescan on restart! v0.1.6).
+	if nameIndex != nil && manifest.Generation > 0 {
+		shardSources := make(map[string]struct{}, len(nameIndex.Sources()))
+		for _, sid := range nameIndex.Sources() {
+			shardSources[sid] = struct{}{}
+		}
+		extractedBySrc := make(map[string]int64)
+		e.mu.Lock()
+		for _, doc := range e.contentDocs {
+			if doc.Status == model.ContentStatusIndexed || doc.Status == model.ContentStatusTruncated {
+				for _, sid := range doc.FileRef.SourceMemberships {
+					extractedBySrc[sid]++
+				}
+			}
+		}
+		for id, sr := range e.sources {
+			if sr.status.State == model.SourceStatePaused || sr.status.State == model.SourceStateCorrupt {
+				continue
+			}
+			_, inShard := shardSources[id]
+			if inShard || sr.lastReadyUnix > 0 {
+				sr.hasDiskCache = true
+				sr.status.Generation = manifest.Generation
+				sr.status.State = model.SourceStateReady
+				sr.status.Stage = model.IndexStageReady
+				sr.status.Reason = ""
+				sr.status.ErrorCode = ""
+				if cachedCnt := e.countEntriesForSourceLocked(id); cachedCnt > 0 {
+					sr.status.Counts.Indexed = cachedCnt
+				}
+				sr.status.Counts.Extracted = extractedBySrc[id]
+				sr.status.Coverage = model.Coverage{
+					Complete: true,
+					State:    model.CoverageComplete,
+				}
+				if sr.lastReadyUnix > 0 {
+					t := time.Unix(sr.lastReadyUnix, 0).UTC()
+					sr.status.LastSyncTime = &t
+					sr.status.CheckpointTime = &t
+				}
+			}
+		}
+		e.mu.Unlock()
+	}
 	return nil
 }
 
@@ -2925,29 +3122,60 @@ func (e *Engine) loadState() error {
 		e.limits.MaxExtractWorkers = ps.MaxExtractWorkers
 	}
 	for _, src := range ps.Sources {
-		e.sources[src.SourceID] = &sourceRuntime{
+		sr := &sourceRuntime{
 			source: src,
 			status: model.IndexStatus{
 				SourceID:       src.SourceID,
 				Incarnation:    src.Incarnation,
 				State:          model.SourceStateCatchingUp,
 				Mode:           src.Mode,
+				RequestedMode:  src.Mode,
 				PolicyRevision: src.PolicyRevision,
 				ContentEpoch:   src.ContentEpoch,
 			},
 			dirtySubtrees: make(map[string]struct{}),
+			dirtyPaths:    make(map[string]struct{}),
 		}
+		if ps.SourceRuntimes != nil {
+			if rt, ok := ps.SourceRuntimes[src.SourceID]; ok {
+				if rt.LastMode != "" {
+					sr.status.Mode = rt.LastMode
+				}
+				sr.status.Counts.Indexed = rt.LastIndexedCount
+				sr.lastReadyUnix = rt.LastReadyUnix
+				if rt.NTFSCheckpoint != nil {
+					cp := *rt.NTFSCheckpoint
+					sr.ntfsCheckpoint = &cp
+				}
+			}
+		}
+		e.sources[src.SourceID] = sr
 	}
 	return nil
 }
 
 func (e *Engine) saveStateLocked() error {
+	runtimes := make(map[string]persistedSourceRuntime, len(e.sources))
+	for id, sr := range e.sources {
+		rt := persistedSourceRuntime{
+			SourceID:         id,
+			LastMode:         sr.status.Mode,
+			LastIndexedCount: sr.status.Counts.Indexed,
+			LastReadyUnix:    sr.lastReadyUnix,
+		}
+		if sr.ntfsCheckpoint != nil {
+			cp := *sr.ntfsCheckpoint
+			rt.NTFSCheckpoint = &cp
+		}
+		runtimes[id] = rt
+	}
 	ps := persistedEngineState{
 		SchemaVersion:             model.ConfigSchemaVersion,
 		PolicyRevision:            e.policyRevision,
 		ContentEpoch:              e.contentEpoch,
 		NextIncarnation:           e.nextIncarnation,
 		Sources:                   e.sourceSliceLocked(),
+		SourceRuntimes:            runtimes,
 		GlobalNameExcludeGlobs:    e.globalNameExcludeGlobs,
 		GlobalContentExcludeGlobs: e.globalContentExcludeGlobs,
 		ContentDiskBudgetBytes:    e.limits.ContentDiskBudgetBytes,
@@ -3092,7 +3320,10 @@ func (e *Engine) TrimMemoryWithParams(ctx context.Context, p protocol.MemoryTrim
 	}
 
 	// Two full GC cycles + FreeOSMemory force Go's scavenger to MEM_DECOMMIT freed arenas on Windows
-	// so BOTH GoHeap/Private Bytes AND OS Working Set measurably drop (v0.1.5).
+	// so BOTH GoHeap/Private Bytes AND OS Working Set measurably drop (v0.1.5/v0.1.6).
+	if e.inFlightScans.Load() == 0 {
+		e.applyIdleGCMode()
+	}
 	runtime.GC()
 	runtime.GC()
 	debug.FreeOSMemory()

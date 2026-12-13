@@ -409,9 +409,7 @@ func (l *LauncherUI) renderSettingsAppearance(c *ui.Context, uk uikit.Kit, mat M
 				curMat = string(model.MaterialSystem)
 			}
 			uk.SettingsFieldLabel(c, loc.T("settings.appearance.material"), "", loc.T("settings.material."+curMat+".desc"))
-			ui.Box().Style(style.Width(230), style.Shrink(0)).Children(func() {
-				renderNoWrapSelect(c, mat, l.setMatSig, loc.T("settings.appearance.material"), matOpts, 220, false)
-			})
+			renderThemedSelect(c, uk, l.setMatSig, loc.T("settings.appearance.material"), matOpts, 240, false)
 		})
 
 		// True 0%..100% Continuous Opacity Slider (step=1, live repaint with ZERO remount/freeze!)
@@ -435,9 +433,7 @@ func (l *LauncherUI) renderSettingsAppearance(c *ui.Context, uk uikit.Kit, mat M
 		}
 		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
 			uk.SettingsFieldLabel(c, loc.T("settings.appearance.color_scheme"), "", "")
-			ui.Box().Style(style.Width(230), style.Shrink(0)).Children(func() {
-				renderNoWrapSelect(c, mat, l.setSchemeSig, loc.T("settings.appearance.color_scheme"), schemeOpts, 220, false)
-			})
+			renderThemedSelect(c, uk, l.setSchemeSig, loc.T("settings.appearance.color_scheme"), schemeOpts, 240, false)
 		})
 
 		// Interface Language dropdown (Follow System / zh-CN / en / eo)
@@ -449,9 +445,7 @@ func (l *LauncherUI) renderSettingsAppearance(c *ui.Context, uk uikit.Kit, mat M
 		}
 		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
 			uk.SettingsFieldLabel(c, loc.T("settings.appearance.language"), "", "")
-			ui.Box().Style(style.Width(230), style.Shrink(0)).Children(func() {
-				renderNoWrapSelect(c, mat, l.setLangSig, loc.T("settings.appearance.language"), langOpts, 220, false)
-			})
+			renderThemedSelect(c, uk, l.setLangSig, loc.T("settings.appearance.language"), langOpts, 240, false)
 		})
 
 		// Scrollable & Searchable UI Font Family Picker (v0.1.5 REG-027: ALL installed system fonts via uk.SearchSelect!)
@@ -546,8 +540,8 @@ func (l *LauncherUI) renderSettingsStartup(c *ui.Context, uk uikit.Kit, mat Mate
 		}
 		uk.SettingsField(c, uikit.SettingsFieldOptions{Last: true}).Children(func() {
 			uk.SettingsFieldLabel(c, loc.T("settings.startup.taskbar_position"), "", loc.T("settings.startup.pin_to_taskbar"))
-			ui.Box().Key("taskbar-position-select").Style(style.Width(230), style.Shrink(0)).Children(func() {
-				renderNoWrapSelect(c, mat, l.setTaskbarPosSig, loc.T("settings.startup.taskbar_position"), posOpts, 220, false)
+			ui.Box().Key("taskbar-position-select").Style(style.Shrink(0)).Children(func() {
+				renderThemedSelect(c, uk, l.setTaskbarPosSig, loc.T("settings.startup.taskbar_position"), posOpts, 230, false)
 			})
 		})
 	})
@@ -690,9 +684,7 @@ func (l *LauncherUI) renderSurfaceHotkeySection(c *ui.Context, uk uikit.Kit, mat
 		}
 		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
 			uk.SettingsFieldLabel(c, loc.T("settings.hotkey.trigger"), "", "")
-			ui.Box().Style(style.Width(210), style.Shrink(0)).Children(func() {
-				renderNoWrapSelect(c, mat, trigSig, loc.T("settings.hotkey.trigger"), trigOpts, 200, false)
-			})
+			renderThemedSelect(c, uk, trigSig, loc.T("settings.hotkey.trigger"), trigOpts, 210, false)
 		})
 
 		// Row 3: Continuous Threshold Slider (150..1000ms, step=10, debounced!)
@@ -774,8 +766,8 @@ func (l *LauncherUI) renderSettingsSources(c *ui.Context, uk uikit.Kit, mat Mate
 		}
 		uk.SettingsField(c, uikit.SettingsFieldOptions{Last: true}).Children(func() {
 			uk.SettingsFieldLabel(c, loc.T("settings.indexing.mode.auto"), "", "")
-			ui.Box().Key("ntfs-mode-select").Style(style.Width(260), style.Shrink(0)).Children(func() {
-				renderNoWrapSelect(c, mat, l.setIndexModeSig, loc.T("settings.indexing.mode.auto"), modeOpts, 250, false)
+			ui.Box().Key("ntfs-mode-select").Style(style.Shrink(0)).Children(func() {
+				renderThemedSelect(c, uk, l.setIndexModeSig, loc.T("settings.indexing.mode.auto"), modeOpts, 260, false)
 			})
 		})
 	})
@@ -804,54 +796,58 @@ func (l *LauncherUI) renderSettingsSources(c *ui.Context, uk uikit.Kit, mat Mate
 
 		ui.Dynamic(func() {
 			vm := l.vm.Get()
-			statusByID := make(map[string]model.IndexStatus, len(vm.IndexStatuses))
-			for _, ist := range vm.IndexStatuses {
-				statusByID[ist.SourceID] = ist
-			}
 			modeByID := make(map[string]appcore.SourceModeView, len(vm.SourceModeViews))
 			for _, mv := range vm.SourceModeViews {
 				modeByID[mv.SourceID] = mv
 			}
 			for i, src := range vm.Sources {
 				src := src
-				st := statusByID[src.SourceID]
 				mv := modeByID[src.SourceID]
 				isLast := i == len(vm.Sources)-1
+				title := src.DisplayName
+				if title == "" {
+					title = src.NativeRoot
+				}
+				modeTag := loc.T("scan.progress.mode.walk")
+				if mv.EffectiveMode == model.SourceModeNTFSAccelerated {
+					modeTag = loc.T("scan.progress.mode.ntfs")
+				}
 				uk.SettingsField(c, uikit.SettingsFieldOptions{Last: isLast}).Children(func() {
 					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-						title := src.DisplayName
-						if title == "" {
-							title = src.NativeRoot
-						}
-						modeTag := loc.T("scan.progress.mode.walk")
-						if mv.EffectiveMode == model.SourceModeNTFSAccelerated {
-							modeTag = loc.T("scan.progress.mode.ntfs")
-						}
-						ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
-							ui.Text(title).Style(style.TextColor(palette.Text), style.FontSize(12), style.FontWeight(style.Weight(500)), style.MaxLines(1), style.Ellipsis("…"))
-							if st.State == model.SourceStateScanning || st.State == model.SourceStateRebuilding || st.State == model.SourceStateCatchingUp {
-								l.renderMiniTag(loc.Tf("scan.progress.scanning", title, st.Counts.Scanned, modeTag), sem.AccentSoft, palette.Accent)
-							} else if st.State == model.SourceStatePaused {
-								l.renderMiniTag(loc.Tf("scan.progress.paused", title), sem.WarningSoft, sem.Warning)
+						// Leaf status telemetry per source (reads ONLY l.sourceStatusSig so live scan counts NEVER rebuild Settings!)
+						ui.Dynamic(func() {
+							st := (*l.sourceStatusSig.Get())[src.SourceID]
+							ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
+								ui.Text(title).Style(style.TextColor(palette.Text), style.FontSize(12), style.FontWeight(style.Weight(500)), style.MaxLines(1), style.Ellipsis("…"))
+								if st.Stage == model.IndexStageCommitting {
+									l.renderMiniTag(loc.Tf("scan.progress.committing", title, st.Counts.Scanned), sem.AccentSoft, palette.Accent)
+								} else if st.State == model.SourceStateScanning || st.State == model.SourceStateRebuilding || st.State == model.SourceStateCatchingUp {
+									l.renderMiniTag(loc.Tf("scan.progress.scanning", title, st.Counts.Scanned, modeTag), sem.AccentSoft, palette.Accent)
+								} else if st.State == model.SourceStatePaused {
+									l.renderMiniTag(loc.Tf("scan.progress.paused", title), sem.WarningSoft, sem.Warning)
+								}
+							})
+							countVal := st.Counts.Indexed
+							if st.State == model.SourceStateScanning && st.Counts.Scanned > countVal {
+								countVal = st.Counts.Scanned
 							}
+							sub := fmt.Sprintf("%s · %s · %d", src.NativeRoot, SourceModeLabelLoc(loc, mv.EffectiveMode), countVal)
+							ui.Text(sub).Style(style.TextColor(palette.TextMuted), style.FontSize(11), style.MaxLines(1), style.Ellipsis("…"))
 						})
-						countVal := st.Counts.Indexed
-						if st.State == model.SourceStateScanning && st.Counts.Scanned > countVal {
-							countVal = st.Counts.Scanned
-						}
-						sub := fmt.Sprintf("%s · %s · %d", src.NativeRoot, SourceModeLabelLoc(loc, mv.EffectiveMode), countVal)
-						ui.Text(sub).Style(style.TextColor(palette.TextMuted), style.FontSize(11), style.MaxLines(1), style.Ellipsis("…"))
 					})
 					ui.Row().Style(style.Align(style.Center), style.Gap(2), style.Shrink(0)).Children(func() {
-						if st.State == model.SourceStatePaused {
-							renderIconBtn("src-resume-"+src.SourceID, svgPlay, loc.T("settings.indexing.resume"), 26, palette, sem, false, false, false, func() {
-								l.core.Dispatch(appcore.Action{Type: appcore.ActionResumeIndex, SourceID: src.SourceID})
-							})
-						} else {
-							renderIconBtn("src-pause-"+src.SourceID, svgPause, loc.T("settings.indexing.pause"), 26, palette, sem, false, false, false, func() {
-								l.core.Dispatch(appcore.Action{Type: appcore.ActionPauseIndex, SourceID: src.SourceID})
-							})
-						}
+						ui.Dynamic(func() {
+							st := (*l.sourceStatusSig.Get())[src.SourceID]
+							if st.State == model.SourceStatePaused {
+								renderIconBtn("src-resume-"+src.SourceID, svgPlay, loc.T("settings.indexing.resume"), 26, palette, sem, false, false, false, func() {
+									l.core.Dispatch(appcore.Action{Type: appcore.ActionResumeIndex, SourceID: src.SourceID})
+								})
+							} else {
+								renderIconBtn("src-pause-"+src.SourceID, svgPause, loc.T("settings.indexing.pause"), 26, palette, sem, false, false, false, func() {
+									l.core.Dispatch(appcore.Action{Type: appcore.ActionPauseIndex, SourceID: src.SourceID})
+								})
+							}
+						})
 						renderIconBtn("src-rebuild-"+src.SourceID, svgRefresh, loc.T("settings.indexing.rebuild"), 26, palette, sem, false, false, false, func() {
 							l.core.Dispatch(appcore.Action{Type: appcore.ActionRebuildIndex, SourceID: src.SourceID, RebuildScope: "all"})
 						})
@@ -864,9 +860,38 @@ func (l *LauncherUI) renderSettingsSources(c *ui.Context, uk uikit.Kit, mat Mate
 		})
 	})
 
-	// Section C: Content Indexing — ALL controls fully interactive & bound to real model.ContentPolicy FormatGroups (Fix #10)!
+	// Section C: Content Indexing — ALL controls + live leaf content extraction progress (v0.1.6 #221)!
 	uk.SettingsSectionCard(c, loc.T("settings.indexing.content_toggle"), nil, func() {
 		uk.SettingsToggleField(c, l.setContentEnabledSig, loc.T("settings.indexing.content_toggle"), "", loc.T("search.content.unconfigured.desc"), nil).Key("content-enable-toggle")
+
+		// Live leaf content extraction progress badge (reads ONLY l.contentStatusSig — zero rebuilds!)
+		ui.Dynamic(func() {
+			cs := l.contentStatusSig.Get()
+			if !cs.Active && cs.ProgressText == "" && cs.Extracted == 0 {
+				return
+			}
+			txt := cs.ProgressText
+			if txt == "" {
+				if cs.Active {
+					txt = loc.Tf("scan.progress.content_extracting", cs.Extracted, cs.Pending)
+				} else {
+					txt = loc.Tf("scan.progress.content_ready", cs.Extracted)
+				}
+			}
+			uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
+				fg := palette.TextMuted
+				if cs.Active {
+					fg = palette.Accent
+				}
+				ui.Text(txt).Key("settings-content-progress-text").Style(
+					style.Grow(1),
+					style.TextColor(fg),
+					style.FontSize(12),
+					style.FontWeight(style.Weight(500)),
+				)
+				uk.SettingsStatusBadge(c, txt, !cs.Active)
+			})
+		})
 
 		uk.SettingsField(c, uikit.SettingsFieldOptions{Stacked: true}).Children(func() {
 			uk.SettingsFieldLabel(c, loc.T("diag.formats"), "", "")

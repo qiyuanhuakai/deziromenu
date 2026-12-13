@@ -78,3 +78,13 @@ All regressions from `v0.0.1` through `v0.1.4` are locked permanently in `tests/
 | `REG-034` | Search `...` menu not anchored to pointer & arrow keys not scrolling `VirtualList` | UI / Search |
 | `REG-035` | Tray Quit leaving orphaned `deziromenud.exe` scanning process | Windows / Job Object |
 | `REG-036` | Alias out of sync between Search and Launchpad | AppCore / Search |
+| `REG-037` | Numeric scan updates triggering full UI rebuilds / closing menus | AppCore / UI |
+| `REG-038` | Scan completion stuck at final number & missing live content extraction progress | Engine / AppCore / UI |
+| `REG-039` | Launchpad stuck at 4 rows on tall resize & misaligned partial last page | UI / Launchpad |
+| `REG-040` | Non-themed hand-drawn gray Select boxes instead of `deziro-ui` `uk.Select` | UI / Theme |
+| `REG-041` | Fake floating taskbar pill instead of native Windows Taskbar Residency | UI / Taskbar |
+| `REG-042` | High idle background RAM in `deziromenud` & GUI icon/texture caches | Engine / Desktop / UI |
+| `REG-043` | Windows Liquid Glass losing blur when unfocused (DWM Acrylic fallback) | Windows / Theme |
+| `REG-044` | Flat per-folder right-click menu overload instead of `Move to Folder` submenu | UI / Launchpad |
+| `REG-045` | Full drive rescan on every restart instead of serving cached `DZN2` + USN delta | Engine / Persistence |
+| `REG-046` | Summoned Search/Launchpad window failing to rise to foreground Z-order | Desktop / Windows |

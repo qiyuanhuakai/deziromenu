@@ -26,6 +26,7 @@ import (
 // - Partial results NEVER emit a NextCursor.
 // - Distinguishes zero-match from unconfigured, building, offline, permission-denied, or corrupt sources.
 func (e *Engine) Search(ctx context.Context, req model.SearchRequest) model.SearchBatch {
+	e.touchActivity()
 	if req.Limit <= 0 {
 		req.Limit = protocol.DefaultBatchLimit
 	}

@@ -128,7 +128,7 @@ func (l *LauncherUI) renderSearchInputRow(c *ui.Context, uk uikit.Kit, sem Seman
 
 func (l *LauncherUI) renderScopeTabsAndStatus(c *ui.Context, palette *ui.Theme, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
 	scopes := AllScopesFor(loc)
-	searching := vm.SearchInProgress || vm.LoadingApps || vm.LoadingFiles || vm.LoadingContent
+	isContentScope := vm.Scope == model.ScopeContent
 
 	ui.Column().Key("scope-tabs-wrap").Style(style.Width(style.Percent(100)), style.Gap(4), style.Shrink(0)).Children(func() {
 		ui.Row().Key("scope-tabs").
@@ -155,91 +155,162 @@ func (l *LauncherUI) renderScopeTabsAndStatus(c *ui.Context, palette *ui.Theme, 
 
 				ui.Box().Style(style.Grow(1))
 
-				// Live Directory Scan / NTFS Acceleration Progress Pill (Fix #7)
-				if vm.IndexingActive {
-					scanText := vm.IndexingSummaryText
-					if scanText == "" {
-						srcLabel := vm.IndexingSourceLabel
-						if srcLabel == "" {
-							srcLabel = "…"
+				// Leaf telemetry pill: reads ONLY l.scanStatusSig & l.contentStatusSig (v0.1.6 REG-037/038:
+				// live scan, committing, and content extraction counts update cleanly WITHOUT rebuilding root!)
+				ui.Dynamic(func() {
+					sc := l.scanStatusSig.Get()
+					cs := l.contentStatusSig.Get()
+					if isContentScope && (cs.Active || cs.ProgressText != "") {
+						bg, fg := sem.BadgeBg, palette.TextMuted
+						if cs.Active {
+							bg, fg = sem.AccentSoft, palette.Accent
 						}
-						modeTag := loc.T("scan.progress.mode.walk")
-						if vm.IndexingMode == model.SourceModeNTFSAccelerated {
-							modeTag = loc.T("scan.progress.mode.ntfs")
-						}
-						scanText = loc.Tf("scan.progress.scanning", srcLabel, vm.IndexingScannedCount, modeTag)
+						ui.Row().Key("content-indexing-status-pill").
+							Role(ui.RoleStatus).
+							Style(
+								style.Padding(2, 8),
+								style.Radius(999),
+								style.Background(bg),
+								style.Align(style.Center),
+								style.Gap(5),
+								style.Shrink(0),
+							).Children(func() {
+							if cs.Active {
+								ui.Box().Style(style.Width(6), style.Height(6), style.Radius(999), style.Background(palette.Accent))
+							}
+							txt := cs.ProgressText
+							if txt == "" {
+								if cs.Active {
+									txt = loc.Tf("scan.progress.content_extracting", cs.Extracted, cs.Pending)
+								} else {
+									txt = loc.Tf("scan.progress.content_ready", cs.Extracted)
+								}
+							}
+							ui.Text(txt).Style(
+								style.TextColor(fg),
+								style.FontSize(11),
+								style.FontWeight(style.Weight(500)),
+							)
+						})
+						return
 					}
-					ui.Row().Key("indexing-status-pill").
-						Role(ui.RoleStatus).
-						Style(
-							style.Padding(2, 8),
-							style.Radius(999),
-							style.Background(sem.AccentSoft),
-							style.Align(style.Center),
-							style.Gap(5),
-							style.Shrink(0),
-						).Children(func() {
-						ui.Box().Style(style.Width(6), style.Height(6), style.Radius(999), style.Background(palette.Accent))
-						ui.Text(scanText).Style(
-							style.TextColor(palette.Accent),
-							style.FontSize(11),
-							style.FontWeight(style.Weight(500)),
-						)
-					})
-				}
-
-				// Live Search Progress / Elapsed Time Status (Fix #7)
-				if searching {
-					ui.Row().Key("search-status-searching").
-						Role(ui.RoleStatus).
-						Busy(true).
-						Style(style.Align(style.Center), style.Gap(5), style.Shrink(0)).
-						Children(func() {
+					if sc.Active {
+						scanText := sc.SummaryText
+						if scanText == "" {
+							srcLabel := sc.SourceLabel
+							if srcLabel == "" {
+								srcLabel = "…"
+							}
+							if sc.Stage == model.IndexStageCommitting {
+								scanText = loc.Tf("scan.progress.committing", srcLabel, sc.ScannedCount)
+							} else {
+								modeTag := loc.T("scan.progress.mode.walk")
+								if sc.Mode == model.SourceModeNTFSAccelerated {
+									modeTag = loc.T("scan.progress.mode.ntfs")
+								}
+								scanText = loc.Tf("scan.progress.scanning", srcLabel, sc.ScannedCount, modeTag)
+							}
+						}
+						ui.Row().Key("indexing-status-pill").
+							Role(ui.RoleStatus).
+							Style(
+								style.Padding(2, 8),
+								style.Radius(999),
+								style.Background(sem.AccentSoft),
+								style.Align(style.Center),
+								style.Gap(5),
+								style.Shrink(0),
+							).Children(func() {
 							ui.Box().Style(style.Width(6), style.Height(6), style.Radius(999), style.Background(palette.Accent))
-							ui.Text(loc.T("search.status.searching")).Style(
+							ui.Text(scanText).Style(
 								style.TextColor(palette.Accent),
 								style.FontSize(11),
 								style.FontWeight(style.Weight(500)),
 							)
 						})
-				} else if !vm.IsEmptyInput {
-					totalShown := int64(len(vm.FlatResults))
-					if vm.ResultCount.Matched != nil && *vm.ResultCount.Matched > totalShown {
-						totalShown = *vm.ResultCount.Matched
+					} else if cs.Active {
+						txt := cs.ProgressText
+						if txt == "" {
+							txt = loc.Tf("scan.progress.content_extracting", cs.Extracted, cs.Pending)
+						}
+						ui.Row().Key("content-indexing-status-pill").
+							Role(ui.RoleStatus).
+							Style(
+								style.Padding(2, 8),
+								style.Radius(999),
+								style.Background(sem.AccentSoft),
+								style.Align(style.Center),
+								style.Gap(5),
+								style.Shrink(0),
+							).Children(func() {
+							ui.Box().Style(style.Width(6), style.Height(6), style.Radius(999), style.Background(palette.Accent))
+							ui.Text(txt).Style(
+								style.TextColor(palette.Accent),
+								style.FontSize(11),
+								style.FontWeight(style.Weight(500)),
+							)
+						})
 					}
-					ui.Text(loc.Tf("search.status.done", totalShown, vm.SearchElapsedMs)).
-						Key("search-status-done").
-						Role(ui.RoleStatus).
-						Style(
-							style.TextColor(palette.TextMuted),
-							style.FontSize(11),
-							style.Shrink(0),
-						)
-				}
+				})
+
+				// Leaf Live Search Progress / Elapsed Time Status (reads ONLY l.searchStatusSig!)
+				ui.Dynamic(func() {
+					ss := l.searchStatusSig.Get()
+					if ss.Searching {
+						ui.Row().Key("search-status-searching").
+							Role(ui.RoleStatus).
+							Busy(true).
+							Style(style.Align(style.Center), style.Gap(5), style.Shrink(0)).
+							Children(func() {
+								ui.Box().Style(style.Width(6), style.Height(6), style.Radius(999), style.Background(palette.Accent))
+								ui.Text(loc.T("search.status.searching")).Style(
+									style.TextColor(palette.Accent),
+									style.FontSize(11),
+									style.FontWeight(style.Weight(500)),
+								)
+							})
+					} else if !ss.IsEmptyInput {
+						ui.Text(loc.Tf("search.status.done", ss.TotalShown, ss.ElapsedMs)).
+							Key("search-status-done").
+							Role(ui.RoleStatus).
+							Style(
+								style.TextColor(palette.TextMuted),
+								style.FontSize(11),
+								style.Shrink(0),
+							)
+					}
+				})
 			})
 
-		// Subtle 2px accent activity strip while searching or indexing
-		if searching || vm.IndexingActive {
-			ui.Box().Key("search-progress-bar").
-				Style(
-					style.Width(style.Percent(100)),
-					style.Height(2),
-					style.Radius(999),
-					style.Background(sem.AccentSoft),
-					style.Overflow(style.Clip),
-				).Children(func() {
-				barWidth := style.Percent(45)
-				if searching {
-					barWidth = style.Percent(68)
-				}
-				ui.Box().Style(
-					style.Width(barWidth),
-					style.Height(2),
-					style.Radius(999),
-					style.Background(palette.Accent),
-				)
-			})
-		}
+		// Subtle 2px leaf accent activity strip while searching, scanning, or extracting content
+		ui.Dynamic(func() {
+			sc := l.scanStatusSig.Get()
+			cs := l.contentStatusSig.Get()
+			ss := l.searchStatusSig.Get()
+			if ss.Searching || sc.Active || cs.Active {
+				ui.Box().Key("search-progress-bar").
+					Style(
+						style.Width(style.Percent(100)),
+						style.Height(2),
+						style.Radius(999),
+						style.Background(sem.AccentSoft),
+						style.Overflow(style.Clip),
+					).Children(func() {
+					barWidth := style.Percent(45)
+					if ss.Searching {
+						barWidth = style.Percent(68)
+					} else if sc.Stage == model.IndexStageCommitting {
+						barWidth = style.Percent(88)
+					}
+					ui.Box().Style(
+						style.Width(barWidth),
+						style.Height(2),
+						style.Radius(999),
+						style.Background(palette.Accent),
+					)
+				})
+			}
+		})
 	})
 	_ = c
 }
@@ -573,11 +644,32 @@ func (l *LauncherUI) renderContentEmptyState(c *ui.Context, uk uikit.Kit, sem Se
 				l.SetSettingsTab("sources")
 				l.core.Dispatch(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewSettings})
 			})
-		} else if vm.ContentCoverageSummary != "" {
-			ui.Text(vm.ContentCoverageSummary).Style(
-				style.TextColor(palette.TextMuted),
-				style.FontSize(12),
-			)
+		} else {
+			// Live leaf content extraction progress inside the Content tab (v0.1.6 #221)
+			ui.Dynamic(func() {
+				cs := l.contentStatusSig.Get()
+				txt := cs.ProgressText
+				if txt == "" {
+					if cs.Active {
+						txt = loc.Tf("scan.progress.content_extracting", cs.Extracted, cs.Pending)
+					} else if cs.Extracted > 0 {
+						txt = loc.Tf("scan.progress.content_ready", cs.Extracted)
+					} else {
+						txt = vm.ContentCoverageSummary
+					}
+				}
+				if txt != "" {
+					fg := palette.TextMuted
+					if cs.Active {
+						fg = palette.Accent
+					}
+					ui.Text(txt).Key("content-empty-progress-text").Style(
+						style.TextColor(fg),
+						style.FontSize(12),
+						style.FontWeight(style.Weight(500)),
+					)
+				}
+			})
 		}
 		_ = sem
 	})
@@ -1006,18 +1098,32 @@ func (l *LauncherUI) renderSearchFooter(palette *ui.Theme, sem SemanticColors, m
 			loc.T("shortcut.hint.esc"),
 		)).Style(style.TextColor(palette.TextMuted), style.FontSize(11))
 		ui.Box().Style(style.Grow(1))
-		if vm.IndexingSummaryText != "" {
-			color := palette.TextMuted
-			if vm.IndexingActive {
-				color = palette.Accent
+		// Leaf scan/content telemetry summary in footer (reads ONLY l.scanStatusSig / l.contentStatusSig!)
+		ui.Dynamic(func() {
+			sc := l.scanStatusSig.Get()
+			cs := l.contentStatusSig.Get()
+			txt := sc.SummaryText
+			active := sc.Active
+			if vm.Scope == model.ScopeContent && cs.ProgressText != "" {
+				txt = cs.ProgressText
+				active = cs.Active
+			} else if !sc.Active && cs.Active && cs.ProgressText != "" {
+				txt = cs.ProgressText
+				active = true
 			}
-			ui.Text(vm.IndexingSummaryText).Key("search-footer-scan-progress").Style(
-				style.TextColor(color),
-				style.FontSize(11),
-				style.MaxLines(1),
-				style.Ellipsis("…"),
-			)
-		}
+			if txt != "" {
+				color := palette.TextMuted
+				if active {
+					color = palette.Accent
+				}
+				ui.Text(txt).Key("search-footer-scan-progress").Style(
+					style.TextColor(color),
+					style.FontSize(11),
+					style.MaxLines(1),
+					style.Ellipsis("…"),
+				)
+			}
+		})
 		ui.Text(fmt.Sprintf("%s · %s",
 			loc.T("settings.material."+string(mat.Material)),
 			FormatHotkeyBindingLoc(loc, vm.SearchHotkey),

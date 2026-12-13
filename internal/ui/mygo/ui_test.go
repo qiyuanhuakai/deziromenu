@@ -127,8 +127,9 @@ func (s *stubDesktop) SetAutostart(context.Context, bool) error    { return nil 
 func (s *stubDesktop) DefaultSearchRoots(context.Context) []desktop.SuggestedRoot {
 	return []desktop.SuggestedRoot{{Label: "Documents", NativePath: `C:\Users\demo\Documents`, Recommended: true}}
 }
-func (s *stubDesktop) SystemTheme(context.Context) string { return "light" }
-func (s *stubDesktop) DispatchMain(fn func())             { fn() }
+func (s *stubDesktop) SystemTheme(context.Context) string     { return "light" }
+func (s *stubDesktop) BringWindowToFront(_ uintptr, _ bool)   {}
+func (s *stubDesktop) DispatchMain(fn func())                 { fn() }
 
 func newTestCore(t *testing.T) *appcore.Core {
 	t.Helper()
@@ -756,9 +757,9 @@ func TestAliasLabelTruncationAndLiquidGlassDistinctFromAcrylic(t *testing.T) {
 }
 
 func TestLaunchpadLabelLengthResizesTileAndGridLayout(t *testing.T) {
-	shortCols, shortRows, shortW := launchpadGridDims(40, 8)
-	defCols, _, defW := launchpadGridDims(40, 12)
-	longCols, longRows, longW := launchpadGridDims(40, 22)
+	shortCols, shortRows, shortW, _ := launchpadGridDims(920, 640, 40, 8)
+	defCols, _, defW, _ := launchpadGridDims(920, 640, 40, 12)
+	longCols, longRows, longW, _ := launchpadGridDims(920, 640, 40, 22)
 
 	if !(shortW < defW && defW < longW) {
 		t.Fatalf("expected tile width to scale strictly with label length: short=%v def=%v long=%v", shortW, defW, longW)
@@ -768,6 +769,172 @@ func TestLaunchpadLabelLengthResizesTileAndGridLayout(t *testing.T) {
 	}
 	if shortCols*shortRows <= longCols*longRows {
 		t.Fatalf("expected PageSize to increase for shorter labels: short=%d long=%d", shortCols*shortRows, longCols*longRows)
+	}
+}
+
+func TestLaunchpadDynamicRowsAndLastPageAlignment(t *testing.T) {
+	// Stretching window taller from 640 -> 960 MUST grow Launchpad row count from 4 -> 6+ (REG-039)!
+	cols640, rows640, tileW640, tileH640 := launchpadGridDims(920, 640, 40, 12)
+	cols960, rows960, _, _ := launchpadGridDims(920, 960, 40, 12)
+	if cols640 != cols960 {
+		t.Fatalf("same width should keep cols identical: %d vs %d", cols640, cols960)
+	}
+	if rows640 != 4 || rows960 < 6 {
+		t.Fatalf("expected 640px height -> 4 rows and 960px height -> >=6 rows, got %d -> %d (tile=%vx%v)", rows640, rows960, tileW640, tileH640)
+	}
+
+	// Render a Launchpad with 29 apps on 920x640 (24 on page 0, 5 on partial last page 1) ->
+	// last page keeps exact 6-col top-left row alignment with fixed tileH & spacer padding!
+	apps := make([]model.AppEntry, 29)
+	for i := 0; i < 29; i++ {
+		apps[i] = model.AppEntry{
+			AppID:       fmt.Sprintf("app:win:grid-%02d", i),
+			DisplayName: fmt.Sprintf("GridApp %02d", i),
+			Origin:      model.AppOriginWindows,
+			SourceKind:  model.AppSourceSystem,
+			LaunchTarget: model.LaunchTarget{
+				Kind:       model.LaunchTargetExecutable,
+				Executable: &model.ExecutableRef{Path: fmt.Sprintf(`C:\Apps\grid%02d.exe`, i)},
+			},
+		}
+	}
+	desk := &stubDesktop{apps: apps}
+	paths, err := persistence.ResolvePaths(persistence.PathOptions{PortableDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("ResolvePaths: %v", err)
+	}
+	core, err := appcore.New(appcore.CoreOptions{Paths: paths, Desktop: desk, DisableReconnectLoop: true})
+	if err != nil {
+		t.Fatalf("appcore.New: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() { cancel(); core.Close() })
+	core.Start(ctx)
+
+	lui := NewLauncherUI(core, HostHooks{})
+	t.Cleanup(lui.Close)
+	tt := ui.NewTester(lui.Render, 920, 640)
+	t.Cleanup(tt.Close)
+
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionCompleteOnboarding, Onboarding: &appcore.OnboardingInput{}})
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenLaunchpad})
+	waitForCond(t, tt, "page size 24 synced", func() bool {
+		return core.Snapshot().Launchpad.PageSize == 24 && core.Snapshot().Launchpad.TotalPages == 2
+	})
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionLaunchpadSetPage, Page: 1})
+	waitForCond(t, tt, "partial last page renders 5 items", func() bool {
+		return core.Snapshot().Launchpad.Page == 1 && len(core.Snapshot().Launchpad.PageApps) == 5
+	})
+	tt.Frame()
+
+	// Resize taller to 920x960 -> PageSize grows dynamically to cols*rows960 (>= 36)!
+	lui.SetWindowSize(920, 960)
+	waitForCond(t, tt, "resized tall window increases Launchpad PageSize", func() bool {
+		return core.Snapshot().Launchpad.PageSize == cols960*rows960
+	})
+}
+
+func TestNumericScanUpdatesNeverCloseDropdownOrRebuildShell(t *testing.T) {
+	core := newTestCore(t)
+	lui := NewLauncherUI(core, HostHooks{})
+	t.Cleanup(lui.Close)
+	tt := ui.NewTester(lui.Render, 920, 640)
+	t.Cleanup(tt.Close)
+
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetLanguage, Language: model.LangZhCN})
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionCompleteOnboarding, Onboarding: &appcore.OnboardingInput{}})
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenSearch})
+	waitForCond(t, tt, "initial launcher mounted", func() bool {
+		return lui.vmInitialized && lui.vm.Peek() != nil && lui.vm.Peek().ActiveView == appcore.ViewLauncher
+	})
+	tt.Frame()
+
+	// Open a context menu signal and snapshot structural rebuild count + shellKey
+	menuSig := lui.contextMenuSignal("rc:test-item")
+	menuSig.Set(true)
+	beforeRebuilds := lui.StructuralRebuildCount()
+	beforeShell := lui.shellKey.Peek()
+	base := core.Snapshot()
+
+	// Fire 30 rapid telemetry-only snapshots (Revision increments, StructuralRevision stays CONSTANT!)
+	for i := 1; i <= 30; i++ {
+		snap := base
+		snap.Revision = base.Revision + uint64(i)
+		snap.StructuralRevision = base.StructuralRevision // CONSTANT!
+		snap.IndexingActive = i < 30
+		snap.IndexingStage = model.IndexStageScanning
+		if i == 29 {
+			snap.IndexingStage = model.IndexStageCommitting
+		}
+		snap.IndexingScannedCount = int64(i * 4000)
+		snap.IndexingSummaryText = fmt.Sprintf("正在扫描 C:\\ (%d 项 · NTFS 加速)…", i*4000)
+		snap.ContentIndexingActive = i < 30
+		snap.ContentExtractedCount = int64(i * 10)
+		snap.ContentPendingCount = int64((30 - i) * 10)
+		snap.ContentProgressText = fmt.Sprintf("正在构建正文索引 · 已提取 %d / 待提取 %d", i*10, (30-i)*10)
+		lui.applySnapshotOnUI(snap)
+		tt.Frame()
+	}
+
+	if got := lui.StructuralRebuildCount(); got != beforeRebuilds {
+		t.Fatalf("REG-037 VIOLATION: 30 numeric telemetry ticks triggered %d structural ViewModel rebuilds (want 0)", got-beforeRebuilds)
+	}
+	if got := lui.shellKey.Peek(); got != beforeShell {
+		t.Fatalf("REG-037 VIOLATION: shellKey changed on numeric telemetry ticks: %q -> %q", beforeShell, got)
+	}
+	if !menuSig.Peek() {
+		t.Fatalf("REG-037 VIOLATION: open context menu was closed by numeric scan progress updates!")
+	}
+	if got := lui.scanStatusSig.Peek().ScannedCount; got != 120000 {
+		t.Fatalf("expected leaf scanStatusSig to update live to 120000, got %d", got)
+	}
+	if got := lui.contentStatusSig.Peek().Extracted; got != 300 {
+		t.Fatalf("expected leaf contentStatusSig to update live to 300, got %d", got)
+	}
+}
+
+func TestLaunchpadFolderSubmenuCompact(t *testing.T) {
+	core := newTestCore(t)
+	lui := NewLauncherUI(core, HostHooks{})
+	t.Cleanup(lui.Close)
+	tt := ui.NewTester(lui.Render, 920, 640)
+	t.Cleanup(tt.Close)
+
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetLanguage, Language: model.LangZhCN})
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionCompleteOnboarding, Onboarding: &appcore.OnboardingInput{}})
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenLaunchpad})
+	tt.Frame()
+
+	// Seed 12 folders in ViewModel snapshot and inspect Launchpad tile right-click menu
+	snap := core.Snapshot()
+	snap.Launchpad.Folders = make([]appcore.LaunchpadFolderView, 12)
+	for i := 0; i < 12; i++ {
+		snap.Launchpad.Folders[i] = appcore.LaunchpadFolderView{
+			Folder: model.LaunchpadFolder{ID: fmt.Sprintf("f-%d", i), Name: fmt.Sprintf("Folder %02d", i)},
+		}
+	}
+	lui.vm.Set(&snap)
+	loc := i18n.New(model.LangZhCN, "")
+	actions := lui.buildAppTileContextActions(loc, snap.CatalogApps[0])
+
+	// Top-level menu MUST stay compact (<= 8 items) with ONE "移入文件夹" submenu holding all 12 folders + "新建文件夹…"
+	if len(actions) > 8 {
+		t.Fatalf("REG-044 VIOLATION: top-level Launchpad context menu bloated to %d items with 12 folders", len(actions))
+	}
+	foundSubmenu := false
+	for _, act := range actions {
+		if act.Label == loc.T("folder.move_to_submenu") {
+			foundSubmenu = true
+			if len(act.Children) != 13 {
+				t.Fatalf("expected 13 submenu items (1 New Folder + 12 folders), got %d", len(act.Children))
+			}
+			if act.Children[0].Label != loc.T("folder.new_from_app") {
+				t.Fatalf("expected first submenu item %q, got %q", loc.T("folder.new_from_app"), act.Children[0].Label)
+			}
+		}
+	}
+	if !foundSubmenu {
+		t.Fatalf("expected compact %q submenu in Launchpad right-click menu", loc.T("folder.move_to_submenu"))
 	}
 }
 

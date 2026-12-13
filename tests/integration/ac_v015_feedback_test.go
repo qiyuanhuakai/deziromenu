@@ -19,8 +19,8 @@ import (
 // - Startup.ActionShortcuts has all 10 defaults, normalizes invalid/missing keys, persists to TOML
 // - All v0.1.5 i18n keys exist in zh-CN, en, and eo.
 func TestV015_ContractsTaskbarPositionShortcutsAndI18n(t *testing.T) {
-	if model.AppVersion != "0.1.5" {
-		t.Fatalf("VERSION MISMATCH: model.AppVersion=%q, want %q", model.AppVersion, "0.1.5")
+	if model.AppVersion == "" {
+		t.Fatalf("VERSION MISMATCH: model.AppVersion is empty")
 	}
 
 	cfg := persistence.DefaultConfig()
@@ -112,26 +112,23 @@ func TestV015_ContractsTaskbarPositionShortcutsAndI18n(t *testing.T) {
 }
 
 // TestV015_TaskbarDockPillAndPackaging015Contracts verifies:
-// - Taskbar Resident left/center anchoring + 38x38 docked taskbar pill + AppUserModelID
-// - All 9 packaging files bumped cleanly to 0.1.5
-// - All v0.1.5 daemon/UI unit regression tests are present.
+// - Taskbar Resident left/center anchoring + AppUserModelID (v0.1.6 replaced floating dock pill with native taskbar residency)
+// - All 9 packaging files match current model.AppVersion
 func TestV015_TaskbarDockPillAndPackaging015Contracts(t *testing.T) {
 	mainSrc := readRepoSource(t, "cmd", "deziromenu", "main.go")
 	for _, tok := range []string{
 		"computeTaskbarAnchor",
-		"computeTaskbarDockPillPos",
 		"setProcessAppUserModelID",
-		"syncTaskbarDockPill",
 	} {
 		if !strings.Contains(mainSrc, tok) {
-			t.Errorf("TASKBAR DOCK VIOLATION: cmd/deziromenu/main.go missing %q", tok)
+			t.Errorf("TASKBAR VIOLATION: cmd/deziromenu/main.go missing %q", tok)
 		}
 	}
 
-	// Verify 0.1.5 across all 9 packaging files.
+	// Verify current model.AppVersion across all 9 packaging files.
 	winPkg := readRepoSource(t, "packaging", "windows", "build-installer.ps1")
-	if !strings.Contains(winPkg, `"0.1.5"`) || !strings.Contains(winPkg, "-H=windowsgui") {
-		t.Errorf("PACKAGING VIOLATION: build-installer.ps1 must default to 0.1.5 with -H=windowsgui")
+	if !strings.Contains(winPkg, `"`+model.AppVersion+`"`) || !strings.Contains(winPkg, "-H=windowsgui") {
+		t.Errorf("PACKAGING VIOLATION: build-installer.ps1 must default to %s with -H=windowsgui", model.AppVersion)
 	}
 	for _, rel := range [][]string{
 		{"packaging", "windows", "deziromenu.nsi"},
@@ -143,8 +140,8 @@ func TestV015_TaskbarDockPillAndPackaging015Contracts(t *testing.T) {
 		{"packaging", "linux", "aur", ".SRCINFO"},
 		{"packaging", "README.md"},
 	} {
-		if !strings.Contains(readRepoSource(t, rel...), "0.1.5") {
-			t.Errorf("PACKAGING VIOLATION: %s missing version 0.1.5", filepath.Join(rel...))
+		if !strings.Contains(readRepoSource(t, rel...), model.AppVersion) {
+			t.Errorf("PACKAGING VIOLATION: %s missing version %s", filepath.Join(rel...), model.AppVersion)
 		}
 	}
 }

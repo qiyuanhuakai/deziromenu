@@ -175,4 +175,11 @@ func TestWindowsListSystemFontsAndTaskbarBounds(t *testing.T) {
 	if tb.ScreenW <= 0 || tb.ScreenH <= 0 || tb.WorkW <= 0 || tb.WorkH <= 0 || tb.Scale <= 0 {
 		t.Fatalf("expected positive TaskbarBounds dimensions & scale, got %+v", tb)
 	}
+
+	// Verify v0.1.6 BringWindowToFront zero-handle safety and 6 MiB icon cache budget.
+	p.BringWindowToFront(0, false)
+	ForceForegroundWindow(0, true)
+	if desktop.DefaultIconCacheMaxBytes != 6<<20 {
+		t.Fatalf("expected DefaultIconCacheMaxBytes == 6 MiB, got %d", desktop.DefaultIconCacheMaxBytes)
+	}
 }

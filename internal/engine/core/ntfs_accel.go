@@ -485,12 +485,27 @@ func (e *Engine) PollNTFSJournal(ctx context.Context, sourceID string) error {
 		}
 	}
 	cur.status.Counts.Indexed = e.countEntriesForSourceLocked(sourceID)
+	cur.status.Mode = model.SourceModeNTFSAccelerated
+	if cur.status.State != model.SourceStatePaused {
+		cur.status.State = model.SourceStateReady
+		cur.status.Stage = model.IndexStageReady
+		cur.status.Reason = ""
+	}
+	now := time.Now().UTC()
+	cur.lastReadyUnix = now.Unix()
+	cur.status.LastSyncTime = &now
+	cur.status.CheckpointTime = &now
+	if cpNew.NextUSN != cp.NextUSN || cpNew.JournalID != cp.JournalID || changed {
+		_ = e.saveStateLocked()
+	}
+	stSnap := cur.status
 	e.mu.Unlock()
 
 	if changed {
 		e.nameQueryCache.Clear()
 		_ = e.publishSnapshot()
 	}
+	e.publishEvent(protocol.EventIndexStatus, stSnap)
 	return nil
 }
 

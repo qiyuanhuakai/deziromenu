@@ -169,6 +169,7 @@ type Core struct {
 	reconnectTimer      *time.Timer
 	ntfsPollCancel      context.CancelFunc
 	scanPollCancel      context.CancelFunc
+	idleGCTimer         *time.Timer
 	recentErrors        map[model.ErrorCode]int
 	startedAt           time.Time
 	rawFileResults      []model.SearchItem
@@ -284,6 +285,7 @@ func New(opts CoreOptions) (*Core, error) {
 
 	c.vm = ViewModel{
 		Revision:               1,
+		StructuralRevision:     1,
 		Surface:                model.SurfaceSearch,
 		ActiveView:             initialView,
 		Launchpad:              LaunchpadViewModel{UnifiedFilter: "all", PageSize: defaultLaunchpadPageSize, TotalPages: 1},
@@ -530,13 +532,14 @@ func (c *Core) run() {
 			return
 		case env := <-c.actionCh:
 			err := c.handleActionLocked(env.action)
-			c.publishLocked()
+			structural := env.action.Type != ActionDismissToast
+			c.publishLocked(structural)
 			if env.done != nil {
 				env.done <- err
 			}
 		case ev := <-c.eventCh:
-			c.handleInternalEventLocked(ev)
-			c.publishLocked()
+			structural := c.handleInternalEventLocked(ev)
+			c.publishLocked(structural)
 		}
 	}
 }
@@ -545,6 +548,10 @@ func (c *Core) cleanupTimersLocked() {
 	if c.toastTimer != nil {
 		c.toastTimer.Stop()
 		c.toastTimer = nil
+	}
+	if c.idleGCTimer != nil {
+		c.idleGCTimer.Stop()
+		c.idleGCTimer = nil
 	}
 	if c.searchTimer != nil {
 		c.searchTimer.Stop()
@@ -579,8 +586,11 @@ func (c *Core) emitInternal(ev internalEvent) {
 	}
 }
 
-func (c *Core) publishLocked() {
+func (c *Core) publishLocked(structural bool) {
 	c.vm.Revision++
+	if structural {
+		c.vm.StructuralRevision++
+	}
 	snap := c.vm.Clone()
 	c.latestSnap.Store(&snap)
 
@@ -607,6 +617,7 @@ func (c *Core) publishLocked() {
 func (c *Core) handleActionLocked(a Action) error {
 	switch a.Type {
 	case ActionPanelShown:
+		c.cancelIdleGCLocked()
 		c.vm.PanelVisible = true
 		c.vm.ResolvedTheme = resolveColorScheme(c.config.Appearance.ColorScheme, c.desktop.SystemTheme(c.loopCtx))
 		c.spawnCapabilitiesProbe()
@@ -615,11 +626,19 @@ func (c *Core) handleActionLocked(a Action) error {
 	case ActionPanelHidden:
 		c.vm.PanelVisible = false
 		c.cancelInFlightSearchLocked()
+		if c.vm.IsEmptyInput {
+			c.rawFileResults = nil
+			c.vm.FileResults = nil
+			c.vm.ContentResults = nil
+			c.vm.FlatResults = nil
+		}
 		c.desktop.ReleaseHiddenCaches()
 		c.triggerLowMemoryOnHideLocked()
+		c.scheduleIdleGCLocked()
 		return nil
 
 	case ActionOpenSearch:
+		c.cancelIdleGCLocked()
 		c.vm.Surface = model.SurfaceSearch
 		c.vm.ActiveView = ViewLauncher
 		c.vm.PanelVisible = true
@@ -628,6 +647,7 @@ func (c *Core) handleActionLocked(a Action) error {
 		return nil
 
 	case ActionOpenLaunchpad:
+		c.cancelIdleGCLocked()
 		c.vm.Surface = model.SurfaceLaunchpad
 		c.vm.ActiveView = ViewLauncher
 		c.vm.PanelVisible = true
@@ -1258,12 +1278,12 @@ func (c *Core) handleActionLocked(a Action) error {
 	}
 }
 
-func (c *Core) handleInternalEventLocked(ev internalEvent) {
+func (c *Core) handleInternalEventLocked(ev internalEvent) bool {
 	switch ev.kind {
 	case evAppsDiscovered:
 		if ev.err != nil {
 			c.recordErrorLocked(model.ErrInternal)
-			return
+			return false
 		}
 		c.catalog.MergeDiscovered(ev.discoveredApps)
 		c.catalog.RevalidateManualApps(func(ent model.AppEntry) (bool, string) {
@@ -1271,27 +1291,33 @@ func (c *Core) handleInternalEventLocked(ev internalEvent) {
 		})
 		c.refreshCatalogViewsAndQueryLocked()
 		c.spawnPrewarmAppIconsLocked()
+		return true
 
 	case evSearchBatch:
 		c.handleSearchBatchEventLocked(ev)
+		return true
 
 	case evActionCompleted:
 		c.handleActionCompletedLocked(ev)
+		return true
 
 	case evBackendConnected:
 		c.handleBackendConnectedLocked(ev)
+		return true
 
 	case evBackendDisconnected:
 		c.handleBackendDisconnectedLocked(ev.err)
+		return true
 
 	case evBackendSourcesLoaded:
-		c.handleBackendSourcesLoadedLocked(ev)
+		return c.handleBackendSourcesLoadedLocked(ev)
 
 	case evBackendEvent:
-		c.handleProtocolEventLocked(ev.protocolFrame)
+		return c.handleProtocolEventLocked(ev.protocolFrame)
 
 	case evDiagnosticsLoaded:
 		c.handleDiagnosticsLoadedLocked(ev)
+		return true
 
 	case evAutostartLoaded:
 		if ev.err == nil {
@@ -1299,6 +1325,7 @@ func (c *Core) handleInternalEventLocked(ev internalEvent) {
 			c.config.Startup.LaunchOnLogin = ev.autostart
 			c.vm.Config = c.config
 		}
+		return true
 
 	case evCapabilitiesLoaded:
 		if ev.desktopCap != nil {
@@ -1306,6 +1333,7 @@ func (c *Core) handleInternalEventLocked(ev internalEvent) {
 			c.vm.Capabilities.Desktop = &cp
 			c.vm.ResolvedMaterial = resolveThemeMaterial(c.config.Appearance.Material, &cp)
 		}
+		return true
 
 	case evHotkeyUpdated:
 		if ev.hotkeySt != nil {
@@ -1317,6 +1345,7 @@ func (c *Core) handleInternalEventLocked(ev internalEvent) {
 				c.vm.Capabilities.Desktop.HotkeyReason = ev.hotkeySt.Reason
 			}
 		}
+		return true
 
 	case evSurfaceHotkeyUpdated:
 		if ev.hotkeySt != nil {
@@ -1332,9 +1361,11 @@ func (c *Core) handleInternalEventLocked(ev internalEvent) {
 				}
 			}
 		}
+		return true
 
 	case evUpdateChecked:
 		c.handleUpdateCheckedLocked(ev)
+		return true
 
 	case evUpdateProgress:
 		if ev.updateState != "" {
@@ -1344,6 +1375,7 @@ func (c *Core) handleInternalEventLocked(ev internalEvent) {
 		if ev.updatePath != "" {
 			c.vm.UpdateStatus.DownloadedPath = ev.updatePath
 		}
+		return true
 
 	case evUpdateFinished:
 		c.vm.UpdateStatus.State = ev.updateState
@@ -1357,6 +1389,7 @@ func (c *Core) handleInternalEventLocked(ev internalEvent) {
 			c.vm.UpdateStatus.Error = ""
 			c.vm.UpdateStatus.ProgressPct = 100
 		}
+		return true
 
 	case evHotkeyCaptured:
 		c.vm.RecordingShortcutID = ""
@@ -1369,26 +1402,33 @@ func (c *Core) handleInternalEventLocked(ev internalEvent) {
 				_ = c.handleSetSurfaceHotkeyLocked(ev.hotkeySurface, ev.capturedBinding)
 			}
 		}
+		return true
 
 	case evHotkeyCaptureCancelled:
 		c.vm.RecordingShortcutID = ""
 		c.vm.RecordingHotkeySurface = ""
 		c.vm.RecordingHotkeyTrigger = ""
+		return true
 
 	case evIconsPrewarmed:
 		c.vm.IconsReadySeq++
+		return false
 
 	case evNTFSHelperOnline:
 		c.handleNTFSHelperOnlineLocked(ev.ntfsHelperInfo)
+		return true
 
 	case evResubscribe:
 		if c.vm.BackendConnected && c.engine != nil {
 			c.startEventSubscriptionLocked()
 		}
+		return false
 
 	case evToast:
 		c.setToastLocked(ev.toastSeverity, ev.toastMsg)
+		return false
 	}
+	return false
 }
 
 func (c *Core) handleAddManualAppLocked(in *ManualAppInput) error {
@@ -1641,8 +1681,8 @@ func (c *Core) spawnCapabilitiesProbe() {
 	}()
 }
 
-// spawnPrewarmAppIconsLocked decodes Launchpad app icons asynchronously right after discovery
-// so the very first visit to Launchpad and every page flip never block UI rendering (v0.1.2).
+// spawnPrewarmAppIconsLocked decodes the first 2 pages (~48 apps) of Launchpad app icons at compact 48px
+// asynchronously right after discovery so initial Launchpad open stays snappy without decoding 300+ unused icons (v0.1.6).
 func (c *Core) spawnPrewarmAppIconsLocked() {
 	if c.desktop == nil || c.loopCtx == nil {
 		return
@@ -1651,10 +1691,17 @@ func (c *Core) spawnPrewarmAppIconsLocked() {
 	if len(apps) == 0 {
 		return
 	}
+	const maxEagerPrewarmApps = 48
+	if len(apps) > maxEagerPrewarmApps {
+		apps = apps[:maxEagerPrewarmApps]
+	}
 	reqs := make([]desktop.IconRequest, 0, len(apps))
 	size := c.vm.LaunchpadIconSize
 	if size <= 0 {
 		size = 40
+	}
+	if size > 48 {
+		size = 48
 	}
 	themeName := c.vm.ResolvedTheme
 	for _, av := range apps {
@@ -1724,6 +1771,30 @@ func (c *Core) triggerLowMemoryOnHideLocked() {
 			}
 		}()
 	}
+}
+
+func (c *Core) cancelIdleGCLocked() {
+	if c.idleGCTimer != nil {
+		c.idleGCTimer.Stop()
+		c.idleGCTimer = nil
+	}
+}
+
+// scheduleIdleGCLocked schedules a gentle background GC + FreeOSMemory 3s after panel hide
+// (even outside Low-Memory Mode) so idle GUI background memory stays compact without slowing rapid reopen (v0.1.6).
+func (c *Core) scheduleIdleGCLocked() {
+	c.cancelIdleGCLocked()
+	if c.loopCtx == nil {
+		return
+	}
+	ctx := c.loopCtx
+	c.idleGCTimer = time.AfterFunc(3*time.Second, func() {
+		if ctx.Err() != nil {
+			return
+		}
+		runtime.GC()
+		debug.FreeOSMemory()
+	})
 }
 
 func (c *Core) applyHistoryQueryLocked(entryID string) error {

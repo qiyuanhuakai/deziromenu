@@ -1,12 +1,12 @@
-; NSIS Per-User Installer for DeziroMenu v0.1.5 (Windows amd64 & arm64, zero elevation required).
+; NSIS Per-User Installer for DeziroMenu v0.1.6 (Windows amd64 & arm64, zero elevation required).
 ; Built with makensis (native or via Docker):
-;   makensis -DVERSION=0.1.5 -DARCH=amd64 -DSTAGE_DIR=... -DICON_PATH=... -DOUT_FILE=... deziromenu.nsi
+;   makensis -DVERSION=0.1.6 -DARCH=amd64 -DSTAGE_DIR=... -DICON_PATH=... -DOUT_FILE=... deziromenu.nsi
 
 Unicode True
 !include "MUI2.nsh"
 
 !ifndef VERSION
-  !define VERSION "0.1.5"
+  !define VERSION "0.1.6"
 !endif
 !ifndef ARCH
   !define ARCH "amd64"
@@ -48,7 +48,7 @@ UninstallIcon "${ICON_PATH}"
 !insertmacro MUI_LANGUAGE "English"
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
-; Cleanly stop any running DeziroMenu processes before upgrading or overwriting binaries (v0.1.5 REG-032).
+; Cleanly stop any running DeziroMenu processes before upgrading or overwriting binaries (v0.1.6 REG-032).
 Function .onInit
   nsExec::ExecToStack 'taskkill /F /IM deziromenu.exe'
   Pop $0

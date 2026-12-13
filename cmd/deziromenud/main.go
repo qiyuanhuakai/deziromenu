@@ -25,14 +25,14 @@ import (
 )
 
 func main() {
-	// v0.1.2 memory discipline: avoid overly tight GOGC=50 / GOMEMLIMIT=256MiB GC-thrash cliff
-	// during full-drive scans while explicit post-publish FreeOSMemory() + TrimProcessWorkingSet()
-	// keeps idle Working Set tiny (~15-45 MiB).
+	// v0.1.6 steady-state memory discipline: lean idle GOGC=35 / GOMEMLIMIT=256MiB outside active
+	// full scans (Engine temporarily raises limits during full scans and runs automatic 15s idle
+	// GC + FreeOSMemory + TrimProcessWorkingSet to keep background Working Set minimal).
 	if os.Getenv("GOGC") == "" {
-		debug.SetGCPercent(100)
+		debug.SetGCPercent(35)
 	}
 	if os.Getenv("GOMEMLIMIT") == "" {
-		debug.SetMemoryLimit(512 << 20)
+		debug.SetMemoryLimit(256 << 20)
 	}
 	os.Exit(run(os.Args[1:]))
 }
@@ -124,6 +124,9 @@ func run(args []string) int {
 		ntfsCli = ntfshelper.NewHelperClient(*ntfsPipe)
 	}
 
+	limits := model.DefaultResourceLimits()
+	limits.FilenameCacheBytes = 4 << 20 // 4 MiB lean default filename query cache (v0.1.6)
+
 	eng, err := core.Open(core.Options{
 		InstanceID: instanceID,
 		OwnerMode:  ownerMode,
@@ -140,7 +143,7 @@ func run(args []string) int {
 		},
 		Extractor:        extractorAdapter,
 		NTFSHelperClient: ntfsCli,
-		Limits:           model.DefaultResourceLimits(),
+		Limits:           limits,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "deziromenud: open engine failed: %v\n", err)

@@ -163,11 +163,13 @@ func (c *Core) spawnSourcesRefresh() {
 	}()
 }
 
-func (c *Core) handleBackendSourcesLoadedLocked(ev internalEvent) {
+func (c *Core) handleBackendSourcesLoadedLocked(ev internalEvent) bool {
 	if ev.err != nil {
 		c.recordErrorLocked(model.ErrBackendUnavailable)
-		return
+		return false
 	}
+	prevBanner := c.vm.Banner
+	prevContentCfg := c.vm.ContentConfigured
 	if ev.sourcesRes != nil {
 		c.vm.Sources = append([]model.Source(nil), ev.sourcesRes.Sources...)
 		c.vm.IndexStatuses = append([]model.IndexStatus(nil), ev.sourcesRes.Statuses...)
@@ -183,6 +185,13 @@ func (c *Core) handleBackendSourcesLoadedLocked(ev internalEvent) {
 	c.refreshIndexingProgressLocked()
 	c.refreshStatusBannerLocked()
 	c.maybeSeedDefaultSourceLocked()
+	// Pure 500ms status poller updates (statusesRes only, no source-list mutation, no banner/content-config change)
+	// are telemetry-only so open dropdowns and menus never rebuild (v0.1.6).
+	if ev.sourcesRes == nil && ev.statusesRes != nil &&
+		bannerEqual(prevBanner, c.vm.Banner) && prevContentCfg == c.vm.ContentConfigured {
+		return false
+	}
+	return true
 }
 
 // maybeSeedDefaultSourceLocked automatically seeds C:\ on Windows (or $HOME on Linux) as a
@@ -235,9 +244,9 @@ func defaultSystemSearchRoot() string {
 	return ""
 }
 
-func (c *Core) handleProtocolEventLocked(f *protocol.Frame) {
+func (c *Core) handleProtocolEventLocked(f *protocol.Frame) bool {
 	if f == nil {
-		return
+		return false
 	}
 	// Spec §13.4: Detect event sequence gaps and fetch a full state snapshot on missed events!
 	if f.Seq > 0 {
@@ -253,15 +262,21 @@ func (c *Core) handleProtocolEventLocked(f *protocol.Frame) {
 	case protocol.EventIndexStatus:
 		var st model.IndexStatus
 		if err := f.UnmarshalPayload(&st); err == nil && st.SourceID != "" {
+			prevBanner := c.vm.Banner
+			prevContentCfg := c.vm.ContentConfigured
 			c.upsertIndexStatusLocked(st)
 			c.refreshSourceModeViewsLocked()
 			c.refreshContentCoverageSummaryLocked()
 			c.refreshIndexingProgressLocked()
 			c.refreshStatusBannerLocked()
+			// Live scan/commit/content-extract ticks are telemetry-only unless Banner or ContentConfigured changed (v0.1.6).
+			return !bannerEqual(prevBanner, c.vm.Banner) || prevContentCfg != c.vm.ContentConfigured
 		}
+		return false
 	case protocol.EventSourceChanged:
 		c.spawnSourcesRefresh()
 		c.spawnDiagnosticsRefresh(false)
+		return false
 	case protocol.EventJobProgress:
 		var prog protocol.JobProgressEvent
 		if err := f.UnmarshalPayload(&prog); err == nil && prog.SourceID != "" {
@@ -274,11 +289,24 @@ func (c *Core) handleProtocolEventLocked(f *protocol.Frame) {
 			c.refreshContentCoverageSummaryLocked()
 			c.refreshIndexingProgressLocked()
 		}
+		return false
 	case protocol.EventDaemonStopping:
 		var stopEv protocol.DaemonStoppingEvent
 		_ = f.UnmarshalPayload(&stopEv)
 		c.handleBackendDisconnectedLocked(model.NewError(model.ErrOwnerExit, "engine daemon stopping"))
+		return true
 	}
+	return false
+}
+
+func bannerEqual(a, b *BannerMessage) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
 }
 
 func (c *Core) upsertIndexStatusLocked(st model.IndexStatus) {
@@ -380,6 +408,7 @@ func (c *Core) refreshIndexingProgressLocked() {
 
 	locale := c.vm.ActiveLocale
 	active := false
+	committing := false
 	activeLabel := ""
 	var activeMode model.SourceMode
 	var scanned int64
@@ -389,10 +418,24 @@ func (c *Core) refreshIndexingProgressLocked() {
 	var readyMode model.SourceMode
 	var readyCount int64
 
+	// Content extraction telemetry (v0.1.6 addendum #221).
+	var contentExtracted int64
+	var contentPending int64
+	contentStageActive := false
+
 	for _, st := range c.vm.IndexStatuses {
+		contentExtracted += st.Counts.Extracted
+		contentPending += st.Counts.PendingExtract
+		if st.Stage == model.IndexStageExtracting {
+			contentStageActive = true
+		}
+
 		switch st.State {
 		case model.SourceStateScanning, model.SourceStateRebuilding, model.SourceStateCatchingUp:
 			active = true
+			if st.Stage == model.IndexStageCommitting {
+				committing = true
+			}
 			if activeLabel == "" {
 				activeLabel = resolveLabel(st.SourceID)
 				activeMode = resolveMode(st)
@@ -419,16 +462,41 @@ func (c *Core) refreshIndexingProgressLocked() {
 		}
 	}
 
+	// Update live content extraction progress fields (v0.1.6).
+	if contentPending > 0 || contentStageActive {
+		c.vm.ContentIndexingActive = true
+		c.vm.ContentExtractedCount = contentExtracted
+		c.vm.ContentPendingCount = contentPending
+		c.vm.ContentProgressText = i18n.Tf(locale, "scan.progress.content_extracting", contentExtracted, contentPending)
+	} else if c.vm.ContentConfigured || contentExtracted > 0 {
+		c.vm.ContentIndexingActive = false
+		c.vm.ContentExtractedCount = contentExtracted
+		c.vm.ContentPendingCount = 0
+		c.vm.ContentProgressText = i18n.Tf(locale, "scan.progress.content_ready", contentExtracted)
+	} else {
+		c.vm.ContentIndexingActive = false
+		c.vm.ContentExtractedCount = 0
+		c.vm.ContentPendingCount = 0
+		c.vm.ContentProgressText = ""
+	}
+
 	c.vm.IndexingActive = active
 	if active {
 		c.vm.IndexingSourceLabel = activeLabel
 		c.vm.IndexingScannedCount = scanned
 		c.vm.IndexingMode = activeMode
-		c.vm.IndexingSummaryText = i18n.Tf(locale, "scan.progress.scanning", activeLabel, scanned, localizedMode(locale, activeMode))
+		if committing {
+			c.vm.IndexingStage = model.IndexStageCommitting
+			c.vm.IndexingSummaryText = i18n.Tf(locale, "scan.progress.committing", activeLabel, scanned)
+		} else {
+			c.vm.IndexingStage = model.IndexStageScanning
+			c.vm.IndexingSummaryText = i18n.Tf(locale, "scan.progress.scanning", activeLabel, scanned, localizedMode(locale, activeMode))
+		}
 		c.syncScanProgressPollerLocked()
 		return
 	}
 	if pausedLabel != "" {
+		c.vm.IndexingStage = "paused"
 		c.vm.IndexingSourceLabel = pausedLabel
 		c.vm.IndexingScannedCount = 0
 		c.vm.IndexingMode = ""
@@ -437,6 +505,7 @@ func (c *Core) refreshIndexingProgressLocked() {
 		return
 	}
 	if readyLabel != "" {
+		c.vm.IndexingStage = model.IndexStageReady
 		c.vm.IndexingSourceLabel = readyLabel
 		c.vm.IndexingScannedCount = readyCount
 		c.vm.IndexingMode = readyMode
@@ -444,6 +513,7 @@ func (c *Core) refreshIndexingProgressLocked() {
 		c.syncScanProgressPollerLocked()
 		return
 	}
+	c.vm.IndexingStage = ""
 	c.vm.IndexingSourceLabel = ""
 	c.vm.IndexingScannedCount = 0
 	c.vm.IndexingMode = ""
@@ -452,9 +522,9 @@ func (c *Core) refreshIndexingProgressLocked() {
 }
 
 // syncScanProgressPollerLocked runs a lightweight 500ms IndexStatus poller ONLY while at least one source
-// is actively Scanning/Rebuilding/CatchingUp so live scan progress never stalls or misses ticks (v0.1.5).
+// is actively Scanning/Rebuilding/CatchingUp or extracting content so live progress never stalls or misses ticks (v0.1.6).
 func (c *Core) syncScanProgressPollerLocked() {
-	needPoll := c.vm.IndexingActive && c.engine != nil && c.vm.BackendConnected && c.loopCtx != nil
+	needPoll := (c.vm.IndexingActive || c.vm.ContentIndexingActive) && c.engine != nil && c.vm.BackendConnected && c.loopCtx != nil
 	if !needPoll {
 		if c.scanPollCancel != nil {
 			c.scanPollCancel()

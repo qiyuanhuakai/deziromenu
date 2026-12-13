@@ -219,6 +219,11 @@ type DesktopPort interface {
 	// TaskbarBounds queries the OS taskbar edge, work area, screen size, and DPI scale (v0.1.4).
 	TaskbarBounds() TaskbarInfo
 
+	// BringWindowToFront reliably raises and focuses the native launcher window on top of other windows (v0.1.6).
+	// On Windows this uses AllowSetForegroundWindow + AttachThreadInput + SetWindowPos(TOPMOST/NOTOPMOST) + SetForegroundWindow;
+	// on Linux it is a safe no-op where compositor activation tokens govern focus.
+	BringWindowToFront(nativeHandle uintptr, keepTopmost bool)
+
 	// DispatchMain schedules fn to execute on the desktop main thread when applicable (non-blocking).
 	DispatchMain(fn func())
 }

@@ -31,8 +31,8 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/updater"
 )
 
-// Permanent CI Historical Regression Suite (REG-001 .. REG-036).
-// Every real bug fixed from v0.0.1 through v0.1.5 (and all future releases) MUST have a
+// Permanent CI Historical Regression Suite (REG-001 .. REG-046).
+// Every real bug fixed from v0.0.1 through v0.1.6 (and all future releases) MUST have a
 // numbered regression test here executed automatically by CI on Windows and Ubuntu Linux.
 
 func readRepoSource(t *testing.T, parts ...string) string {
@@ -612,29 +612,27 @@ func TestREG_026_LiquidGlassPaletteAndZeroFlatWhiteButtons(t *testing.T) {
 // REG-027: Dropdown Select wrapping mid-word & Font Family picker not scrollable/searchable across all system fonts.
 func TestREG_027_NoWrapSelectAndScrollableFontPicker(t *testing.T) {
 	iconsSrc := readRepoSource(t, "internal", "ui", "mygo", "custom_icons.go")
-	for _, tok := range []string{"func renderNoWrapSelect(", "style.MinWidth(", "style.SingleLine(true)", "ui.ScrollView()"} {
-		if !strings.Contains(iconsSrc, tok) {
-			t.Errorf("REG-027 REGRESSION: custom_icons.go missing %q in renderNoWrapSelect", tok)
-		}
+	if !strings.Contains(iconsSrc, "func renderThemedSelect(") || !strings.Contains(iconsSrc, "uk.SearchSelect(") {
+		t.Errorf("REG-027 REGRESSION: custom_icons.go must provide renderThemedSelect backed by authentic uk.SearchSelect")
 	}
 	settingsSrc := readRepoSource(t, "internal", "ui", "mygo", "settings_view.go")
 	if !strings.Contains(settingsSrc, "uk.SearchSelect(") {
 		t.Errorf("REG-027 REGRESSION: settings_view.go must use uk.SearchSelect for scrollable/searchable Font Family picker")
 	}
-	if strings.Count(settingsSrc, "renderNoWrapSelect(") < 5 {
-		t.Errorf("REG-027 REGRESSION: settings_view.go must use renderNoWrapSelect for Material/Scheme/Language/TaskbarPosition/IndexMode/Trigger")
+	if strings.Count(settingsSrc, "renderThemedSelect(") < 5 {
+		t.Errorf("REG-027 REGRESSION: settings_view.go must use renderThemedSelect for Material/Scheme/Language/TaskbarPosition/IndexMode/Trigger")
 	}
 	lpSrc := readRepoSource(t, "internal", "ui", "mygo", "launchpad_view.go")
-	if !strings.Contains(lpSrc, "renderNoWrapSelect(") {
-		t.Errorf("REG-027 REGRESSION: launchpad_view.go must use renderNoWrapSelect for unified filter dropdown")
+	if !strings.Contains(lpSrc, "renderThemedSelect(") {
+		t.Errorf("REG-027 REGRESSION: launchpad_view.go must use renderThemedSelect for unified filter dropdown")
 	}
 }
 
 // REG-028: Changing LaunchpadLabelMaxChars failed to resize tile box width or recalculate grid columns/PageSize.
 func TestREG_028_LaunchpadLabelMaxCharsDynamicTileAndGrid(t *testing.T) {
 	lpSrc := readRepoSource(t, "internal", "ui", "mygo", "launchpad_view.go")
-	if !strings.Contains(lpSrc, "func launchpadGridDims(iconSize, labelMaxChars int)") {
-		t.Errorf("REG-028 REGRESSION: launchpad_view.go missing dynamic launchpadGridDims(iconSize, labelMaxChars)")
+	if !strings.Contains(lpSrc, "func launchpadGridDims(winW, winH, iconSize, labelMaxChars int)") {
+		t.Errorf("REG-028 REGRESSION: launchpad_view.go missing dynamic launchpadGridDims(winW, winH, iconSize, labelMaxChars)")
 	}
 	uiTestSrc := readRepoSource(t, "internal", "ui", "mygo", "ui_test.go")
 	if !strings.Contains(uiTestSrc, "TestLaunchpadLabelLengthResizesTileAndGridLayout") {
@@ -1194,5 +1192,381 @@ func TestREG_036_AliasSynchronizedAcrossSearchAndLaunchpad(t *testing.T) {
 	}
 	if len(snap.Launchpad.AllGridItems) != 1 || snap.Launchpad.AllGridItems[0].App.LaunchpadLabel != "Visual Studio Code" {
 		t.Errorf("REG-036 REGRESSION: clearing alias did not revert LaunchpadLabel: %+v", snap.Launchpad.AllGridItems)
+	}
+}
+
+// REG-037: Numeric scan/content progress ticks rebuilt UI root and closed/jumped open dropdowns & context menus.
+func TestREG_037_NumericScanUpdatesKeepStructuralRevisionConstant(t *testing.T) {
+	var tick atomic.Int64
+	eng := &stubEngine{
+		sourcesListFn: func(context.Context) (*protocol.SourcesListResult, error) {
+			return &protocol.SourcesListResult{
+				Sources: []model.Source{{
+					SourceID:   "src-reg037",
+					NativeRoot: `C:\`,
+					Mode:       model.SourceModeNTFSAccelerated,
+					ContentPolicy: model.ContentPolicy{
+						Enabled: true,
+					},
+				}},
+				Statuses: []model.IndexStatus{{
+					SourceID: "src-reg037",
+					Mode:     model.SourceModeNTFSAccelerated,
+					State:    model.SourceStateScanning,
+					Stage:    model.IndexStageScanning,
+					Counts:   model.IndexCounts{Scanned: 1000, Indexed: 0, PendingExtract: 10, Extracted: 0},
+				}},
+			}, nil
+		},
+		indexStatusFn: func(context.Context, string) (*protocol.IndexStatusResult, error) {
+			c := tick.Add(1)
+			if c <= 3 {
+				return &protocol.IndexStatusResult{
+					Statuses: []model.IndexStatus{{
+						SourceID: "src-reg037",
+						Mode:     model.SourceModeNTFSAccelerated,
+						State:    model.SourceStateScanning,
+						Stage:    model.IndexStageScanning,
+						Counts:   model.IndexCounts{Scanned: (c + 1) * 4000, Indexed: c * 1500, PendingExtract: 10 - c*2, Extracted: c * 2},
+					}},
+				}, nil
+			}
+			return &protocol.IndexStatusResult{
+				Statuses: []model.IndexStatus{{
+					SourceID: "src-reg037",
+					Mode:     model.SourceModeNTFSAccelerated,
+					State:    model.SourceStateReady,
+					Stage:    model.IndexStageReady,
+					Counts:   model.IndexCounts{Scanned: 20000, Indexed: 20000, PendingExtract: 0, Extracted: 10},
+				}},
+			}, nil
+		},
+	}
+
+	paths := makeTestPaths(t)
+	core, err := appcore.New(appcore.CoreOptions{
+		Paths:   paths,
+		Desktop: newStubDesktop(nil),
+		Engine:  eng,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	core.Start(ctx)
+	defer core.Close()
+
+	// Wait until initial scan state is loaded, then capture StructuralRevision baseline.
+	waitUntil(t, 4*time.Second, "initial scanning state", func() bool {
+		vm := core.Snapshot()
+		return vm.BackendConnected && vm.IndexingActive && vm.IndexingScannedCount >= 1000
+	})
+	baseStructRev := core.Snapshot().StructuralRevision
+	baseRev := core.Snapshot().Revision
+
+	// Wait for multiple live scan + content ticks to advance and finish to Ready.
+	waitUntil(t, 5*time.Second, "scan + content ticks complete to Ready", func() bool {
+		vm := core.Snapshot()
+		return !vm.IndexingActive && !vm.ContentIndexingActive && vm.ContentExtractedCount == 10
+	})
+	finalVM := core.Snapshot()
+	if finalVM.Revision <= baseRev {
+		t.Errorf("REG-037 REGRESSION: telemetry Revision did not advance (%d -> %d)", baseRev, finalVM.Revision)
+	}
+	if finalVM.StructuralRevision != baseStructRev {
+		t.Errorf("REG-037 REGRESSION: numeric scan/content ticks bumped StructuralRevision (%d -> %d), which rebuilds UI root & closes menus!",
+			baseStructRev, finalVM.StructuralRevision)
+	}
+
+	// Audit UI leaf signals & ui.Tester regression test.
+	ctrlSrc := readRepoSource(t, "internal", "ui", "mygo", "controller.go")
+	for _, tok := range []string{"scanStatusSig", "contentStatusSig", "lastStructuralRev"} {
+		if !strings.Contains(ctrlSrc, tok) {
+			t.Errorf("REG-037 REGRESSION: controller.go missing leaf-signal isolation %q", tok)
+		}
+	}
+	uiTestSrc := readRepoSource(t, "internal", "ui", "mygo", "ui_test.go")
+	if !strings.Contains(uiTestSrc, "TestNumericScanUpdatesNeverCloseDropdownOrRebuildShell") {
+		t.Errorf("REG-037 REGRESSION: ui_test.go missing TestNumericScanUpdatesNeverCloseDropdownOrRebuildShell")
+	}
+}
+
+// REG-038: Scan hung at final scanned number instead of emitting committing -> ready, and content extraction progress was invisible (#221).
+func TestREG_038_ScanCommitReadyStagesAndLiveContentExtractionProgress(t *testing.T) {
+	work := t.TempDir()
+	corpus := filepath.Join(work, "docs")
+	if err := os.MkdirAll(corpus, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 12; i++ {
+		if err := os.WriteFile(filepath.Join(corpus, fmt.Sprintf("reg038_note_%02d.txt", i)), []byte(fmt.Sprintf("reg038_token_%02d content extraction progress\n", i)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	adapter := enginecore.NewExtractorPoolAdapterWithConfig(extractor.PoolConfig{MaxWorkers: 1})
+	eng := newTestEngine(t, filepath.Join(work, "state"), filepath.Join(work, "index"), adapter, true)
+	defer eng.Close()
+
+	var mu sync.Mutex
+	var sawCommitting, sawExtracting, sawFinalReady bool
+	var maxExtracted int64
+	subID, evCh, _, _ := eng.Subscribe(0)
+	defer eng.Unsubscribe(subID)
+	go func() {
+		for fr := range evCh {
+			if fr.Topic != protocol.EventIndexStatus {
+				continue
+			}
+			st, ok := fr.Payload.(model.IndexStatus)
+			if !ok {
+				if p, ok2 := fr.Payload.(*model.IndexStatus); ok2 && p != nil {
+					st = *p
+				} else {
+					continue
+				}
+			}
+			mu.Lock()
+			if st.Stage == model.IndexStageCommitting {
+				sawCommitting = true
+			}
+			if st.Stage == model.IndexStageExtracting || st.Counts.PendingExtract > 0 {
+				sawExtracting = true
+			}
+			if st.Counts.Extracted > maxExtracted {
+				maxExtracted = st.Counts.Extracted
+			}
+			if st.State == model.SourceStateReady && st.Stage == model.IndexStageReady && st.Counts.PendingExtract == 0 && st.Counts.Extracted >= 12 {
+				sawFinalReady = true
+			}
+			mu.Unlock()
+		}
+	}()
+
+	pol := model.DefaultContentPolicy()
+	pol.Enabled = true
+	if _, err := eng.AddSource(protocol.SourcesAddParams{
+		NativeRoot:    corpus,
+		Mode:          model.SourceModeDirectoryWalk,
+		NamePolicy:    model.NamePolicy{Enabled: true},
+		ContentPolicy: pol,
+	}); err != nil {
+		t.Fatalf("AddSource: %v", err)
+	}
+	mustWaitIdle(t, eng)
+	waitUntil(t, 4*time.Second, "final ready stage with all 12 docs extracted", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return sawFinalReady
+	})
+
+	mu.Lock()
+	gotCommit, gotExtract, gotMax := sawCommitting, sawExtracting, maxExtracted
+	mu.Unlock()
+	if !gotCommit {
+		t.Errorf("REG-038 REGRESSION: expected EventIndexStatus with Stage=%q during DZN2 shard write", model.IndexStageCommitting)
+	}
+	if !gotExtract || gotMax < 12 {
+		t.Errorf("REG-038 REGRESSION: expected live content extraction progress (sawExtracting=%v maxExtracted=%d)", gotExtract, gotMax)
+	}
+
+	// Verify UI wires contentStatusSig in both Search Content tab & Settings.
+	searchSrc := readRepoSource(t, "internal", "ui", "mygo", "search_view.go")
+	settingsSrc := readRepoSource(t, "internal", "ui", "mygo", "settings_view.go")
+	if !strings.Contains(searchSrc, "contentStatusSig") || !strings.Contains(settingsSrc, "contentStatusSig") {
+		t.Errorf("REG-038 REGRESSION: both search_view.go and settings_view.go must bind leaf contentStatusSig")
+	}
+}
+
+// REG-039: Launchpad stayed fixed at 4 rows when window height stretched & partial last page collapsed into one squeezed row.
+func TestREG_039_LaunchpadDynamicRowsOnResizeAndLastPageAlignment(t *testing.T) {
+	mainSrc := readRepoSource(t, "cmd", "deziromenu", "main.go")
+	if !strings.Contains(mainSrc, "w.OnResize(") || !strings.Contains(mainSrc, "SetWindowSize(") {
+		t.Errorf("REG-039 REGRESSION: cmd/deziromenu/main.go must wire w.OnResize -> launcherUI.SetWindowSize")
+	}
+	lpSrc := readRepoSource(t, "internal", "ui", "mygo", "launchpad_view.go")
+	if !strings.Contains(lpSrc, "func launchpadGridDims(winW, winH, iconSize, labelMaxChars int)") {
+		t.Errorf("REG-039 REGRESSION: launchpad_view.go missing window-height-aware launchpadGridDims")
+	}
+	uiTestSrc := readRepoSource(t, "internal", "ui", "mygo", "ui_test.go")
+	if !strings.Contains(uiTestSrc, "TestLaunchpadDynamicRowsAndLastPageAlignment") {
+		t.Errorf("REG-039 REGRESSION: ui_test.go missing TestLaunchpadDynamicRowsAndLastPageAlignment")
+	}
+}
+
+// REG-040: Dropdown selects used a hand-drawn flat gray box instead of authentic deziro-ui themed Select controls.
+func TestREG_040_AuthenticThemedSelectZeroHandDrawnGrayBox(t *testing.T) {
+	iconsSrc := readRepoSource(t, "internal", "ui", "mygo", "custom_icons.go")
+	if strings.Contains(iconsSrc, "func renderNoWrapSelect(") {
+		t.Errorf("REG-040 REGRESSION: custom_icons.go must delete hand-drawn flat gray renderNoWrapSelect")
+	}
+	if !strings.Contains(iconsSrc, "func renderThemedSelect(") || !strings.Contains(iconsSrc, "uk.SearchSelect(") {
+		t.Errorf("REG-040 REGRESSION: custom_icons.go must route selects through authentic uk.SearchSelect")
+	}
+	for _, rel := range [][]string{
+		{"internal", "ui", "mygo", "settings_view.go"},
+		{"internal", "ui", "mygo", "launchpad_view.go"},
+		{"internal", "ui", "mygo", "modals.go"},
+	} {
+		src := readRepoSource(t, rel...)
+		if strings.Contains(src, "renderNoWrapSelect(") {
+			t.Errorf("REG-040 REGRESSION: %s still calls legacy hand-drawn renderNoWrapSelect", filepath.Join(rel...))
+		}
+		if !strings.Contains(src, "renderThemedSelect(") {
+			t.Errorf("REG-040 REGRESSION: %s must use authentic renderThemedSelect", filepath.Join(rel...))
+		}
+	}
+}
+
+// REG-041: Taskbar Resident mode drew an ugly fake floating square pill over the OS taskbar instead of native taskbar residency.
+func TestREG_041_NativeTaskbarResidencyNoFloatingDockPill(t *testing.T) {
+	mainSrc := readRepoSource(t, "cmd", "deziromenu", "main.go")
+	for _, forbidden := range []string{"dockWin", "syncTaskbarDockPill", "computeTaskbarDockPillPos"} {
+		if strings.Contains(mainSrc, forbidden) {
+			t.Errorf("REG-041 REGRESSION: cmd/deziromenu/main.go still contains fake floating dock pill symbol %q", forbidden)
+		}
+	}
+	for _, required := range []string{"setProcessAppUserModelID(", "win.Minimize()", "w.OnRestore("} {
+		if !strings.Contains(mainSrc, required) {
+			t.Errorf("REG-041 REGRESSION: cmd/deziromenu/main.go missing native taskbar residency hook %q", required)
+		}
+	}
+}
+
+// REG-042: Background memory too high in both deziromenud (no idle trim / loose GOGC) and GUI (oversized icon/texture caches).
+func TestREG_042_BackgroundMemoryDisciplineIdleTrimAndCompactCaches(t *testing.T) {
+	if desktop.DefaultIconCacheMaxBytes > 6<<20 {
+		t.Errorf("REG-042 REGRESSION: desktop.DefaultIconCacheMaxBytes=%d exceeds 6 MiB budget", desktop.DefaultIconCacheMaxBytes)
+	}
+	daemonMain := readRepoSource(t, "cmd", "deziromenud", "main.go")
+	if !strings.Contains(daemonMain, "SetGCPercent(35)") || !strings.Contains(daemonMain, "256 << 20") {
+		t.Errorf("REG-042 REGRESSION: cmd/deziromenud/main.go must set steady-state GOGC=35 and GOMEMLIMIT=256MiB")
+	}
+	engTestSrc := readRepoSource(t, "internal", "engine", "core", "v016_cache_stage_idle_test.go")
+	if !strings.Contains(engTestSrc, "TestV016_AutomaticIdleMemoryTrimFiresWhenIdle") {
+		t.Errorf("REG-042 REGRESSION: v016_cache_stage_idle_test.go missing TestV016_AutomaticIdleMemoryTrimFiresWhenIdle")
+	}
+	ctrlSrc := readRepoSource(t, "internal", "ui", "mygo", "controller.go")
+	if !strings.Contains(ctrlSrc, "func (l *LauncherUI) ReleaseHiddenResources()") || !strings.Contains(ctrlSrc, "l.ReleaseHiddenResources()") {
+		t.Errorf("REG-042 REGRESSION: controller.go must invoke l.ReleaseHiddenResources() on NotifyHidden")
+	}
+}
+
+// REG-043: Liquid Glass used Windows 11 DWM DWMSBT_TRANSIENTWINDOW which strips blur on unfocus instead of continuous WCA blur.
+func TestREG_043_LiquidGlassWCAContinuousBlurOnUnfocus(t *testing.T) {
+	vibSrc := readRepoSource(t, "cmd", "deziromenu", "vibrancy_windows.go")
+	for _, tok := range []string{
+		"SetWindowCompositionAttribute",
+		"DwmExtendFrameIntoClientArea",
+		"DwmSetWindowAttribute",
+		"accentEnableAcrylicBlurBehind = 4",
+		"dwmsbtNone                    = 1",
+		"func applyLiquidGlassBackdrop(",
+		"func clearLiquidGlassBackdrop(",
+	} {
+		if !strings.Contains(vibSrc, tok) {
+			t.Errorf("REG-043 REGRESSION: cmd/deziromenu/vibrancy_windows.go missing %q", tok)
+		}
+	}
+	mainSrc := readRepoSource(t, "cmd", "deziromenu", "main.go")
+	if !strings.Contains(mainSrc, "applyLiquidGlassBackdrop(") || !strings.Contains(mainSrc, "clearLiquidGlassBackdrop(") {
+		t.Errorf("REG-043 REGRESSION: cmd/deziromenu/main.go must wire applyLiquidGlassBackdrop & clearLiquidGlassBackdrop")
+	}
+}
+
+// REG-044: Launchpad tile right-click menu flattened all folders onto the top-level menu instead of a compact submenu.
+func TestREG_044_LaunchpadFolderSubmenuCompact(t *testing.T) {
+	ctrlSrc := readRepoSource(t, "internal", "ui", "mygo", "controller.go")
+	for _, tok := range []string{"folder.move_to_submenu", "folder.new_from_app", "Children:"} {
+		if !strings.Contains(ctrlSrc, tok) {
+			t.Errorf("REG-044 REGRESSION: controller.go missing %q for compact folder submenu", tok)
+		}
+	}
+	uiTestSrc := readRepoSource(t, "internal", "ui", "mygo", "ui_test.go")
+	if !strings.Contains(uiTestSrc, "TestLaunchpadFolderSubmenuCompact") {
+		t.Errorf("REG-044 REGRESSION: ui_test.go missing TestLaunchpadFolderSubmenuCompact")
+	}
+}
+
+// REG-045: Restarting daemon threw away valid DZN2 disk cache and forced a full rescan on every app launch.
+func TestREG_045_DiskCacheStartupZeroFullRescanAndNTFSCheckpointReplay(t *testing.T) {
+	work := t.TempDir()
+	stateDir := filepath.Join(work, "state")
+	indexDir := filepath.Join(work, "index")
+	corpus := filepath.Join(work, "corpus")
+	if err := os.MkdirAll(corpus, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// > 256 files so cached non-drive source serves immediately from DZN2 with zero startup rescan!
+	for i := 0; i < 300; i++ {
+		if err := os.WriteFile(filepath.Join(corpus, fmt.Sprintf("reg045_cached_%04d.txt", i)), []byte("ok"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	eng1 := newTestEngine(t, stateDir, indexDir, nil, true)
+	addRes, err := eng1.AddSource(protocol.SourcesAddParams{
+		NativeRoot: corpus,
+		Mode:       model.SourceModeDirectoryWalk,
+		NamePolicy: model.NamePolicy{Enabled: true},
+	})
+	if err != nil {
+		eng1.Close()
+		t.Fatalf("AddSource: %v", err)
+	}
+	mustWaitIdle(t, eng1)
+	st1 := eng1.IndexStatus(addRes.Source.SourceID)
+	if len(st1.Statuses) != 1 {
+		eng1.Close()
+		t.Fatalf("expected 1 status before close, got %+v", st1.Statuses)
+	}
+	gen1 := st1.Statuses[0].Generation
+	eng1.Close()
+
+	// Reopen eng2 on the exact same StateDir/IndexDir -> MUST immediately be Ready with ZERO rescan!
+	eng2 := newTestEngine(t, stateDir, indexDir, nil, true)
+	defer eng2.Close()
+
+	st2 := eng2.IndexStatus(addRes.Source.SourceID)
+	if len(st2.Statuses) != 1 || st2.Statuses[0].State != model.SourceStateReady || st2.Statuses[0].Stage != model.IndexStageReady {
+		t.Fatalf("REG-045 REGRESSION: restarted engine must serve cached DZN2 immediately in Ready state, got %+v", st2.Statuses)
+	}
+	ast, _ := query.Parse("reg045_cached_0299")
+	batch := eng2.Search(context.Background(), model.SearchRequest{Query: ast, Scope: model.ScopeFiles, Limit: 5})
+	if len(batch.Items) != 1 {
+		t.Fatalf("REG-045 REGRESSION: cached DZN2 search on restart returned %d items, want 1", len(batch.Items))
+	}
+	time.Sleep(250 * time.Millisecond)
+	st2After := eng2.IndexStatus(addRes.Source.SourceID)
+	if gen2 := st2After.Statuses[0].Generation; gen2 != gen1 {
+		t.Errorf("REG-045 REGRESSION: restart needlessly re-scanned/re-published shard (gen %d -> %d)", gen1, gen2)
+	}
+
+	engTestSrc := readRepoSource(t, "internal", "engine", "core", "v016_cache_stage_idle_test.go")
+	if !strings.Contains(engTestSrc, "TestV016_NTFSRestartReplaysPersistedCheckpointViaReadJournal") {
+		t.Errorf("REG-045 REGRESSION: v016_cache_stage_idle_test.go missing TestV016_NTFSRestartReplaysPersistedCheckpointViaReadJournal")
+	}
+}
+
+// REG-046: Summoned Search/Launchpad window failed to come to the front of other Windows apps.
+func TestREG_046_WindowsForegroundZOrderBringWindowToFront(t *testing.T) {
+	fgSrc := readRepoSource(t, "internal", "desktop", "windows", "foreground_windows.go")
+	for _, tok := range []string{
+		"func ForceForegroundWindow(",
+		"AllowSetForegroundWindow",
+		"AttachThreadInput",
+		"SetWindowPos",
+		"BringWindowToTop",
+		"SetForegroundWindow",
+		"func (p *Port) BringWindowToFront(",
+	} {
+		if !strings.Contains(fgSrc, tok) {
+			t.Errorf("REG-046 REGRESSION: foreground_windows.go missing %q", tok)
+		}
+	}
+	mainSrc := readRepoSource(t, "cmd", "deziromenu", "main.go")
+	if strings.Count(mainSrc, "BringWindowToFront(") < 2 {
+		t.Errorf("REG-046 REGRESSION: cmd/deziromenu/main.go must invoke BringWindowToFront on summon & taskbar restore")
 	}
 }

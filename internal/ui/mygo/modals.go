@@ -129,9 +129,7 @@ func (l *LauncherUI) renderManualAppForm(c *ui.Context, uk uikit.Kit, mat Materi
 					catOpts = append(catOpts, uikit.SelectOption{Value: cat.ID, Label: cat.Name})
 				}
 				ui.Box().Style(style.Grow(1))
-				ui.Box().Style(style.Width(210), style.Shrink(0)).Children(func() {
-					renderNoWrapSelect(c, mat, l.appFormCategory, loc.T("modal.manual_app.category"), catOpts, 200, false)
-				})
+				renderThemedSelect(c, uk, l.appFormCategory, loc.T("modal.manual_app.category"), catOpts, 210, false)
 			}
 		})
 

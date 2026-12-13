@@ -41,6 +41,7 @@ type mockDesktop struct {
 	trimWSHits       atomic.Int32
 	launchGate       chan struct{} // optional block to test async race / epoch fencing
 	validateOverride func(model.AppEntry) (bool, string)
+	iconRequests     []desktop.IconRequest
 }
 
 func newMockDesktop() *mockDesktop {
@@ -129,6 +130,9 @@ func (m *mockDesktop) CopyText(_ context.Context, text string) error {
 }
 
 func (m *mockDesktop) GetIcon(_ context.Context, req desktop.IconRequest) (desktop.IconData, error) {
+	m.mu.Lock()
+	m.iconRequests = append(m.iconRequests, req)
+	m.mu.Unlock()
 	d := desktop.IconData{Bytes: []byte{1, 2, 3}, Format: "png", Width: 32, Height: 32}
 	m.iconCache.Put(desktop.CacheKey(req), d)
 	return d, nil
@@ -227,7 +231,8 @@ func (m *mockDesktop) TaskbarBounds() desktop.TaskbarInfo {
 		Scale:   1.0,
 	}
 }
-func (m *mockDesktop) DispatchMain(fn func()) { fn() }
+func (m *mockDesktop) BringWindowToFront(uintptr, bool) {}
+func (m *mockDesktop) DispatchMain(fn func())           { fn() }
 
 // mockEngine implements EngineClient for headless AppCore tests.
 type mockEngine struct {
@@ -1753,5 +1758,142 @@ func TestCoreV015ManualOriginAliasSyncScanPollerShortcutsTaskbarTrimAndUpgradeQu
 	hookMu.Unlock()
 	if gotOrder != "stop_helpers->launch->quit_self" {
 		t.Fatalf("expected upgrade hook order stop_helpers->launch->quit_self, got %q", gotOrder)
+	}
+}
+
+func TestCoreV016StructuralRevisionTelemetryCommittingContentProgressAndPrewarmCap(t *testing.T) {
+	if desktop.DefaultIconCacheMaxBytes != 6<<20 {
+		t.Fatalf("expected 6 MiB DefaultIconCacheMaxBytes, got %d", desktop.DefaultIconCacheMaxBytes)
+	}
+
+	desk := newMockDesktop()
+	for i := 0; i < 80; i++ {
+		id := "win:app-" + string(rune('a'+(i%26))) + "-" + string(rune('0'+(i/26)))
+		desk.apps = append(desk.apps, model.AppEntry{
+			AppID:       id,
+			DisplayName: "App " + id,
+			IconRef:     `C:\Apps\` + id + `.exe`,
+			Origin:      model.AppOriginWindows,
+			SourceKind:  model.AppSourceSystem,
+			Available:   true,
+			LaunchTarget: model.LaunchTarget{
+				Kind:      model.LaunchTargetSystemApp,
+				SystemApp: &model.SystemAppRef{PlatformID: id},
+			},
+		})
+	}
+	eng := newMockEngine()
+	core := newTestCore(t, desk, eng)
+
+	// 1. Eager icon prewarm is capped at <= 48 apps and <= 48px even when LaunchpadIconSize = 64.
+	waitUntil(t, 2*time.Second, func() bool {
+		return core.Snapshot().IconsReadySeq > 0
+	})
+	_ = core.DispatchSync(Action{Type: ActionSetLaunchpadIconSize, IconSize: 64})
+	time.Sleep(80 * time.Millisecond)
+	desk.mu.Lock()
+	reqs := append([]desktop.IconRequest(nil), desk.iconRequests...)
+	desk.mu.Unlock()
+	if len(reqs) == 0 || len(reqs) > 96 {
+		t.Fatalf("expected bounded eager prewarm (<=48 per pass), got %d total requests", len(reqs))
+	}
+	for _, r := range reqs {
+		if r.Size > 48 {
+			t.Fatalf("expected prewarm icon size capped at 48px, got %d", r.Size)
+		}
+	}
+
+	// 2. Rapid scan, committing, and content extraction telemetry ticks MUST NOT increment StructuralRevision!
+	waitUntil(t, 2*time.Second, func() bool {
+		eng.mu.Lock()
+		defer eng.mu.Unlock()
+		return eng.onEventFn != nil
+	})
+	emitStatus := func(seq uint64, st model.IndexStatus) {
+		raw, _ := json.Marshal(st)
+		eng.mu.Lock()
+		cb := eng.onEventFn
+		eng.mu.Unlock()
+		cb(protocol.Frame{Event: protocol.EventIndexStatus, Seq: seq, Payload: raw})
+	}
+
+	baseVM := core.Snapshot()
+	baseStructRev := baseVM.StructuralRevision
+	baseRev := baseVM.Revision
+
+	// Emit 10 rapid scanning ticks.
+	for i := 1; i <= 10; i++ {
+		emitStatus(uint64(i), model.IndexStatus{
+			SourceID: "src-1",
+			State:    model.SourceStateScanning,
+			Stage:    model.IndexStageScanning,
+			Mode:     model.SourceModeNTFSAccelerated,
+			Counts:   model.IndexCounts{Scanned: int64(i * 1000)},
+		})
+	}
+	waitUntil(t, 2*time.Second, func() bool {
+		s := core.Snapshot()
+		return s.IndexingActive && s.IndexingStage == model.IndexStageScanning && s.IndexingScannedCount == 10000
+	})
+	if s := core.Snapshot(); s.StructuralRevision != baseStructRev || s.Revision <= baseRev {
+		t.Fatalf("scanning telemetry must NOT bump StructuralRevision (base=%d got=%d, rev %d->%d)",
+			baseStructRev, s.StructuralRevision, baseRev, s.Revision)
+	}
+
+	// Transition to committing stage -> IndexingStage=="committing" and summary reflects committing without structural bump.
+	emitStatus(11, model.IndexStatus{
+		SourceID: "src-1",
+		State:    model.SourceStateScanning,
+		Stage:    model.IndexStageCommitting,
+		Mode:     model.SourceModeNTFSAccelerated,
+		Counts:   model.IndexCounts{Scanned: 10000},
+	})
+	waitUntil(t, 2*time.Second, func() bool {
+		s := core.Snapshot()
+		return s.IndexingActive && s.IndexingStage == model.IndexStageCommitting && strings.Contains(s.IndexingSummaryText, "10000")
+	})
+	if s := core.Snapshot(); s.StructuralRevision != baseStructRev {
+		t.Fatalf("committing stage must NOT bump StructuralRevision (base=%d got=%d)", baseStructRev, s.StructuralRevision)
+	}
+
+	// Emit Ready + live content extraction progress ticks -> ContentIndexingActive transitions cleanly without structural bump!
+	emitStatus(12, model.IndexStatus{
+		SourceID: "src-1",
+		State:    model.SourceStateReady,
+		Stage:    model.IndexStageExtracting,
+		Mode:     model.SourceModeNTFSAccelerated,
+		Counts:   model.IndexCounts{Scanned: 10000, Indexed: 10000, Extracted: 12, PendingExtract: 38},
+	})
+	waitUntil(t, 2*time.Second, func() bool {
+		s := core.Snapshot()
+		return !s.IndexingActive && s.IndexingStage == model.IndexStageReady &&
+			s.ContentIndexingActive && s.ContentExtractedCount == 12 && s.ContentPendingCount == 38 &&
+			strings.Contains(s.ContentProgressText, "12") && strings.Contains(s.ContentProgressText, "38")
+	})
+	if s := core.Snapshot(); s.StructuralRevision != baseStructRev {
+		t.Fatalf("content extraction telemetry must NOT bump StructuralRevision (base=%d got=%d)", baseStructRev, s.StructuralRevision)
+	}
+
+	// Finish content extraction -> ContentIndexingActive=false, ContentProgressText shows ready count.
+	emitStatus(13, model.IndexStatus{
+		SourceID: "src-1",
+		State:    model.SourceStateReady,
+		Stage:    model.IndexStageReady,
+		Mode:     model.SourceModeNTFSAccelerated,
+		Counts:   model.IndexCounts{Scanned: 10000, Indexed: 10000, Extracted: 50, PendingExtract: 0},
+	})
+	waitUntil(t, 2*time.Second, func() bool {
+		s := core.Snapshot()
+		return !s.ContentIndexingActive && s.ContentExtractedCount == 50 && s.ContentPendingCount == 0 &&
+			strings.Contains(s.ContentProgressText, "50")
+	})
+	if s := core.Snapshot(); s.StructuralRevision != baseStructRev {
+		t.Fatalf("content ready transition must NOT bump StructuralRevision (base=%d got=%d)", baseStructRev, s.StructuralRevision)
+	}
+
+	// Real structural action MUST increment StructuralRevision!
+	_ = core.DispatchSync(Action{Type: ActionSetScope, Scope: model.ScopeApps})
+	if s := core.Snapshot(); s.StructuralRevision <= baseStructRev {
+		t.Fatalf("expected ActionSetScope to increment StructuralRevision (base=%d got=%d)", baseStructRev, s.StructuralRevision)
 	}
 }

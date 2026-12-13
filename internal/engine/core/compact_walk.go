@@ -1,10 +1,12 @@
 package core
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -503,18 +505,24 @@ func WriteDZN2ShardFromCompact(
 		}
 	}()
 
+	// Single streaming pass: write sections through a 256 KiB buffered writer + SHA-256 hasher
+	// simultaneously so we never re-read the freshly written shard from disk (v0.1.6).
 	hasher := sha256.New()
+	bw := bufio.NewWriterSize(tmpFile, 256*1024)
+	mw := io.MultiWriter(bw, hasher)
 	sections := [][]byte{hdr[:], srcBytes, extBytes, dirTableBuf, dirArena, recBuf, largeBuf, nameArena, tgBytes}
 	var totalBytes int64
 	for _, sec := range sections {
 		if len(sec) == 0 {
 			continue
 		}
-		if _, err := tmpFile.Write(sec); err != nil {
+		if _, err := mw.Write(sec); err != nil {
 			return "", 0, err
 		}
-		_, _ = hasher.Write(sec)
 		totalBytes += int64(len(sec))
+	}
+	if err := bw.Flush(); err != nil {
+		return "", 0, err
 	}
 	if err := tmpFile.Sync(); err != nil {
 		return "", 0, err

@@ -20,11 +20,23 @@ type lpDragApp struct {
 	AppID string
 }
 
+func configuredGridDims(w, h int, vm appcore.ViewModel) (int, int, float32, float32) {
+	a := vm.Config.Appearance
+	if a.FontSize <= 13 && a.Density != "compact" {
+		return launchpadGridDims(w, h, vm.LaunchpadIconSize, vm.LaunchpadLabelMaxChars)
+	}
+	return gridWithAppearance(w, h, vm.LaunchpadIconSize, vm.LaunchpadLabelMaxChars, a.FontSize, a.Density == "compact")
+}
+
 // launchpadGridDims dynamically computes (cols, rows, tileW, tileH) from window dimensions (winW, winH),
 // LaunchpadIconSize, AND LaunchpadLabelMaxChars (v0.1.6 REG-028 & REG-039):
 // - Stretching the window taller dynamically grows rows (e.g. 640 -> 960 grows 4 -> 7 rows)!
 // - Shortening/lengthening LaunchpadLabelMaxChars dynamically resizes tileW & cols!
 func launchpadGridDims(winW, winH, iconSize, labelMaxChars int) (cols, rows int, tileW, tileH float32) {
+	return gridWithAppearance(winW, winH, iconSize, labelMaxChars, 13, false)
+}
+
+func gridWithAppearance(winW, winH, iconSize, labelMaxChars, fontSize int, compact bool) (cols, rows int, tileW, tileH float32) {
 	if winW < 400 {
 		winW = 920
 	}
@@ -54,6 +66,13 @@ func launchpadGridDims(winW, winH, iconSize, labelMaxChars int) (cols, rows int,
 		tileH = 82
 	}
 
+	delta := float32(max(0, fontSize-13))
+	tileW += delta * float32(labelMaxChars) * 0.55
+	tileH += delta
+	if compact {
+		tileW = max(float32(iconSize+18), tileW-14)
+		tileH -= 14
+	}
 	usableW := float32(winW) - 36
 	if usableW < 400 {
 		usableW = 400
@@ -154,7 +173,7 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 	}
 	curW := l.winWidth.Get()
 	curH := l.winHeight.Get()
-	cols, maxRows, tileW, tileH := launchpadGridDims(curW, curH, iconSize, labelMaxChars)
+	cols, maxRows, tileW, tileH := configuredGridDims(curW, curH, vm)
 	multiSelect := l.lpMultiSelect.Get()
 	selMap := *l.lpSelectedIDs.Get()
 
@@ -379,6 +398,10 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 						}
 					})
 				})
+			// The next page has lower priority than all currently visible tiles.
+			if !vm.Config.Appearance.LowPerformance && lp.Page+1 < lp.TotalPages && lp.OpenFolderID == "" {
+				l.prefetchPage(lp)
+			}
 		}
 
 		uikit.WheelHotZone(c, func(ev ui.ScrollEvent) {
@@ -455,7 +478,7 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 				}
 				ui.Text(loc.Tf("launchpad.page_indicator", lp.Page+1, lp.TotalPages)).Style(
 					style.TextColor(palette.TextMuted),
-					style.FontSize(11),
+					style.FontSize(float32(max(10, mat.Tokens.FontSize-2))),
 					style.Margin(0, 0, 0, 4),
 				)
 			})
@@ -605,7 +628,7 @@ func (l *LauncherUI) renderLaunchpadTile(c *ui.Context, uk uikit.Kit, mat Materi
 			}
 			ui.Text(displayLabel).Style(
 				style.TextColor(palette.Text),
-				style.FontSize(11),
+				style.FontSize(float32(max(10, mat.Tokens.FontSize-2))),
 				style.FontWeight(style.Weight(500)),
 				style.MaxLines(1),
 				style.Ellipsis("…"),
@@ -811,7 +834,7 @@ func (l *LauncherUI) renderLaunchpadFolderTile(c *ui.Context, uk uikit.Kit, mat 
 		ui.Row().Style(style.Align(style.Center), style.Justify(style.Center), style.Gap(4), style.MaxWidth(style.Percent(100))).Children(func() {
 			ui.Text(truncateLabelRunes(folder.Name, labelMaxChars)).Style(
 				style.TextColor(palette.Text),
-				style.FontSize(11),
+				style.FontSize(float32(max(10, mat.Tokens.FontSize-2))),
 				style.FontWeight(style.Weight(600)),
 				style.MaxLines(1),
 				style.Ellipsis("…"),
@@ -1050,7 +1073,7 @@ func (l *LauncherUI) renderFolderOverlay(c *ui.Context, uk uikit.Kit, mat Materi
 									l.renderAppIconBox(app.SearchItem, lbl, 42, palette, sem)
 									ui.Text(shortLbl).Style(
 										style.TextColor(palette.Text),
-										style.FontSize(11),
+										style.FontSize(float32(max(10, mat.Tokens.FontSize-2))),
 										style.FontWeight(style.Weight(500)),
 										style.MaxLines(1),
 										style.Ellipsis("…"),
@@ -1062,6 +1085,27 @@ func (l *LauncherUI) renderFolderOverlay(c *ui.Context, uk uikit.Kit, mat Materi
 			})
 		})
 	})
+}
+
+func (l *LauncherUI) prefetchPage(lp appcore.LaunchpadViewModel) {
+	left := 48
+	for _, tile := range lp.AllGridItems {
+		if tile.Page > lp.Page+1 || left == 0 {
+			break
+		}
+		if tile.Page != lp.Page+1 {
+			continue
+		}
+		if tile.App != nil {
+			l.queueItemIcon(tile.App.SearchItem, 48, true)
+			left--
+		} else if tile.Folder != nil {
+			for _, app := range tile.Folder.Apps[:min(4, left, len(tile.Folder.Apps))] {
+				l.queueItemIcon(app.SearchItem, 48, true)
+				left--
+			}
+		}
+	}
 }
 
 func (l *LauncherUI) renderAppIconBox(item model.SearchItem, displayName string, sz float32, palette *ui.Theme, sem SemanticColors) {

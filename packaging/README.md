@@ -1,8 +1,8 @@
-# DeziroMenu 0.1.7 安装与验证
+# DeziroMenu 0.1.8 安装与验证
 
 ## Windows 11
 
-根据设备架构选择 `deziromenu-0.1.7-windows-amd64-setup.exe` 或 `deziromenu-0.1.7-windows-arm64-setup.exe`。安装到当前用户目录。开始菜单提供搜索和启动台两个入口。旧版仍在运行时，建议先从托盘退出旧版再安装。卸载保留 `%LOCALAPPDATA%\DeziroMenu` 的配置和数据。
+根据设备架构选择 `deziromenu-0.1.8-windows-amd64-setup.exe` 或 `deziromenu-0.1.8-windows-arm64-setup.exe`。安装到当前用户目录。开始菜单提供搜索和启动台两个入口。旧版仍在运行时，建议先从托盘退出旧版再安装。卸载保留 `%LOCALAPPDATA%\DeziroMenu` 的配置和数据。
 
 | 文件 | 用途 |
 | --- | --- |
@@ -17,13 +17,13 @@
 
 ### 验证来源
 
-v0.1.7 的安装包和 SHA256SUMS.txt 由 GitHub Actions 使用 Sigstore 签署构建证明。Windows 版本没有 Authenticode 签名，系统可能显示未知发布者。建议从 Release 下载并验证后手动安装。
+v0.1.8 的安装包和 SHA256SUMS.txt 由 GitHub Actions 使用 Sigstore 签署构建证明。Windows 版本没有 Authenticode 签名，系统可能显示未知发布者。建议从 Release 下载并验证后手动安装。
 
 ```powershell
-$file = '.\deziromenu-0.1.7-windows-amd64-setup.exe'
+$file = '.\deziromenu-0.1.8-windows-amd64-setup.exe'
 Get-FileHash -LiteralPath $file -Algorithm SHA256
-gh attestation verify $file --repo qiyuanhuakai/deziromenu --source-ref refs/tags/v0.1.7
-gh attestation verify .\SHA256SUMS.txt --repo qiyuanhuakai/deziromenu --source-ref refs/tags/v0.1.7 --bundle .\deziromenu-0.1.7.sigstore.json
+gh attestation verify $file --repo qiyuanhuakai/deziromenu --source-ref refs/tags/v0.1.8
+gh attestation verify .\SHA256SUMS.txt --repo qiyuanhuakai/deziromenu --source-ref refs/tags/v0.1.8 --bundle .\deziromenu-0.1.8.sigstore.json
 ```
 
 最后一条命令需要 GitHub CLI 和工作流为该文件生成的[构建证明](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations)。证明用于核对仓库与构建来源。Windows 对发布者的信任由代码签名证书链决定。遇到旧版自签证书不受信任，请核对来源并获取受信任的签名版本，避免将随包提供的证书加入根信任库。应用内 Windows 更新会在停止后台前复核 SHA-256 和系统签名信任。
@@ -47,7 +47,7 @@ GitHub Actions 的 `v*` 标签构建要求标签匹配版本，签署全部发�
 
 ```sh
 ARCH=amd64 bash packaging/linux/build-deb.sh
-sudo apt install ./dist/deziromenu_0.1.7_amd64.deb
+sudo apt install ./dist/deziromenu_0.1.8_amd64.deb
 ```
 
 RPM 构建说明见 `packaging/linux/deziromenu.spec`，Arch 构建文件在 `packaging/linux/aur/`。Linux 使用用户权限扫描、inotify 监听和本地索引。若桌面限制全局快捷键，可将 `deziromenu --search` 和 `deziromenu --launchpad` 绑定到系统快捷键。Wayland 面板集成还取决于桌面环境和 `libgtk4-layer-shell.so.0`。

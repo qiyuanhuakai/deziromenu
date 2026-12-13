@@ -300,8 +300,17 @@ func main() {
 		}
 		resolved := mygoui.ResolveMaterial(mat)
 		dark := mygo.Theme.IsDark()
+		clear := false
 		if core != nil {
-			dark = mygoui.ResolveDark(core.Snapshot().ColorScheme, dark)
+			snap := core.Snapshot()
+			dark = mygoui.ResolveDark(snap.ColorScheme, dark)
+			clear = mygoui.ClearBackdrop(resolved, snap.Opacity, snap.Config.Appearance.LowPerformance)
+		}
+		if clear {
+			win.SetVibrancy(mygo.VibrancyNone)
+			clearLiquidGlassBackdrop(win.NativeHandle())
+			_ = win.SetBackgroundColor("transparent")
+			return
 		}
 		if resolved == model.MaterialLiquidGlass && runtime.GOOS == "windows" {
 			win.SetVibrancy(mygo.VibrancyNone)
@@ -337,7 +346,7 @@ func main() {
 		if snap.TaskbarResident && flags.smokeCapture == "" {
 			tb := deskPort.TaskbarBounds()
 			tx, ty, sx, sy := computeTaskbarAnchor(tb, snap.TaskbarPosition, winW, winH)
-			if snap.Config.Appearance.ReducedMotion {
+			if snap.Config.Appearance.LowPerformance {
 				w.SetPosition(tx, ty)
 				w.Show()
 				w.Focus()

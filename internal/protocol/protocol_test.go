@@ -110,8 +110,8 @@ func TestSearchParamsDefaultsAndClamping(t *testing.T) {
 	if req.Limit != protocol.MaxBatchLimit {
 		t.Fatalf("expected limit clamped to %d, got %d", protocol.MaxBatchLimit, req.Limit)
 	}
-	if req.DeadlineMS != 3000 {
-		t.Fatalf("expected default content deadline 3000ms, got %d", req.DeadlineMS)
+	if req.DeadlineMS != 20000 {
+		t.Fatalf("expected default content deadline 20000ms, got %d", req.DeadlineMS)
 	}
 	if req.Sort != model.SortRelevance {
 		t.Fatalf("expected default sort relevance, got %s", req.Sort)

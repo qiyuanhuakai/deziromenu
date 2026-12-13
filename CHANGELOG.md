@@ -2,6 +2,14 @@
 
 All notable changes to DeziroMenu are documented in this file.
 
+## [0.1.8] - 2026-12-13
+
+- On Windows, release idle seekfs working sets while keeping incremental updates active. Avoid repeatedly subscribing to index events on both platforms.
+- Keep index status pending during startup and content reconciliation. Allow 10 seconds for file searches and 20 seconds for document content.
+- Disable Windows backdrop blur at zero Liquid Glass opacity and keep the taskbar button in place during Explorer activation.
+- Decode icons off the UI thread and prefetch the next launchpad page. Tab switches between search and launchpad by default, with an opt-out in startup settings.
+- Choose a font size in pixels, use a more compact layout or enable low performance mode in performance settings. Existing font scaling and reduced motion preferences migrate automatically.
+
 ## [0.1.7] - 2026-12-13
 
 - Windows uses seekfs for ordinary directories, NTFS volumes and selected document roots. The primary launcher requests UAC once if necessary. Its elevated service survives app exit by default.

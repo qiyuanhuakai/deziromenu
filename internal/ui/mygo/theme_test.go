@@ -29,12 +29,12 @@ func TestAllFourCompiledMaterialsLightAndDark(t *testing.T) {
 	for _, mat := range materials {
 		for _, mode := range []ThemeMode{ThemeLight, ThemeDark} {
 			prefs := AppearancePrefs{
-				Material:      mat,
-				ThemeMode:     mode,
-				Density:       DensityCompact,
-				FontScale:     1.15,
-				ReducedMotion: true,
-				BlurAvailable: true,
+				Material:       mat,
+				ThemeMode:      mode,
+				Density:        DensityCompact,
+				FontSize:       15,
+				LowPerformance: true,
+				BlurAvailable:  true,
 			}
 			_, spec := BuildMaterialKit(prefs, false)
 			if spec.Dark != (mode == ThemeDark) {
@@ -47,7 +47,7 @@ func TestAllFourCompiledMaterialsLightAndDark(t *testing.T) {
 				t.Fatalf("material %s mode %s: empty tokens (%+v)", mat, mode, spec.Tokens)
 			}
 			if spec.Tokens.TransitionMs != 0 {
-				t.Fatalf("expected TransitionMs=0 when ReducedMotion=true, got %d", spec.Tokens.TransitionMs)
+				t.Fatalf("expected TransitionMs=0 when LowPerformance=true, got %d", spec.Tokens.TransitionMs)
 			}
 			if spec.Tokens.RowHeight != 42 {
 				t.Fatalf("expected compact RowHeight=42, got %d", spec.Tokens.RowHeight)
@@ -125,5 +125,11 @@ func TestFormatHelpersAndIcons(t *testing.T) {
 	icoBytes := EncodeWindowsICO([]int{16, 32, 64})
 	if len(icoBytes) < 100 {
 		t.Fatalf("EncodeWindowsICO returned empty/tiny bytes: len=%d", len(icoBytes))
+	}
+}
+
+func TestClearBackdropEndpoints(t *testing.T) {
+	if !ClearBackdrop(model.MaterialLiquidGlass, 0, false) || ClearBackdrop(model.MaterialLiquidGlass, 0.92, false) || ClearBackdrop(model.MaterialAcrylic, 0, false) || !ClearBackdrop(model.MaterialMica, 0.92, true) || ClearBackdrop(model.MaterialFlat, 0, true) {
+		t.Fatal("unexpected native backdrop policy")
 	}
 }

@@ -103,11 +103,16 @@ func prepareSource(dest, source string) error {
 			{"func (s *goSearchService) startBackgroundNameTrigramBuilds(volumes []*serviceVolumeIndex) {", "func (s *goSearchService) startBackgroundNameTrigramBuilds(volumes []*serviceVolumeIndex) {\n s.menuAfterActivity()"},
 		},
 		"service_protocol.go": {
-			{"type serviceResponse struct {", "type serviceResponse struct {\n MenuScanned map[string]int64 `json:\"menu_scanned,omitempty\"`"},
-			{"resp.ExecutableHash = executableContentHash(exe)", "if menuPrivate {resp.ExecutableHash=menuImageHash();resp.MenuScanned=menuProgress()}else{resp.ExecutableHash = executableContentHash(exe)}"},
+			{"type serviceResponse struct {", "type serviceResponse struct {\n MenuTrimCount uint64 `json:\"menu_trim_count,omitempty\"`\n MenuScanned map[string]int64 `json:\"menu_scanned,omitempty\"`"},
+			{"resp.ExecutableHash = executableContentHash(exe)", "if menuPrivate {resp.ExecutableHash=menuImageHash();resp.MenuScanned=menuProgress();resp.MenuTrimCount=menuTrimCount.Load()}else{resp.ExecutableHash = executableContentHash(exe)}"},
 			{"func serviceLog(format string, args ...any) {", "func serviceLog(format string, args ...any) {\n if menuPrivate{return}"},
 		},
+		"bench.go": {
+			{"type serviceRequest struct {", "type serviceRequest struct {\n MenuIdle bool `json:\"menu_idle,omitempty\"`"},
+		},
 		"service_server.go": {
+			{"func (s *goSearchService) serviceCommandInfo(w io.Writer, req *serviceRequest) {", "func (s *goSearchService) serviceCommandInfo(w io.Writer, req *serviceRequest) {\n if menuPrivate && req!=nil && req.MenuIdle {s.menuScheduleRelease(true)}"},
+			{"info.Memory = vol.residentMemoryInfo()", "if !menuPrivate {info.Memory = vol.residentMemoryInfo()}"},
 			{"func serviceCommandAllowed(command string, caps serviceCapabilities) bool {", "func serviceCommandAllowed(command string, caps serviceCapabilities) bool {\n if menuPrivate && classifyServiceCommand(command)!=serviceCommandReadOnly{return false}"},
 
 			{"func (s *goSearchService) serviceCommandSearch(w io.Writer, caps serviceCapabilities, principal servicePrincipal, req *serviceRequest) {", "func (s *goSearchService) serviceCommandSearch(w io.Writer, caps serviceCapabilities, principal servicePrincipal, req *serviceRequest) {\n defer s.menuAfterActivity()"},

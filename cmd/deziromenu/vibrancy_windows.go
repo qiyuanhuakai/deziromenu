@@ -90,10 +90,15 @@ func applyLiquidGlassBackdrop(hwnd uintptr, dark bool) {
 }
 
 // clearLiquidGlassBackdrop resets WCA accent policy to ACCENT_DISABLED before switching to Mica/Acrylic/Flat.
-func clearLiquidGlassBackdrop(hwnd uintptr) {
+func clearLiquidGlassBackdrop(hwnd uintptr) bool {
 	if hwnd == 0 || procSetWindowCompositionAttrib.Find() != nil {
-		return
+		return false
 	}
+	// Reset both layers. A zero-alpha canvas cannot undo DWM's blur.
+	none := int32(dwmsbtNone)
+	procDwmSetWindowAttribute.Call(hwnd, dwmwaSystemBackdropType, uintptr(unsafe.Pointer(&none)), 4)
+	var margins dwmMargins
+	procDwmExtendFrameIntoClient.Call(hwnd, uintptr(unsafe.Pointer(&margins)))
 	policy := wcaAccentPolicy{
 		AccentState: accentDisabled,
 	}
@@ -102,5 +107,6 @@ func clearLiquidGlassBackdrop(hwnd uintptr) {
 		Data:   &policy,
 		Size:   unsafe.Sizeof(policy),
 	}
-	_, _, _ = procSetWindowCompositionAttrib.Call(hwnd, uintptr(unsafe.Pointer(&data)))
+	ok, _, _ := procSetWindowCompositionAttrib.Call(hwnd, uintptr(unsafe.Pointer(&data)))
+	return ok != 0
 }

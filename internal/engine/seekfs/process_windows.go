@@ -209,7 +209,7 @@ func startService(ctx context.Context, o serviceOptions) (*serviceProcess, error
 		proc.stop()
 		return nil, fmt.Errorf("bind seekfs service: %w", err)
 	}
-	ready, cancel := context.WithTimeout(ctx, 10*time.Second)
+	ready, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	for {
 		if info, err := proc.info(ready); info.PID == proc.pid {

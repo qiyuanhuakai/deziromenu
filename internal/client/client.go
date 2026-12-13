@@ -39,6 +39,7 @@ type Client struct {
 	conn         platform.IPCConn
 	writeMu      sync.Mutex
 	pending      map[string]chan protocol.Frame
+	disconnected chan struct{}
 	eventHooks   map[uint64]func(protocol.Frame)
 	nextHookID   uint64
 	lastEventSeq atomic.Uint64
@@ -130,6 +131,7 @@ func (c *Client) Connect(ctx context.Context) (*protocol.HelloResult, error) {
 		return nil, model.NewError(model.ErrBackendUnavailable, "client is closed")
 	}
 	c.conn = conn
+	c.disconnected = make(chan struct{})
 	c.backoff = initialBackoff
 	c.mu.Unlock()
 
@@ -190,6 +192,10 @@ func (c *Client) Close() error {
 	}
 	c.mu.Lock()
 	conn := c.conn
+	if c.disconnected != nil {
+		close(c.disconnected)
+		c.disconnected = nil
+	}
 	c.conn = nil
 	c.hello = nil
 	pending := c.pending
@@ -210,6 +216,10 @@ func (c *Client) dropConn(target platform.IPCConn) {
 	if c.conn != target {
 		c.mu.Unlock()
 		return
+	}
+	if c.disconnected != nil {
+		close(c.disconnected)
+		c.disconnected = nil
 	}
 	c.conn = nil
 	c.hello = nil
@@ -474,6 +484,12 @@ func (c *Client) Subscribe(ctx context.Context, lastSeq uint64, onEvent func(pro
 	if err := c.ensureConn(ctx); err != nil {
 		return nil, err
 	}
+	c.mu.Lock()
+	done := c.disconnected
+	c.mu.Unlock()
+	if done == nil {
+		return nil, model.NewError(model.ErrBackendUnavailable, "lost engine connection")
+	}
 	var hookID uint64
 	if onEvent != nil {
 		c.mu.Lock()
@@ -495,14 +511,23 @@ func (c *Client) Subscribe(ctx context.Context, lastSeq uint64, onEvent func(pro
 
 	if hookID != 0 {
 		go func() {
-			<-ctx.Done()
+			select {
+			case <-ctx.Done():
+			case <-done:
+			}
 			c.mu.Lock()
 			delete(c.eventHooks, hookID)
 			c.mu.Unlock()
+			select {
+			case <-done:
+				return
+			default:
+			}
 			uctx, ucancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 			defer ucancel()
 			_ = c.call(uctx, protocol.MethodUnsubscribe, protocol.UnsubscribeParams{SubscriptionID: out.SubscriptionID}, nil)
 		}()
 	}
+	out.Disconnected = done
 	return &out, nil
 }

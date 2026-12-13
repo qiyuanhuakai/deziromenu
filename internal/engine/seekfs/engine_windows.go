@@ -36,7 +36,7 @@ type configuration struct {
 
 type Engine struct {
 	remote                   endpoint
-	walkPID                  int
+	walkEndpoint             endpoint
 	mu                       sync.RWMutex
 	id                       string
 	owner                    model.OwnerMode
@@ -58,11 +58,12 @@ type Engine struct {
 	buildCancel              context.CancelFunc
 	rebuild                  map[string]string
 	// Process ownership is confined to the reconciliation goroutine.
-	walk         *serviceProcess
-	walkKey      string
-	walkFailures map[string]error
-	walkChecked  bool
-	managedKey   string
+	walk          *serviceProcess
+	walkKey       string
+	walkFailures  map[string]error
+	walkChecked   bool
+	probeTimeouts int
+	managedKey    string
 }
 
 func Open(paths persistence.Paths, id string, owner model.OwnerMode, override string) (*Engine, error) {
@@ -219,7 +220,7 @@ func (e *Engine) IndexStatus(id string) protocol.IndexStatusResult {
 func (e *Engine) ListSources() protocol.SourcesListResult {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	return protocol.SourcesListResult{Sources: slices.Clone(e.cfg.Sources), Statuses: e.statusesLocked(""), GlobalNameExcludeGlobs: e.cfg.Names, GlobalContentExcludeGlobs: e.cfg.Content}
+	return protocol.SourcesListResult{EventSeq: e.seq, Sources: slices.Clone(e.cfg.Sources), Statuses: e.statusesLocked(""), GlobalNameExcludeGlobs: e.cfg.Names, GlobalContentExcludeGlobs: e.cfg.Content}
 }
 
 func (e *Engine) Capabilities() model.EngineCapabilities {
@@ -271,7 +272,7 @@ func (e *Engine) DiagnosticsSummary(unsanitized bool) model.DiagnosticsSummary {
 	processes := []model.ProcessUsage{m.Usage("deziromenud", os.Getpid())}
 	e.mu.RLock()
 	statuses := e.statusesLocked("")
-	remote, walk := e.remote, e.walkPID
+	remote, walk := e.remote, e.walkEndpoint.pid
 	e.mu.RUnlock()
 	sample := func(pid int, name, role string) {
 		if p, ok := platform.ServiceUsage(pid, name, role); ok {
@@ -299,6 +300,29 @@ func (e *Engine) DiagnosticsSummary(unsanitized bool) model.DiagnosticsSummary {
 func (e *Engine) TrimMemoryWithParams(ctx context.Context, p protocol.MemoryTrimParams) (*protocol.MemoryTrimResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	// Trim each private process from inside its own privilege boundary.
+	// A PID or a third-party service alone is never a trim target.
+	e.mu.RLock()
+	walk, remote := e.walkEndpoint, e.remote
+	e.mu.RUnlock()
+	if p.TrimWorkingSet || !p.ClearCaches {
+		var wg sync.WaitGroup
+		hint := func(ep endpoint) {
+			if ep.pid == 0 || ep.pipe == "" {
+				return
+			}
+			wg.Go(func() {
+				probe, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+				defer cancel()
+				_, _ = ep.call(probe, request{Command: "info", MenuIdle: true})
+			})
+		}
+		hint(walk)
+		if remote.controller > 0 {
+			hint(remote)
+		}
+		wg.Wait()
 	}
 	before := memory()
 	debug.FreeOSMemory()

@@ -18,6 +18,7 @@ import (
 const DefaultPipe = "\\\\.\\pipe\\seekfs-service"
 
 type request struct {
+	MenuIdle        bool   `json:"menu_idle,omitempty"`
 	Command         string `json:"command"`
 	Query           string `json:"query,omitempty"`
 	Limit           int    `json:"limit,omitempty"`
@@ -57,6 +58,7 @@ type volumeState struct {
 	Entries                  int64
 }
 type response struct {
+	MenuTrimCount                        uint64           `json:"menu_trim_count,omitempty"`
 	MenuScanned                          map[string]int64 `json:"menu_scanned,omitempty"`
 	OK, Elevated, Loading                bool
 	PID                                  int
@@ -138,7 +140,7 @@ func (p endpoint) call(ctx context.Context, req request) (response, error) {
 }
 
 func (p endpoint) info(ctx context.Context) (response, error) {
-	ctx, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
+	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	return p.call(ctx, request{Command: "info"})
 }

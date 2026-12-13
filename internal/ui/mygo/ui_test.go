@@ -48,7 +48,10 @@ func (s *stubDesktop) CopyText(context.Context, string) error { return nil }
 func (s *stubDesktop) GetIcon(context.Context, desktop.IconRequest) (desktop.IconData, error) {
 	return desktop.IconData{}, nil
 }
-func (s *stubDesktop) IconCached(desktop.IconRequest) (desktop.IconData, bool) {
+func (s *stubDesktop) IconCached(req desktop.IconRequest) (desktop.IconData, bool) {
+	if req.Key == "prefetch-fixture" {
+		return desktop.IconData{Bytes: AppIconPNG()}, true
+	}
 	return desktop.IconData{}, false
 }
 func (s *stubDesktop) StartHotkeyCapture(model.HotkeyTrigger, int, func(model.HotkeyBinding), func()) error {
@@ -710,7 +713,7 @@ func TestSlidersRapidDragNoFreeze(t *testing.T) {
 	start := time.Now()
 	for i := 0; i < 100; i++ {
 		lui.setIconSizeSig.Set(float64(28 + (i % 37)))
-		lui.setScaleSig.Set(0.85 + float64(i%45)*0.01)
+		lui.setFontSizeSig.Set(11 + float64(i%12))
 		lui.setLabelMaxCharsSig.Set(float64(6 + (i % 23)))
 		lui.setOpacityPctSig.Set(float64(i))
 	}
@@ -1112,5 +1115,107 @@ func TestLiquidGlassSlider(t *testing.T) {
 			}
 			prev = a
 		}
+	}
+}
+
+func TestTabSwitchesLauncherAndCanRestoreFocusTraversal(t *testing.T) {
+	core := newTestCore(t)
+	l := NewLauncherUI(core, HostHooks{})
+	t.Cleanup(l.Close)
+	tt := ui.NewTester(l.Render, 920, 640)
+	t.Cleanup(tt.Close)
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionCompleteOnboarding, Onboarding: &appcore.OnboardingInput{}})
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenSearch})
+	waitSurface := func(surface model.SurfaceMode) {
+		t.Helper()
+		waitForCond(t, tt, string(surface), func() bool {
+			vm := l.vm.Peek()
+			return vm.ActiveView == appcore.ViewLauncher && vm.Surface == surface
+		})
+		tt.Frame()
+	}
+	waitSurface(model.SurfaceSearch)
+	tt.KeyPress(0, ui.KeyTab)
+	waitSurface(model.SurfaceLaunchpad)
+	tt.KeyPress(0, ui.KeyTab)
+	waitSurface(model.SurfaceSearch)
+	app := core.Snapshot().Config.Appearance
+	app.TabFocusNavigation = true
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionUpdateAppearance, Appearance: &app})
+	waitForCond(t, tt, "disable tab switch", func() bool { return l.vm.Peek().Config.Appearance.TabFocusNavigation })
+	tt.Frame()
+	before := tt.Access().Focus
+	tt.KeyPress(0, ui.KeyTab)
+	tt.Frame()
+	if tt.Access().Focus == before || core.Snapshot().Surface != model.SurfaceSearch {
+		t.Fatal("Tab did not resume focus navigation")
+	}
+}
+
+func TestConfiguredFontDensityAndRendering(t *testing.T) {
+	var vm appcore.ViewModel
+	vm.Config.Appearance = persistence.DefaultConfig().Appearance
+	vm.LaunchpadIconSize = 40
+	vm.LaunchpadLabelMaxChars = 12
+	cols, rows, w, h := configuredGridDims(920, 640, vm)
+	vm.Config.Appearance.Density = "compact"
+	cc, rr, cw, ch := configuredGridDims(920, 640, vm)
+	if cc*rr <= cols*rows || cw >= w || ch >= h {
+		t.Fatalf("compact layout unchanged: %dx%d -> %dx%d", cols, rows, cc, rr)
+	}
+	prefs := AppearancePrefs{Material: model.MaterialLiquidGlass, FontSize: 18, LowPerformance: true}
+	_, mat := BuildMaterialKit(prefs, false)
+	if mat.Tokens.FontSize != 18 || mat.UseGlass || mat.UseFrostBlur || mat.SurfaceElevated.Blur != 0 || mat.Tokens.TransitionMs != 0 {
+		t.Fatal("low-performance material retained expensive effects or lost font size")
+	}
+}
+
+func TestNativeBackdropFollowsZeroAndPerformance(t *testing.T) {
+	core := newTestCore(t)
+	calls := 0
+	l := NewLauncherUI(core, HostHooks{OnMaterialChanged: func(model.ThemeMaterial) { calls++ }})
+	t.Cleanup(l.Close)
+	tt := ui.NewTester(l.Render, 920, 640)
+	t.Cleanup(tt.Close)
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetMaterial, Material: model.MaterialLiquidGlass})
+	waitForCond(t, tt, "material", func() bool { return l.lastAppliedMaterial == model.MaterialLiquidGlass })
+	start := calls
+	for _, opacity := range []float64{0, 0.5, 0.7} {
+		_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetOpacity, Opacity: opacity})
+		waitForCond(t, tt, "opacity", func() bool { return l.lastAppliedOpacity == opacity })
+		if l.lastClearBackdrop != (opacity == 0) {
+			t.Fatalf("native backdrop for opacity %v", opacity)
+		}
+	}
+	if calls-start != 2 {
+		t.Fatalf("expected only two boundary crossings, got %d", calls-start)
+	}
+	a := core.Snapshot().Config.Appearance
+	a.LowPerformance = true
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionUpdateAppearance, Appearance: &a})
+	waitForCond(t, tt, "low performance", func() bool { return l.lastClearBackdrop })
+}
+
+func TestNextPagePrefetchDecodesOnceAcrossSizes(t *testing.T) {
+	l := NewLauncherUI(newTestCore(t), HostHooks{})
+	defer l.Close()
+	item := model.SearchItem{Kind: model.ItemKindApp, AppID: "prefetch-fixture", IconRef: "fixture.png"}
+	page := appcore.LaunchpadViewModel{TotalPages: 2, AllGridItems: []appcore.LaunchpadGridItem{
+		{Page: 1, App: &appcore.AppItemView{SearchItem: item}},
+	}}
+	// Hold the background worker. A cached PNG must never decode on the UI path.
+	l.prefetchSlot <- struct{}{}
+	l.prefetchPage(page)
+	if l.textures.Bytes() != 0 {
+		t.Fatal("next page decoded synchronously")
+	}
+	<-l.prefetchSlot
+	deadline := time.Now().Add(2 * time.Second)
+	for l.textures.Bytes() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	small := l.resolveItemIcon(item, 18)
+	if small == nil || l.resolveItemIcon(item, 48) != small {
+		t.Fatal("first page switch or folder rendering missed predecoded texture")
 	}
 }

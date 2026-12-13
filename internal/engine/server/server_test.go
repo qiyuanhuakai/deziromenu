@@ -231,4 +231,9 @@ func TestIPCServerClientEndToEnd(t *testing.T) {
 		t.Fatalf("server did not stop after DaemonStop")
 	}
 	<-srvDone
+	select {
+	case <-subRes.Disconnected:
+	case <-time.After(2 * time.Second):
+		t.Fatal("event stream did not notify the subscriber when its connection closed")
+	}
 }

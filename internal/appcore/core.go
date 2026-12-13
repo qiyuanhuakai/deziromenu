@@ -71,7 +71,6 @@ const (
 	evHotkeyCaptureCancelled
 	evIconsPrewarmed
 	evNTFSLaunchFinished
-	evResubscribe
 	evToast
 )
 
@@ -701,9 +700,7 @@ func (c *Core) handleActionLocked(a Action) error {
 		}
 		c.desktop.ReleaseHiddenCaches()
 		c.triggerLowMemoryOnHideLocked()
-		if !c.config.LowMemory.TrimWorkingSetOnHide {
-			c.scheduleIdleGCLocked()
-		}
+		c.scheduleIdleGCLocked()
 		return nil
 
 	case ActionOpenSearch:
@@ -1566,12 +1563,6 @@ func (c *Core) handleInternalEventLocked(ev internalEvent) bool {
 		}
 		return true
 
-	case evResubscribe:
-		if c.vm.BackendConnected && c.engine != nil {
-			c.startEventSubscriptionLocked()
-		}
-		return false
-
 	case evToast:
 		c.setToastLocked(ev.toastSeverity, ev.toastMsg)
 		return false
@@ -1838,7 +1829,7 @@ func (c *Core) spawnCapabilitiesProbe() {
 // spawnPrewarmAppIconsLocked decodes the first 2 pages (~48 apps) of Launchpad app icons at compact 48px
 // asynchronously right after discovery so initial Launchpad open stays snappy without decoding 300+ unused icons (v0.1.6).
 func (c *Core) spawnPrewarmAppIconsLocked() {
-	if c.panelHidden {
+	if c.panelHidden || c.config.Appearance.LowPerformance {
 		return
 	}
 	if c.iconWarmCancel != nil {
@@ -1908,7 +1899,7 @@ func (c *Core) spawnPrewarmAppIconsLocked() {
 // even if the master LowMemory.Enabled switch was not separately toggled.
 func (c *Core) triggerLowMemoryOnHideLocked() {
 	lm := c.config.LowMemory
-	if lm.TrimEngineMemoryOnHide && c.engine != nil && c.vm.BackendConnected {
+	if (lm.TrimEngineMemoryOnHide || c.config.Appearance.LowPerformance) && c.engine != nil && c.vm.BackendConnected {
 		eng := c.engine
 		ctx := c.loopCtx
 		go func() {
@@ -1942,7 +1933,18 @@ func (c *Core) scheduleIdleGCLocked() {
 		return
 	}
 	ctx := c.loopCtx
+	eng := c.engine
+	autoTrim := eng != nil && !c.config.LowMemory.TrimEngineMemoryOnHide && !c.config.Appearance.LowPerformance && c.vm.Capabilities.Engine != nil && c.vm.Capabilities.Engine.WatcherBackend == "seekfs service"
+	trimmedGUI := c.config.LowMemory.TrimWorkingSetOnHide
 	c.idleGCTimer = time.AfterFunc(3*time.Second, func() {
+		if autoTrim && ctx.Err() == nil {
+			trimCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			_, _ = callEngineTrimMemory(trimCtx, eng)
+			cancel()
+		}
+		if trimmedGUI {
+			return
+		}
 		if ctx.Err() != nil {
 			return
 		}

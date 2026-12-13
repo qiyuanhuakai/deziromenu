@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build Fedora/RHEL/openSUSE .rpm package for DeziroMenu v0.1.7 (amd64 -> x86_64, arm64 -> aarch64).
-VERSION="${VERSION:-0.1.7}"
+# Build Fedora/RHEL/openSUSE .rpm package for DeziroMenu v0.1.8 (amd64 -> x86_64, arm64 -> aarch64).
+VERSION="${VERSION:-0.1.8}"
 GOARCH_TARGET="${ARCH:-amd64}"
 case "${GOARCH_TARGET}" in
   amd64|x86_64)

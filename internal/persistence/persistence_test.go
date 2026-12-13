@@ -376,3 +376,28 @@ func TestCrossOSExportImportAndSanitizeDiagnostics(t *testing.T) {
 		t.Fatalf("expected username/home redacted in sanitized diagnostics: %q", sanitized.Sources[0].Reason)
 	}
 }
+
+func TestAppearanceMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("schema_version=1\n[appearance]\nfont_scale=1.25\nreduced_motion=true\nopacity=0.0\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := persistence.LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &cfg.Appearance
+	if a.FontSize != 16 || !a.LowPerformance || a.TabFocusNavigation || a.Opacity != 0 {
+		t.Fatalf("migration: %+v", a)
+	}
+	a.FontSize = 19
+	a.LowPerformance = false
+	a.TabFocusNavigation = true
+	if err := persistence.SaveConfig(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	again, err := persistence.LoadConfig(path)
+	if err != nil || again.Appearance != *a {
+		t.Fatalf("settings round-trip: %+v %v", again.Appearance, err)
+	}
+}

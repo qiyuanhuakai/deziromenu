@@ -91,16 +91,35 @@ func seekDB(dir, root string) string {
 	return filepath.Join(dir, fmt.Sprintf("walk-%x.gsi", sha256.Sum256([]byte(strings.ToLower(filepath.Clean(root))))))
 }
 
+func isTimeout(err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded)
+}
+
 func (e *Engine) reconcile(ctx context.Context, cfg configuration, jobs map[string]string) time.Duration {
 	var remote endpoint
 	var info response
 	var managed bool
 	var err error
 	if !e.isolated || e.override != "" {
-		probe, done := context.WithTimeout(ctx, 2*time.Second)
+		probe, done := context.WithTimeout(ctx, 8*time.Second)
 		remote, managed, info, err = findService(probe, e.override)
 		done()
 	}
+	// A supervisor with a live private endpoint may still be opening
+	// mapped indexes. Never start a competing directory walk on a timeout.
+	if managed && isTimeout(err) && e.probeTimeouts < 3 {
+		e.probeTimeouts++
+		// No work was accepted yet. Preserve user-requested rebuilds.
+		e.mu.Lock()
+		for id, op := range jobs {
+			if e.cfg.index(id) >= 0 && e.rebuild[id] == "" {
+				e.rebuild[id] = op
+			}
+		}
+		e.mu.Unlock()
+		return time.Duration(e.probeTimeouts) * time.Second
+	}
+	e.probeTimeouts = 0
 	h := model.NTFSHelperInfo{Installed: e.exe != "" || info.OK, Running: info.OK, Available: info.Elevated && info.OK,
 		Elevated: info.Elevated, HelperVersion: info.Version, ActiveMode: model.SourceModeDirectoryWalk, ModeSummary: "seekfs service"}
 	if h.Available {
@@ -132,7 +151,7 @@ func (e *Engine) reconcile(ctx context.Context, cfg configuration, jobs map[stri
 	if managed && h.Available && (cfg.Revision != 0 || len(wanted) > 0) {
 		suffix := ":" + strings.Join(wanted, ",")
 		if e.managedKey != remote.pipe+suffix || len(rebuild) > 0 {
-			sc, done := context.WithTimeout(ctx, 12*time.Second)
+			sc, done := context.WithTimeout(ctx, 35*time.Second)
 			var next endpoint
 			next, err = sessionCall(sc, sessionRequest{Action: "sync", Volumes: wanted, Rebuild: rebuild})
 			done()
@@ -227,6 +246,9 @@ func (e *Engine) reconcile(ctx context.Context, cfg configuration, jobs map[stri
 				} else {
 					delay = time.Second
 				}
+			case vol.Indexed && vol.Entries == 0 && eligible(s):
+				// A fixed NTFS volume cannot publish an empty MFT.
+				delay = 2 * time.Second
 			default:
 				ready(&st, vol.Entries)
 			}
@@ -298,7 +320,7 @@ func (e *Engine) reconcile(ctx context.Context, cfg configuration, jobs map[stri
 	if ctx.Err() != nil {
 		return time.Second
 	}
-	if walkInfo.Loading {
+	if walkInfo.Loading || isTimeout(walkErr) {
 		delay = time.Second
 	}
 	var routes []route
@@ -374,19 +396,34 @@ func (e *Engine) reconcile(ctx context.Context, cfg configuration, jobs map[stri
 			if e.override != "" {
 				ch = info.Content
 			}
+			if ch == nil && !contentCounted && e.override == "" && st.State != model.SourceStateError && st.State != model.SourceStateDegraded {
+				contentCounted = true
+				st.Stage = model.IndexStageLoadingContent
+				if walkInfo.Loading {
+					delay = time.Second
+				} else {
+					delay = min(delay, 5*time.Second)
+				}
+			}
 			if ch != nil && !contentCounted {
 				// The service reports a single total across all loaded DBs.
 				contentCounted = true
 				st.Counts.Extracted = ch.Docs
-				if ch.State == "indexing" || ch.State == "building" || ch.QueueDepth > 0 || ch.BuildTotal > ch.BuildDone && ch.State != "ready" && ch.BuildError == "" {
+				if ch.State == "reconciling" && ch.BuildError == "" {
+					st.Stage = model.IndexStageLoadingContent
+					delay = time.Second
+				} else if ch.State == "indexing" || ch.State == "building" || ch.QueueDepth > 0 || ch.BuildTotal > ch.BuildDone && ch.State != "ready" && ch.BuildError == "" {
 					st.Stage = model.IndexStageExtracting
 					st.Counts.PendingExtract = max(1, ch.QueueDepth, ch.BuildTotal-ch.BuildDone)
 					st.Counts.Extracted = max(ch.Docs, ch.BuildDone)
 					delay = time.Second
-				} else if ch.BuildError != "" {
+				} else if ch.BuildError != "" || ch.State == "unavailable" || ch.State == "degraded" || ch.State == "off" {
 					st.State = model.SourceStateDegraded
 					st.Reason = ch.BuildError
-					st.Coverage.Complete = false
+					if st.Reason == "" {
+						st.Reason = "seekfs content: " + ch.State
+					}
+					st.Coverage = model.Coverage{Partial: true, State: model.CoveragePartialSourceError, Hint: st.Reason}
 				}
 			}
 		}
@@ -404,9 +441,9 @@ func (e *Engine) reconcile(ctx context.Context, cfg configuration, jobs map[stri
 	}
 	e.routes = routes
 	e.remote = remote
-	e.walkPID = 0
+	e.walkEndpoint = endpoint{}
 	if e.walk != nil {
-		e.walkPID = e.walk.pid
+		e.walkEndpoint = e.walk.endpoint
 	}
 	if e.helper != h {
 		e.helper = h

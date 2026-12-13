@@ -2,11 +2,13 @@
 
 Windows 11 和 Linux 上的原生启动台、文件名与正文搜索。支持 amd64 和 arm64。界面采用 Go、MyGo Native 和 deziro-ui，使用 `mygo_nowebview` 构建。
 
-[v0.1.7 发布页](https://github.com/qiyuanhuakai/deziromenu/releases/tag/v0.1.7) 提供 GitHub Actions 签署的构建证明和 SHA-256 清单。Windows 安装包没有 Authenticode 发布者签名。打包与签名说明见 [安装指南](packaging/README.md)，本次改动和实测数据见 [后端验证记录](docs/backend-verification.md)。
+[v0.1.8 发布页](https://github.com/qiyuanhuakai/deziromenu/releases/tag/v0.1.8) 提供 GitHub Actions 签署的构建证明和 SHA-256 清单。Windows 安装包没有 Authenticode 发布者签名。打包与签名说明见 [安装指南](packaging/README.md)，更新内容见 [变更日志](CHANGELOG.md)，后端测试方法见 [后端验证记录](docs/backend-verification.md)。
 
 ## 使用
 
 - 双击 Ctrl 打开搜索，双击 Alt 打开启动台。可以在设置中改为长按或组合键。Linux 桌面环境未提供全局快捷键时，可绑定 `deziromenu --search` 和 `deziromenu --launchpad`。
+- 按 Tab 在搜索和启动台之间切换。要恢复焦点导航，可在“启动与快捷键”中关闭此选项。
+- 在“外观与语言”中设置字体大小和界面密度。开启“性能与低内存”中的“低性能模式”可减少动画、模糊、阴影与图标预加载，并加快空闲内存回收。
 - 搜索框为空时，“综合”和“文件”优先展示最近文件。没有可用记录时会尝试从已索引的个人目录中获取“最近修改”。隐私模式和关闭历史记录都会隐藏这两组结果。
 - 启动台可改变图标大小、标签长度和文件夹尺寸。2×2 文件夹占用四个相邻格。重新排版会把放不下的项目移到后续页。
 - 设置中可选液态玻璃、云母、亚克力和平白，支持跟随系统、浅色、深色，以及简体中文、英文和世界语。材质效果取决于桌面合成器和系统透明设置。

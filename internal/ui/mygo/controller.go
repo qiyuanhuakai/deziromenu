@@ -148,8 +148,9 @@ type LauncherUI struct {
 	setOpacityPctSig      *ui.Signal[float64] // 0..100 integer percent for smooth 0%-100% slider
 	setIconSizeSig        *ui.Signal[float64] // 28..64 continuous px slider (220ms trailing debounce -> ZERO freeze!)
 	setLabelMaxCharsSig   *ui.Signal[float64] // 6..28 continuous Launchpad label length slider
-	setScaleSig           *ui.Signal[float64] // 0.85..1.30 continuous scale slider (220ms trailing debounce -> ZERO freeze!)
-	setReducedMotionSig   *ui.Signal[bool]
+	setFontSizeSig        *ui.Signal[float64]
+	setTabSwitchSig       *ui.Signal[bool]
+	setLowPerformanceSig  *ui.Signal[bool]
 	setAutostartSig       *ui.Signal[bool]
 	setTaskbarResidentSig *ui.Signal[bool]
 	setTaskbarPosSig      *ui.Signal[string]
@@ -204,6 +205,7 @@ type LauncherUI struct {
 	onboardingFmts             *ui.Signal[*[]string]
 	lastAppliedMaterial        model.ThemeMaterial
 	lastAppliedOpacity         float64
+	lastClearBackdrop          bool
 	lastAppliedSurface         model.SurfaceMode
 	lastAppliedLocale          model.Language
 	lastAppliedPinned          bool
@@ -225,6 +227,8 @@ type LauncherUI struct {
 	iconCtx            context.Context
 	iconCancel         context.CancelFunc
 	iconSlots          chan struct{}
+	prefetchSlot       chan struct{}
+	visibleRequests    map[string]bool
 	iconRefreshPending atomic.Bool
 	failedIcons        map[string]time.Time
 	loadingIcons       map[string]context.Context
@@ -276,10 +280,6 @@ func NewLauncherUI(core *appcore.Core, hooks HostHooks) *LauncherUI {
 	labelMaxChars := initial.LaunchpadLabelMaxChars
 	if labelMaxChars < 6 || labelMaxChars > 28 {
 		labelMaxChars = 12
-	}
-	fontScale := initial.Config.Appearance.FontScale
-	if fontScale < 0.85 || fontScale > 1.35 {
-		fontScale = 1.0
 	}
 	searchTrig := initial.SearchHotkey.Trigger
 	if searchTrig == "" {
@@ -348,8 +348,9 @@ func NewLauncherUI(core *appcore.Core, hooks HostHooks) *LauncherUI {
 		setOpacityPctSig:      ui.NewSignal(opacityPct),
 		setIconSizeSig:        ui.NewSignal(float64(iconSz)),
 		setLabelMaxCharsSig:   ui.NewSignal(float64(labelMaxChars)),
-		setScaleSig:           ui.NewSignal(fontScale),
-		setReducedMotionSig:   ui.NewSignal(initial.Config.Appearance.ReducedMotion),
+		setFontSizeSig:        ui.NewSignal(float64(initial.Config.Appearance.FontSize)),
+		setTabSwitchSig:       ui.NewSignal(!initial.Config.Appearance.TabFocusNavigation),
+		setLowPerformanceSig:  ui.NewSignal(initial.Config.Appearance.LowPerformance),
 		setAutostartSig:       ui.NewSignal(initial.AutostartEnabled),
 		setTaskbarResidentSig: ui.NewSignal(initial.TaskbarResident),
 		setTaskbarPosSig:      ui.NewSignal(model.NormalizeTaskbarPosition(initial.TaskbarPosition)),
@@ -390,6 +391,7 @@ func NewLauncherUI(core *appcore.Core, hooks HostHooks) *LauncherUI {
 		loadingIcons:          make(map[string]context.Context),
 		failedIcons:           make(map[string]time.Time),
 		iconSlots:             make(chan struct{}, 3),
+		prefetchSlot:          make(chan struct{}, 1), visibleRequests: make(map[string]bool),
 	}
 	l.iconCtx, l.iconCancel = context.WithCancel(context.Background())
 	l.visible.Store(true)
@@ -568,7 +570,7 @@ func (l *LauncherUI) SetWindowSize(w, h int) {
 		}
 		if changed {
 			if snap := l.vm.Peek(); snap != nil && snap.Surface == model.SurfaceLaunchpad {
-				cols, rows, _, _ := launchpadGridDims(w, h, snap.LaunchpadIconSize, snap.LaunchpadLabelMaxChars)
+				cols, rows, _, _ := configuredGridDims(w, h, *snap)
 				wantPageSize := cols * rows
 				if snap.Launchpad.Columns != cols || snap.Launchpad.Rows != rows || snap.Launchpad.PageSize != wantPageSize {
 					l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPageSize, PageSize: wantPageSize, GridColumns: cols, GridRows: rows})
@@ -658,13 +660,13 @@ func (l *LauncherUI) computeShellKey(vm appcore.ViewModel, sysDark bool) string 
 		mat = ResolveMaterial(vm.Material)
 	}
 	dark := ResolveDark(vm.ColorScheme, sysDark)
-	scaleBucket := int(math.Round(vm.Config.Appearance.FontScale * 100))
+	fontSize := vm.Config.Appearance.FontSize
 	// NOTE: Opacity is intentionally EXCLUDED from shellKey! Opacity repaints live at 60fps via
 	// WithSurfaceOpacityReader + reactive CanvasBgForOpacity with ZERO widget remounts!
 	// Surface IS included so Search's VirtualList mounts ONCE and NEVER resets scroll on ActionSelectResult!
 	return fmt.Sprintf("%s|%s|%s|%v|%s|%s|%s|%d|%v",
 		vm.ActiveView, vm.Surface, mat, dark, vm.ActiveLocale,
-		vm.Config.Appearance.Density, vm.FontFamily, scaleBucket, vm.Config.Appearance.ReducedMotion)
+		vm.Config.Appearance.Density, vm.FontFamily, fontSize, vm.Config.Appearance.LowPerformance)
 }
 
 func (l *LauncherUI) updateShellKey(vm appcore.ViewModel, sysDark bool) {
@@ -707,7 +709,26 @@ func (l *LauncherUI) Render() {
 		l.registerActionShortcuts()
 	})
 
-	// Outer shell ONLY re-renders when ActiveView / Surface / Theme / Material / Locale / Density / FontScale changes!
+	// Register only while this shortcut owns Tab. With no handler MyGo
+	// retains its normal focus traversal, including dialogs and settings.
+	ui.Dynamic(func() {
+		vm := l.vm.Get()
+		if vm == nil || vm.ActiveView != appcore.ViewLauncher || vm.Config.Appearance.TabFocusNavigation || vm.Modal != appcore.ModalNone || vm.Launchpad.OpenFolderID != "" || l.aliasModalOpen.Get() {
+			return
+		}
+		ui.Shortcut(0, ui.KeyTab, func() {
+			if l.composing.Load() || l.HasOpenContextMenu() || l.dialogDepth.Load() > 0 {
+				return
+			}
+			action := appcore.ActionOpenLaunchpad
+			if vm.Surface == model.SurfaceLaunchpad {
+				action = appcore.ActionOpenSearch
+			}
+			l.core.Dispatch(appcore.Action{Type: action})
+		})
+	})
+
+	// Outer shell ONLY re-renders when ActiveView / Surface / Theme / Material / Locale / Density / FontSize changes!
 	// Inside Search, VirtualList stays STABLE across ActionSelectResult & hover -> ZERO scroll jump!
 	// Inside Settings, toggling switches or dragging Opacity (0%-100%) NEVER rebuilds ScrollView -> ZERO freeze/jump!
 	ui.Dynamic(func() {
@@ -722,6 +743,11 @@ func (l *LauncherUI) Render() {
 		uk, kit, mat := BuildDeziroKitWithOpacityReader(prefs, sysDark, func() int {
 			return int(math.Round(l.setOpacityPctSig.Get()))
 		})
+		if prefs.LowPerformance {
+			c.SetMotion(ui.MotionReduced)
+		} else {
+			c.SetMotion(ui.MotionSystem)
+		}
 		loc := i18n.New(vm.ActiveLocale, "")
 
 		// Apply authentic deziro-ui theme tokens + translucent material surface palette (v0.1.5 REG-026)
@@ -872,12 +898,12 @@ func (l *LauncherUI) appearancePrefs(vm appcore.ViewModel) AppearancePrefs {
 		Material:          mat,
 		ThemeMode:         scheme,
 		Density:           ParseDensity(vm.Config.Appearance.Density),
-		FontScale:         float32(vm.Config.Appearance.FontScale),
+		FontSize:          vm.Config.Appearance.FontSize,
 		FontFamily:        vm.FontFamily,
 		Opacity:           opacity,
 		OpacitySet:        true,
 		LaunchpadIconSize: iconSz,
-		ReducedMotion:     vm.Config.Appearance.ReducedMotion,
+		LowPerformance:    vm.Config.Appearance.LowPerformance,
 		BlurAvailable:     blur,
 	}
 }
@@ -969,7 +995,9 @@ func (l *LauncherUI) applySnapshotOnUI(snap appcore.ViewModel) {
 	if !effectiveMat.IsValid() || effectiveMat == model.MaterialSystem {
 		effectiveMat = ResolveMaterial(snap.Material)
 	}
-	if effectiveMat != l.lastAppliedMaterial {
+	clearBackdrop := ClearBackdrop(effectiveMat, snap.Opacity, snap.Config.Appearance.LowPerformance)
+	if effectiveMat != l.lastAppliedMaterial || clearBackdrop != l.lastClearBackdrop {
+		l.lastClearBackdrop = clearBackdrop
 		l.lastAppliedMaterial = effectiveMat
 		if l.hooks.OnMaterialChanged != nil {
 			l.hooks.OnMaterialChanged(effectiveMat)
@@ -1070,7 +1098,7 @@ func (l *LauncherUI) applySnapshotOnUI(snap appcore.ViewModel) {
 
 	// Sync Launchpad non-scrolling PageSize whenever window size, IconSize, OR LabelMaxChars changes (v0.1.6 REG-039)
 	if snap.Surface == model.SurfaceLaunchpad {
-		cols, rows, _, _ := launchpadGridDims(l.winWidth.Peek(), l.winHeight.Peek(), snap.LaunchpadIconSize, snap.LaunchpadLabelMaxChars)
+		cols, rows, _, _ := configuredGridDims(l.winWidth.Peek(), l.winHeight.Peek(), snap)
 		wantPageSize := cols * rows
 		if snap.Launchpad.Columns != cols || snap.Launchpad.Rows != rows || snap.Launchpad.PageSize != wantPageSize {
 			l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPageSize, PageSize: wantPageSize, GridColumns: cols, GridRows: rows})
@@ -1170,10 +1198,11 @@ func (l *LauncherUI) syncSettingsSignalsFromVM(vm appcore.ViewModel) {
 	if !l.sliderGuarded("label_chars") && vm.LaunchpadLabelMaxChars >= 6 && vm.LaunchpadLabelMaxChars <= 28 {
 		setF64(l.setLabelMaxCharsSig, float64(vm.LaunchpadLabelMaxChars))
 	}
-	if !l.sliderGuarded("font_scale") && vm.Config.Appearance.FontScale >= 0.85 && vm.Config.Appearance.FontScale <= 1.35 {
-		setF64(l.setScaleSig, vm.Config.Appearance.FontScale)
+	if !l.sliderGuarded("font_size") {
+		setF64(l.setFontSizeSig, float64(vm.Config.Appearance.FontSize))
 	}
-	setBool(l.setReducedMotionSig, vm.Config.Appearance.ReducedMotion)
+	setBool(l.setTabSwitchSig, !vm.Config.Appearance.TabFocusNavigation)
+	setBool(l.setLowPerformanceSig, vm.Config.Appearance.LowPerformance)
 	setBool(l.setAutostartSig, vm.AutostartEnabled)
 	setBool(l.setStopServiceSig, vm.Config.Indexing.StopPrivilegedServiceOnExit)
 	setBool(l.setTaskbarResidentSig, vm.TaskbarResident)
@@ -2138,9 +2167,13 @@ func (l *LauncherUI) saveFile(title, defaultName string, onPicked func(path stri
 	}()
 }
 
-// resolveItemIcon performs ONLY O(1) non-blocking cache lookup (GPU TextureCache -> Desktop.IconCached).
-// NEVER calls blocking Win32/GTK icon extraction on the UI render path (eliminates Launchpad first-visit lag!).
+// Only decoded textures are read synchronously. Even a cached PNG
+// requires decoding, which can stall the first frame of a new page.
 func (l *LauncherUI) resolveItemIcon(item model.SearchItem, size int) *ui.Bitmap {
+	return l.queueItemIcon(item, size, false)
+}
+
+func (l *LauncherUI) queueItemIcon(item model.SearchItem, size int, prefetch bool) *ui.Bitmap {
 	if size <= 0 {
 		size = 40
 	}
@@ -2160,14 +2193,8 @@ func (l *LauncherUI) resolveItemIcon(item model.SearchItem, size int) *ui.Bitmap
 	}
 	snap := l.vm.Peek()
 	themeName := "light"
-	lpSize := 40
-	if snap != nil {
-		if snap.ResolvedTheme != "" {
-			themeName = snap.ResolvedTheme
-		}
-		if snap.LaunchpadIconSize > 0 {
-			lpSize = snap.LaunchpadIconSize
-		}
+	if snap != nil && snap.ResolvedTheme != "" {
+		themeName = snap.ResolvedTheme
 	}
 	// Reuse one high-resolution app bitmap at all tile and folder sizes.
 	decodePx := min(48, size)
@@ -2184,34 +2211,26 @@ func (l *LauncherUI) resolveItemIcon(item model.SearchItem, size int) *ui.Bitmap
 		return nil
 	}
 
-	// Non-blocking O(1) lookup matching AppCore's 48px icon pre-warmer (v0.1.6 REG-042)!
-	candidates := []desktop.IconRequest{
-		{Key: item.AppID, Path: iconPath, Ext: item.Extension, Size: 48, DPI: 1.0, Theme: themeName},
-		{Key: item.AppID, Path: iconPath, Ext: item.Extension, Size: 48, DPI: 1.0, Theme: ""},
-		{Key: item.AppID, Path: iconPath, Ext: item.Extension, Size: decodePx, DPI: 1.0, Theme: themeName},
-		{Key: item.AppID, Path: iconPath, Ext: item.Extension, Size: lpSize, DPI: 1.0, Theme: themeName},
-		{Key: item.AppID, Path: iconPath, Ext: item.Extension, Size: 40, DPI: 1.0, Theme: themeName},
-	}
-	for _, req := range candidates {
-		if data, ok := desk.IconCached(req); ok && len(data.Bytes) > 0 {
-			if bmp, err := ui.DecodeBitmapScaled(data.Bytes, decodePx); err == nil {
-				l.textures.Put(cacheKey, bmp, int64(decodePx*decodePx*4))
-				return bmp
-			}
-		}
-	}
-
-	// The eager pass covers only the first few apps. Page changes, folder
-	// previews and icon-size changes must also fetch missing app icons.
+	req := desktop.IconRequest{Key: item.AppID, Path: iconPath, Ext: item.Extension, Size: 48, DPI: 1, Theme: themeName}
 	l.mu.Lock()
 	ctx := l.iconCtx
-	if ctx.Err() != nil || l.loadingIcons[cacheKey] != nil || time.Now().Before(l.failedIcons[cacheKey]) || len(l.loadingIcons) >= 192 {
+	if l.loadingIcons[cacheKey] != nil {
+		if !prefetch {
+			l.visibleRequests[cacheKey] = true
+		}
 		l.mu.Unlock()
 		return nil
 	}
+	if ctx.Err() != nil || time.Now().Before(l.failedIcons[cacheKey]) || len(l.loadingIcons) >= 192 || (prefetch && len(l.loadingIcons) >= 96) {
+		l.mu.Unlock()
+		return nil
+	}
+	if !prefetch {
+		l.visibleRequests[cacheKey] = true
+	}
 	l.loadingIcons[cacheKey] = ctx
 	l.mu.Unlock()
-	go l.loadIcon(ctx, cacheKey, candidates[0], decodePx)
+	go l.loadIcon(ctx, cacheKey, req, decodePx, prefetch)
 	return nil
 }
 
@@ -2220,10 +2239,19 @@ func (l *LauncherUI) cancelIconLoads() {
 	defer l.mu.Unlock()
 	l.iconCancel()
 	clear(l.loadingIcons)
+	clear(l.visibleRequests)
 	clear(l.failedIcons)
 }
 
-func (l *LauncherUI) loadIcon(ctx context.Context, key string, req desktop.IconRequest, size int) {
+func (l *LauncherUI) loadIcon(ctx context.Context, key string, req desktop.IconRequest, size int, prefetch bool) {
+	if prefetch {
+		select {
+		case l.prefetchSlot <- struct{}{}:
+			defer func() { <-l.prefetchSlot }()
+		case <-ctx.Done():
+			return
+		}
+	}
 	select {
 	case l.iconSlots <- struct{}{}:
 		defer func() { <-l.iconSlots }()
@@ -2232,7 +2260,12 @@ func (l *LauncherUI) loadIcon(ctx context.Context, key string, req desktop.IconR
 	}
 	var bmp *ui.Bitmap
 	if ctx.Err() == nil {
-		if data, err := l.core.Desktop().GetIcon(ctx, req); err == nil && len(data.Bytes) > 0 && ctx.Err() == nil {
+		desk := l.core.Desktop()
+		data, hit := desk.IconCached(req)
+		if !hit {
+			data, _ = desk.GetIcon(ctx, req)
+		}
+		if len(data.Bytes) > 0 && ctx.Err() == nil {
 			bmp, _ = ui.DecodeBitmapScaled(data.Bytes, size)
 		}
 	}
@@ -2242,6 +2275,8 @@ func (l *LauncherUI) loadIcon(ctx context.Context, key string, req desktop.IconR
 		return
 	}
 	delete(l.loadingIcons, key)
+	repaint := l.visibleRequests[key]
+	delete(l.visibleRequests, key)
 	if bmp == nil {
 		if len(l.failedIcons) >= 512 {
 			clear(l.failedIcons)
@@ -2252,7 +2287,7 @@ func (l *LauncherUI) loadIcon(ctx context.Context, key string, req desktop.IconR
 	}
 	l.textures.Put(key, bmp, int64(size*size*4))
 	l.mu.Unlock()
-	if l.iconRefreshPending.CompareAndSwap(false, true) {
+	if repaint && l.iconRefreshPending.CompareAndSwap(false, true) {
 		time.AfterFunc(25*time.Millisecond, func() {
 			l.iconRefreshPending.Store(false)
 			if l.visible.Load() {

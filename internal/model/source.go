@@ -170,10 +170,11 @@ type IndexCounts struct {
 
 // Fine-grained IndexStatus.Stage values distinguishing active phases (v0.1.6).
 const (
-	IndexStageScanning   = "scanning"
-	IndexStageCommitting = "committing"
-	IndexStageExtracting = "extracting"
-	IndexStageReady      = "ready"
+	IndexStageScanning       = "scanning"
+	IndexStageCommitting     = "committing"
+	IndexStageExtracting     = "extracting"
+	IndexStageLoadingContent = "loading_content"
+	IndexStageReady          = "ready"
 )
 
 // IndexStatus reports the current indexing state of a single source (Spec §12.1, IDX-002, IDX-005).

@@ -71,6 +71,8 @@ func findService(ctx context.Context, override string) (endpoint, bool, response
 		if ep, err := sessionCall(ctx, sessionRequest{Action: "status"}); err == nil {
 			res, err := ep.info(ctx)
 			return ep, true, res, err
+		} else if isTimeout(err) {
+			return endpoint{}, true, response{}, err
 		}
 		override = DefaultPipe
 	}
@@ -123,7 +125,7 @@ func ensureSession(present func(context.Context) bool, elevate func() error) err
 	}
 	// The UAC dialog can be open for minutes. Start this timeout only after
 	// consent, so the bridge never races a newly launched service on first use.
-	ready, done := context.WithTimeout(context.Background(), 5*time.Second)
+	ready, done := context.WithTimeout(context.Background(), 35*time.Second)
 	defer done()
 	for {
 		if present(ready) && ready.Err() == nil {

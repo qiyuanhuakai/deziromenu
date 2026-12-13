@@ -32,8 +32,11 @@ type AppearanceConfig struct {
 	LaunchpadIconSize      int                 `toml:"launchpad_icon_size" json:"launchpad_icon_size"`             // 28..64 (default 40)
 	LaunchpadLabelMaxChars int                 `toml:"launchpad_label_max_chars" json:"launchpad_label_max_chars"` // 6..28 (default 12)
 	Density                string              `toml:"density" json:"density"`                                     // "comfortable", "compact"
-	FontScale              float64             `toml:"font_scale" json:"font_scale"`
-	ReducedMotion          bool                `toml:"reduced_motion" json:"reduced_motion"`
+	FontSize               int                 `toml:"font_size" json:"font_size"`
+	TabFocusNavigation     bool                `toml:"tab_focus_navigation" json:"tab_focus_navigation"`
+	FontScale              float64             `toml:"font_scale,omitempty" json:"font_scale,omitempty"`
+	LowPerformance         bool                `toml:"low_performance" json:"low_performance"`
+	ReducedMotion          bool                `toml:"reduced_motion,omitempty" json:"reduced_motion,omitempty"`
 }
 
 // HistoryConfig maps to Settings Group 4 (Spec §3.4, §10).
@@ -105,7 +108,7 @@ func DefaultConfig() Config {
 			LaunchpadIconSize:      40,
 			LaunchpadLabelMaxChars: 12,
 			Density:                "comfortable",
-			FontScale:              1.0,
+			FontSize:               13,
 			ReducedMotion:          false,
 		},
 		History: HistoryConfig{
@@ -225,14 +228,17 @@ func (c *Config) Validate() error {
 	default:
 		return fmt.Errorf("invalid appearance.density %q", c.Appearance.Density)
 	}
-	if c.Appearance.FontScale <= 0 {
-		c.Appearance.FontScale = 1.0
+	if c.Appearance.FontSize == 0 && c.Appearance.FontScale <= 0 {
+		c.Appearance.FontSize = 13
 	}
-	if c.Appearance.FontScale < 0.75 {
-		c.Appearance.FontScale = 0.75
+	if c.Appearance.FontScale > 0 {
+		c.Appearance.FontSize = int(min(2.0, c.Appearance.FontScale)*13 + 0.5)
+		c.Appearance.FontScale = 0
 	}
-	if c.Appearance.FontScale > 2.0 {
-		c.Appearance.FontScale = 2.0
+	c.Appearance.FontSize = max(11, min(22, c.Appearance.FontSize))
+	if c.Appearance.ReducedMotion {
+		c.Appearance.LowPerformance = true
+		c.Appearance.ReducedMotion = false
 	}
 	if c.History.MaxQueries <= 0 {
 		c.History.MaxQueries = 200

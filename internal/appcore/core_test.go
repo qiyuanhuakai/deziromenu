@@ -787,6 +787,9 @@ func TestManualElevationDoesNotBlockOrRewriteUserModes(t *testing.T) {
 func TestIgnoreStaleSourceAndProgressResponses(t *testing.T) {
 	c := &Core{lastEventSeq: 7}
 	c.sourceRefreshID.Store(3)
+	if c.handleBackendSourcesLoadedLocked(internalEvent{sourceRequestID: 3, sourcesRes: &protocol.SourcesListResult{EventSeq: 6, Statuses: []model.IndexStatus{{SourceID: "stale"}}}}) || len(c.vm.IndexStatuses) != 0 {
+		t.Fatal("older startup list replaced a newer event")
+	}
 	if c.handleBackendSourcesLoadedLocked(internalEvent{sourceRequestID: 2, sourcesRes: &protocol.SourcesListResult{Sources: []model.Source{{SourceID: "removed"}}}}) || len(c.vm.Sources) != 0 {
 		t.Fatal("late list resurrected a removed source")
 	}
@@ -2033,5 +2036,21 @@ func TestRefreshProvisionalContentOnceWhileVisible(t *testing.T) {
 		if requests.Load() != want || c.Snapshot().QuerySequence != before+uint64(want-1) {
 			t.Fatalf("hidden=%t: queries=%d sequence=%d, initial=%d", hidden, requests.Load(), c.Snapshot().QuerySequence, before)
 		}
+	}
+}
+
+func TestLoadingContentDoesNotReportReadyZero(t *testing.T) {
+	c := &Core{}
+	c.vm.ContentConfigured = true
+	c.vm.ActiveLocale = model.LangZhCN
+	c.vm.IndexStatuses = []model.IndexStatus{{SourceID: "one", State: model.SourceStateReady, Stage: model.IndexStageLoadingContent, Counts: model.IndexCounts{Indexed: 123}}}
+	c.refreshIndexingProgressLocked()
+	if !c.vm.ContentIndexingActive || c.vm.IndexingScannedCount != 123 || strings.Contains(c.vm.ContentProgressText, "0") {
+		t.Fatalf("loading: %+v", c.vm.ContentProgressText)
+	}
+	c.vm.IndexStatuses[0].Stage = model.IndexStageReady
+	c.refreshIndexingProgressLocked()
+	if c.vm.ContentIndexingActive || !strings.Contains(c.vm.ContentProgressText, "0") {
+		t.Fatalf("empty content: %+v", c.vm.ContentProgressText)
 	}
 }

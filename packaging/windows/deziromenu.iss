@@ -3,7 +3,7 @@
 ; preserves %LOCALAPPDATA%\DeziroMenu on uninstall by default and never touches indexed user files.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.1.7"
+  #define MyAppVersion "0.1.8"
 #endif
 
 #ifndef MyAppArch

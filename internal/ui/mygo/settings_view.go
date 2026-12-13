@@ -127,19 +127,13 @@ func (l *LauncherUI) bindSettingsWatches() {
 			l.core.Dispatch(appcore.Action{Type: appcore.ActionSetLaunchpadLabelMaxChars, LabelMaxChars: n})
 		})
 	})
-	watchF64(l.setScaleSig, func(next float64) {
-		rounded := math.Round(next*100) / 100
-		if rounded < 0.85 {
-			rounded = 0.85
-		}
-		if rounded > 1.30 {
-			rounded = 1.30
-		}
-		l.debounceSlider("font_scale", 220*time.Millisecond, func() {
+	watchF64(l.setFontSizeSig, func(next float64) {
+		rounded := max(11, min(22, int(math.Round(next))))
+		l.debounceSlider("font_size", 220*time.Millisecond, func() {
 			l.postUI(func() {
 				// Preserve live sibling slider values on UI thread so concurrent commits never overwrite each other!
 				app := l.core.Snapshot().Config.Appearance
-				app.FontScale = rounded
+				app.FontSize = rounded
 				if sz := int(math.Round(l.setIconSizeSig.Peek())); sz >= 28 && sz <= 64 {
 					app.LaunchpadIconSize = sz
 				}
@@ -153,10 +147,17 @@ func (l *LauncherUI) bindSettingsWatches() {
 			})
 		})
 	})
-	watchBool(l.setReducedMotionSig, func(next bool) {
+	watchBool(l.setTabSwitchSig, func(next bool) {
 		app := l.core.Snapshot().Config.Appearance
-		if app.ReducedMotion != next {
-			app.ReducedMotion = next
+		if app.TabFocusNavigation == next {
+			app.TabFocusNavigation = !next
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionUpdateAppearance, Appearance: &app})
+		}
+	})
+	watchBool(l.setLowPerformanceSig, func(next bool) {
+		app := l.core.Snapshot().Config.Appearance
+		if app.LowPerformance != next {
+			app.LowPerformance = next
 			l.core.Dispatch(appcore.Action{Type: appcore.ActionUpdateAppearance, Appearance: &app})
 		}
 	})
@@ -385,8 +386,8 @@ func (l *LauncherUI) renderSettingsView(c *ui.Context, uk uikit.Kit, kit control
 				).Children(func() {
 				ui.Column().Style(
 					style.Width(style.Percent(100)),
-					style.Padding(16, 22),
-					style.Gap(12),
+					style.Padding(float32(mat.Tokens.Gap*2), float32(mat.Tokens.Padding+10)),
+					style.Gap(float32(mat.Tokens.Gap+4)),
 				).Children(func() {
 					switch activeTab {
 					case "appearance":
@@ -412,9 +413,18 @@ func (l *LauncherUI) renderSettingsView(c *ui.Context, uk uikit.Kit, kit control
 // -----------------------------------------------------------------------------
 // 1. Appearance & Language (Select dropdowns + Opacity & Launchpad Icon Size sliders + Toggle)
 // -----------------------------------------------------------------------------
-// The kit reads the theme for the focus color when it creates the
-// control. Track that dependency locally. SliderBase owns the value binding
-// and can repaint while dragging without recreating the control.
+func (l *LauncherUI) settingsLabel(c *ui.Context, uk uikit.Kit, label string) {
+	uk.SettingsFieldLabel(c, label, "", "").Style(style.FontSize(float32(l.vm.Peek().Config.Appearance.FontSize)))
+}
+
+func (l *LauncherUI) settingsField(c *ui.Context, uk uikit.Kit) ui.Element {
+	row := uk.SettingsField(c, uikit.SettingsFieldOptions{})
+	if l.vm.Peek().Config.Appearance.Density == "compact" {
+		row.Style(style.MinHeight(30), style.Padding(1, 0), style.GapY(2))
+	}
+	return row
+}
+
 func renderSettingsSlider(uk uikit.Kit, value *ui.Signal[float64], low, high, step float64, label string) {
 	ui.Box().Style(style.Width(200), style.Shrink(0)).Children(func() {
 		ui.Dynamic(func() {
@@ -435,7 +445,7 @@ func (l *LauncherUI) renderSettingsAppearance(c *ui.Context, uk uikit.Kit, mat M
 			{Value: string(model.MaterialMica), Label: loc.T("settings.material.mica")},
 			{Value: string(model.MaterialAcrylic), Label: loc.T("settings.material.acrylic")},
 		}
-		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
+		l.settingsField(c, uk).Children(func() {
 			curMat := l.setMatSig.Peek()
 			if curMat == "" {
 				curMat = string(model.MaterialSystem)
@@ -446,10 +456,10 @@ func (l *LauncherUI) renderSettingsAppearance(c *ui.Context, uk uikit.Kit, mat M
 
 		// True 0%..100% Continuous Opacity Slider (step=1, live repaint with ZERO remount/freeze!)
 		if isTranslucent {
-			uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
+			l.settingsField(c, uk).Children(func() {
 				ui.Dynamic(func() {
 					pct := int(math.Round(l.setOpacityPctSig.Get()))
-					uk.SettingsFieldLabel(c, fmt.Sprintf("%s (%d%%)", loc.T("settings.appearance.opacity"), pct), "", "")
+					l.settingsLabel(c, uk, fmt.Sprintf("%s (%d%%)", loc.T("settings.appearance.opacity"), pct))
 				})
 				renderSettingsSlider(uk, l.setOpacityPctSig, 0, 100, 1, loc.T("settings.appearance.opacity"))
 			})
@@ -461,8 +471,8 @@ func (l *LauncherUI) renderSettingsAppearance(c *ui.Context, uk uikit.Kit, mat M
 			{Value: string(model.ColorSchemeLight), Label: loc.T("settings.color_scheme.light")},
 			{Value: string(model.ColorSchemeDark), Label: loc.T("settings.color_scheme.dark")},
 		}
-		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
-			uk.SettingsFieldLabel(c, loc.T("settings.appearance.color_scheme"), "", "")
+		l.settingsField(c, uk).Children(func() {
+			l.settingsLabel(c, uk, loc.T("settings.appearance.color_scheme"))
 			renderThemedSelect(c, uk, l.setSchemeSig, loc.T("settings.appearance.color_scheme"), schemeOpts, 240, false)
 		})
 
@@ -473,14 +483,14 @@ func (l *LauncherUI) renderSettingsAppearance(c *ui.Context, uk uikit.Kit, mat M
 			{Value: string(model.LangEn), Label: loc.T("settings.language.en")},
 			{Value: string(model.LangEo), Label: loc.T("settings.language.eo")},
 		}
-		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
-			uk.SettingsFieldLabel(c, loc.T("settings.appearance.language"), "", "")
+		l.settingsField(c, uk).Children(func() {
+			l.settingsLabel(c, uk, loc.T("settings.appearance.language"))
 			renderThemedSelect(c, uk, l.setLangSig, loc.T("settings.appearance.language"), langOpts, 240, false)
 		})
 
 		// Scrollable & Searchable UI Font Family Picker (v0.1.5 REG-027: ALL installed system fonts via uk.SearchSelect!)
-		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
-			uk.SettingsFieldLabel(c, loc.T("settings.appearance.font_family"), "", "")
+		l.settingsField(c, uk).Children(func() {
+			l.settingsLabel(c, uk, loc.T("settings.appearance.font_family"))
 			ui.Box().Key("font-family-search-select").Style(style.Width(240), style.Shrink(0)).Children(func() {
 				fontOpts := []uikit.SelectOption{
 					{Value: "", Label: loc.T("settings.appearance.font_system")},
@@ -501,19 +511,19 @@ func (l *LauncherUI) renderSettingsAppearance(c *ui.Context, uk uikit.Kit, mat M
 		})
 
 		// Continuous Launchpad Icon Size Slider (28px .. 64px, step=1, 220ms trailing debounce -> ZERO freeze!)
-		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
+		l.settingsField(c, uk).Children(func() {
 			ui.Dynamic(func() {
 				px := int(math.Round(l.setIconSizeSig.Get()))
-				uk.SettingsFieldLabel(c, fmt.Sprintf("%s (%dpx)", loc.T("settings.appearance.icon_size"), px), "", "")
+				l.settingsLabel(c, uk, fmt.Sprintf("%s (%dpx)", loc.T("settings.appearance.icon_size"), px))
 			})
 			renderSettingsSlider(uk, l.setIconSizeSig, 28, 64, 1, loc.T("settings.appearance.icon_size"))
 		})
 
 		// Launchpad Icon Label Max Length Slider (Fix #2: default 12 chars, adjustable 6..28!)
-		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
+		l.settingsField(c, uk).Children(func() {
 			ui.Dynamic(func() {
 				n := int(math.Round(l.setLabelMaxCharsSig.Get()))
-				uk.SettingsFieldLabel(c, fmt.Sprintf("%s (%d)", loc.T("settings.appearance.label_length"), n), "", "")
+				l.settingsLabel(c, uk, fmt.Sprintf("%s (%d)", loc.T("settings.appearance.label_length"), n))
 			})
 			renderSettingsSlider(uk, l.setLabelMaxCharsSig, 6, 28, 1, loc.T("settings.appearance.label_length"))
 		})
@@ -523,8 +533,8 @@ func (l *LauncherUI) renderSettingsAppearance(c *ui.Context, uk uikit.Kit, mat M
 			{Value: string(DensityComfortable), Label: loc.T("settings.density.comfortable")},
 			{Value: string(DensityCompact), Label: loc.T("settings.density.compact")},
 		}
-		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
-			uk.SettingsFieldLabel(c, loc.T("settings.appearance.density"), "", "")
+		l.settingsField(c, uk).Children(func() {
+			l.settingsLabel(c, uk, loc.T("settings.appearance.density"))
 			uk.SettingsChoices(c, loc.T("settings.appearance.density"), func() string {
 				return string(ParseDensity(l.vm.Get().Config.Appearance.Density))
 			}, densityOpts, true, nil, func(val string) {
@@ -534,17 +544,13 @@ func (l *LauncherUI) renderSettingsAppearance(c *ui.Context, uk uikit.Kit, mat M
 			})
 		})
 
-		// Continuous Font Scale Slider (0.85..1.30, step=0.01, debounced!)
-		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
+		l.settingsField(c, uk).Children(func() {
 			ui.Dynamic(func() {
-				pct := int(math.Round(l.setScaleSig.Get() * 100))
-				uk.SettingsFieldLabel(c, fmt.Sprintf("%s (%d%%)", loc.T("settings.appearance.font_scale"), pct), "", "")
+				size := int(math.Round(l.setFontSizeSig.Get()))
+				uk.SettingsFieldLabel(c, fmt.Sprintf("%s (%d px)", loc.T("settings.appearance.font_size"), size), "", "").Style(style.FontSize(float32(size)))
 			})
-			renderSettingsSlider(uk, l.setScaleSig, 0.85, 1.30, 0.01, loc.T("settings.appearance.font_scale"))
+			renderSettingsSlider(uk, l.setFontSizeSig, 11, 22, 1, loc.T("settings.appearance.font_size"))
 		})
-
-		// Reduce Motion Toggle Switch
-		uk.SettingsToggleField(c, l.setReducedMotionSig, loc.T("settings.appearance.reduced_motion"), "", "", nil)
 	})
 	_ = sem
 }
@@ -554,6 +560,7 @@ func (l *LauncherUI) renderSettingsAppearance(c *ui.Context, uk uikit.Kit, mat M
 // -----------------------------------------------------------------------------
 func (l *LauncherUI) renderSettingsStartup(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer) {
 	uk.SettingsSectionCard(c, loc.T("settings.group.startup"), nil, func() {
+		uk.SettingsToggleField(c, l.setTabSwitchSig, loc.T("settings.startup.tab_switch"), "", "", nil).Key("tab-switch-toggle")
 		uk.SettingsToggleField(c, l.setAutostartSig, loc.T("settings.startup.login"), "", "", nil)
 		uk.SettingsToggleField(c, l.setTaskbarResidentSig, loc.T("settings.startup.taskbar_resident"), "", loc.T("settings.startup.taskbar_resident.desc"), nil).Key("taskbar-resident-toggle")
 
@@ -714,17 +721,17 @@ func (l *LauncherUI) renderSurfaceHotkeySection(c *ui.Context, uk uikit.Kit, mat
 			{Value: string(model.HotkeyTriggerLongPress), Label: loc.T("settings.hotkey.trigger.long")},
 			{Value: string(model.HotkeyTriggerCombo), Label: loc.T("settings.hotkey.trigger.combo")},
 		}
-		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
-			uk.SettingsFieldLabel(c, loc.T("settings.hotkey.trigger"), "", "")
+		l.settingsField(c, uk).Children(func() {
+			l.settingsLabel(c, uk, loc.T("settings.hotkey.trigger"))
 			renderThemedSelect(c, uk, trigSig, loc.T("settings.hotkey.trigger"), trigOpts, 210, false)
 		})
 
 		// Row 3: Continuous Threshold Slider (150..1000ms, step=10, debounced!)
 		ui.Show(func() bool { return trigSig.Get() != string(model.HotkeyTriggerCombo) }, func() {
-			uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
+			l.settingsField(c, uk).Children(func() {
 				ui.Dynamic(func() {
 					ms := int(math.Round(msSig.Get()))
-					uk.SettingsFieldLabel(c, fmt.Sprintf("%s (%d ms)", loc.T("settings.hotkey.threshold"), ms), "", "")
+					l.settingsLabel(c, uk, fmt.Sprintf("%s (%d ms)", loc.T("settings.hotkey.threshold"), ms))
 				})
 				renderSettingsSlider(uk, msSig, 150, 1000, 10, loc.T("settings.hotkey.threshold"))
 			})
@@ -758,7 +765,7 @@ func (l *LauncherUI) renderSettingsSources(c *ui.Context, uk uikit.Kit, mat Mate
 			ui.Dynamic(func() {
 				vm := l.vm.Get()
 				available := vm.NTFSHelper != nil && vm.NTFSHelper.Available
-				uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
+				l.settingsField(c, uk).Children(func() {
 					uk.SettingsFieldLabel(c, loc.T("settings.indexing.ntfs_helper"), "", loc.T("settings.indexing.ntfs_disclosure"))
 					uk.SettingsStatusBadge(c, NTFSHelperStatusTextLoc(loc, vm.NTFSHelper), available)
 				})
@@ -778,7 +785,7 @@ func (l *LauncherUI) renderSettingsSources(c *ui.Context, uk uikit.Kit, mat Mate
 				{Value: string(model.SourceModeDirectoryWalk), Label: loc.T("settings.indexing.mode.walk")},
 			}
 			uk.SettingsField(c, uikit.SettingsFieldOptions{Last: true}).Children(func() {
-				uk.SettingsFieldLabel(c, loc.T("settings.indexing.default_mode"), "", "")
+				l.settingsLabel(c, uk, loc.T("settings.indexing.default_mode"))
 				ui.Box().Key("ntfs-mode-select").Style(style.Shrink(0)).Children(func() {
 					renderThemedSelect(c, uk, l.setIndexModeSig, loc.T("settings.indexing.mode.auto"), modeOpts, 260, false)
 				})
@@ -788,9 +795,9 @@ func (l *LauncherUI) renderSettingsSources(c *ui.Context, uk uikit.Kit, mat Mate
 
 	// Section B: Configured Search Locations (dynamically renders sources inside section without recreating ScrollView!)
 	uk.SettingsSectionCard(c, loc.T("settings.indexing.sources"), nil, func() {
-		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
+		l.settingsField(c, uk).Children(func() {
 			ui.Dynamic(func() {
-				uk.SettingsFieldLabel(c, loc.Tf("settings.indexing.folder_count", len(l.vm.Get().Sources)), "", "")
+				l.settingsLabel(c, uk, loc.Tf("settings.indexing.folder_count", len(l.vm.Get().Sources)))
 			})
 			uk.CompactSettingsAction(c, "+ "+loc.T("settings.indexing.add_source"), false).OnClick(func() {
 				l.pickDirectory(loc.T("settings.indexing.add_source"), func(picked string) {
@@ -889,7 +896,7 @@ func (l *LauncherUI) renderSettingsSources(c *ui.Context, uk uikit.Kit, mat Mate
 		ui.Dynamic(func() {
 			for _, src := range l.vm.Get().Sources {
 				for _, dir := range appcore.ContentFolders(src) {
-					uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
+					l.settingsField(c, uk).Children(func() {
 						uk.SettingsFieldLabel(c, dir, "", loc.T("settings.indexing.content_folders"))
 						uk.SettingsRemoveButton(c, loc.T("action.delete"), true, false).OnClick(func() {
 							cp := src.ContentPolicy
@@ -916,7 +923,7 @@ func (l *LauncherUI) renderSettingsSources(c *ui.Context, uk uikit.Kit, mat Mate
 					txt = loc.Tf("scan.progress.content_ready", cs.Extracted)
 				}
 			}
-			uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
+			l.settingsField(c, uk).Children(func() {
 				fg := palette.TextMuted
 				if cs.Active {
 					fg = palette.Accent
@@ -932,12 +939,12 @@ func (l *LauncherUI) renderSettingsSources(c *ui.Context, uk uikit.Kit, mat Mate
 		})
 
 		uk.SettingsField(c, uikit.SettingsFieldOptions{Stacked: true}).Children(func() {
-			uk.SettingsFieldLabel(c, loc.T("diag.formats"), "", "")
+			l.settingsLabel(c, uk, loc.T("diag.formats"))
 			l.renderContentFormatGrid(c, uk, loc)
 		})
 
 		uk.SettingsField(c, uikit.SettingsFieldOptions{Last: true}).Children(func() {
-			uk.SettingsFieldLabel(c, loc.T("settings.indexing.content_clear"), "", "")
+			l.settingsLabel(c, uk, loc.T("settings.indexing.content_clear"))
 			ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Shrink(0)).Children(func() {
 				uk.CompactSettingsAction(c, "+ "+loc.T("settings.indexing.add_source"), false).Key("content-add-folder-btn").OnClick(func() {
 					l.chooseContentFolder(loc.T("settings.indexing.content_folders"))
@@ -968,6 +975,9 @@ func (l *LauncherUI) renderSettingsSources(c *ui.Context, uk uikit.Kit, mat Mate
 func (l *LauncherUI) renderSettingsPerformance(c *ui.Context, uk uikit.Kit, sem SemanticColors, loc i18n.Localizer) {
 	subDisabled := func() bool { return !l.setLMEnabledSig.Get() }
 
+	uk.SettingsSectionCard(c, loc.T("settings.group.performance"), nil, func() {
+		uk.SettingsToggleField(c, l.setLowPerformanceSig, loc.T("settings.performance.low"), "", loc.T("settings.performance.low.desc"), nil).Key("low-performance-toggle")
+	})
 	uk.SettingsSectionCard(c, loc.T("settings.low_memory.title"), nil, func() {
 		uk.SettingsToggleField(c, l.setLMEnabledSig, loc.T("settings.low_memory.enabled"), "", loc.T("settings.low_memory.desc"), nil)
 		uk.SettingsToggleField(c, l.setLMDestroySig, loc.T("settings.low_memory.destroy_window"), "", loc.T("settings.low_memory.destroy_window.desc"), subDisabled)
@@ -989,13 +999,13 @@ func (l *LauncherUI) renderSettingsPerformance(c *ui.Context, uk uikit.Kit, sem 
 // -----------------------------------------------------------------------------
 func (l *LauncherUI) renderSettingsHistory(c *ui.Context, uk uikit.Kit, sem SemanticColors, loc i18n.Localizer) {
 	uk.SettingsSectionCard(c, loc.T("settings.group.history"), nil, func() {
-		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
+		l.settingsField(c, uk).Children(func() {
 			uk.SettingsToggleField(c, l.setHistEnabledSig, loc.T("settings.history.enabled"), "", "", nil)
 		})
-		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
+		l.settingsField(c, uk).Children(func() {
 			uk.SettingsToggleField(c, l.setIncogSig, loc.T("settings.history.incognito"), "", "", nil)
 		})
-		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
+		l.settingsField(c, uk).Children(func() {
 			ui.Box().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
 				renderThemedCheckbox(c, l.resetRankingChk, loc.T("settings.history.reset_ranking"))
 			})
@@ -1008,10 +1018,10 @@ func (l *LauncherUI) renderSettingsHistory(c *ui.Context, uk uikit.Kit, sem Sema
 		})
 
 		// Hidden Apps Manager button (opens searchable/multi-select Hidden Apps Manager modal!)
-		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
+		l.settingsField(c, uk).Children(func() {
 			ui.Dynamic(func() {
 				cnt := len(l.vm.Get().HiddenApps)
-				uk.SettingsFieldLabel(c, fmt.Sprintf("%s (%d)", loc.T("hidden.title"), cnt), "", "")
+				l.settingsLabel(c, uk, fmt.Sprintf("%s (%d)", loc.T("hidden.title"), cnt))
 			})
 			uk.CompactSettingsAction(c, loc.T("hidden.title"), false).OnClick(func() {
 				l.hiddenFilterText.Set("")

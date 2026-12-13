@@ -408,12 +408,24 @@ func TestV014_DestroyWindowOnHideKeepsProcessAlive(t *testing.T) {
 		t.Fatalf("SaveConfig: %v", err)
 	}
 
+	// A portable profile alone does not isolate MyGo's single-instance
+	// socket. Keep this short so it fits the Windows AF_UNIX path limit.
+	socketDir, err := os.MkdirTemp("", "dzm-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(socketDir)
+	if len(filepath.Join(socketDir, "mygo--1-000000000000.sock")) >= 100 {
+		t.Fatal("temporary socket path too long")
+	}
+	t.Setenv("XDG_RUNTIME_DIR", socketDir)
 	mainCmd := exec.Command(exe, "--portable-dir", portableDir, "--no-daemon")
 	if err := mainCmd.Start(); err != nil {
 		t.Fatalf("start deziromenu.exe: %v", err)
 	}
 	exitedCh := make(chan error, 1)
 	go func() {
+		defer close(exitedCh)
 		exitedCh <- mainCmd.Wait()
 	}()
 	defer func() {

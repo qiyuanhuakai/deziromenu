@@ -364,8 +364,6 @@ func (c *Core) dispatchEngineSearchLocked(
 	c.activeRequestID = reqID
 	instanceID := c.backendInstanceID
 
-	deadlineMS := c.config.Advanced.FileDebounceMS
-	_ = deadlineMS
 	limits := model.DefaultResourceLimits()
 	if c.vm.Capabilities.Engine != nil {
 		limits = c.vm.Capabilities.Engine.ResourceLimits
@@ -376,9 +374,9 @@ func (c *Core) dispatchEngineSearchLocked(
 	}
 	if reqDeadline <= 0 {
 		if scope == model.ScopeContent {
-			reqDeadline = 3000
+			reqDeadline = model.DefaultResourceLimits().ContentQueryDeadlineMS
 		} else {
-			reqDeadline = 1500
+			reqDeadline = model.DefaultResourceLimits().FileQueryDeadlineMS
 		}
 	}
 

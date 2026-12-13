@@ -158,6 +158,23 @@ func TestRealSeekFSWalkService(t *testing.T) {
 			t.Errorf("scope leak: %+v", b.Items)
 		}
 	}
+	e.mu.RLock()
+	walk := e.walkEndpoint
+	e.mu.RUnlock()
+	beforeTrim, err := walk.info(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.TrimMemoryWithParams(t.Context(), protocol.MemoryTrimParams{TrimWorkingSet: true}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "private walk and content service trims its own working set", func() bool {
+		after, err := walk.info(t.Context())
+		return err == nil && after.MenuTrimCount > beforeTrim.MenuTrimCount
+	})
+	if b := search("seekneedle", model.ScopeContent, 5, ""); len(b.Items) != 5 {
+		t.Fatal("content no longer searchable after trim")
+	}
 	db := seekDB(e.dir, root)
 	stat, err := os.Stat(db)
 	if err != nil {
@@ -388,7 +405,10 @@ func checkNameCacheRestart(t *testing.T, exe string) {
 		t.Fatal(err)
 	}
 	e = open()
-	eventually(t, "cached names", func() bool { return found("oldname") })
+	eventually(t, "cached names with counts", func() bool {
+		st := e.IndexStatus("").Statuses[0]
+		return st.State == model.SourceStateReady && st.Counts.Indexed > 0 && found("oldname")
+	})
 	time.Sleep(1400 * time.Millisecond)
 	_ = e.Close()
 	if after, err := os.Stat(db); err != nil || !before.ModTime().Equal(after.ModTime()) {

@@ -51,9 +51,9 @@ func (p SearchParams) ToSearchRequest(requestID string) model.SearchRequest {
 	deadline := p.DeadlineMS
 	if deadline <= 0 {
 		if p.Scope == model.ScopeContent {
-			deadline = 3000
+			deadline = model.DefaultResourceLimits().ContentQueryDeadlineMS
 		} else {
-			deadline = 1500
+			deadline = model.DefaultResourceLimits().FileQueryDeadlineMS
 		}
 	}
 	sortOrder := p.Sort
@@ -94,6 +94,7 @@ type SourcesListParams struct{}
 
 // SourcesListResult returns all configured sources, statuses, and global exclusion policies.
 type SourcesListResult struct {
+	EventSeq                  uint64              `json:"event_seq,omitempty"`
 	Sources                   []model.Source      `json:"sources"`
 	Statuses                  []model.IndexStatus `json:"statuses"`
 	GlobalNameExcludeGlobs    []string            `json:"global_name_exclude_globs,omitempty"`
@@ -248,9 +249,11 @@ type SubscribeParams struct {
 
 // SubscribeResult returns the subscription ID and whether the client missed events and must resync.
 type SubscribeResult struct {
-	SubscriptionID string `json:"subscription_id"`
-	CurrentSeq     uint64 `json:"current_seq"`
-	ResyncRequired bool   `json:"resync_required"`
+	// Disconnected is local to the multiplexed IPC client. It closes with this connection.
+	Disconnected   <-chan struct{} `json:"-"`
+	SubscriptionID string          `json:"subscription_id"`
+	CurrentSeq     uint64          `json:"current_seq"`
+	ResyncRequired bool            `json:"resync_required"`
 }
 
 // UnsubscribeParams cancels an active subscription.

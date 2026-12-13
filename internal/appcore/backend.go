@@ -131,17 +131,19 @@ func (c *Core) startEventSubscriptionLocked() {
 			c.emitInternal(internalEvent{kind: evBackendDisconnected, err: err})
 			return
 		}
-		if res != nil && res.ResyncRequired {
+		if res != nil && (res.ResyncRequired || res.CurrentSeq > lastSeq) {
 			c.spawnSourcesRefresh()
 		}
-		// Keep event subscription alive if the server ended a stream cleanly while still connected (v0.1.5).
-		if subCtx.Err() == nil && !c.opts.DisableReconnectLoop {
-			timer := time.NewTimer(500 * time.Millisecond)
+		// Subscribe returns an acknowledgement, not EOF. Keep the hook
+		// alive for this connection and re-handshake only on disconnect.
+		if res != nil && res.Disconnected != nil {
 			select {
 			case <-subCtx.Done():
-				timer.Stop()
-			case <-timer.C:
-				c.emitInternal(internalEvent{kind: evResubscribe})
+				return
+			case <-res.Disconnected:
+				if subCtx.Err() == nil {
+					c.emitInternal(internalEvent{kind: evBackendDisconnected})
+				}
 			}
 		}
 	}()
@@ -179,6 +181,10 @@ func (c *Core) handleBackendSourcesLoadedLocked(ev internalEvent) bool {
 	prevContentCfg := c.vm.ContentConfigured
 	wasBuilding := c.buildingForSearchLocked()
 	if ev.sourcesRes != nil {
+		if ev.sourcesRes.EventSeq != 0 && ev.sourcesRes.EventSeq < c.lastEventSeq {
+			c.spawnSourcesRefresh()
+			return false
+		}
 		c.vm.Sources = append([]model.Source(nil), ev.sourcesRes.Sources...)
 		c.vm.IndexStatuses = append([]model.IndexStatus(nil), ev.sourcesRes.Statuses...)
 	}
@@ -473,9 +479,10 @@ func (c *Core) refreshIndexingProgressLocked() {
 	// Content extraction telemetry (v0.1.6 addendum #221).
 	var contentExtracted int64
 	var contentPending int64
-	contentStageActive, contentCommitting := false, false
+	contentStageActive, contentCommitting, contentLoading := false, false, false
 
 	for _, st := range c.vm.IndexStatuses {
+		contentLoading = contentLoading || st.Stage == model.IndexStageLoadingContent
 		contentExtracted += st.Counts.Extracted
 		contentPending += st.Counts.PendingExtract
 		if st.Stage == model.IndexStageExtracting {
@@ -528,7 +535,11 @@ func (c *Core) refreshIndexingProgressLocked() {
 		c.vm.ContentExtractedCount = contentExtracted
 		c.vm.ContentPendingCount = 0
 		c.vm.ContentProgressText = i18n.Tf(locale, "scan.progress.content_committing", contentExtracted)
-	} else if c.vm.ContentConfigured || contentExtracted > 0 {
+	} else if contentLoading || c.vm.ContentConfigured && contentExtracted == 0 && (active || len(c.vm.IndexStatuses) == 0) {
+		c.vm.ContentIndexingActive = active || contentLoading
+		c.vm.ContentExtractedCount, c.vm.ContentPendingCount = contentExtracted, 0
+		c.vm.ContentProgressText = i18n.T(locale, "scan.progress.content_loading")
+	} else if contentExtracted > 0 || c.vm.ContentConfigured && readyLabel != "" {
 		c.vm.ContentIndexingActive = false
 		c.vm.ContentExtractedCount = contentExtracted
 		c.vm.ContentPendingCount = 0

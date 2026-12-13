@@ -628,6 +628,7 @@ func (e *Engine) ListSources() protocol.SourcesListResult {
 	}
 	sort.Slice(sources, func(i, j int) bool { return sources[i].SourceID < sources[j].SourceID })
 	return protocol.SourcesListResult{
+		EventSeq:                  e.EventSeq(),
 		Sources:                   sources,
 		Statuses:                  e.statusesLocked(""),
 		GlobalNameExcludeGlobs:    append([]string(nil), e.globalNameExcludeGlobs...),

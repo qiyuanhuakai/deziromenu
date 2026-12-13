@@ -74,6 +74,7 @@ var catalogZhCN = map[string]string{
 	"scan.progress.mode.walk":           "目录扫描",
 	"scan.progress.content_extracting":  "正在构建正文索引 · 已提取 %d / 待提取 %d",
 	"scan.progress.content_committing":  "正在写入正文索引 · 已提取 %d 篇文档",
+	"scan.progress.content_loading":     "正在加载正文索引…",
 	"scan.progress.content_ready":       "正文索引就绪 · 已提取 %d 篇文档",
 	"search.load_more":                  "加载更多结果",
 	"search.expand_apps":                "展开全部 %d 个应用",
@@ -307,8 +308,10 @@ var catalogZhCN = map[string]string{
 	"settings.appearance.density":         "界面密度",
 	"settings.density.comfortable":        "舒适",
 	"settings.density.compact":            "紧凑",
-	"settings.appearance.font_scale":      "字体缩放",
-	"settings.appearance.reduced_motion":  "减少动态效果",
+	"settings.appearance.font_size":       "字体大小",
+	"settings.performance.low":            "低性能模式",
+	"settings.performance.low.desc":       "减少动画，关闭窗口模糊和卡片阴影，减少图标预加载，加快后台内存回收。",
+	"settings.startup.tab_switch":         "按 Tab 在搜索和启动台之间切换",
 
 	// Settings: Low-Memory Mode
 	"settings.low_memory.title":                 "低内存模式",
@@ -513,6 +516,7 @@ var catalogEn = map[string]string{
 	"scan.progress.mode.walk":           "Directory Walk",
 	"scan.progress.content_extracting":  "Indexing content · extracted %d / pending %d",
 	"scan.progress.content_committing":  "Saving content index · %d documents extracted",
+	"scan.progress.content_loading":     "Loading content index…",
 	"scan.progress.content_ready":       "Content index ready · %d docs",
 	"search.load_more":                  "Load More Results",
 	"search.expand_apps":                "Show all %d apps",
@@ -746,8 +750,10 @@ var catalogEn = map[string]string{
 	"settings.appearance.density":         "Density",
 	"settings.density.comfortable":        "Comfortable",
 	"settings.density.compact":            "Compact",
-	"settings.appearance.font_scale":      "Font Scale",
-	"settings.appearance.reduced_motion":  "Reduce Motion",
+	"settings.appearance.font_size":       "Font size",
+	"settings.performance.low":            "Low performance mode",
+	"settings.performance.low.desc":       "Reduce motion, disable window blur and card shadows, prefetch fewer icons and release idle memory earlier.",
+	"settings.startup.tab_switch":         "Switch between search and launchpad with Tab",
 
 	// Settings: Low-Memory Mode
 	"settings.low_memory.title":                 "Low-Memory Mode",
@@ -952,6 +958,7 @@ var catalogEo = map[string]string{
 	"scan.progress.mode.walk":           "Dosieruja Skanado",
 	"scan.progress.content_extracting":  "Indeksas enhavon · eltirita %d / atendanta %d",
 	"scan.progress.content_committing":  "Konservas la enhavan indekson · %d dokumentoj eltiritaj",
+	"scan.progress.content_loading":     "Ŝargas enhavan indekson…",
 	"scan.progress.content_ready":       "Enhava indekso preta · %d dokumentoj",
 	"search.load_more":                  "Ŝargi Pli da Rezultoj",
 	"search.expand_apps":                "Montri ĉiujn %d aplikaĵojn",
@@ -1185,8 +1192,10 @@ var catalogEo = map[string]string{
 	"settings.appearance.density":         "Denseco",
 	"settings.density.comfortable":        "Komforta",
 	"settings.density.compact":            "Kompakta",
-	"settings.appearance.font_scale":      "Tipara Skalo",
-	"settings.appearance.reduced_motion":  "Malpliigi Movojn",
+	"settings.appearance.font_size":       "Tipara grando",
+	"settings.performance.low":            "Reĝimo por malrapidaj aparatoj",
+	"settings.performance.low.desc":       "Malpli da movoj kaj antaŭŝargitaj ikonoj, sen malklarigo kaj ombroj. Liberigu memoron pli frue.",
+	"settings.startup.tab_switch":         "Ŝanĝi inter serĉo kaj lanĉilo per Tab",
 
 	// Settings: Low-Memory Mode
 	"settings.low_memory.title":                 "Malalt-Memora Reĝimo",

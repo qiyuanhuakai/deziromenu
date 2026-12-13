@@ -106,7 +106,7 @@ func (l *LauncherUI) renderDezirclipTopBar(c *ui.Context, uk uikit.Kit, mat Mate
 			}
 			ui.Text(title).Style(
 				style.TextColor(palette.Text),
-				style.FontSize(14),
+				style.FontSize(float32(mat.Tokens.FontSize+1)),
 				style.FontWeight(style.Weight(600)),
 				style.Shrink(0),
 			)
@@ -199,7 +199,7 @@ func (l *LauncherUI) renderSurfaceTab(key string, icon *ui.SVG, label, tooltip s
 		ui.Icon(icon).Style(style.Width(13), style.Height(13)).PassThrough(true)
 		ui.Text(label).Style(
 			style.TextColor(fg),
-			style.FontSize(12),
+			style.FontSize(float32(max(10, l.vm.Peek().Config.Appearance.FontSize-1))),
 			style.FontWeight(style.Weight(600)),
 		).PassThrough(true)
 	})

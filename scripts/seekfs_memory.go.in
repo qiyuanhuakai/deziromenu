@@ -5,6 +5,7 @@ package main
 import (
 	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sys/windows"
@@ -24,10 +25,13 @@ func menuRankSection(order, rank []uint32) []byte {
 	return encodeUint32Section(order)
 }
 
+var menuTrimCount atomic.Uint64
+
 var menuIdle struct {
 	sync.Mutex
 	timer       *time.Timer
 	until, last time.Time
+	fast        bool
 }
 
 // Coalesce a whole burst of searches or rebuilds into one release. There is
@@ -36,25 +40,49 @@ func (s *goSearchService) menuAfterActivity() {
 	if !menuPrivate {
 		return
 	}
+	s.menuScheduleRelease(false)
+}
+
+// A hide hint comes only from the local UI bridge. Debounce it and
+// coalesce with the normal idle timer. Activity always wins over a hint.
+func (s *goSearchService) menuScheduleRelease(fast bool) {
+	if !menuPrivate {
+		return
+	}
 	menuIdle.Lock()
 	defer menuIdle.Unlock()
 	now := time.Now()
-	menuIdle.until = now.Add(15 * time.Second)
-	if earliest := menuIdle.last.Add(2 * time.Minute); menuIdle.until.Before(earliest) {
-		menuIdle.until = earliest
+	delay, cooldown := 12*time.Second, 45*time.Second
+	if fast {
+		delay, cooldown = time.Second, 10*time.Second
 	}
+	until := now.Add(delay)
+	if earliest := menuIdle.last.Add(cooldown); until.Before(earliest) {
+		until = earliest
+	}
+	if fast && menuIdle.timer != nil && !until.Before(menuIdle.until) {
+		return
+	}
+	menuIdle.until, menuIdle.fast = until, fast
 	if menuIdle.timer == nil {
-		menuIdle.timer = time.AfterFunc(menuIdle.until.Sub(now), s.menuRelease)
+		menuIdle.timer = time.AfterFunc(until.Sub(now), s.menuRelease)
+	} else {
+		menuIdle.timer.Reset(until.Sub(now))
 	}
 }
 
 func (s *goSearchService) menuRelease() {
 	menuIdle.Lock()
+	if menuIdle.timer == nil {
+		menuIdle.Unlock()
+		return
+	}
 	if remaining := time.Until(menuIdle.until); remaining > 0 {
 		menuIdle.timer.Reset(remaining)
 		menuIdle.Unlock()
 		return
 	}
+	fast := menuIdle.fast
 	menuIdle.timer = nil
 	menuIdle.Unlock()
 	select {
@@ -63,15 +91,19 @@ func (s *goSearchService) menuRelease() {
 	default:
 	}
 	s.indexMu.RLock()
-	busy := s.loading
+	busy := s.loading || serviceResidentBackgroundLoading(s.volumes)
 	s.indexMu.RUnlock()
 	s.settingsVolumeMu.Lock()
 	busy = busy || len(s.settingsVolumeTasks) > 0
 	s.settingsVolumeMu.Unlock()
 	if c := s.contentHealthSnapshot(); c != nil {
-		busy = busy || c.State == "indexing" || c.State == "building" || c.QueueDepth > 0
+		busy = busy || c.State == "indexing" || c.State == "reconciling" || c.State == "building" || c.QueueDepth > 0
 	}
-	if busy || serviceActiveQueries.Load() != 0 || time.Since(time.Unix(0, serviceLastQueryUnixNano.Load())) < 15*time.Second {
+	quiet := 12 * time.Second
+	if fast {
+		quiet = time.Second
+	}
+	if busy || serviceActiveQueries.Load() != 0 || time.Since(time.Unix(0, serviceLastQueryUnixNano.Load())) < quiet {
 		s.menuAfterActivity()
 		return
 	}
@@ -87,6 +119,8 @@ func (s *goSearchService) menuRelease() {
 	// Let Windows reclaim the cold pages of the mapped index. This doesn't
 	// change the DB, process memory limit, or mappings needed by later reads.
 	if serviceActiveQueries.Load() == 0 {
-		_ = windows.SetProcessWorkingSetSizeEx(windows.CurrentProcess(), ^uintptr(0), ^uintptr(0), 0)
+		if windows.SetProcessWorkingSetSizeEx(windows.CurrentProcess(), ^uintptr(0), ^uintptr(0), 0) == nil {
+			menuTrimCount.Add(1)
+		}
 	}
 }

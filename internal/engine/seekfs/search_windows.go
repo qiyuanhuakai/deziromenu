@@ -320,7 +320,7 @@ func (e *Engine) Search(parent context.Context, req model.SearchRequest) model.S
 			continue
 		}
 		st := stats[i]
-		if st.Coverage.Building || content && st.Counts.PendingExtract > 0 {
+		if st.Coverage.Building || content && (st.Counts.PendingExtract > 0 || st.Stage == model.IndexStageLoadingContent) {
 			b.Coverage.Complete = false
 			b.Coverage.Building = true
 			b.Coverage.State = model.CoverageBuilding

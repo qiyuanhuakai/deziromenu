@@ -26,8 +26,8 @@ func (l *LauncherUI) renderSearchView(c *ui.Context, uk uikit.Kit, kit controls.
 			style.Width(style.Percent(100)),
 			style.Height(style.Percent(100)),
 			style.MinHeight(0),
-			style.Padding(12, 18),
-			style.Gap(8),
+			style.Padding(float32(mat.Tokens.Padding), float32(mat.Tokens.Padding+6)),
+			style.Gap(float32(mat.Tokens.Gap)),
 		).Children(func() {
 		// 1. Authentic deziro-ui uikit search bar (mounted ONCE — never loses focus or IME composition!)
 		l.renderSearchInputRow(c, uk, sem, loc)
@@ -561,7 +561,7 @@ func (l *LauncherUI) renderSearchEmptyState(c *ui.Context, uk uikit.Kit, mat Mat
 			if vm.ShowingModified {
 				key = "search.recent_modified"
 			}
-			ui.Text(loc.T(key)).Style(style.TextColor(palette.Text), style.FontSize(13), style.FontWeight(style.Weight(600)), style.Shrink(0))
+			ui.Text(loc.T(key)).Style(style.TextColor(palette.Text), style.FontSize(float32(mat.Tokens.FontSize)), style.FontWeight(style.Weight(600)), style.Shrink(0))
 			ui.Box().Style(style.Grow(1))
 			shown := 0
 			for _, h := range vm.RecentQueries {
@@ -755,7 +755,7 @@ func (l *LauncherUI) renderStableVirtualResultsList(c *ui.Context, uk uikit.Kit,
 				return keys
 			},
 			Label: loc.T("surface.search"),
-			Gap:   6,
+			Gap:   float32(mat.Tokens.Gap - 2),
 			Empty: func() {
 				ui.Dynamic(func() {
 					vm := l.vm.Get()
@@ -867,8 +867,8 @@ func (l *LauncherUI) renderResultRowCard(c *ui.Context, uk uikit.Kit, kit contro
 				AccessSelected(isSelected).
 				Style(
 					style.Width(style.Percent(100)),
-					style.Padding(8, 12),
-					style.Gap(4),
+					style.Padding(float32(mat.Tokens.Gap*2-8), float32(mat.Tokens.Padding)),
+					style.Gap(float32(mat.Tokens.Gap-4)),
 					style.Radius(mat.RowRadius),
 					style.BorderWidth(1),
 					style.Cursor(style.CursorPointer),
@@ -979,7 +979,7 @@ func (l *LauncherUI) renderResultRowCard(c *ui.Context, uk uikit.Kit, kit contro
 						if sub != "" {
 							ui.Text(sub).Style(
 								style.TextColor(palette.TextMuted),
-								style.FontSize(11),
+								style.FontSize(float32(max(10, mat.Tokens.FontSize-2))),
 								style.MaxLines(1),
 								style.Ellipsis("…"),
 							)
@@ -1001,7 +1001,7 @@ func (l *LauncherUI) renderResultRowCard(c *ui.Context, uk uikit.Kit, kit contro
 						if len(meta) > 0 {
 							ui.Text(strings.Join(meta, " · ")).Style(
 								style.TextColor(palette.TextMuted),
-								style.FontSize(11),
+								style.FontSize(float32(max(10, mat.Tokens.FontSize-2))),
 								style.Shrink(0),
 							)
 						}
@@ -1091,7 +1091,7 @@ func (l *LauncherUI) renderResultRowCard(c *ui.Context, uk uikit.Kit, kit contro
 							ui.Text(sn.Text).Style(
 								style.Grow(1),
 								style.TextColor(palette.TextMuted),
-								style.FontSize(11),
+								style.FontSize(float32(max(10, mat.Tokens.FontSize-2))),
 								style.MaxLines(2),
 								style.Ellipsis("…"),
 							)
@@ -1172,7 +1172,7 @@ func (l *LauncherUI) renderSearchFooter(palette *ui.Theme, sem SemanticColors, m
 			loc.T("shortcut.hint.reveal"),
 			loc.T("shortcut.hint.copy"),
 			loc.T("shortcut.hint.esc"),
-		)).Style(style.TextColor(palette.TextMuted), style.FontSize(11))
+		)).Style(style.TextColor(palette.TextMuted), style.FontSize(float32(max(10, mat.Tokens.FontSize-2))))
 		ui.Box().Style(style.Grow(1))
 		// Leaf scan/content telemetry summary in footer (reads ONLY l.scanStatusSig / l.contentStatusSig!)
 		ui.Dynamic(func() {
@@ -1194,7 +1194,7 @@ func (l *LauncherUI) renderSearchFooter(palette *ui.Theme, sem SemanticColors, m
 				}
 				ui.Text(txt).Key("search-footer-scan-progress").Style(
 					style.TextColor(color),
-					style.FontSize(11),
+					style.FontSize(float32(max(10, mat.Tokens.FontSize-2))),
 					style.MaxLines(1),
 					style.Ellipsis("…"),
 				)
@@ -1203,7 +1203,7 @@ func (l *LauncherUI) renderSearchFooter(palette *ui.Theme, sem SemanticColors, m
 		ui.Text(fmt.Sprintf("%s · %s",
 			loc.T("settings.material."+string(mat.Material)),
 			FormatHotkeyBindingLoc(loc, vm.SearchHotkey),
-		)).Style(style.TextColor(palette.TextMuted), style.FontSize(11), style.Shrink(0))
+		)).Style(style.TextColor(palette.TextMuted), style.FontSize(float32(max(10, mat.Tokens.FontSize-2))), style.Shrink(0))
 	})
 }
 

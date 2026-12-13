@@ -57,7 +57,7 @@ func main() {
 
 func run(args []string, stdout, stderr io.Writer) int {
 	cfg := cliConfig{
-		timeout: 15 * time.Second,
+		timeout: 35 * time.Second,
 		stdout:  stdout,
 		stderr:  stderr,
 	}

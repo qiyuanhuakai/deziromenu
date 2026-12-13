@@ -39,12 +39,12 @@ type AppearancePrefs struct {
 	Material          model.ThemeMaterial
 	ThemeMode         ThemeMode
 	Density           Density
-	FontScale         float32
+	FontSize          int
 	FontFamily        string  // "" = Follow System (deziroFontStack); non-empty prepended to font stack!
 	Opacity           float64 // 0.00..1.00 (default 0.92) for translucent materials (0% = pure glass/vibrancy!)
 	OpacitySet        bool    // distinguishes explicit 0.00 (0%) from unset zero value
 	LaunchpadIconSize int     // 28..64 (default 40)
-	ReducedMotion     bool
+	LowPerformance    bool
 	BlurAvailable     bool
 }
 
@@ -63,11 +63,11 @@ func DefaultAppearancePrefs() AppearancePrefs {
 		Material:          model.MaterialSystem,
 		ThemeMode:         ThemeFollowSystem,
 		Density:           DensityComfortable,
-		FontScale:         1.0,
+		FontSize:          13,
 		Opacity:           0.92,
 		OpacitySet:        true,
 		LaunchpadIconSize: 40,
-		ReducedMotion:     false,
+		LowPerformance:    false,
 		BlurAvailable:     true,
 	}
 }
@@ -165,6 +165,12 @@ type MaterialSpec struct {
 	SurfaceElevated style.BoxShadow
 }
 
+// ClearBackdrop separates the native compositor from the tint drawn by the
+// UI. Setting the latter to alpha zero alone still frosts the desktop.
+func ClearBackdrop(material model.ThemeMaterial, opacity float64, lowPerformance bool) bool {
+	return material != model.MaterialFlat && (lowPerformance || material == model.MaterialLiquidGlass && opacity <= 0)
+}
+
 // CanvasBgForOpacity maps the surface slider to an alpha in [0, 1].
 // At opacity == 0.00 on translucent materials, alpha is literally 0 (pure transparent vibrancy, ZERO veil!).
 // Liquid Glass uses noticeably clearer optical transmittance (0.58x veil) vs matte frosted Acrylic (0.92x veil)!
@@ -233,17 +239,10 @@ func BuildDeziroKitWithOpacityReader(prefs AppearancePrefs, systemDark bool, opa
 		fontFamilies = append([]string{custom}, fontFamilies...)
 	}
 	tokens.FontFamilies = fontFamilies
-	if prefs.FontScale >= 0.8 && prefs.FontScale <= 1.6 {
-		scaled := int(float32(tokens.FontSize) * prefs.FontScale)
-		if scaled < 11 {
-			scaled = 11
-		}
-		if scaled > 22 {
-			scaled = 22
-		}
-		tokens.FontSize = scaled
+	if prefs.FontSize > 0 {
+		tokens.FontSize = max(11, min(22, prefs.FontSize))
 	}
-	if prefs.ReducedMotion {
+	if prefs.LowPerformance {
 		tokens.TransitionMs = 0
 	}
 	if prefs.Density == DensityCompact {
@@ -392,6 +391,10 @@ func BuildDeziroKitWithOpacityReader(prefs AppearancePrefs, systemDark bool, opa
 		}
 	}
 
+	if prefs.LowPerformance {
+		spec.UseGlass, spec.UseFrostBlur = false, false
+		spec.SurfaceElevated = style.BoxShadow{}
+	}
 	return uk, kit, spec
 }
 

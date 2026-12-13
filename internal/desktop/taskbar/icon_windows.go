@@ -24,6 +24,7 @@ var (
 	getRect         = user.NewProc("GetWindowRect")
 	visible         = user.NewProc("IsWindowVisible")
 	shellDesktop    = user.NewProc("GetShellWindow")
+	classOf         = user.NewProc("GetClassNameW")
 	foreground      = user.NewProc("GetForegroundWindow")
 	metrics         = user.NewProc("GetSystemMetrics")
 	setTimer        = user.NewProc("SetTimer")
@@ -67,6 +68,7 @@ type Icon struct {
 	busy                                                                    []image.Rectangle
 	reading                                                                 chan measurement
 	again, hover, down, dragging, fallback                                  bool
+	misses                                                                  int
 	start                                                                   image.Point
 }
 
@@ -135,6 +137,7 @@ func (b *Icon) Close() {
 	}
 	unregisterShell.Call(b.hwnd)
 	killTimer.Call(b.hwnd, 1)
+	killTimer.Call(b.hwnd, 2)
 	destroyWindow.Call(b.hwnd)
 	*b = Icon{}
 }
@@ -164,6 +167,7 @@ func (b *Icon) refresh() {
 		}
 		b.shell = h
 		b.busy = nil
+		b.misses = 0
 		if h != 0 {
 			var pid uint32
 			if _, err := windows.GetWindowThreadProcessId(windows.HWND(h), &pid); err == nil && pid != 0 {
@@ -205,6 +209,18 @@ func (b *Icon) arrange() {
 	}
 }
 
+// Explorer can focus a full-screen WorkerW while activating the taskbar.
+// Only a foreground application should displace the launcher button.
+func shellSurface(hwnd uintptr) bool {
+	var name [64]uint16
+	classOf.Call(hwnd, uintptr(unsafe.Pointer(&name[0])), uintptr(len(name)))
+	switch windows.UTF16ToString(name[:]) {
+	case "WorkerW", "Progman", "Shell_TrayWnd", "Shell_SecondaryTrayWnd":
+		return true
+	}
+	return false
+}
+
 func (b *Icon) syncVisibility() {
 	if b.hwnd == 0 {
 		return
@@ -215,7 +231,7 @@ func (b *Icon) syncVisibility() {
 	screen := image.Rect(0, 0, int(w), int(h))
 	fg, _, _ := foreground.Call()
 	desktop, _, _ := shellDesktop.Call()
-	full := fg != 0 && fg != desktop && fg != b.shell && screen.In(windowRect(fg))
+	full := fg != 0 && fg != desktop && fg != b.shell && screen.In(windowRect(fg)) && !shellSurface(fg)
 	if b.fallback || on == 0 || full || b.slot.Empty() || !b.slot.In(screen) || !b.slot.In(windowRect(b.shell)) {
 		showWindow.Call(b.hwnd, 0)
 		return
@@ -232,11 +248,16 @@ func handleEvent(hook, event, hwnd, object, child, thread, when uintptr) uintptr
 	switch event {
 	case foregroundChange:
 		b.syncVisibility()
+		if hwnd == b.shell {
+			setTimer.Call(b.hwnd, 2, 32, 0)
+		}
 	case locationChange:
 		if hwnd == b.shell && int32(object) == 0 {
 			// Hide while Explorer is auto-hiding, then measure once it settles.
 			b.syncVisibility()
-			setTimer.Call(b.hwnd, 1, 200, 0)
+			if windowRect(b.shell) != b.bar {
+				setTimer.Call(b.hwnd, 1, 200, 0)
+			}
 		}
 	}
 	return 0
@@ -256,8 +277,17 @@ func handleMessage(h, msg, w, l uintptr) uintptr {
 			case m := <-b.reading:
 				b.reading = nil
 				if m.shell == b.shell {
-					b.busy = m.busy
-					b.arrange()
+					// During an Explorer activation UI Automation can briefly
+					// return an empty tree. Keep a still-valid slot for two retries.
+					if len(m.busy) == 0 && !b.slot.Empty() && !b.fallback && windowRect(b.shell) == b.bar && b.misses < 2 {
+						b.misses++
+						b.syncVisibility()
+						setTimer.Call(h, 1, 120, 0)
+					} else {
+						b.misses = 0
+						b.busy = m.busy
+						b.arrange()
+					}
 				}
 				if b.again {
 					b.again = false
@@ -269,10 +299,21 @@ func handleMessage(h, msg, w, l uintptr) uintptr {
 		case b.taskbarCreated, 0x7e, 0x1a, 0x02e0: // Explorer restart, display, settings or DPI change
 			setTimer.Call(h, 1, 350, 0)
 		case b.shellMessage:
+			// Explorer can raise its own topmost window after foreground
+			// change. Reassert Z order without an expensive UIA rescan.
+			if w == 4 || w == 0x8004 {
+				b.syncVisibility()
+				setTimer.Call(h, 2, 32, 0)
+			}
 			if w == 1 || w == 2 || w == 13 {
 				setTimer.Call(h, 1, 450, 0)
 			} // new/removed/replaced task button
 		case 0x113: // WM_TIMER, one-shot and coalesced
+			if w == 2 {
+				killTimer.Call(h, 2)
+				b.syncVisibility()
+				return 0
+			}
 			killTimer.Call(h, 1)
 			b.refresh()
 			return 0

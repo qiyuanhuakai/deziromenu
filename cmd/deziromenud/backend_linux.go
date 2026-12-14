@@ -10,7 +10,8 @@ import (
 	"path/filepath"
 )
 
-func runSeekfsSession() int { return 2 }
+func retireSeekfsForUpgrade() int { return 2 }
+func runSeekfsSession() int       { return 2 }
 func openEngine(paths persistence.Paths, id string, owner model.OwnerMode, workerBin, _ string) (server.Engine, error) {
 	cfg := extractor.DefaultPoolConfig()
 	cfg.WorkerBinary = workerBin

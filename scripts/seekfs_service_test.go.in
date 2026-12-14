@@ -107,7 +107,7 @@ func TestDeziroMenuService(t *testing.T) {
 	s.indexes, s.volumes = indexes, volumes
 	idx := indexes[0]
 	debug.FreeOSMemory()
-	s.menuAfterActivity()
+
 	if idx.entryCount() != n || idx.MMapRecords == nil {
 		t.Fatal("failed to reload mapped index")
 	}
@@ -137,10 +137,37 @@ func TestDeziroMenuService(t *testing.T) {
 		}
 	}
 	query()
+	if os.Getenv("DEZIROMENU_TEST_FOLD") == "1" {
+		vol := volumes[0]
+		d := newOverlaySegment()
+		d.records = []CompactRecord{{FRN: uint64(n + 1), ParentFRN: 1, Name: "after-fold.txt", Seq: 23}}
+		d.watermark.Store(1)
+		d.checkpointAtRotate.Store(vol.checkpoint + 1)
+		check("start fold")
+		folded := compactOverlayIndexLocked(vol, d)
+		if folded.PackedRecords == nil || folded.entryCount() != n+1 {
+			t.Fatal("packed fold lost records")
+		}
+		check("packed fold")
+		path := filepath.Join(defaultIndexDir(), "folded.gsi")
+		if err := saveIndex(path, folded); err != nil {
+			t.Fatal(err)
+		}
+		check("staged fold")
+		loaded, err := loadIndexForService(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer closeIndexMMapRecords(loaded)
+		if loaded.compactRecord(n).Name != "after-fold.txt" || loaded.recordSeq(n) != 23 || loaded.entryCount() != n+1 {
+			t.Fatal("staged fold did not round trip")
+		}
+		check("reloaded fold")
+	}
 	idle, _ := strconv.Atoi(os.Getenv("DEZIROMENU_TEST_IDLE_SECONDS"))
 	if idle > 0 {
 		var buf bytes.Buffer
-		s.serviceCommandInfo(&buf, &serviceRequest{MenuStandby: true})
+		s.serviceCommandInfo(&buf, &serviceRequest{MenuStandby: true, MenuIdle: true})
 		var res serviceResponse
 		if err := json.Unmarshal(buf.Bytes(), &res); err != nil || !res.MenuStandby {
 			t.Fatalf("standby not acknowledged: %v", err)
@@ -408,5 +435,134 @@ func TestDeziroMenuExclusions(t *testing.T) {
 				t.Fatalf("pattern %q path %q: %v want %v", list, path, got, want)
 			}
 		}
+	}
+}
+
+func TestDeziroMenuReplaySnapshots(t *testing.T) {
+	if menuReplayBufferBytes() != 1<<20 || menuJournalCapacity(0) != 0 || menuJournalCapacity(80) != 1 {
+		t.Fatal("unexpected journal buffer size")
+	}
+	var set overlayBaseIDSet
+	for i := 0; i < 100; i++ {
+		previous := set.menuSnapshot()
+		before := slices.Clone(previous)
+		for k := 0; k <= i; k++ {
+			set.add(int32((i*479 + k*43) % 10007))
+		}
+		got := set.menuSnapshot()
+		want := sortedInt32Snapshot(set.ids)
+		if !slices.Equal(got, want) || !slices.Equal(previous, before) {
+			t.Fatalf("snapshot changed at %d", i)
+		}
+		set.add(got[0])
+		if &set.menuSnapshot()[0] != &got[0] {
+			t.Fatal("unchanged snapshot copied")
+		}
+	}
+	other := copyOverlayBaseIDSet(set)
+	other.add(10009)
+	if len(other.menuSnapshot()) != len(set.menuSnapshot())+1 {
+		t.Fatal("fold shared mutable snapshot")
+	}
+	if n := testing.AllocsPerRun(100, func() { _ = set.menuSnapshot() }); n != 0 {
+		t.Fatalf("unchanged snapshot allocated %v", n)
+	}
+}
+
+// Optional microbenchmark for the ID snapshot part of journal publication,
+// independent of real-volume traffic and the cost of reading the journal.
+func TestDeziroMenuReplayCost(t *testing.T) {
+	if os.Getenv("DEZIROMENU_TEST_REPLAY") != "1" {
+		t.Skip("set DEZIROMENU_TEST_REPLAY=1")
+	}
+	const initial = 50000
+	for _, perBatch := range []int{0, 10} {
+		for _, incremental := range []bool{false, true} {
+			var set overlayBaseIDSet
+			add := func(i int) { set.add(int32((i * 7919) % 100003)) }
+			for i := 0; i < initial; i++ {
+				add(i)
+			}
+			if incremental {
+				set.menuSnapshot()
+			}
+			runtime.GC()
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			start := time.Now()
+			var ids []int32
+			for batch := 0; batch < 100; batch++ {
+				for j := 0; j < perBatch; j++ {
+					add(initial + batch*perBatch + j)
+				}
+				if incremental {
+					ids = set.menuSnapshot()
+				} else {
+					ids = sortedInt32Snapshot(set.ids)
+				}
+			}
+			elapsed := time.Since(start)
+			runtime.ReadMemStats(&after)
+			if len(ids) != initial+100*perBatch || !slices.Equal(ids, sortedInt32Snapshot(set.ids)) {
+				t.Fatal("incorrect ID set")
+			}
+			t.Logf("100 batches +%d incremental=%t elapsed=%s allocated=%d B", perBatch, incremental, elapsed, after.TotalAlloc-before.TotalAlloc)
+		}
+	}
+}
+
+func TestDeziroMenuFold(t *testing.T) {
+	base := &Index{Version: indexVersion, Volume: "F:", Roots: []string{"F:\\"}, Source: "usn", Compact: true, CompactAttrs: true, Records: []CompactRecord{
+		{FRN: 5, ParentFRN: 5, Name: ".", Mode: uint32(os.ModeDir), Seq: 2},
+		{FRN: 9, ParentFRN: 5, Name: "old"},
+		{FRN: 11, ParentFRN: 5, Name: "removed"},
+		{FRN: 7, ParentFRN: 5, Name: "Dir", Mode: uint32(os.ModeDir), Seq: 4},
+		{FRN: 8, ParentFRN: 99, Name: "orphan"},
+		{FRN: 15, ParentFRN: 5, Name: "duplicate"},
+	}}
+	d := newOverlaySegment()
+	d.tombstone.add(2)
+	d.shadowed.add(1)
+	d.records = []CompactRecord{{FRN: 9, Name: "stale"}, {FRN: 9, ParentFRN: 7, Name: "NEW.txt", Size: 1 << 40, Seq: 8, ModUnix: 127}, {FRN: 15, ParentFRN: 7, Name: "文件"}, {FRN: 18, Deleted: true}}
+	d.byFRN = map[uint64]int32{9: 1, 15: 2, 18: 3}
+	d.watermark.Store(4)
+	d.checkpointAtRotate.Store(123)
+	v := &serviceVolumeIndex{index: base, volume: "F:", overlay: d, lastPersist: time.Now().Add(-2 * time.Hour)}
+	if (&serviceVolumeIndex{index: base, lastPersist: v.lastPersist}).compactionDue(time.Now()) {
+		t.Fatal("age alone triggered a full fold")
+	}
+	got := compactOverlayIndexLocked(v, d)
+	if got.PackedRecords == nil || got.Checkpoint != 123 || got.entryCount() != 5 {
+		t.Fatalf("fold count=%d checkpoint=%d", got.entryCount(), got.Checkpoint)
+	}
+	db := filepath.Join(t.TempDir(), "fold.gsi")
+	if err := saveIndex(db, got); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := loadIndexForService(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeIndexMMapRecords(loaded)
+	rec := loaded.compactRecord(3)
+	if rec.Name != "NEW.txt" || rec.Size != 1<<40 || rec.ModUnix != 127 || rec.Parent != 1 || loaded.recordSeq(3) != 8 || loaded.recordSeq(1) != 4 || loaded.compactRecord(4).Name != "文件" || loaded.compactRecord(2).ParentFRN != 99 {
+		t.Fatalf("fold mismatch %+v seq=%v", rec, loaded.recordSeq(3))
+	}
+	// A rename of an earlier overlay-only file and deletion of an entire
+	// directory arrived while staging. The old mapping is gone at swap.
+	next := newServiceVolumeIndex(db, loaded)
+	live := snapshotOverlayForFold(d)
+	live.records = append(live.records, CompactRecord{FRN: 15, ParentFRN: 5, Name: "renamed"}, CompactRecord{FRN: 7, Deleted: true})
+	live.byFRN[15] = 4
+	live.byFRN[7] = 5
+	live.watermark.Store(6)
+	next.overlay = carryOverlayDelta(live, 4, d, &Index{}, next)
+	menuMaskCarriedChanges(next)
+	if !next.overlay.shadowed.contains(4) || !next.overlay.tombstone.contains(1) || !next.overlay.tombstone.contains(3) || next.overlay.tombstone.contains(2) || next.overlay.records[next.overlay.byFRN[15]].Name != "renamed" {
+		t.Fatal("lost changes during fold")
+	}
+	d.watermark.Store(int32(v.overlayCompactionSlotLimit()))
+	if !v.compactionDue(time.Now()) {
+		t.Fatal("overlay limit not enforced")
 	}
 }

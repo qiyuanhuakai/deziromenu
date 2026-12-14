@@ -1,13 +1,13 @@
-; NSIS Per-User Installer for DeziroMenu v0.1.9 (Windows amd64 & arm64, zero elevation required).
+; NSIS Per-User Installer for DeziroMenu v0.1.10 (Windows amd64 & arm64, zero elevation required).
 ; Built with makensis (native or via Docker):
-;   makensis -DVERSION=0.1.9 -DARCH=amd64 -DSTAGE_DIR=... -DICON_PATH=... -DOUT_FILE=... deziromenu.nsi
+;   makensis -DVERSION=0.1.10 -DARCH=amd64 -DSTAGE_DIR=... -DICON_PATH=... -DOUT_FILE=... deziromenu.nsi
 
 Unicode True
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
 
 !ifndef VERSION
-  !define VERSION "0.1.9"
+  !define VERSION "0.1.10"
 !endif
 !ifndef ARCH
   !define ARCH "amd64"
@@ -67,7 +67,7 @@ UninstallIcon "${ICON_PATH}"
   ${EndIf}
 !macroend
 
-; A running NTFS session owns both images. Windows allows an image to
+; The installer may be upgrading an older, still-running controller. Windows allows an image to
 ; continue running under its old name while the next version is installed.
 ; Retry cleanup of the old images on the next installation or uninstall.
 !macro InstallEngineImage image
@@ -96,6 +96,20 @@ Section "DeziroMenu Core (Required)" SecCore
   File "${STAGE_DIR}\README.md"
   File "${STAGE_DIR}\LICENSE"
   File "${STAGE_DIR}\THIRD_PARTY_NOTICES.md"
+
+  ; Retire the private controller only after copying the new binaries.
+  ; The next primary launch obtains the new UAC grant, including after /S.
+  ReadRegStr $0 HKCU "Software\DeziroMenu" "InstallDir"
+  ${If} $0 == "$INSTDIR"
+    nsExec::ExecToStack /TIMEOUT=10000 '"$INSTDIR\deziromenud.exe" retire-seekfs-for-upgrade'
+    Pop $0
+    Pop $1
+    ${If} $0 != 0
+      DetailPrint "SeekFS session busy. The launcher will retry the handoff."
+    ${EndIf}
+    Delete "$INSTDIR\deziromenud.exe.previous"
+    Delete "$INSTDIR\seekfs.exe.previous"
+  ${EndIf}
 
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 

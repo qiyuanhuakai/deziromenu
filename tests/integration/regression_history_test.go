@@ -979,6 +979,12 @@ func TestREG_032_AutoUpdaterFullHookOrderAndNSISTaskkill(t *testing.T) {
 
 	// Upgrade must use the owned job and an installation-specific quit
 	// message. The service can be shared by successive GUI processes.
+	for _, installer := range []string{"deziromenu.nsi", "deziromenu.iss"} {
+		src := readRepoSource(t, "packaging", "windows", installer)
+		if !strings.Contains(src, "retire-seekfs-for-upgrade") {
+			t.Errorf("%s does not retire the previous private controller", installer)
+		}
+	}
 	winUpd := readRepoSource(t, "internal", "updater", "upgrade_windows.go")
 	nsiSrc := readRepoSource(t, "packaging", "windows", "deziromenu.nsi")
 	if strings.Contains(winUpd, "TerminateProcess") || strings.Contains(strings.ToLower(nsiSrc), "taskkill") || !strings.Contains(winUpd, "ShellExecuteW") {

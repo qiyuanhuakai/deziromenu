@@ -17,6 +17,7 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 	"github.com/qiyuanhuakai/deziromenu/internal/persistence"
 	"github.com/qiyuanhuakai/deziromenu/internal/protocol"
+	"golang.org/x/sys/windows"
 )
 
 func eventually(t *testing.T, what string, fn func() bool) {
@@ -240,19 +241,52 @@ func TestRealSeekFSWalkService(t *testing.T) {
 	e.mu.RLock()
 	stopped := e.walkEndpoint
 	e.mu.RUnlock()
-	if _, err := e.TrimMemoryWithParams(t.Context(), protocol.MemoryTrimParams{PanelHidden: true, TrimWorkingSet: true}); err != nil {
+	beforePause, err := stopped.info(t.Context())
+	if err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "hidden worker exits", func() bool {
-		e.mu.RLock()
-		asleep := e.parked && e.walkEndpoint.pid == 0
-		e.mu.RUnlock()
-		if !asleep {
-			return false
-		}
-		_, err := stopped.info(t.Context())
-		return err != nil
+	// Exercise a health poll while the bridge has not yet parked.
+	// A periodic refresh must leave a paused process alone.
+	if _, err := stopped.call(t.Context(), request{Command: "info", MenuStandby: true}); err != nil {
+		t.Fatal(err)
+	}
+	e.mu.Lock()
+	e.notifyLocked()
+	e.mu.Unlock()
+	time.Sleep(300 * time.Millisecond)
+	if r, err := stopped.info(t.Context()); err != nil || !r.MenuStandby {
+		t.Fatalf("health poll resumed standby: %v", err)
+	}
+	// Even a stale GUI's unload flag must not tear down a warm worker.
+	if result, err := e.TrimMemoryWithParams(t.Context(), protocol.MemoryTrimParams{PanelHidden: true, UnloadIndexes: true}); err != nil || result.WorkingSetTrimmed {
+		t.Fatalf("pause-only: %+v %v", result, err)
+	}
+	eventually(t, "hidden worker paused", func() bool {
+		r, err := stopped.info(t.Context())
+		return err == nil && r.MenuStandby
 	})
+	time.Sleep(1300 * time.Millisecond)
+	if r, err := stopped.info(t.Context()); err != nil || !r.MenuStandby || r.MenuTrimCount != beforePause.MenuTrimCount {
+		t.Fatalf("unchecked cleanup fired: %v %+v", err, r)
+	}
+	if _, err := e.TrimMemoryWithParams(t.Context(), protocol.MemoryTrimParams{PanelHidden: true, ClearCaches: true, TrimWorkingSet: true}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "trim while paused without restarting", func() bool {
+		r, err := stopped.info(t.Context())
+		return err == nil && r.MenuStandby && r.MenuTrimCount > beforePause.MenuTrimCount
+	})
+	// A notification arriving while paused must survive until the next
+	// search. The watcher must not process it or discard its handle early.
+	idleDB, err := os.Stat(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeDoc(t, filepath.Join(documents, "warmresumefile.txt"), "warmresumemarker")
+	time.Sleep(1200 * time.Millisecond)
+	if now, err := os.Stat(db); err != nil || !idleDB.ModTime().Equal(now.ModTime()) {
+		t.Fatal("walk refreshed during standby")
+	}
 	_ = e.DiagnosticsSummary(false)
 	_ = e.ListSources()
 	e.Search(t.Context(), model.SearchRequest{Scope: model.ScopeFiles})
@@ -269,6 +303,12 @@ func TestRealSeekFSWalkService(t *testing.T) {
 		t.Fatalf("first filename query after idle: %+v", b)
 	}
 	eventually(t, "content after idle", func() bool { return len(search("seekneedle", model.ScopeContent, 1, "").Items) == 1 })
+	eventually(t, "catch up on changes during standby", func() bool {
+		return len(search("warmresumefile", model.ScopeFiles, 1, "").Items) == 1 && len(search("warmresumemarker", model.ScopeContent, 1, "").Items) == 1
+	})
+	if r, err := stopped.info(t.Context()); err != nil || r.PID != stopped.pid || r.MenuStandby {
+		t.Fatalf("search failed to reuse warm worker: %v", err)
+	}
 	if _, err = e.RemoveSource(id); err != nil {
 		t.Fatal(err)
 	}
@@ -355,11 +395,27 @@ func checkPrivateService(t *testing.T, exe string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	session := &volumeSession{ctx: ctx}
-	if err := session.launch(serviceOptions{exe: image, dir: dir}); err != nil {
-		t.Fatal(err)
+	session := &volumeSession{ctx: ctx, opts: serviceOptions{exe: image, dir: dir}}
+	call := func(action string) (sessionReply, bool) {
+		a, b := net.Pipe()
+		defer a.Close()
+		done := make(chan bool, 1)
+		go func() { done <- serveControl(a, session) }()
+		var r sessionReply
+		err := exchangeJSON(ctx, b, sessionRequest{Action: action}, &r)
+		b.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r, <-done
 	}
 	defer session.stop()
+	if r, stop := call("status"); stop || r.Error != "" || !r.Parked || r.PID != 0 || session.p != nil || r.ControllerVersion != model.AppVersion {
+		t.Fatal("cold controller launched an unnecessary worker")
+	}
+	if r, stop := call("sync"); stop || r.Error != "" || r.Parked || r.PID <= 0 {
+		t.Fatalf("first sync: %+v", r)
+	}
 	p := session.p
 	eventually(t, "empty service is ready", func() bool {
 		i, err := p.info(ctx)
@@ -376,19 +432,6 @@ func checkPrivateService(t *testing.T, exe string) {
 		if v.Indexed {
 			t.Fatalf("unexpected startup volume %v", v)
 		}
-	}
-	call := func(action string) (sessionReply, bool) {
-		a, b := net.Pipe()
-		defer a.Close()
-		done := make(chan bool, 1)
-		go func() { done <- serveControl(a, session) }()
-		var r sessionReply
-		err := exchangeJSON(ctx, b, sessionRequest{Action: action}, &r)
-		b.Close()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return r, <-done
 	}
 	if r, stop := call("status"); stop || r.Error != "" || r.PID != p.pid || r.Pipe != p.pipe {
 		t.Fatal("bad status reply")
@@ -672,5 +715,116 @@ func TestIndependentContentFailure(t *testing.T) {
 	reportContentError(&content, false, "unavailable")
 	if !content.Coverage.Partial || content.State != model.SourceStateDegraded {
 		t.Fatal("hidden content-only failure")
+	}
+}
+
+func TestContentJoinsFilenameResume(t *testing.T) {
+	wait := make(chan struct{})
+	e := &Engine{walk: &serviceProcess{}, resuming: wait, wake: make(chan struct{}, 1)}
+	// A filename-only reconcile is still in flight when a content query
+	// clears contentSleeping. The warm worker alone cannot serve this query.
+	e.finishResumeLocked(true)
+	select {
+	case <-wait:
+		t.Fatal("released content search before restoring its route")
+	default:
+	}
+	select {
+	case <-e.wake:
+	default:
+		t.Fatal("no follow-up reconcile")
+	}
+	e.finishResumeLocked(false)
+	select {
+	case <-wait:
+	default:
+		t.Fatal("search still waiting after full resume")
+	}
+}
+
+func TestParkControllerCompatibility(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		ep                endpoint
+		parkErr, syncErr  error
+		wantSync, wantErr bool
+	}{
+		{"modern", endpoint{controller: 1}, nil, nil, false, false},
+		{"legacy", endpoint{}, errUnsupportedControl, nil, true, false},
+		{"failed legacy sync", endpoint{}, errUnsupportedControl, context.DeadlineExceeded, true, true},
+		{"timeout", endpoint{}, context.DeadlineExceeded, nil, false, true},
+		{"ignored", endpoint{controller: 1, pid: 2}, nil, nil, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []string
+			ep, err := parkController(t.Context(), func(ctx context.Context, req sessionRequest) (endpoint, error) {
+				calls = append(calls, req.Action)
+				if len(req.Rebuild)+len(req.Volumes) != 0 {
+					t.Fatal("unexpected volume selection")
+				}
+				if req.Action == "park" {
+					return tc.ep, tc.parkErr
+				}
+				return endpoint{controller: 1, pid: 3}, tc.syncErr
+			})
+			want := []string{"park"}
+			if tc.wantSync {
+				want = append(want, "sync")
+			}
+			if err == nil && tc.wantSync && ep.pid != 3 {
+				t.Fatal("lost legacy worker in diagnostics")
+			}
+			if !slices.Equal(calls, want) || (err != nil) != tc.wantErr {
+				t.Fatalf("calls=%v err=%v", calls, err)
+			}
+		})
+	}
+}
+
+func TestUpgradeRetiresOnlyProbedSession(t *testing.T) {
+	for _, tc := range []struct {
+		name, version                   string
+		installing, missing, busy, stop bool
+	}{
+		{"no control pipe", "", true, true, false, false},
+		{"old controller without version", "", false, false, false, true},
+		{"outdated controller", "0.1.8", false, false, false, true},
+		{"ordinary restart", model.AppVersion, false, false, false, false},
+		{"in-place reinstall", model.AppVersion, true, false, false, true},
+		{"busy controller", "", true, false, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			stops, probes := 0, 0
+			err := retireController(ctx, tc.installing, func(ctx context.Context, pid int, r sessionRequest) (sessionReply, error) {
+				switch r.Action {
+				case "status":
+					probes++
+					if tc.missing {
+						return sessionReply{}, windows.ERROR_FILE_NOT_FOUND
+					}
+					if tc.busy {
+						return sessionReply{}, context.DeadlineExceeded
+					}
+					if probes > 1 {
+						return sessionReply{ControllerPID: 456}, nil
+					}
+					return sessionReply{ControllerPID: 123, ControllerVersion: tc.version, Parked: true}, nil
+				case "stop":
+					if pid != 123 {
+						t.Fatalf("unexpected controller PID: %d", pid)
+					}
+					stops++
+					return sessionReply{ControllerPID: 123, Parked: true}, nil
+				default:
+					t.Fatalf("unexpected operation %q", r.Action)
+				}
+				return sessionReply{}, nil
+			})
+			if (err != nil) != tc.busy || (stops == 1) != tc.stop || stops > 1 || tc.stop && probes != 2 {
+				t.Fatalf("stops=%d probes=%d err=%v", stops, probes, err)
+			}
+		})
 	}
 }

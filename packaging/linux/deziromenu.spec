@@ -1,5 +1,5 @@
 Name:           deziromenu
-Version:        %{?_version}%{!?_version:0.1.9}
+Version:        %{?_version}%{!?_version:0.1.10}
 Release:        1%{?dist}
 Summary:        Native cross-platform application launchpad and local search
 License:        MIT

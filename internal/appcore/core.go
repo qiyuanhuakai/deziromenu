@@ -191,6 +191,7 @@ type Core struct {
 	scanPollCancel      context.CancelFunc
 	idleGCTimer         *time.Timer
 	idleReleaseTimer    *time.Timer
+	idleReleaseCancel   context.CancelFunc
 	recentErrors        map[model.ErrorCode]int
 	startedAt           time.Time
 	rawFileResults      []model.SearchItem
@@ -1893,12 +1894,16 @@ func (c *Core) spawnPrewarmAppIconsLocked() {
 	}()
 }
 
-// triggerLowMemoryOnHideLocked executes Low-Memory Mode cleanup when the window hides (v0.1.2, v0.1.5).
-// Individual toggles (TrimEngineMemoryOnHide, TrimWorkingSetOnHide) take effect immediately when checked,
-// even if the master LowMemory.Enabled switch was not separately toggled.
+type idleReleaser interface {
+	ReleaseIdle(context.Context, bool) error
+}
+
+// New engines receive exactly one delayed idle request. Older clients can
+// only trim immediately and must still honor the individual switch.
 func (c *Core) triggerLowMemoryOnHideLocked() {
 	lm := c.config.LowMemory
-	if (lm.TrimEngineMemoryOnHide || c.config.Appearance.LowPerformance) && c.engine != nil && c.vm.BackendConnected {
+	_, delayed := c.engine.(idleReleaser)
+	if !delayed && lm.TrimEngineMemoryOnHide && c.engine != nil && c.vm.BackendConnected {
 		eng := c.engine
 		ctx := c.loopCtx
 		go func() {
@@ -1917,32 +1922,35 @@ func (c *Core) triggerLowMemoryOnHideLocked() {
 	}
 }
 
-func (c *Core) cancelIdleGCLocked() {
+func (c *Core) cancelIdleReleaseLocked() {
+	if c.idleReleaseCancel != nil {
+		c.idleReleaseCancel()
+		c.idleReleaseCancel = nil
+	}
 	if c.idleReleaseTimer != nil {
 		c.idleReleaseTimer.Stop()
 		c.idleReleaseTimer = nil
 	}
+}
+func (c *Core) cancelIdleGCLocked() {
+	c.cancelIdleReleaseLocked()
 	if c.idleGCTimer != nil {
 		c.idleGCTimer.Stop()
 		c.idleGCTimer = nil
 	}
 }
 
-// A quick reopen cancels the release. Only the private Windows bridge
-// unloads its workers; Linux releases caches through the same trim RPC.
+// Pausing background work and clearing the search cache are independent.
+// Neither the low-memory master nor low-performance mode overrides this choice.
 func (c *Core) scheduleIdleReleaseLocked() {
-	if c.idleReleaseTimer != nil {
-		c.idleReleaseTimer.Stop()
-		c.idleReleaseTimer = nil
-	}
-	eng, ok := c.engine.(interface {
-		ReleaseIdle(context.Context, bool) error
-	})
+	c.cancelIdleReleaseLocked()
+	eng, ok := c.engine.(idleReleaser)
 	if !ok || !c.vm.BackendConnected || !c.panelHidden || c.loopCtx == nil {
 		return
 	}
-	ctx := c.loopCtx
-	unload := c.config.LowMemory.Enabled
+	ctx, stop := context.WithCancel(c.loopCtx)
+	c.idleReleaseCancel = stop
+	trim := c.config.LowMemory.TrimEngineMemoryOnHide
 	delay := time.Duration(c.config.LowMemory.IdleDelaySeconds()) * time.Second
 	c.idleReleaseTimer = time.AfterFunc(delay, func() {
 		if ctx.Err() != nil {
@@ -1950,7 +1958,7 @@ func (c *Core) scheduleIdleReleaseLocked() {
 		}
 		req, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		_ = eng.ReleaseIdle(req, unload)
+		_ = eng.ReleaseIdle(req, trim)
 	})
 }
 

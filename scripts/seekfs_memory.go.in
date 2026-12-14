@@ -15,8 +15,8 @@ import (
 // of the bundled CLI keeps seekfs's default compact writer and idle policy.
 var menuPrivate = envBool("DEZIROMENU_SEEKFS_PRIVATE")
 
-// One private NTFS service per process. Keep the disk mapping, not a
-// polling loop. A closed channel wakes every volume and the watchdog.
+// One pause gate per private process. Wake all pending journal, walk and
+// document workers without reopening their index or losing queued work.
 var menuReplay struct {
 	sync.Mutex
 	wake chan struct{}
@@ -32,6 +32,7 @@ func menuSetStandby(on bool) {
 		menuReplay.wake = make(chan struct{})
 	}
 	if !on && menuReplay.wake != nil {
+		menuCancelRelease()
 		close(menuReplay.wake)
 		menuReplay.wake = nil
 	}
@@ -65,9 +66,11 @@ func (s *goSearchService) menuInfo(req *serviceRequest) {
 		menuSetStandby(false)
 	} else if req.MenuStandby {
 		menuSetStandby(true)
-		s.menuScheduleRelease(true)
-	} else if req.MenuIdle {
-		s.menuScheduleRelease(true)
+	}
+	if req.MenuIdle {
+		s.menuScheduleRelease()
+	} else if req.MenuStandby {
+		menuCancelRelease()
 	}
 }
 
@@ -75,46 +78,25 @@ var menuTrimCount atomic.Uint64
 var menuMaintaining atomic.Int32
 var menuReaders atomic.Int32
 
-// A cached walk diff and checksum pass can restart from disk. Do not
-// page them out under a running worker, but do allow an idle worker to
-// exit during these passes. Publication and builds use menuMaintenance.
+// Hold off explicit trims while a validator, builder or compactor is active.
 func (s *goSearchService) menuReading() func() {
 	if !menuPrivate {
 		return func() {}
 	}
 	menuReaders.Add(1)
-	return func() {
-		if menuReaders.Add(-1) == 0 {
-			s.menuAfterActivity()
-		}
-	}
+	return func() { menuReaders.Add(-1) }
 }
 
-// Do not evict the pages a background validator or compactor is reading.
-// Arm a new one-shot trim when the final task drops its scratch buffers.
 func (s *goSearchService) menuMaintenance() func() {
 	if !menuPrivate {
 		return func() {}
 	}
 	menuMaintaining.Add(1)
-	return func() {
-		if menuMaintaining.Add(-1) == 0 {
-			s.menuAfterActivity()
-		}
-	}
+	return func() { menuMaintaining.Add(-1) }
 }
 
-// Coalesce bursts of small live updates into fewer WAL flushes. Full
-// batches always drain at full speed. Replay can reheat a trimmed mapping
-// without a user query, so occasionally re-arm the idle timer, never reset
-// a pending one on each event.
+// Coalesce live changes, but let a backlog drain at full speed.
 func (s *goSearchService) menuAfterReplay(n int) {
-	menuIdle.Lock()
-	due := menuIdle.timer == nil && time.Since(menuIdle.last) > 5*time.Minute
-	menuIdle.Unlock()
-	if due {
-		s.menuAfterActivity()
-	}
 	if n < serviceUSNReplayBatchMax {
 		select {
 		case <-s.stop:
@@ -123,69 +105,38 @@ func (s *goSearchService) menuAfterReplay(n int) {
 	}
 }
 
+// Only the bridge knows the user's idle delay and cache preference. Do
+// not arm another independent timer after every query or journal update.
 var menuIdle struct {
 	sync.Mutex
-	timer       *time.Timer
-	until, last time.Time
-	fast        bool
+	timer      *time.Timer
+	generation uint64
 }
 
-// Coalesce a whole burst of searches or rebuilds into one release. There is
-// no ticker in a sleeping service. Info/status requests do not reset it.
-func (s *goSearchService) menuAfterActivity() {
-	if !menuPrivate {
-		return
-	}
-	s.menuScheduleRelease(menuWakeChannel() != nil)
-}
-
-// A hide hint comes only from the local UI bridge. Debounce it and
-// coalesce with the normal idle timer. Activity always wins over a hint.
-func (s *goSearchService) menuScheduleRelease(fast bool) {
-	if !menuPrivate {
-		return
-	}
+func menuCancelRelease() {
 	menuIdle.Lock()
 	defer menuIdle.Unlock()
-	now := time.Now()
-	delay, cooldown := 12*time.Second, 45*time.Second
-	if fast {
-		delay, cooldown = time.Second, 10*time.Second
-		if menuWakeChannel() != nil {
-			cooldown = 0
-		}
-	}
-	until := now.Add(delay)
-	if earliest := menuIdle.last.Add(cooldown); until.Before(earliest) {
-		until = earliest
-	}
-	if fast && menuIdle.timer != nil && !until.Before(menuIdle.until) {
-		return
-	}
-	menuIdle.until, menuIdle.fast = until, fast
-	if menuIdle.timer == nil {
-		menuIdle.timer = time.AfterFunc(until.Sub(now), s.menuRelease)
-	} else {
-		menuIdle.timer.Reset(until.Sub(now))
+	menuIdle.generation++
+	if menuIdle.timer != nil {
+		menuIdle.timer.Stop()
+		menuIdle.timer = nil
 	}
 }
 
-func (s *goSearchService) menuRelease() {
+func (s *goSearchService) menuScheduleRelease() {
 	menuIdle.Lock()
-	if menuIdle.timer == nil {
-		menuIdle.Unlock()
+	defer menuIdle.Unlock()
+	if menuIdle.timer != nil {
 		return
 	}
-	if remaining := time.Until(menuIdle.until); remaining > 0 {
-		menuIdle.timer.Reset(remaining)
-		menuIdle.Unlock()
-		return
-	}
-	fast := menuIdle.fast
-	menuIdle.timer = nil
-	menuIdle.Unlock()
+	gen := menuIdle.generation
+	menuIdle.timer = time.AfterFunc(time.Second, func() { s.menuRelease(gen) })
+}
+
+func (s *goSearchService) menuRelease(gen uint64) {
 	select {
 	case <-s.stop:
+		menuCancelRelease()
 		return
 	default:
 	}
@@ -195,23 +146,20 @@ func (s *goSearchService) menuRelease() {
 	s.settingsVolumeMu.Lock()
 	busy = busy || len(s.settingsVolumeTasks) > 0
 	s.settingsVolumeMu.Unlock()
-	if c := s.contentHealthSnapshot(); c != nil {
+	if c := s.contentHealthSnapshot(); c != nil && menuWakeChannel() == nil {
 		busy = busy || c.State == "indexing" || c.State == "reconciling" || c.State == "building" || c.QueueDepth > 0
 	}
-	quiet := 12 * time.Second
-	if fast {
-		quiet = time.Second
-	}
-	if busy || menuReaders.Load() != 0 || menuMaintaining.Load() != 0 || serviceActiveQueries.Load() != 0 || time.Since(time.Unix(0, serviceLastQueryUnixNano.Load())) < quiet {
-		s.menuAfterActivity()
-		return
-	}
 	menuIdle.Lock()
-	if menuIdle.timer != nil {
+	if gen != menuIdle.generation || menuIdle.timer == nil {
 		menuIdle.Unlock()
 		return
 	}
-	menuIdle.last = time.Now()
+	if busy || menuReaders.Load() != 0 || menuMaintaining.Load() != 0 || serviceActiveQueries.Load() != 0 || time.Since(time.Unix(0, serviceLastQueryUnixNano.Load())) < time.Second {
+		menuIdle.timer.Reset(time.Second)
+		menuIdle.Unlock()
+		return
+	}
+	menuIdle.timer = nil
 	menuIdle.Unlock()
 	serviceReleaseIdleCaches(s)
 	debug.FreeOSMemory()

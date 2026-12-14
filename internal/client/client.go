@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -473,12 +474,14 @@ func (c *Client) DiagnosticsSummary(ctx context.Context, includeUnsanitized bool
 	return &out.Summary, nil
 }
 
-// TrimMemory requests the local engine daemon to clear idle caches and trim its OS working set (v0.1.2).
-// ReleaseIdle asks a private Windows bridge to pause or unload idle workers. A
-// normal memory.trim (including the manual button) never disables watchers.
-func (c *Client) ReleaseIdle(ctx context.Context, unload bool) error {
+// A pause-only message keeps Windows indexes warm without clearing caches.
+// Other backends only support trimming and interpret empty flags as trim-all.
+func (c *Client) ReleaseIdle(ctx context.Context, trim bool) error {
+	if !trim && runtime.GOOS != "windows" {
+		return nil
+	}
 	var out protocol.MemoryTrimResult
-	return c.call(ctx, protocol.MethodMemoryTrim, protocol.MemoryTrimParams{PanelHidden: true, UnloadIndexes: unload, ClearCaches: true, TrimWorkingSet: true}, &out)
+	return c.call(ctx, protocol.MethodMemoryTrim, protocol.MemoryTrimParams{PanelHidden: true, ClearCaches: trim, TrimWorkingSet: trim}, &out)
 }
 
 func (c *Client) TrimMemory(ctx context.Context) (*protocol.MemoryTrimResult, error) {

@@ -39,12 +39,19 @@ func (e *Engine) run() {
 		}
 		e.mu.Lock()
 		if e.parked {
-			// A queued refresh or diagnostics request is not a search.
+			// Never wake a sleeping index just to retry a failed idle RPC.
+			retry := e.idleRequested
+			remote, walk, trim := e.remote, e.walkEndpoint, e.trimIdle
 			e.mu.Unlock()
+			if retry {
+				e.pauseWorkers(timer, remote, walk, trim)
+			}
 			continue
 		}
 		deferContent := e.contentSleeping
 		resume := e.resuming
+		// A health poll must not resume journals or document extraction.
+		activate := resume != nil || e.resumePending || len(e.rebuild) > 0
 		// Changes during a build cancel that build; the next pass always observes
 		// a complete immutable copy of the most recent configuration.
 		ctx, cancel := context.WithCancel(e.ctx)
@@ -53,7 +60,7 @@ func (e *Engine) run() {
 		jobs := e.rebuild
 		e.rebuild = make(map[string]string)
 		e.mu.Unlock()
-		delay := e.reconcile(ctx, cfg, jobs, deferContent)
+		delay := e.reconcile(ctx, cfg, jobs, deferContent, activate)
 		cancel()
 		e.mu.Lock()
 		if e.cfg.Revision != cfg.Revision {
@@ -65,12 +72,11 @@ func (e *Engine) run() {
 			}
 		}
 		e.buildCancel = nil
-		if resume != nil && e.resuming == resume && cfg.Revision == e.cfg.Revision && (!deferContent || e.contentSleeping || e.walk != nil) && (!e.loading || e.queryable) {
-			close(e.resuming)
-			e.resuming = nil
+		if resume != nil && e.resuming == resume && cfg.Revision == e.cfg.Revision {
+			e.finishResumeLocked(deferContent)
 		}
 		if e.idleRequested && cfg.Revision == e.cfg.Revision && e.canParkLocked() {
-			remote, unload := e.remote, e.unloadIdle
+			remote, walk, trim := e.remote, e.walkEndpoint, e.trimIdle
 			e.parked = true
 			e.idleRequested = false
 			e.contentSleeping = e.contentSleeping || e.walk != nil && !slices.ContainsFunc(e.routes, func(r route) bool { return !r.content && r.ep == e.walkEndpoint })
@@ -87,30 +93,9 @@ func (e *Engine) run() {
 				e.setStatusLocked(st)
 			}
 			e.routes = nil
-			e.walkEndpoint = endpoint{}
-			if unload {
-				e.remote = endpoint{controller: remote.controller}
-			}
 			e.mu.Unlock()
 			timer.Stop()
-			e.walk.stop()
-			e.walk = nil
-			e.walkKey = ""
-			if remote.controller != 0 {
-				stop, done := context.WithTimeout(e.ctx, 5*time.Second)
-				if !unload {
-					// The mapping stays open. No journal reads, scans or
-					// cache warming until a query or configuration change.
-					res, err := remote.call(stop, request{Command: "info", MenuStandby: true})
-					unload = err != nil || !res.MenuStandby
-				}
-				if unload && e.ctx.Err() == nil {
-					// Older builds may not understand standby. Retain the
-					// UAC session and unload the worker if supported.
-					_ = ParkSession(stop)
-				}
-				done()
-			}
+			e.pauseWorkers(timer, remote, walk, trim)
 			continue
 		}
 		if e.resuming != nil && e.loading {
@@ -121,6 +106,46 @@ func (e *Engine) run() {
 		}
 		e.mu.Unlock()
 		timer.Reset(delay)
+	}
+}
+
+func (e *Engine) finishResumeLocked(deferredContent bool) {
+	// A content request can join a filename-only resume during reconcile.
+	// The retained walk process may still be asleep with no published route.
+	if deferredContent && !e.contentSleeping {
+		e.notifyLocked()
+		return
+	}
+	if !e.loading || e.queryable {
+		close(e.resuming)
+		e.resuming = nil
+	}
+}
+
+// Keep the worker processes, their mappings and watcher handles alive.
+// An unresponsive worker is not permission to tear down a warm index.
+func (e *Engine) pauseWorkers(timer *time.Timer, remote, walk endpoint, trim bool) {
+	pause := func(ep endpoint) bool {
+		if ep.pid == 0 || ep.pipe == "" {
+			return true
+		}
+		ctx, cancel := context.WithTimeout(e.ctx, 2*time.Second)
+		defer cancel()
+		res, err := ep.call(ctx, request{Command: "info", MenuStandby: true, MenuIdle: trim})
+		return err == nil && res.MenuStandby
+	}
+	ok := remote.controller == 0 || pause(remote)
+	if !pause(walk) {
+		ok = false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.parked || e.ctx.Err() != nil || e.trimIdle != trim {
+		return
+	}
+	e.idleRequested = !ok
+	if !ok {
+		timer.Reset(30 * time.Second)
 	}
 }
 
@@ -216,7 +241,7 @@ func isTimeout(err error) bool {
 	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded)
 }
 
-func (e *Engine) reconcile(ctx context.Context, cfg configuration, jobs map[string]string, deferContent bool) time.Duration {
+func (e *Engine) reconcile(ctx context.Context, cfg configuration, jobs map[string]string, deferContent, activate bool) time.Duration {
 	e.loading = true
 	e.queryable = false
 	var remote endpoint
@@ -225,7 +250,7 @@ func (e *Engine) reconcile(ctx context.Context, cfg configuration, jobs map[stri
 	var err error
 	if !e.isolated || e.override != "" {
 		probe, done := context.WithTimeout(ctx, 8*time.Second)
-		remote, managed, info, err = findService(probe, e.override)
+		remote, managed, info, err = findService(probe, e.override, activate)
 		done()
 	}
 	// A supervisor with a live private endpoint may still be opening
@@ -243,14 +268,9 @@ func (e *Engine) reconcile(ctx context.Context, cfg configuration, jobs map[stri
 		return time.Duration(e.probeTimeouts) * time.Second
 	}
 	e.probeTimeouts = 0
-	h := model.NTFSHelperInfo{Installed: e.exe != "" || info.OK, Running: info.OK, Available: info.Elevated && info.OK,
-		Elevated: info.Elevated, HelperVersion: info.Version, ActiveMode: model.SourceModeDirectoryWalk, ModeSummary: "seekfs service"}
-	if h.Available {
-		h.ActiveMode = model.SourceModeNTFSAccelerated
-	}
-	if err != nil {
-		h.FallbackReason = "seekfs NTFS service is not running"
-	}
+	// A parked controller owns the UAC session without a data endpoint.
+	// Never count a failed probe or a third-party pipe as a parked owner.
+	parked := managed && err == nil && remote.controller > 0 && remote.pipe == ""
 	var wanted, rebuild []string
 	var refreshWalk, refreshContent []string
 	for _, s := range cfg.Sources {
@@ -271,7 +291,8 @@ func (e *Engine) reconcile(ctx context.Context, cfg configuration, jobs map[stri
 	wanted, rebuild = unique(wanted), unique(rebuild)
 	// The session compares the complete requested volume set. It can pause
 	// or replace a build while the old service is still loading.
-	if managed && h.Available && (cfg.Revision != 0 || len(wanted) > 0) {
+	available := parked || info.OK && info.Elevated
+	if managed && available && (len(wanted) > 0 || !parked && cfg.Revision != 0) {
 		suffix := ":" + strings.Join(wanted, ",")
 		if e.managedKey != remote.pipe+suffix || len(rebuild) > 0 {
 			sc, done := context.WithTimeout(ctx, 35*time.Second)
@@ -296,9 +317,21 @@ func (e *Engine) reconcile(ctx context.Context, cfg configuration, jobs map[stri
 				if remote != next {
 					remote = next
 					info, err = remote.info(ctx)
+					if err == nil {
+						parked = false
+						available = info.Elevated && info.OK
+					}
 				}
 			}
 		}
+	}
+	h := model.NTFSHelperInfo{Installed: e.exe != "" || info.OK || parked, Running: info.OK || parked, Available: available,
+		Elevated: info.Elevated || parked, HelperVersion: info.Version, ActiveMode: model.SourceModeDirectoryWalk, ModeSummary: "seekfs service"}
+	if h.Available {
+		h.ActiveMode = model.SourceModeNTFSAccelerated
+	}
+	if err != nil {
+		h.FallbackReason = "seekfs NTFS service is not running"
 	}
 	volumes := map[string]volumeState{}
 	for _, db := range info.DBs {
@@ -458,7 +491,7 @@ func (e *Engine) reconcile(ctx context.Context, cfg configuration, jobs map[stri
 			}
 			online = append(online, root)
 		}
-		walkInfo, walkErr = e.ensureWalk(ctx, online, options, refreshWalk, refreshContent, retained)
+		walkInfo, walkErr = e.ensureWalk(ctx, online, options, refreshWalk, refreshContent, retained, activate)
 	}
 	if ctx.Err() != nil {
 		return time.Second
@@ -598,6 +631,7 @@ func (e *Engine) reconcile(ctx context.Context, cfg configuration, jobs map[stri
 	// A published mmap and its searchable content base can serve queries
 	// while seekfs is reconciling metadata in the background.
 	e.queryable = (!info.Loading || len(info.DBs) > 0) && (!walkInfo.Loading || len(walkInfo.DBs) > 0 && (len(options.roots) == 0 || walkInfo.Content != nil && walkInfo.Content.Docs > 0)) && walkErr == nil && (!managed || err == nil)
+	e.resumePending = false
 	e.maintaining = walkInfo.MenuBusy || info.MenuBusy
 	if !skipWalk {
 		e.contentSleeping = false
@@ -690,7 +724,7 @@ func (e *Engine) cleanDatabases(roots, retained, refreshContent, documents []str
 	return nil
 }
 func unique(list []string) []string { slices.Sort(list); return slices.Compact(list) }
-func (e *Engine) ensureWalk(ctx context.Context, roots []string, o serviceOptions, reindex, resetContent, retained []string) (response, error) {
+func (e *Engine) ensureWalk(ctx context.Context, roots []string, o serviceOptions, reindex, resetContent, retained []string, activate bool) (response, error) {
 	if len(roots) > 0 && e.exe == "" {
 		return response{}, errors.New("seekfs.exe missing from the installation")
 	}
@@ -712,7 +746,9 @@ func (e *Engine) ensureWalk(ctx context.Context, roots []string, o serviceOption
 		return response{}, nil
 	}
 	if !changed && e.walk != nil {
-		info, err := e.walk.info(ctx)
+		probe, cancel := context.WithTimeout(ctx, 6*time.Second)
+		info, err := e.walk.call(probe, request{Command: "info", MenuResume: activate})
+		cancel()
 		if err == nil {
 			return info, nil
 		}

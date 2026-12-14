@@ -106,3 +106,71 @@ func menuResumeUSN(next int64, changes []usnChange, limit int) int64 {
 	}
 	return next
 }
+
+// An overlayBaseIDSet only appends distinct IDs. Fold and remap construct
+// fresh sets. Keep the immutable sorted slice already held by the latest
+// snapshot, never a second copy. Publication is serialized by the writer.
+func (set *overlayBaseIDSet) menuSnapshot() []int32 {
+	if !menuPrivate {
+		return sortedInt32Snapshot(set.ids)
+	}
+	prev := set.menuSorted
+	if len(prev) == len(set.ids) {
+		return prev
+	}
+	out := make([]int32, len(set.ids))
+	n := len(prev)
+	copy(out[n:], set.ids[n:])
+	slices.Sort(out[n:])
+	// Merge the sorted tail forward. The output cursor cannot overtake
+	// the tail until the separate prefix has been completely consumed.
+	i, j := 0, n
+	for i < n {
+		if j == len(out) || prev[i] < out[j] {
+			out[i+j-n] = prev[i]
+			i++
+		} else {
+			out[i+j-n] = out[j]
+			j++
+		}
+	}
+	set.menuSorted = out
+	return out
+}
+
+// A steady-state read need not retain the 4 MiB startup drain buffer for
+// every mounted volume. Large reads continue draining without a sleep.
+func menuReplayBufferBytes() int {
+	if menuPrivate {
+		return 1 << 20
+	}
+	return 4 << 20
+}
+
+func menuJournalCapacity(bytes int) int {
+	if !menuPrivate {
+		return 128
+	}
+	return min(4096, bytes/60)
+}
+
+// The old record mapping has already been closed by the atomic swap.
+// IDs can change when folding, and a file created just before the snapshot
+// may not have had any old base ID. Mask the newly published rows by FRN
+// for the small tail of changes that arrived while the writer ran.
+func menuMaskCarriedChanges(vol *serviceVolumeIndex) {
+	if vol.overlay == nil {
+		return
+	}
+	for _, rec := range vol.overlay.records {
+		id, ok := vol.idForFRN(rec.FRN)
+		if !ok {
+			continue
+		}
+		if rec.Deleted {
+			vol.tombstoneBaseSubtree(id)
+		} else {
+			vol.overlay.shadowed.add(int32(id))
+		}
+	}
+}

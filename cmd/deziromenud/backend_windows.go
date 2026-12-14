@@ -1,13 +1,25 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"github.com/qiyuanhuakai/deziromenu/internal/engine/seekfs"
 	"github.com/qiyuanhuakai/deziromenu/internal/engine/server"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 	"github.com/qiyuanhuakai/deziromenu/internal/persistence"
 	"os"
+	"time"
 )
+
+func retireSeekfsForUpgrade() int {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	if err := seekfs.RetireForUpgrade(ctx); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return 0
+}
 
 func runSeekfsSession() int {
 	if err := seekfs.RunSession(); err != nil {

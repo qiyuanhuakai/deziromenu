@@ -14,6 +14,7 @@ import (
 	"unsafe"
 
 	"github.com/qiyuanhuakai/deziromenu/internal/engine/platform"
+	"github.com/qiyuanhuakai/deziromenu/internal/model"
 	"golang.org/x/sys/windows"
 )
 
@@ -26,11 +27,12 @@ type sessionRequest struct {
 	Rebuild []string
 }
 type sessionReply struct {
-	Parked        bool
-	ControllerPID int
-	Pipe          string
-	PID           int
-	Error         string
+	ControllerVersion string
+	Parked            bool
+	ControllerPID     int
+	Pipe              string
+	PID               int
+	Error             string
 }
 
 func controlPipe() (string, error) {
@@ -40,17 +42,31 @@ func controlPipe() (string, error) {
 	}
 	return "\\\\.\\pipe\\deziromenu-seekfs-control-" + sid, nil
 }
-func sessionCall(ctx context.Context, req sessionRequest) (endpoint, error) {
+
+var errUnsupportedControl = errors.New("unsupported session operation")
+
+func controlRequest(ctx context.Context, expectedPID int, req sessionRequest) (sessionReply, error) {
+	var r sessionReply
 	pipe, err := controlPipe()
 	if err != nil {
-		return endpoint{}, err
+		return r, err
 	}
-	var r sessionReply
-	if err := exchange(ctx, pipe, 0, req, &r); err != nil {
-		return endpoint{}, err
+	if err = exchange(ctx, pipe, expectedPID, req, &r); err != nil {
+		return r, err
+	}
+	if r.Error == errUnsupportedControl.Error() {
+		return r, errUnsupportedControl
 	}
 	if r.Error != "" {
-		return endpoint{}, errors.New(r.Error)
+		return r, errors.New(r.Error)
+	}
+	return r, nil
+}
+
+func sessionCall(ctx context.Context, req sessionRequest) (endpoint, error) {
+	r, err := controlRequest(ctx, 0, req)
+	if err != nil {
+		return endpoint{}, err
 	}
 	if r.Parked && r.ControllerPID > 0 && (req.Action == "status" || req.Action == "park" || req.Action == "stop") {
 		return endpoint{controller: r.ControllerPID}, nil
@@ -63,33 +79,50 @@ func sessionCall(ctx context.Context, req sessionRequest) (endpoint, error) {
 
 // Never stop or reconfigure a third-party/SCM service.
 func StopSession(ctx context.Context) error {
-	return endSession(ctx, "stop")
-}
-
-// ParkSession releases the private index worker on GUI exit. The small
-// elevated controller retains its token and can resume without a UAC prompt.
-func ParkSession(ctx context.Context) error { return endSession(ctx, "park") }
-
-func endSession(ctx context.Context, action string) error {
-	_, err := sessionCall(ctx, sessionRequest{Action: action})
+	_, err := sessionCall(ctx, sessionRequest{Action: "stop"})
 	if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
 		return nil
 	}
 	return err
 }
 
-func findService(ctx context.Context, override string) (endpoint, bool, response, error) {
+// ParkSession releases the private index worker on GUI exit. The small
+// elevated controller retains its token and can resume without a UAC prompt.
+func ParkSession(ctx context.Context) error {
+	_, err := parkController(ctx, sessionCall)
+	return err
+}
+
+// A pre-0.1.9 controller can outlive an installer. Its image is pinned for
+// the UAC session, and the only supported way to suspend USN replay is to
+// sync an empty drive set. This keeps the token and the on-disk databases.
+// The next search syncs the current drive list on a new pipe.
+func parkController(ctx context.Context, call func(context.Context, sessionRequest) (endpoint, error)) (endpoint, error) {
+	ep, err := call(ctx, sessionRequest{Action: "park"})
+	if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
+		return endpoint{}, nil
+	}
+	if errors.Is(err, errUnsupportedControl) {
+		// This worker stays visible in diagnostics with no attached drives.
+		return call(ctx, sessionRequest{Action: "sync"})
+	}
+	if err == nil && (ep.pid != 0 || ep.controller == 0) {
+		return ep, errors.New("seekfs worker still active after park")
+	}
+	return ep, err
+}
+
+func findService(ctx context.Context, override string, activate bool) (endpoint, bool, response, error) {
 	if override == "" {
 		if ep, err := sessionCall(ctx, sessionRequest{Action: "status"}); err == nil {
 			if ep.pipe == "" {
-				ep, err = sessionCall(ctx, sessionRequest{Action: "resume"})
-				if err != nil {
-					return ep, true, response{}, err
-				}
+				// Reconcile syncs the desired drives in a single launch. An
+				// empty worker would be immediately replaced on every wake.
+				return ep, true, response{}, nil
 			}
 			// Only the active bridge asks our own supervised worker to
 			// replay changes. Diagnostics never resume a sleeping session.
-			res, err := ep.call(ctx, request{Command: "info", MenuResume: true})
+			res, err := ep.call(ctx, request{Command: "info", MenuResume: activate})
 			return ep, true, res, err
 		} else if isTimeout(err) {
 			return endpoint{}, true, response{}, err
@@ -104,9 +137,63 @@ func findService(ctx context.Context, override string) (endpoint, bool, response
 	return ep, false, info, err
 }
 
+// An elevated controller pins its private seekfs image. Never ask it to
+// execute a replacement from the writable install directory. Retire only
+// the controller we probed. The GUI obtains a fresh UAC grant on launch.
+func retireController(ctx context.Context, installing bool, call func(context.Context, int, sessionRequest) (sessionReply, error)) error {
+	old, err := call(ctx, 0, sessionRequest{Action: "status"})
+	if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if old.ControllerPID <= 0 {
+		return errors.New("missing seekfs controller identity")
+	}
+	if !installing && old.ControllerVersion == model.AppVersion {
+		return nil
+	}
+	_, err = call(ctx, old.ControllerPID, sessionRequest{Action: "stop"})
+	if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// A successful reply can precede closure of the listening pipe.
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(75 * time.Millisecond):
+		}
+		next, err := call(ctx, 0, sessionRequest{Action: "status"})
+		if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || err == nil && next.ControllerPID != old.ControllerPID {
+			return nil
+		}
+		if err != nil && !errors.Is(err, windows.ERROR_BROKEN_PIPE) && !errors.Is(err, windows.ERROR_PIPE_NOT_CONNECTED) {
+			return err
+		}
+	}
+}
+
+// RetireForUpgrade runs from the newly installed daemon, even when an
+// older launcher has already exited without stopping its controller.
+func RetireForUpgrade(ctx context.Context) error {
+	return retireController(ctx, true, controlRequest)
+}
+
 // EnsureSession is called once after winning the GUI single-instance lock, or
 // by an explicit settings action. No retry path in the bridge can request UAC.
 func EnsureSession() error {
+	// Also handle manual upgrades and old installers without the retire step.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	err := retireController(ctx, false, controlRequest)
+	cancel()
+	if err != nil && !isTimeout(err) {
+		return err
+	}
 	return ensureSession(probeSession, requestElevation)
 }
 
@@ -334,10 +421,14 @@ func (s *volumeSession) sync(req sessionRequest) error {
 	if err := os.MkdirAll(filepath.Join(next.dir, "indexes"), 0700); err != nil {
 		return err
 	}
+	wasRunning := s.p != nil
 	s.stop()
 	if err = s.launch(next); err != nil {
 		// Keep the control channel usable for another attempt. Never run
 		// a failed reconfiguration with a partially selected set of drives.
+		if !wasRunning {
+			return err
+		}
 		if restore := s.launch(s.opts); restore != nil && s.onCrash != nil {
 			s.onCrash()
 		}
@@ -369,13 +460,14 @@ func serveControl(conn net.Conn, s *volumeSession) bool {
 			reply.Error = err.Error()
 		}
 	default:
-		reply.Error = "unsupported session operation"
+		reply.Error = errUnsupportedControl.Error()
 	}
 	reply.Parked = s.p == nil
 	if s.p != nil {
 		reply.Pipe, reply.PID = s.p.pipe, s.p.pid
 	}
 	reply.ControllerPID = os.Getpid()
+	reply.ControllerVersion = model.AppVersion
 	_ = conn.SetWriteDeadline(time.Now().Add(time.Second))
 	if json.NewEncoder(conn).Encode(reply) == nil {
 		// Wait briefly for the client to receive the reply before closing
@@ -418,10 +510,9 @@ func RunSession() error {
 	}
 	defer os.Remove(filepath.Dir(image))
 	defer os.Remove(image)
-	s := &volumeSession{ctx: ctx, onCrash: func() { _ = ln.Close() }}
-	if err := s.launch(serviceOptions{exe: image, dir: dir}); err != nil {
-		return err
-	}
+	// Opening the controller must not implicitly start an empty worker.
+	// Keep the staged executable pinned until the first volume selection.
+	s := &volumeSession{ctx: ctx, opts: serviceOptions{exe: image, dir: dir}, onCrash: func() { _ = ln.Close() }}
 	defer s.stop()
 	for {
 		c, err := ln.Accept()

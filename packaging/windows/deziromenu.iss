@@ -3,7 +3,7 @@
 ; preserves %LOCALAPPDATA%\DeziroMenu on uninstall by default and never touches indexed user files.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.1.9"
+  #define MyAppVersion "0.1.10"
 #endif
 
 #ifndef MyAppArch
@@ -80,6 +80,9 @@ Type: files; Name: "{app}\deziromenud.exe.previous"
 Type: files; Name: "{app}\seekfs.exe.previous"
 
 [Code]
+var
+  UpgradeExisting: Boolean;
+
 procedure CloseLauncher;
 var
   AppFile, RegisteredDir: string;
@@ -89,6 +92,7 @@ begin
   if RegQueryStringValue(HKCU, 'Software\DeziroMenu', 'InstallDir', RegisteredDir)
     and (CompareText(RegisteredDir, ExpandConstant('{app}')) = 0) and FileExists(AppFile) then
   begin
+    UpgradeExisting := True;
     Exec(AppFile, '--quit-installation "' + AppFile + '"', '', SW_HIDE, ewWaitUntilTerminated, ExitCode);
     Sleep(450);
   end;
@@ -111,6 +115,19 @@ begin
   ReplaceServiceImage('deziromenud.exe');
   ReplaceServiceImage('seekfs.exe');
 end;
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  ExitCode: Integer;
+begin
+  if (CurStep = ssPostInstall) and UpgradeExisting then
+  begin
+    if not Exec(ExpandConstant('{app}\deziromenud.exe'), 'retire-seekfs-for-upgrade', '', SW_HIDE, ewWaitUntilTerminated, ExitCode) or (ExitCode <> 0) then
+      Log('SeekFS session busy. The launcher will retry the handoff.');
+    DeleteFile(ExpandConstant('{app}\deziromenud.exe.previous'));
+    DeleteFile(ExpandConstant('{app}\seekfs.exe.previous'));
+  end;
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   DataDir: String;

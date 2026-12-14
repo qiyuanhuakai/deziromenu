@@ -1010,7 +1010,7 @@ func (l *LauncherUI) renderSettingsPerformance(c *ui.Context, uk uikit.Kit, sem 
 		uk.SettingsToggleField(c, l.setLMEnabledSig, loc.T("settings.low_memory.enabled"), "", loc.T("settings.low_memory.desc"), nil)
 		uk.SettingsToggleField(c, l.setLMDestroySig, loc.T("settings.low_memory.destroy_window"), "", loc.T("settings.low_memory.destroy_window.desc"), subDisabled)
 		uk.SettingsToggleField(c, l.setLMTrimWSSig, loc.T("settings.low_memory.trim_working_set"), "", loc.T("settings.low_memory.trim_working_set.desc"), subDisabled)
-		uk.SettingsToggleField(c, l.setLMTrimEngSig, loc.T("settings.low_memory.trim_engine"), "", loc.T("settings.low_memory.trim_engine.desc"), subDisabled)
+		uk.SettingsToggleField(c, l.setLMTrimEngSig, loc.T("settings.low_memory.trim_engine"), "", loc.T("settings.low_memory.trim_engine.desc"), nil)
 		uk.SettingsToggleField(c, l.setLMSoftRenderSig, loc.T("settings.low_memory.software_render"), "", loc.T("settings.low_memory.software_render.desc"), subDisabled)
 		uk.SettingsField(c, uikit.SettingsFieldOptions{Last: true}).Children(func() {
 			uk.SettingsFieldLabel(c, loc.T("settings.low_memory.trim_engine"), "", loc.T("settings.low_memory.trim_engine.desc"))

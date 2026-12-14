@@ -36,6 +36,9 @@ func main() {
 }
 
 func run(args []string) int {
+	if len(args) == 1 && args[0] == "retire-seekfs-for-upgrade" {
+		return retireSeekfsForUpgrade()
+	}
 	if len(args) > 0 && args[0] == "seekfs-session" {
 		return runSeekfsSession()
 	}

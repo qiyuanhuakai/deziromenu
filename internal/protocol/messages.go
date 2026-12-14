@@ -217,6 +217,7 @@ type MemorySnapshot struct {
 
 // MemoryTrimParams requests releasing idle caches and OS working set memory in deziromenud (v0.1.2).
 type MemoryTrimParams struct {
+	// Deprecated. Kept for older clients. Hiding no longer unloads workers.
 	UnloadIndexes  bool `json:"unload_indexes,omitempty"`
 	PanelHidden    bool `json:"panel_hidden,omitempty"`
 	ClearCaches    bool `json:"clear_caches,omitempty"`

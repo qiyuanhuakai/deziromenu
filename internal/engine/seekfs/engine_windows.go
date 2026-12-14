@@ -58,7 +58,8 @@ type Engine struct {
 	buildCancel              context.CancelFunc
 	rebuild                  map[string]string
 	idleRequested            bool
-	unloadIdle               bool
+	resumePending            bool
+	trimIdle                 bool
 	parked                   bool
 	contentSleeping          bool
 	resuming                 chan struct{}
@@ -254,6 +255,7 @@ func (e *Engine) Capabilities() model.EngineCapabilities {
 		cancel()
 		if err == nil {
 			e.mu.Lock()
+			e.idleRequested = e.idleRequested || e.parked
 			e.parked = false
 			e.notifyLocked()
 			e.mu.Unlock()
@@ -315,21 +317,28 @@ func (e *Engine) TrimMemoryWithParams(ctx context.Context, p protocol.MemoryTrim
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if p.PanelHidden && e.override == "" {
+	if p.PanelHidden {
+		trim := p.ClearCaches || p.TrimWorkingSet
 		e.mu.Lock()
-		if !e.parked {
+		if e.override == "" && (!e.parked || e.trimIdle != trim) {
 			e.idleRequested = true
-			e.unloadIdle = p.UnloadIndexes
+			e.trimIdle = trim
 			e.notifyLocked()
 		}
 		e.mu.Unlock()
+		// Never interpret an unchecked preference as the legacy trim-all
+		// default. The reconciliation loop sends the worker hints once idle.
+		if !trim {
+			m := memory()
+			return &protocol.MemoryTrimResult{Before: m, After: m}, nil
+		}
 	}
 	// Trim each private process from inside its own privilege boundary.
 	// A PID or a third-party service alone is never a trim target.
 	e.mu.RLock()
 	walk, remote := e.walkEndpoint, e.remote
 	e.mu.RUnlock()
-	if p.TrimWorkingSet || !p.ClearCaches {
+	if !p.PanelHidden && (p.TrimWorkingSet || !p.ClearCaches) {
 		var wg sync.WaitGroup
 		hint := func(ep endpoint) {
 			if ep.pid == 0 || ep.pipe == "" {
@@ -371,6 +380,10 @@ func (e *Engine) notifyLocked() {
 }
 
 func (e *Engine) scheduleLocked() {
+	// A policy update while asleep may require new indexes. Return to
+	// standby as soon as they are ready unless a search arrives first.
+	e.idleRequested = e.idleRequested || e.parked
+	e.resumePending = true
 	e.parked = false
 	e.contentSleeping = false
 	if e.buildCancel != nil {

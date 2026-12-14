@@ -110,7 +110,7 @@ func (s *goSearchService) menuValidateCache(vol *serviceVolumeIndex) {
 	case menuCheckSlot <- struct{}{}:
 	}
 	defer func() { <-menuCheckSlot }()
-	if gen != vol.replayGen.Load() {
+	if !s.menuAwaitReplay() || gen != vol.replayGen.Load() {
 		return
 	} // watcher already refreshed it
 	if err := s.rebuildWalkVolumeInPlace(vol, "startup"); err != nil {

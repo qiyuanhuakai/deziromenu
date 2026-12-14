@@ -250,7 +250,7 @@ type mockEngine struct {
 	searchCalls atomic.Int32
 	cancelCalls atomic.Int32
 	idleCalls   atomic.Int32
-	idleUnload  atomic.Bool
+	idleTrim    atomic.Bool
 	trimCalls   atomic.Int32
 	onEventFn   func(protocol.Frame)
 }
@@ -378,8 +378,8 @@ func (e *mockEngine) DiagnosticsSummary(context.Context, bool) (*model.Diagnosti
 func (e *mockEngine) DaemonStop(context.Context, string) (*protocol.DaemonStopResult, error) {
 	return &protocol.DaemonStopResult{Accepted: true, CheckpointCommitted: true}, nil
 }
-func (e *mockEngine) ReleaseIdle(_ context.Context, unload bool) error {
-	e.idleUnload.Store(unload)
+func (e *mockEngine) ReleaseIdle(_ context.Context, trim bool) error {
+	e.idleTrim.Store(trim)
 	e.idleCalls.Add(1)
 	return nil
 }
@@ -404,9 +404,18 @@ func TestHiddenReleaseDelayAndCancellation(t *testing.T) {
 		t.Fatal("released early")
 	}
 	waitUntil(t, 2*time.Second, func() bool { return eng.idleCalls.Load() == 1 })
-	if !eng.idleUnload.Load() {
-		t.Fatal("low memory did not request unloading")
+	if eng.idleTrim.Load() || eng.trimCalls.Load() != 0 {
+		t.Fatal("low memory overrode disabled engine cleanup")
 	}
+	_ = c.DispatchSync(Action{Type: ActionPanelShown})
+	cfg.TrimEngineMemoryOnHide = true
+	_ = c.DispatchSync(Action{Type: ActionSetLowMemoryConfig, LowMemory: &cfg})
+	_ = c.DispatchSync(Action{Type: ActionPanelHidden})
+	time.Sleep(200 * time.Millisecond)
+	if eng.idleCalls.Load() != 1 || eng.trimCalls.Load() != 0 {
+		t.Fatal("cleanup ignored delay")
+	}
+	waitUntil(t, 2*time.Second, func() bool { return eng.idleCalls.Load() == 2 && eng.idleTrim.Load() })
 }
 func (e *mockEngine) TrimMemory(context.Context) (*protocol.MemoryTrimResult, error) {
 	e.trimCalls.Add(1)
@@ -1295,11 +1304,11 @@ func TestCoreV012DefaultSourceOriginBatchHideAliasesCaptureLowMemoryAndExport(t 
 		t.Fatalf("unexpected v0.1.2 appearance/pin state: opacity=%v iconSize=%d pinned=%v", vm.Opacity, vm.LaunchpadIconSize, vm.WindowPinned)
 	}
 
-	lm := model.LowMemoryConfig{Enabled: true, TrimWorkingSetOnHide: true, TrimEngineMemoryOnHide: true}
+	lm := model.LowMemoryConfig{IdleSeconds: 1, Enabled: true, TrimWorkingSetOnHide: true, TrimEngineMemoryOnHide: true}
 	_ = core.DispatchSync(Action{Type: ActionSetLowMemoryConfig, LowMemory: &lm})
 	_ = core.DispatchSync(Action{Type: ActionPanelHidden})
 	waitUntil(t, 2*time.Second, func() bool {
-		return eng.trimCalls.Load() == 1 && desk.trimWSHits.Load() == 1
+		return eng.idleCalls.Load() == 1 && eng.idleTrim.Load() && desk.trimWSHits.Load() == 1
 	})
 
 	_ = core.DispatchSync(Action{Type: ActionLaunchNTFSHelperElevated})
@@ -1768,12 +1777,12 @@ func TestCoreV015ManualOriginAliasSyncScanPollerShortcutsTaskbarTrimAndUpgradeQu
 		return eng.trimCalls.Load() > prevTrim && desk.trimWSHits.Load() > prevWS && core.Snapshot().Toast != nil
 	})
 
-	lmOnlyEngine := model.LowMemoryConfig{Enabled: false, TrimEngineMemoryOnHide: true}
+	lmOnlyEngine := model.LowMemoryConfig{IdleSeconds: 1, Enabled: false, TrimEngineMemoryOnHide: true}
 	_ = core.DispatchSync(Action{Type: ActionSetLowMemoryConfig, LowMemory: &lmOnlyEngine})
-	beforeHideTrim := eng.trimCalls.Load()
+	beforeHideTrim := eng.idleCalls.Load()
 	_ = core.DispatchSync(Action{Type: ActionPanelHidden})
 	waitUntil(t, 2*time.Second, func() bool {
-		return eng.trimCalls.Load() > beforeHideTrim
+		return eng.idleCalls.Load() > beforeHideTrim && eng.idleTrim.Load()
 	})
 
 	// 6. Clean Upgrade Shutdown Hook ordering: StopAllHelpers -> LaunchInstaller -> OnQuitForUpgrade!

@@ -336,3 +336,84 @@ func menuLower(names []string) []byte {
 	}
 	return data
 }
+
+// Fold a stable USN snapshot straight into the same packed columns as a
+// fresh MFT build. Keep source IDs instead of cloning every CompactRecord,
+// every name and two volume-sized FRN hash maps. A fold's base mapping
+// stays pinned until the writer has staged the replacement.
+func menuPackFold(out, base *Index, delta *overlaySegment) bool {
+	type ref struct {
+		frn uint64
+		id  int
+	}
+	n := base.compactRecordCount()
+	extra := 0
+	if delta != nil {
+		extra = min(len(delta.records), int(delta.watermark.Load()))
+	}
+	refs := make([]ref, 0, n+extra)
+	for i := 0; i < n; i++ {
+		if delta != nil && (delta.tombstone.contains(int32(i)) || delta.shadowed.contains(int32(i))) {
+			continue
+		}
+		rec := base.compactRecord(i)
+		if !rec.Deleted {
+			refs = append(refs, ref{rec.FRN, i})
+		}
+	}
+	for i := 0; i < extra; i++ {
+		rec := delta.records[i]
+		if latest, ok := delta.byFRN[rec.FRN]; !rec.Deleted && (!ok || latest == int32(i)) {
+			refs = append(refs, ref{rec.FRN, n + i})
+		}
+	}
+	// Match a fresh build's FRN order. Last live occurrence wins for
+	// old duplicate records. FRN zero is not an identity.
+	sort.Slice(refs, func(i, j int) bool { a, b := refs[i], refs[j]; return a.frn < b.frn || a.frn == b.frn && a.id < b.id })
+	record := func(id int) CompactRecord {
+		if id >= n {
+			return delta.records[id-n]
+		}
+		rec := base.compactRecord(id)
+		rec.Seq = base.recordSeq(id)
+		return rec
+	}
+	count, names, lower := 0, 0, 0
+	for i, r := range refs {
+		if r.frn != 0 && i+1 < len(refs) && refs[i+1].frn == r.frn {
+			continue
+		}
+		refs[count] = r
+		count++
+		name := record(r.id).Name
+		names += len(name)
+		if l := strings.ToLower(name); l != name && len(l) == len(name) {
+			lower += len(l)
+		}
+	}
+	if count == 0 || count > 1<<31-1 || uint64(names) > uint64(^uint32(0)) || uint64(lower) >= uint64(packedLowerSameAsName-1) {
+		return false
+	}
+	refs = refs[:count]
+	p := menuNewPacked(count, names, lower)
+	seq := make([]uint16, count)
+	for i, r := range refs {
+		p.FRNs[i] = r.frn
+	}
+	for i, r := range refs {
+		rec := record(r.id)
+		menuPutRecord(p, i, rec.FRN, rec.Name, rec.Mode, rec.Size, rec.ModUnix)
+		seq[i] = rec.Seq
+		p.Parents[i] = -1
+		if parent := rec.ParentFRN; parent != 0 && parent != rec.FRN {
+			j := sort.Search(count, func(k int) bool { return p.FRNs[k] >= parent })
+			if j < count && p.FRNs[j] == parent {
+				p.Parents[i] = int32(j)
+			}
+		}
+		p.setParentFRN(i, rec.ParentFRN)
+	}
+	out.Derived.FRNSeq = seq
+	out.PackedRecords = p
+	return true
+}

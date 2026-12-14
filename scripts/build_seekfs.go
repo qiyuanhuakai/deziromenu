@@ -175,7 +175,28 @@ func prepareSource(dest, source string) error {
 			{"if got := contentSectionCRC(payload); got != want {", "got,err:=idx.menuView.checksum(payload,stopped)\n if err!=nil{return err}\n if got != want {"},
 			{"stopped := func() bool { return s.contentStopped(vol) }", "defer s.menuReading()()\n stopped := func() bool { return s.contentStopped(vol) }"},
 		},
+		"content_service_wiring.go": {
+			{"s.maybeFoldContentDelta(vol)", "if menuWakeChannel()==nil {s.maybeFoldContentDelta(vol)}"},
+			{"case <-ticker.C:\n\t\t\tif vol.contentCoord == nil {", `case <-ticker.C:
+				if wake:=menuWakeChannel();wake!=nil {
+					select {case <-s.stop:return;case <-done:return;case <-contentActivationDone(vol):return;case <-wake:}
+				}
+				if vol.contentCoord == nil {`},
+		},
 		"content_service.go": {
+			// Put unfinished items back as a set. Do not block a coordinator
+			// holding an old activation or mark an unprocessed file deleted.
+			{"frns := c.takeQueued()\n\tchanged := 0\n\tfor _, frn := range frns {\n\t\tif c.extractCtx != nil && c.extractCtx.Err() != nil {", `frns:=c.takeQueued()
+			changed:=0
+			if menuPrivate && len(frns)>0 { menuReaders.Add(1); defer menuReaders.Add(-1) }
+			for i, frn := range frns {
+				if menuWakeChannel()!=nil {
+					c.mu.Lock()
+					for _,pending:=range frns[i:] { c.queue[pending]=struct{}{} }
+					c.mu.Unlock()
+					return changed
+				}
+				if c.extractCtx != nil && c.extractCtx.Err() != nil {`},
 			{"type contentVolumeState struct {", "type contentVolumeState struct {\n menuWalkMu sync.Mutex"},
 			{"contentFileExtractContext(ctx, inRepo)", "menuFileContext(ctx, inRepo,path)"},
 		},
@@ -219,10 +240,10 @@ func prepareSource(dest, source string) error {
 			{"emitSection(indexSectionPRNK, encodeUint32Section(order))", "emitRank(indexSectionPRNK,order,rank)"},
 		},
 		"service_state.go": {
-			{"if idle > 0 {\n\t\t\tgo serviceIdleMemoryReleaseLoop(s, idle)", "if menuPrivate {s.menuAfterActivity()} else if idle > 0 {\n go serviceIdleMemoryReleaseLoop(s, idle)"},
-			{"func (s *goSearchService) startBackgroundNameTrigramBuilds(volumes []*serviceVolumeIndex) {", "func (s *goSearchService) startBackgroundNameTrigramBuilds(volumes []*serviceVolumeIndex) {\n s.menuAfterActivity()"},
+			{"if idle > 0 {\n\t\t\tgo serviceIdleMemoryReleaseLoop(s, idle)", "if !menuPrivate && idle > 0 {\n go serviceIdleMemoryReleaseLoop(s, idle)"},
 		},
 		"service_protocol.go": {
+			{"type overlayBaseIDSet struct {", "type overlayBaseIDSet struct {\n menuSorted []int32"},
 			{"type serviceResponse struct {", "type serviceResponse struct {\n MenuStandby bool `json:\"menu_standby,omitempty\"`\n MenuBusy bool `json:\"menu_busy,omitempty\"`\n MenuTrimCount uint64 `json:\"menu_trim_count,omitempty\"`\n MenuScanned map[string]int64 `json:\"menu_scanned,omitempty\"`"},
 			{"resp.ExecutableHash = executableContentHash(exe)", "if menuPrivate {resp.ExecutableHash=menuImageHash();resp.MenuScanned=menuProgress();resp.MenuStandby=menuWakeChannel()!=nil;resp.MenuTrimCount=menuTrimCount.Load();resp.MenuBusy=menuMaintaining.Load()>0||serviceActiveQueries.Load()>0}else{resp.ExecutableHash = executableContentHash(exe)}"},
 			{"func serviceLog(format string, args ...any) {", "func serviceLog(format string, args ...any) {\n if menuPrivate{return}"},
@@ -235,7 +256,7 @@ func prepareSource(dest, source string) error {
 			{"info.Memory = vol.residentMemoryInfo()", "if !menuPrivate {info.Memory = vol.residentMemoryInfo()}"},
 			{"func serviceCommandAllowed(command string, caps serviceCapabilities) bool {", "func serviceCommandAllowed(command string, caps serviceCapabilities) bool {\n if menuPrivate && classifyServiceCommand(command)!=serviceCommandReadOnly{return false}"},
 
-			{"func (s *goSearchService) serviceCommandSearch(w io.Writer, caps serviceCapabilities, principal servicePrincipal, req *serviceRequest) {", "func (s *goSearchService) serviceCommandSearch(w io.Writer, caps serviceCapabilities, principal servicePrincipal, req *serviceRequest) {\n menuSetStandby(false)\n defer s.menuAfterActivity()"},
+			{"func (s *goSearchService) serviceCommandSearch(w io.Writer, caps serviceCapabilities, principal servicePrincipal, req *serviceRequest) {", "func (s *goSearchService) serviceCommandSearch(w io.Writer, caps serviceCapabilities, principal servicePrincipal, req *serviceRequest) {\n menuSetStandby(false)"},
 		},
 		"mft_windows.go": {
 			{"func enumMFT(handle windows.Handle) (map[uint64]mftEntry, error) {", "func enumMFT(handle windows.Handle) (map[uint64]mftEntry, error) { return menuEnumMFT(handle,nil) }\nfunc menuEnumMFT(handle windows.Handle,rows *menuMFT) (map[uint64]mftEntry,error) {"},
@@ -245,6 +266,7 @@ func prepareSource(dest, source string) error {
 			{"consumed += int64(n)", "consumed += int64(n)\n if rows==nil {menuScanned(len(nodes))}else{menuScanned(rows.count)}"},
 		},
 		"index_build.go": {
+			{"changes := make([]usnChange, 0, 128)", "changes := make([]usnChange, 0, menuJournalCapacity(len(buffer)))"},
 			{"// Prefer the MFT for the initial build:", "if menuPrivate {if err:=menuReadVolume(idx,handle);err!=nil{return nil,err};return idx,nil}\n // Prefer the MFT for the initial build:"},
 			{"nodes := make(map[uint64]usnNode, 1<<20)", "return menuEnumUSN(handle,highUSN,nil)\n }\n func menuEnumUSN(handle windows.Handle, highUSN int64, present func(uint64)bool)(map[uint64]usnNode,error){\n nodes:=make(map[uint64]usnNode)"},
 			{"if uint32(nameOff)+uint32(nameLen) <= recordLen {\n\t\t\t\t\tnameBytes", "if (present==nil || !present(frn)) && uint32(nameOff)+uint32(nameLen) <= recordLen {\n nameBytes"},
@@ -265,6 +287,13 @@ func prepareSource(dest, source string) error {
                 }`},
 		},
 		"service_runtime.go": {
+			{"sortedInt32Snapshot(vol.overlay.tombstone.ids)", "vol.overlay.tombstone.menuSnapshot()"},
+			{"sortedInt32Snapshot(vol.overlay.shadowed.ids)", "vol.overlay.shadowed.menuSnapshot()"},
+			{"func (s *goSearchService) replayVolumeLoop(vol *serviceVolumeIndex) {\n\tbuffer := make([]byte, 4*1024*1024)", "func (s *goSearchService) replayVolumeLoop(vol *serviceVolumeIndex) {\n buffer := make([]byte, menuReplayBufferBytes())"},
+			// Owned files can advance the journal without changing the search
+			// view. Avoid a dirty fold, a directory delta and a new snapshot.
+			{"vol.applyUSNChanges(changes)\n\t\tvol.checkpoint = appliedCheckpoint", "if !menuPrivate || len(changes) != 0 {vol.applyUSNChanges(changes)}\n vol.checkpoint = appliedCheckpoint"},
+			{"vol.dirty = true\n\t\tif err := appendWAL(vol.dbPath, appliedCheckpoint, changes)", "if !menuPrivate || len(changes)>0 {vol.dirty=true}\n if err := appendWAL(vol.dbPath, appliedCheckpoint, changes)"},
 			// Stop at a journal batch boundary. Resume from the unchanged
 			// checkpoint; a deliberate pause must not trigger stale recovery.
 			{"if cur := vol.replayGen.Load(); cur != gen {", "if !s.menuAwaitReplay() {return}\n if cur := vol.replayGen.Load(); cur != gen {"},
@@ -277,9 +306,16 @@ func prepareSource(dest, source string) error {
 			// the first unread offset, including in the durable WAL frame.
 			{"if len(changes) > serviceUSNReplayBatchMax {", "resumeUSN := menuResumeUSN(nextUSN, changes, serviceUSNReplayBatchMax)\n if len(changes) > serviceUSNReplayBatchMax {"},
 			{"appliedCheckpoint := walCheckpointForApplied(nextUSN, changes)", "appliedCheckpoint := resumeUSN\n if appliedCheckpoint <= fromUSN {return false,errors.New(\"USN cursor did not advance\")}"},
-			{"fromUSN = appliedCheckpoint", "fromUSN = appliedCheckpoint\n if menuPrivate && len(changes)>0 {s.menuAfterReplay(len(changes))}"},
+			{"fromUSN = appliedCheckpoint", "if menuPrivate && len(changes)>0 && nextUSN-fromUSN < int64(len(buffer)/2) {s.menuAfterReplay(len(changes))}\n fromUSN = appliedCheckpoint"},
 			{"func (s *goSearchService) backgroundCatchUpVolume(vol *serviceVolumeIndex) {", "func (s *goSearchService) backgroundCatchUpVolume(vol *serviceVolumeIndex) {\n defer s.menuMaintenance()()"},
-			{"// Serialize the persist against the per-volume replay/write path.", "defer s.menuMaintenance()()\n // Serialize the persist against the per-volume replay/write path."},
+			// A committed WAL already covers small deltas. Keep the upstream
+			// WAL, overlay and tombstone limits, without rewriting the whole
+			// volume every half hour for a few changes. An ongoing atomic
+			// publish may finish while paused, but must block cache trimming.
+			{"return !vol.lastPersist.IsZero() && now.Sub(vol.lastPersist) >= overlayCompactionDirtyAge", "return !menuPrivate && !vol.lastPersist.IsZero() && now.Sub(vol.lastPersist) >= overlayCompactionDirtyAge"},
+			{"replacement.overlay = carryOverlayDelta(vol.overlay, snapshotWatermark, foldOverlay, vol.index, replacement)", "replacement.overlay = carryOverlayDelta(vol.overlay, snapshotWatermark, foldOverlay, vol.index, replacement)\n if menuPrivate {menuMaskCarriedChanges(replacement)}"},
+			{"var records []CompactRecord\n\tif foldOverlay == nil {", "if menuPrivate && base.Source==\"usn\" && menuPackFold(out,base,foldOverlay){return out}\n var records []CompactRecord\n if foldOverlay == nil {"},
+			{"// Serialize the persist against the per-volume replay/write path.", "if !force && menuWakeChannel()!=nil{return}\n defer s.menuReading()()\n // Serialize the persist against the per-volume replay/write path."},
 			{"indexes, volumes, total, err := loadConfiguredVolumes(s.dbs)", "indexes, volumes, total, err := s.menuLoadVolumes()"},
 		},
 		"service_replay.go": {
@@ -320,7 +356,8 @@ func prepareSource(dest, source string) error {
 			{"reason, debounce := walkRebuildPlan(buffer[:bytesReturned], bytesReturned == 0)", `if menuSkipWalkBatch(root,buffer[:bytesReturned]){continue}
             reason, debounce := walkRebuildPlan(buffer[:bytesReturned], bytesReturned == 0)
             debounce=menuDebounceWalk(debounce,nextRefresh)`},
-			{`if err := s.rebuildWalkVolumeInPlace(vol, reason); err != nil {`, `started:=time.Now()
+			{`if err := s.rebuildWalkVolumeInPlace(vol, reason); err != nil {`, `if !s.menuAwaitReplay(){return}
+            started:=time.Now()
             if err := s.rebuildWalkVolumeInPlace(vol, reason); err != nil {`},
 			{`serviceLog("walk watcher rebuild error root=%s db=%s err=%v", root, vol.dbPath, err)
 		}`, `serviceLog("walk watcher rebuild error root=%s db=%s err=%v", root, vol.dbPath, err)

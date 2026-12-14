@@ -2,6 +2,13 @@
 
 All notable changes to DeziroMenu are documented in this file.
 
+## [0.1.10] - 2026-12-14
+
+- Keep private Windows search workers open when the panel is hidden. Pause USN replay, directory refresh and document extraction, then catch up on changes when searching again.
+- Honor the search memory cleanup setting independently of low memory and low performance modes. Background status checks leave paused workers asleep.
+- Fold NTFS changes directly into packed records. Use WAL size, overlay and deletion thresholds to schedule full rewrites instead of rewriting a dirty volume every 30 minutes.
+- Retire the previous private NTFS controller after a Windows upgrade. The next launch requests a fresh UAC grant and reuses the disk index.
+
 ## [0.1.9] - 2026-12-14
 
 - Reduce Windows indexing memory by packing NTFS records in batches, sharing directory prefixes and reusing name ranks. Existing disk indexes remain compatible.

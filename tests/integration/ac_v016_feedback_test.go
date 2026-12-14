@@ -9,14 +9,14 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 )
 
-// TestV019_ContractsStagesI18nAndPackaging019 verifies all v0.1.9 model, i18n, and packaging contracts:
-// - AppVersion == "0.1.9"
+// TestV0110_ContractsStagesI18nAndPackaging0110 verifies all v0.1.10 model, i18n, and packaging contracts:
+// - AppVersion == "0.1.10"
 // - IndexStatus.Stage constants ("scanning", "committing", "extracting", "ready")
-// - All 13 v0.1.9 i18n keys exist across zh-CN, en, and eo
-// - All 9 packaging scripts/manifests are bumped cleanly to "0.1.9".
-func TestV019_ContractsStagesI18nAndPackaging019(t *testing.T) {
-	if model.AppVersion != "0.1.9" {
-		t.Fatalf("VERSION MISMATCH: model.AppVersion=%q, want %q", model.AppVersion, "0.1.9")
+// - All 13 v0.1.10 i18n keys exist across zh-CN, en, and eo
+// - All 9 packaging scripts/manifests are bumped cleanly to "0.1.10".
+func TestV0110_ContractsStagesI18nAndPackaging0110(t *testing.T) {
+	if model.AppVersion != "0.1.10" {
+		t.Fatalf("VERSION MISMATCH: model.AppVersion=%q, want %q", model.AppVersion, "0.1.10")
 	}
 
 	if model.IndexStageScanning != "scanning" ||
@@ -45,15 +45,15 @@ func TestV019_ContractsStagesI18nAndPackaging019(t *testing.T) {
 	for _, loc := range []model.Language{model.LangZhCN, model.LangEn, model.LangEo} {
 		for _, k := range releaseKeys {
 			if !i18n.HasKey(loc, k) {
-				t.Errorf("I18N VIOLATION: locale %q missing v0.1.9 key %q", loc, k)
+				t.Errorf("I18N VIOLATION: locale %q missing v0.1.10 key %q", loc, k)
 			}
 		}
 	}
 
-	// Verify 0.1.9 across all 9 packaging files.
+	// Verify 0.1.10 across all 9 packaging files.
 	winPkg := readRepoSource(t, "packaging", "windows", "build-installer.ps1")
-	if !strings.Contains(winPkg, `"0.1.9"`) || !strings.Contains(winPkg, "-H=windowsgui") {
-		t.Errorf("PACKAGING VIOLATION: build-installer.ps1 must default to 0.1.9 with -H=windowsgui")
+	if !strings.Contains(winPkg, `"0.1.10"`) || !strings.Contains(winPkg, "-H=windowsgui") {
+		t.Errorf("PACKAGING VIOLATION: build-installer.ps1 must default to 0.1.10 with -H=windowsgui")
 	}
 	for _, rel := range [][]string{
 		{"packaging", "windows", "deziromenu.nsi"},
@@ -65,8 +65,8 @@ func TestV019_ContractsStagesI18nAndPackaging019(t *testing.T) {
 		{"packaging", "linux", "aur", ".SRCINFO"},
 		{"packaging", "README.md"},
 	} {
-		if !strings.Contains(readRepoSource(t, rel...), "0.1.9") {
-			t.Errorf("PACKAGING VIOLATION: %s missing version 0.1.9", filepath.Join(rel...))
+		if !strings.Contains(readRepoSource(t, rel...), "0.1.10") {
+			t.Errorf("PACKAGING VIOLATION: %s missing version 0.1.10", filepath.Join(rel...))
 		}
 	}
 }

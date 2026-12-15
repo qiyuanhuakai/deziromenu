@@ -303,6 +303,12 @@ func main() {
 		DispatchMain:          mygo.App.WhenReady,
 		UseMyGoRuntime:        true,
 	})
+	// Only the Windows GUI changes the runtime's collection policy while
+	// hidden. The command line tools and search workers have their own heaps.
+	panelMemory, _ := deskPort.(interface {
+		ReclaimHiddenPanel()
+		ResumePanel()
+	})
 
 	var engineClient *client.Client
 	var autoStartMu sync.Mutex
@@ -427,6 +433,9 @@ func main() {
 	// Synchronous window Show/Focus + Win32 Foreground Z-order helper executed directly inside native
 	// activation callbacks (hotkey, second-instance, tray, taskbar restore) (AC-UX-06, REG-046).
 	showPanelSync := func() {
+		if panelMemory != nil {
+			panelMemory.ResumePanel()
+		}
 		if flags.smokeCapture == "" && (win == nil || win.IsDestroyed() || !win.IsVisible() || win.IsMinimized()) {
 			core.CapturePasteTarget()
 		}
@@ -783,7 +792,11 @@ func main() {
 				if win != nil && !win.IsDestroyed() && win.IsVisible() && !win.IsMinimized() {
 					return
 				}
-				go func() { _ = deskPort.TrimWorkingSet() }()
+				if panelMemory != nil {
+					panelMemory.ReclaimHiddenPanel()
+				} else {
+					go func() { _ = deskPort.TrimWorkingSet() }()
+				}
 			})
 		},
 		OnLocaleChanged: refreshTrayLocale,
@@ -947,6 +960,9 @@ func main() {
 
 		// Native Windows Taskbar click restores minimized resident window cleanly above taskbar (REG-041 & REG-046)!
 		w.OnRestore(func() {
+			if panelMemory != nil {
+				panelMemory.ResumePanel()
+			}
 			cur := core.Snapshot()
 			if cur.ResolvedMaterial == model.MaterialLiquidGlass {
 				applyMaterialBackdrop(cur.ResolvedMaterial)

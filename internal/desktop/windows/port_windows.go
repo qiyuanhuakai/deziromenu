@@ -74,6 +74,7 @@ type Port struct {
 	surfaceComboAccs  map[model.SurfaceMode]string
 	gestureRecognizer *desktop.GestureRecognizer
 	keyboardHook      *keyboardHook
+	panelHeap         hiddenHeap
 }
 
 // NewPort creates a Windows DesktopPort implementation.
@@ -808,6 +809,10 @@ func (p *Port) LaunchNTFSHelperElevated(_ string) error {
 // TrimWorkingSet trims the current GUI process working set via SetProcessWorkingSetSize(-1, -1) (v0.1.2).
 func (p *Port) TrimWorkingSet() error {
 	debug.FreeOSMemory()
+	return trimWorkingSet()
+}
+
+func trimWorkingSet() error {
 	hProc := windows.CurrentProcess()
 	allOnes := ^uintptr(0)
 	r, _, err := procSetWorkingSet.Call(uintptr(hProc), allOnes, allOnes)
@@ -825,6 +830,7 @@ func (p *Port) TrimWorkingSet() error {
 
 // Close cleanly stops any running WH_KEYBOARD_LL background hook thread.
 func (p *Port) Close() error {
+	p.ResumePanel()
 	if p.gestureRecognizer != nil {
 		p.gestureRecognizer.Reset()
 	}

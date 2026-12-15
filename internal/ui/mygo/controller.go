@@ -2170,8 +2170,14 @@ func (l *LauncherUI) buildItemContextActions(loc i18n.Localizer, item model.Sear
 			l.core.Dispatch(appcore.Action{Type: appcore.ActionFolderTools, FolderOp: "jump", ResultID: item.ResultID})
 		}})
 	}
-	if fileResult(item.Kind) || item.Kind == model.ItemKindCommand {
-		actions = append(actions, uikit.MenuAction{Label: loc.T("lib.add"), Run: func() {
+	if (fileResult(item.Kind) || item.Kind == model.ItemKindCommand) && !item.Stale && !item.Offline && !item.Unavailable {
+		label := "lib.add"
+		if vm := l.vm.Peek(); vm != nil {
+			if _, saved := vm.FavoriteForResult(item); saved {
+				label = "lib.edit"
+			}
+		}
+		actions = append(actions, uikit.MenuAction{Label: loc.T(label), Run: func() {
 			l.core.Dispatch(appcore.Action{Type: appcore.ActionLibrary, LibraryOp: "favorite", ResultID: item.ResultID})
 		}})
 	}

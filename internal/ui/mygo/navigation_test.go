@@ -68,6 +68,23 @@ func TestPrimaryTabsCommandInputAndLayout(t *testing.T) {
 	wait("save star in place", func() bool {
 		return vm().Modal == appcore.ModalNone && vm().CommandPage && vm().ActiveView == appcore.ViewLauncher && len(vm().Library.Entries) == 1
 	})
+	click("context.menu.more")
+	wait("favorite in the result menu", func() bool {
+		return len(vm().FlatResults) == 1 && l.contextMenuSignal("more:"+vm().FlatResults[0].ResultID).Peek()
+	})
+	var editCount int
+	for _, label := range tt.Texts() {
+		if label == tr("lib.edit") {
+			editCount++
+		}
+	}
+	if editCount < 2 || tt.HasExactText(tr("lib.add")) {
+		t.Fatalf("the star and its menu should both edit the saved command: %v", tt.Texts())
+	}
+	tt.Key(0, ui.KeyEscape)
+	wait("dismiss only the result menu", func() bool {
+		return vm().CommandPage && !l.contextMenuSignal("more:"+vm().FlatResults[0].ResultID).Peek()
+	})
 	click("lib.edit")
 	wait("edit existing star", func() bool {
 		return vm().Modal == appcore.ModalLibrary && vm().LibrarySheet.Entry.ID == vm().Library.Entries[0].ID

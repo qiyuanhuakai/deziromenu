@@ -160,7 +160,9 @@ func renderAnchoredMoreMenu(key, label string, open *ui.Signal[bool], palette *u
 			style.Hover(style.Background(palette.SurfaceHover), style.TextColor(palette.Text)),
 		).
 		Children(func() {
-			ui.Icon(svgMore).Style(style.Width(15), style.Height(15)).PassThrough(true)
+			// The menu button handles clicks on its icon. PassThrough would
+			// recheck hover and open tooltips while a result row is mounting.
+			ui.Icon(svgMore).Style(style.Width(15), style.Height(15))
 		})
 
 	popupBg := style.RGBA(255, 255, 255, 0.94)

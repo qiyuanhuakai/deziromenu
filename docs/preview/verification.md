@@ -154,7 +154,7 @@
 ### [RC.2 候选版](rc.2.md)
 
 - **版本与升级**　Windows 资源版本 `0.2.0.40002`，DEB 和 RPM 使用 `0.2.0~rc.2`，Arch 使用 `0.2.0rc2`。升级来源为 v0.1.10 和 RC.1。签署、证明复核、拒绝降级与卸载的步骤见[分发复验](../../tests/release/README.md)。本次不调整稳定通道。
-- **网格**　`TestLaunchpadDynamicRowsAndLastPageAlignment` 对 920 × 640 的满页核对控件边界。末行控件底部至窗口底边曾有约 139 个逻辑像素，现将这段含翻页器的距离限制在 40 到 66 个逻辑像素之间。另检查不满页时第一项仍在左上方。Windows 独立桌面在 150% 缩放、15 号字下复核了 40 和 64 像素图标，对应 7 列 5 行和 7 列 3 行。
-- **交互**　`TestPrimaryTabsCommandInputAndLayout` 实际点击顶栏、星标与展开箭头，验证保存、取消、逐字输入及恢复搜索。独立桌面另做 10 轮切换，每次收起都为 1382 × 114 像素，展开为 1382 × 960。一次初始窗口宽度为 1381 像素，首次切换后差异没有累积。`TestLibraryFavoriteAndRelocation` 检查收藏时保留当前查询和选中项，原文件被替换时需重新定位。`TestFavoriteCommandKeepsOneRowAndRoute` 检查原命令和同名收藏合并显示，关键词仍指向收藏。
+- **网格**　`TestLaunchpadDynamicRowsAndLastPageAlignment` 对 920 × 640 的满页核对控件边界。末行控件底部至窗口底边曾有约 139 个逻辑像素，现将这段含翻页器的距离限制在 40 到 66 个逻辑像素之间。另检查不满页时第一项仍在左上方。Windows 独立桌面在 150% 缩放、15 号字下复核了 40 和 64 像素图标，对应 7 列 5 行和 7 列 3 行。另在 X11 中对比 RC.1 与本次构建，使用 47 个测试应用、920 × 640 窗口、舒适密度、15 号字、54 像素图标及 10 字标签，未固定快捷入口。第一页从 7 列 3 行变为 7 列 4 行，截图上末行文字下沿到翻页器上沿的间距从 166 像素降为 33 像素，总页数从 3 页降到 2 页。
+- **交互**　`TestPrimaryTabsCommandInputAndLayout` 实际点击顶栏、星标、更多菜单与展开箭头，验证保存、取消、逐字输入及恢复搜索。保存后星标和菜单都应显示「编辑收藏」，按 Esc 只关闭菜单。独立桌面另做 10 轮切换，每次收起都为 1382 × 114 像素，展开为 1382 × 960。一次初始窗口宽度为 1381 像素，首次切换后差异没有累积。`TestLibraryFavoriteAndRelocation` 检查收藏时保留当前查询和选中项，原文件被替换时需重新定位。`TestFavoriteCommandKeepsOneRowAndRoute` 检查原命令和同名收藏合并显示，关键词仍指向收藏。
 - **创建与权限**　`TestFavoritesGuidedCreationAndPin` 从指南填入链接和片段、固定、按关键词查找并展开预览。`TestPluginGuideAndBuiltinsThroughControls` 覆盖创建示例项目与内置插件的审查、安装和启用。`TestLiquidGlassControlsRetainTintAndGeometry` 在浅色和深色下分别用 11、16、22 号字、两种已知背景检查按钮像素、尺寸及禁用状态。`TestHistoryActionColumnTracksLocalizedLabels` 以中文、英文和世界语检查操作列宽度、窄窗口换行和无痕开关。
 - **桌面验证**　在临时用户数据目录运行 Windows amd64 原生程序及 Ubuntu 24.04 amd64 容器里的 X11 和嵌套 Weston。图形流程包括设置、权限、内置插件、收藏、预览、书签、脚本与目录跳转。该环境无法代替实际桌面上的多显示器、输入法和 ARM64 硬件测试。

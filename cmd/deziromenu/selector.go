@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"runtime"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"github.com/qiyuanhuakai/deziromenu/internal/engine/platform"
 	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 	"github.com/qiyuanhuakai/deziromenu/internal/selector"
@@ -19,10 +21,23 @@ func selectorMain(dmenu bool) int {
 	var in selector.Input
 	var rows []string
 	var e error
-	if dmenu {
-		in, rows, e = selector.Read(os.Stdin, "", "")
-	} else {
-		in, rows, e = selector.Receive(os.Stdin)
+	installation, stop := platform.InstallationContext()
+	defer stop()
+	// A direct dmenu producer can keep stdin open indefinitely. The entry
+	// point exits immediately after selectorMain, including on upgrade.
+	inputDone := make(chan struct{})
+	go func() {
+		defer close(inputDone)
+		if dmenu {
+			in, rows, e = selector.Read(os.Stdin, "", "")
+		} else {
+			in, rows, e = selector.Receive(os.Stdin)
+		}
+	}()
+	select {
+	case <-installation.Done():
+		return 3
+	case <-inputDone:
 	}
 	if e != nil {
 		fmt.Fprintln(os.Stderr, e)
@@ -61,7 +76,9 @@ func selectorMain(dmenu bool) int {
 			}()
 		}
 	})
-	if e = mygo.App.Run(); e != nil || !opened {
+	detach := context.AfterFunc(installation, func() { mygo.App.WhenReady(func() { mygo.App.Quit() }) })
+	defer detach()
+	if e = mygo.App.Run(); e != nil || !opened || installation.Err() != nil {
 		return 3
 	}
 	if dmenu {

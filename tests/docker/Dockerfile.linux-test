@@ -54,6 +54,9 @@ RUN cd /tmp/modules && go mod download \
     && go mod download "github.com/holdfast-labs/seekfs@$version" \
     && cd "$GOPATH/pkg/mod/github.com/holdfast-labs/seekfs@$version" && go mod download
 USER root
-RUN apt-get update && apt-get install -y --no-install-recommends pacman-package-manager && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    pacman-package-manager makepkg fakeroot libarchive-tools zstd file \
+    && mkdir -p /var/lib/pacman && pacman -Dk \
+    && rm -rf /var/lib/apt/lists/*
 USER deziro
 CMD ["/bin/bash", "/workspace/tests/docker/run-linux-tests.sh"]

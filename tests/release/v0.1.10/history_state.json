@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "history_epoch": 1,
+  "queries": [
+    {
+      "id": "q1",
+      "raw_query": "旧版记录",
+      "canonical_filter_key": "",
+      "scope": "files",
+      "filters": {},
+      "last_used_at": "2026-01-01T00:00:00Z",
+      "use_count": 1
+    }
+  ],
+  "recent_items": null,
+  "ranking_stats": {}
+}

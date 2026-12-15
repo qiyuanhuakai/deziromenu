@@ -1150,6 +1150,20 @@ func main() {
 		}
 	})
 
+	// Linux package tools replace the executable without forwarding a
+	// second-instance message. Reuse the normal orderly desktop shutdown.
+	if runtime.GOOS == "linux" {
+		installation, stop := platform.InstallationContext()
+		defer stop()
+		detach := context.AfterFunc(installation, func() {
+			mygo.App.WhenReady(func() {
+				if !quitting.Swap(true) {
+					mygo.App.Quit()
+				}
+			})
+		})
+		defer detach()
+	}
 	if err := mygo.App.Run(); err != nil {
 		log.Fatalf("deziromenu: event loop error: %v", err)
 	}

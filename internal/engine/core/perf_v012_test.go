@@ -214,9 +214,9 @@ func TestV012_HighChurnWatcherOverlayZeroFullShardRebuilds(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddSource: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	if err := eng.WaitIdle(ctx); err != nil {
+	initial, cancelInitial := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancelInitial()
+	if err := eng.WaitIdle(initial); err != nil {
 		t.Fatalf("WaitIdle: %v", err)
 	}
 
@@ -323,6 +323,11 @@ func TestV012_HighChurnWatcherOverlayZeroFullShardRebuilds(t *testing.T) {
 	if heapDeltaBytes > 5<<20 {
 		t.Fatalf("expected heap delta < 5 MiB during 500 churn writes, got %.2f MiB", float64(heapDeltaBytes)/(1024*1024))
 	}
+	// Budget each interactive phase independently. Building the synthetic
+	// shard and compacting it under the race detector can consume the
+	// original WaitIdle deadline before ResumeIndex is even called.
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
 	// 3. Newly created file is immediately searchable via delta overlay.
 	astNew, _ := query.Parse("live_churn_0499")
 	bNew := eng.Search(ctx, model.SearchRequest{RequestID: "c1", Scope: model.ScopeFiles, Query: astNew, Limit: 10})
@@ -380,17 +385,19 @@ func TestV012_HighChurnWatcherOverlayZeroFullShardRebuilds(t *testing.T) {
 	if !found || deleted {
 		t.Fatalf("compacted DZN2 contains new=%v removed=%v", found, deleted)
 	}
-	if b := eng.Search(ctx, model.SearchRequest{Scope: model.ScopeFiles, Query: astNew, Limit: 10}); len(b.Items) != 0 {
+	resumed, cancelResume := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancelResume()
+	if b := eng.Search(resumed, model.SearchRequest{Scope: model.ScopeFiles, Query: astNew, Limit: 10}); len(b.Items) != 0 {
 		t.Fatal("paused location still visible")
 	}
 	eng.ResumeIndex(srcID)
-	if err := eng.WaitIdle(ctx); err != nil {
+	if err := eng.WaitIdle(resumed); err != nil {
 		t.Fatal(err)
 	}
-	if b := eng.Search(ctx, model.SearchRequest{RequestID: "c7", Scope: model.ScopeFiles, Query: astNew, Limit: 10}); len(b.Items) != 1 {
+	if b := eng.Search(resumed, model.SearchRequest{RequestID: "c7", Scope: model.ScopeFiles, Query: astNew, Limit: 10}); len(b.Items) != 1 {
 		t.Fatalf("expected live_churn_0499.log persisted in compacted DZN2, got %d", len(b.Items))
 	}
-	if b := eng.Search(ctx, model.SearchRequest{RequestID: "c8", Scope: model.ScopeFiles, Query: astDel, Limit: 10}); len(b.Items) != 0 {
+	if b := eng.Search(resumed, model.SearchRequest{RequestID: "c8", Scope: model.ScopeFiles, Query: astDel, Limit: 10}); len(b.Items) != 0 {
 		t.Fatalf("expected deleted base_victim_delete_me.txt absent after compaction, got %d", len(b.Items))
 	}
 }

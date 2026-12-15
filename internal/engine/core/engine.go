@@ -77,6 +77,7 @@ type persistedEngineState struct {
 type sourceRuntime struct {
 	source                 model.Source
 	status                 model.IndexStatus
+	contentScheduling      bool // under e.mu, streaming work from the published name snapshot
 	contentAwaitingPublish bool // under e.mu, cleared only after the reader snapshot is swapped
 	watcher                platform.Watcher
 	watchCancel            context.CancelFunc
@@ -120,6 +121,7 @@ func (sr *sourceRuntime) taskContextLocked(parent context.Context) context.Conte
 }
 
 func (sr *sourceRuntime) stopWorkLocked() {
+	sr.contentScheduling = false
 	sr.contentAwaitingPublish = false
 	if sr.cancelWork != nil {
 		sr.cancelWork()
@@ -1774,9 +1776,7 @@ func (e *Engine) runSingleSourceScan(sourceID string, inc uint64, jobID string, 
 			notLocal = e.queueSnapshotDocuments(scanCtx, sourceID, latestSources, latestContentEx, latestPolRev, latestCE)
 		}
 
-		var st model.IndexStatus
 		var finalCounts model.IndexCounts
-		publishStatus := false
 		e.mu.Lock()
 		if curSR, ok := e.sources[sourceID]; ok && curSR.source.Incarnation == inc {
 			now := time.Now().UTC()
@@ -1790,14 +1790,10 @@ func (e *Engine) runSingleSourceScan(sourceID string, inc uint64, jobID string, 
 				curSR.status.ErrorCode = ""
 			}
 			curSR.refreshContentStageLocked()
-			st = curSR.status
 			finalCounts = curSR.status.Counts
-			publishStatus = true
+			e.publishEvent(protocol.EventIndexStatus, curSR.status)
 		}
 		e.mu.Unlock()
-		if publishStatus {
-			e.publishEvent(protocol.EventIndexStatus, st)
-		}
 		e.publishEvent(protocol.EventJobProgress, protocol.JobProgressEvent{
 			JobID:    jobID,
 			SourceID: sourceID,
@@ -2172,7 +2168,7 @@ func (sr *sourceRuntime) refreshContentStageLocked() {
 		return
 	}
 	switch {
-	case sr.status.Counts.PendingExtract > 0:
+	case sr.contentScheduling || sr.status.Counts.PendingExtract > 0:
 		sr.status.Stage = model.IndexStageExtracting
 	case sr.contentAwaitingPublish:
 		sr.status.Stage = model.IndexStageCommitting
@@ -2210,9 +2206,11 @@ func (e *Engine) contentWorkerLoop() {
 		sr.status.Counts.PendingExtract = e.pendingDocuments(sourceID)
 		sr.refreshContentStageLocked()
 		st := sr.status
-		done := st.Counts.PendingExtract == 0 && !sr.contentAwaitingPublish
-		e.mu.Unlock()
+		done := st.Counts.PendingExtract == 0 && !sr.contentScheduling && !sr.contentAwaitingPublish
+		// Publish under the status lock. A producer finishing its batch
+		// must not be followed by an older, still-extracting event.
 		e.publishEvent(protocol.EventIndexStatus, st)
+		e.mu.Unlock()
 		e.publishEvent(protocol.EventJobProgress, protocol.JobProgressEvent{
 			JobID: "content_" + sourceID, SourceID: sourceID, Kind: "content",
 			Done: done, Counts: st.Counts,

@@ -33,5 +33,6 @@ def size(name):
 if not (50<=size('11-compact.png')[1]<150 and size('12-commands.png')[1]>=500):
     raise ValueError("window did not collapse or expand")
 PY
+timeout 15s python3 tests/docker/cli-replace.py desktop
 timeout 35s bash tests/docker/menu.sh
 if [[ $GDK_BACKEND == x11 ]];then bash tests/docker/transfer.sh;fi

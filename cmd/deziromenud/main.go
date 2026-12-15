@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -128,7 +127,11 @@ func run(args []string) int {
 		return 1
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	// The privileged SeekFS controller has its own version handoff. Only
+	// the ordinary server reaches this path, including headless CLI owners.
+	installation, release := platform.InstallationContext()
+	defer release()
+	ctx, stop := signal.NotifyContext(installation, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	fmt.Fprintf(os.Stderr, "deziromenud listening on %s (instance=%s owner=%s)\n",

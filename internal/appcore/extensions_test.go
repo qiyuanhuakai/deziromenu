@@ -3,6 +3,7 @@ package appcore
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -15,6 +16,7 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/menuapi"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 	"github.com/qiyuanhuakai/deziromenu/internal/persistence"
+	"github.com/qiyuanhuakai/deziromenu/internal/worker"
 )
 
 func extensionCore(t *testing.T) *Core { return extensionCoreEngine(t, nil) }
@@ -140,5 +142,51 @@ func TestNativeScriptLifecycle(t *testing.T) {
 	}
 	if c.Snapshot().Scope != model.ScopeAll {
 		t.Fatal("scope changed by plugin")
+	}
+}
+
+// Exercise the same Close as an installer-triggered menu shutdown with
+// one real process blocked inside a broker call and another invocation queued.
+func TestUpgradeClosesActiveAndQueuedWorker(t *testing.T) {
+	c := extensionCore(t)
+	done := make(chan error, 2)
+	active := make(chan int, 1)
+	job := worker.Job{Code: []byte(`return require("deziromenu").storage.get("hold")`)}
+	run := func() {
+		_, err := c.workers.Run(t.Context(), "execute", job, func(ctx context.Context, _ worker.Call) (any, error) {
+			active <- c.workers.Stats().LuaPID
+			<-ctx.Done()
+			return nil, ctx.Err()
+		})
+		done <- err
+	}
+	go run()
+	var pid int
+	select {
+	case pid = <-active:
+		if pid <= 0 {
+			t.Fatal("expected native worker")
+		}
+	case err := <-done:
+		t.Fatal(err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("no worker callback")
+	}
+	go run()
+	waitUntil(t, time.Second, func() bool { return c.workers.Stats().Admitted == 2 })
+	c.Close()
+	for range 2 {
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	}
+	if st := c.workers.Stats(); st.Admitted != 0 || st.LuaPID != 0 || st.ToolPID != 0 || st.PreviewPID != 0 {
+		t.Fatal(st)
+	}
+	if _, e := c.workers.Run(t.Context(), "execute", job, nil); !errors.Is(e, context.Canceled) {
+		t.Fatal("late work accepted", e)
+	}
+	if err := os.Remove(c.workers.Path); err != nil {
+		t.Fatal("worker image still locked", err)
 	}
 }

@@ -47,6 +47,7 @@ func TestLinuxReadyAfterPublication(t *testing.T) {
 	defer e.Close()
 	cp := model.DefaultContentPolicy()
 	cp.Enabled = true
+	_, startup, _, _ := e.Subscribe(0)
 	a, err := e.AddSource(protocol.SourcesAddParams{NativeRoot: root, NamePolicy: model.NamePolicy{Enabled: true}, ContentPolicy: cp})
 	if err != nil {
 		t.Fatal(err)
@@ -57,6 +58,17 @@ func TestLinuxReadyAfterPublication(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	case <-barrier.started:
+	}
+	// Independent of scheduling speed, extraction must be announced by
+	// the time the extractor enters, even for a one-file batch.
+	seen := false
+	for len(startup) > 0 {
+		if st, ok := (<-startup).Payload.(model.IndexStatus); ok && st.SourceID == id && st.Stage == model.IndexStageExtracting {
+			seen = true
+		}
+	}
+	if !seen {
+		t.Fatal("extractor started before the stage change was delivered")
 	}
 	for read().State != model.SourceStateReady && ctx.Err() == nil {
 		time.Sleep(time.Millisecond)

@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "overrides": {
+    "a": {
+      "app_id": "a",
+      "hidden": true,
+      "order": 2,
+      "updated_at": "0001-01-01T00:00:00Z"
+    },
+    "b": {
+      "app_id": "b",
+      "pinned": true,
+      "order": 1,
+      "alias": "编辑器",
+      "updated_at": "0001-01-01T00:00:00Z"
+    }
+  },
+  "manual_apps": null,
+  "categories": null,
+  "folders": [
+    {
+      "id": "tools",
+      "name": "工具",
+      "app_ids": [
+        "b",
+        "c"
+      ],
+      "size": "2x2",
+      "order": 3
+    }
+  ]
+}

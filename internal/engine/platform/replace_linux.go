@@ -9,7 +9,7 @@ import (
 )
 
 // Package managers replace directory entries. Watch the executable's
-// directory while stdio/selector is in use, never the user's data trees.
+// directory for replacement or removal, never the user's data trees.
 func NotifyReplacement(string) {}
 func watchInstallation(exe string) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -22,7 +22,7 @@ func watchInstallation(exe string) (context.Context, context.CancelFunc) {
 		return ctx, cancel
 	}
 	f := os.NewFile(uintptr(fd), "installation")
-	if _, e = unix.InotifyAddWatch(fd, filepath.Dir(exe), unix.IN_DELETE|unix.IN_MOVE|unix.IN_DELETE_SELF|unix.IN_MOVE_SELF); e != nil {
+	if _, e = unix.InotifyAddWatch(fd, filepath.Dir(exe), unix.IN_DELETE|unix.IN_MOVE|unix.IN_DELETE_SELF|unix.IN_MOVE_SELF|unix.IN_ONLYDIR); e != nil {
 		f.Close()
 		return ctx, cancel
 	}

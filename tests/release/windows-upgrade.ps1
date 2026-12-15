@@ -6,18 +6,33 @@ $version = go run ./scripts/version.go
 if ($LASTEXITCODE -or !$version) { throw 'Version unavailable' }
 $numeric = go run ./scripts/version.go -format pe
 if ($LASTEXITCODE -or !$numeric) { throw 'PE version unavailable' }
-$old = Join-Path $env:RUNNER_TEMP previous-bundle
-$target = Join-Path $env:RUNNER_TEMP 'MenuUpgrade'
-$portable = Join-Path $env:RUNNER_TEMP 'MenuData'
-New-Item -ItemType Directory -Path $old,$portable | Out-Null
-$previousSetup = "deziromenu-$before-windows-amd64-setup.exe"
-gh release download "v$before" --repo qiyuanhuakai/deziromenu --dir $old --pattern $previousSetup --pattern 'SHA256SUMS.txt' --pattern '*.sigstore.json'
-if ($LASTEXITCODE) { throw 'Previous release unavailable' }
-$env:DEZIROMENU_VERIFY_DIR = $old
-$env:DEZIROMENU_VERIFY_VERSION = $before
-$env:DEZIROMENU_VERIFY_SUBSET = '1'
-go test -count=1 -v ./internal/updater -run '^TestAttestedRelease$'
-if ($LASTEXITCODE) { throw 'Previous release verification failed' }
+function Get-VerifiedMenuInstaller([string]$Release) {
+    $old = Join-Path $env:RUNNER_TEMP "previous-$Release"
+    New-Item -ItemType Directory -Path $old | Out-Null
+    $filename = "deziromenu-$Release-windows-amd64-setup.exe"
+    gh release download "v$Release" --repo qiyuanhuakai/deziromenu --dir $old --pattern $filename --pattern 'SHA256SUMS.txt' --pattern '*.sigstore.json' | Out-Host
+    if ($LASTEXITCODE) { throw "Release $Release unavailable" }
+    $env:DEZIROMENU_VERIFY_DIR = $old
+    $env:DEZIROMENU_VERIFY_VERSION = $Release
+    $env:DEZIROMENU_VERIFY_SUBSET = '1'
+    go test -count=1 -v ./internal/updater -run '^TestAttestedRelease$' | Out-Host
+    if ($LASTEXITCODE) { throw "Verification failed for $Release" }
+    return Join-Path $old $filename
+}
+
+function Test-MenuProfile([string]$Operation) {
+    python -X utf8 "$PSScriptRoot\profile.py" $Operation $portable
+    if ($LASTEXITCODE) { throw "Legacy profile $Operation failed" }
+}
+
+function Uninstall-MenuTestPackage {
+    $uninstall = Start-Process -WindowStyle Hidden -FilePath "$target\Uninstall.exe" -ArgumentList "/S _?=$target" -PassThru
+    if (!$uninstall.WaitForExit(60000) -or $uninstall.ExitCode) { throw 'Silent uninstall failed' }
+    foreach ($file in 'deziromenu-worker.exe','docs\plugin-sdk\README.md','deziromenu.exe','deziromenuctl.exe') {
+        if (Test-Path -LiteralPath "$target\$file") { throw "Installed file still present $file" }
+    }
+    Test-MenuProfile verify
+}
 
 function Install-MenuTestPackage([string]$Path,[string]$ExpectedVersion) {
     $process = Start-Process -WindowStyle Hidden -FilePath $Path -ArgumentList "/S /D=$target" -PassThru
@@ -27,11 +42,30 @@ function Install-MenuTestPackage([string]$Path,[string]$ExpectedVersion) {
     if ($LASTEXITCODE -or $v.app_version -cne $ExpectedVersion) { throw "CLI mismatch $($v | ConvertTo-Json)" }
 }
 
-Install-MenuTestPackage (Join-Path $old $previousSetup) $before
-$marker = Join-Path $portable 'user-data'
-Set-Content -LiteralPath $marker -Value 'keep'
 $setup = Get-Item "dist\deziromenu-$version-windows-amd64-setup.exe"
 if ($setup.VersionInfo.FileVersion -ne $numeric -or $setup.VersionInfo.ProductVersion -cne $version) { throw 'NSIS metadata mismatch' }
+$previousSetup = Get-VerifiedMenuInstaller $before
+$stable = '0.1.10'
+if ($before -ne $stable) {
+    $target = Join-Path $env:RUNNER_TEMP 'StableUpgrade'
+    $portable = Join-Path $env:RUNNER_TEMP 'StableData'
+    $oldStable = Get-VerifiedMenuInstaller $stable
+    Install-MenuTestPackage $oldStable $stable
+    Test-MenuProfile seed
+    Install-MenuTestPackage $setup.FullName $version
+    Test-MenuProfile verify
+    $reply = & "$target\deziromenuctl.exe" --portable $portable --start-menu commands invoke core.version --json | ConvertFrom-Json
+    if ($LASTEXITCODE -or $reply.outcome.text -cne "DeziroMenu v$version") { throw 'Stable upgrade IPC failed' }
+    Uninstall-MenuTestPackage
+    Write-Host "Direct upgrade $stable -> $version and removal passed"
+}
+
+$target = Join-Path $env:RUNNER_TEMP 'MenuUpgrade'
+$portable = Join-Path $env:RUNNER_TEMP 'MenuData'
+Install-MenuTestPackage $previousSetup $before
+Test-MenuProfile seed
+$oldMenu = & "$target\deziromenuctl.exe" --portable $portable --start-menu commands list --json | ConvertFrom-Json
+if ($LASTEXITCODE -or $oldMenu.commands.id -notcontains 'core.version') { throw 'Previous menu unavailable' }
 Install-MenuTestPackage $setup.FullName $version
 foreach ($image in 'deziromenu','deziromenud','deziromenuctl','deziromenu-worker') {
     $info = (Get-Item "$target\$image.exe").VersionInfo
@@ -50,6 +84,13 @@ if ($LASTEXITCODE -or $list.commands.id -notcontains 'core.version') { throw 'Ba
 $reply = & $ctl --portable $portable commands invoke core.version --json | ConvertFrom-Json
 if ($LASTEXITCODE -or $reply.outcome.text -cne "DeziroMenu v$version") { throw 'IPC command failed' }
 if (Get-Process -Name deziromenu-worker -ErrorAction SilentlyContinue) { throw 'Unexpected persistent worker' }
+Test-MenuProfile verify
+# Refuse a downgrade before sending a quit signal to the active instance.
+$rollback = Start-Process -WindowStyle Hidden -FilePath $previousSetup -ArgumentList "/S /D=$target" -PassThru
+if (!$rollback.WaitForExit(60000) -or $rollback.ExitCode -ne 2) { throw "Downgrade was not blocked, code $($rollback.ExitCode)" }
+$reply = & $ctl --portable $portable commands invoke core.version --json | ConvertFrom-Json
+if ($LASTEXITCODE -or $reply.outcome.text -cne "DeziroMenu v$version") { throw 'Declined downgrade stopped the current menu' }
+Test-MenuProfile verify
 & "$PSScriptRoot\windows-selector.ps1" -InstallRoot $target
 # Exercise replacement while a menu and a long-lived CLI hold their images.
 $start = [Diagnostics.ProcessStartInfo]::new()
@@ -73,10 +114,6 @@ try {
     if (!$stdio.HasExited) { $stdio.Kill($true) }
     $stdio.Dispose()
 }
-if ((Get-Content -LiteralPath $marker) -ne 'keep') { throw 'Upgrade changed user data' }
-$uninstall = Start-Process -WindowStyle Hidden -FilePath "$target\Uninstall.exe" -ArgumentList "/S _?=$target" -PassThru
-if (!$uninstall.WaitForExit(60000) -or $uninstall.ExitCode) { throw 'Silent uninstall failed' }
-if (Test-Path -LiteralPath "$target\deziromenu-worker.exe") { throw 'Worker left over on uninstall' }
-if ((Get-Content -LiteralPath $marker) -ne 'keep') { throw 'Uninstaller changed user data' }
-if (Test-Path -LiteralPath "$target\docs\plugin-sdk\README.md") { throw 'Installed guide still present' }
-Write-Host "Verified $before -> $version, reinstallation, menu IPC and removal"
+Test-MenuProfile verify
+Uninstall-MenuTestPackage
+Write-Host "Verified $before -> $version, downgrade refusal, reinstallation, menu IPC and removal"

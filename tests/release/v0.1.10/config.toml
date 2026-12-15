@@ -1,0 +1,119 @@
+schema_version = 1
+setup_complete = true
+
+[startup]
+  launch_on_login = false
+  taskbar_resident = false
+  taskbar_position = "center"
+  hotkey = "Double Ctrl"
+  [startup.search_hotkey]
+    trigger = "combo"
+    key = ""
+    combo = "Ctrl+Alt+F8"
+    threshold_ms = 0
+  [startup.launchpad_hotkey]
+    trigger = "double_tap"
+    key = "Alt"
+    combo = ""
+    threshold_ms = 425
+  [startup.action_shortcuts]
+    [startup.action_shortcuts.copy_path]
+      trigger = "combo"
+      key = ""
+      combo = "Ctrl+Shift+C"
+      threshold_ms = 0
+    [startup.action_shortcuts.focus_search]
+      trigger = "combo"
+      key = ""
+      combo = "Ctrl+L"
+      threshold_ms = 0
+    [startup.action_shortcuts.next_scope]
+      trigger = "combo"
+      key = ""
+      combo = "Ctrl+Tab"
+      threshold_ms = 0
+    [startup.action_shortcuts.open_settings]
+      trigger = "combo"
+      key = ""
+      combo = "Ctrl+,"
+      threshold_ms = 0
+    [startup.action_shortcuts.reveal_item]
+      trigger = "combo"
+      key = ""
+      combo = "Ctrl+Enter"
+      threshold_ms = 0
+    [startup.action_shortcuts.scope_all]
+      trigger = "combo"
+      key = ""
+      combo = "Ctrl+1"
+      threshold_ms = 0
+    [startup.action_shortcuts.scope_apps]
+      trigger = "combo"
+      key = ""
+      combo = "Ctrl+2"
+      threshold_ms = 0
+    [startup.action_shortcuts.scope_content]
+      trigger = "combo"
+      key = ""
+      combo = "Ctrl+4"
+      threshold_ms = 0
+    [startup.action_shortcuts.scope_files]
+      trigger = "combo"
+      key = ""
+      combo = "Ctrl+3"
+      threshold_ms = 0
+    [startup.action_shortcuts.toggle_pin]
+      trigger = "combo"
+      key = ""
+      combo = "Ctrl+Shift+P"
+      threshold_ms = 0
+
+[appearance]
+  theme = "system"
+  color_scheme = "system"
+  material = "system"
+  language = "system"
+  font_family = ""
+  opacity = 0.31
+  launchpad_icon_size = 40
+  launchpad_label_max_chars = 12
+  density = "comfortable"
+  font_size = 13
+  tab_focus_navigation = false
+  font_scale = 0.0
+  low_performance = false
+
+[history]
+  enabled = true
+  max_queries = 200
+  retention_days = 30
+  max_recent_items = 100
+
+[indexing]
+  stop_privileged_service_on_exit = false
+  defaults_seeded = true
+  default_mode = "auto"
+  content_disk_budget_bytes = 2147483648
+  max_extract_workers = 1
+  global_content_exclude_globs = ["**/.git/**", "**/.hg/**", "**/.svn/**", "**/node_modules/**", "**/.venv/**", "**/venv/**", "**/__pycache__/**", "**/target/**", "**/dist/**", "**/build/**", "**/.ssh/**", "**/.gnupg/**", "**/.aws/**"]
+
+[auto_update]
+  enabled = true
+  check_interval_hours = 24
+  skipped_version = ""
+
+[low_memory]
+  idle_seconds = 37
+  enabled = false
+  destroy_window_on_hide = false
+  trim_working_set_on_hide = false
+  trim_engine_memory_on_hide = false
+  software_rendering = false
+
+[advanced]
+  file_debounce_ms = 80
+  content_debounce_ms = 150
+  filename_cache_bytes = 33554432
+  content_cache_bytes = 33554432
+  icon_cache_bytes = 16777216
+  gpu_texture_budget_bytes = 33554432

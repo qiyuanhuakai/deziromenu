@@ -1484,8 +1484,6 @@ func (e *Engine) publishCompactScan(
 	}
 
 	// Update source status to Ready ONLY AFTER publish completes!
-	var st model.IndexStatus
-	publishStatus := false
 	e.mu.Lock()
 	if curSR, ok := e.sources[sourceID]; ctx.Err() == nil && ok && curSR.source.Incarnation == inc {
 		now := time.Now().UTC()
@@ -1529,14 +1527,9 @@ func (e *Engine) publishCompactScan(
 			// Persist the last successful scan for immediate access on restart.
 			_ = e.saveStateLocked()
 		}
-		st = curSR.status
-		publishStatus = true
+		e.publishEvent(protocol.EventIndexStatus, curSR.status)
 	}
 	e.mu.Unlock()
-
-	if publishStatus {
-		e.publishEvent(protocol.EventIndexStatus, st)
-	}
 	e.publishEvent(protocol.EventJobProgress, protocol.JobProgressEvent{
 		JobID:    jobID,
 		SourceID: sourceID,
@@ -1566,10 +1559,39 @@ func (e *Engine) queueSnapshotDocuments(ctx context.Context, sourceID string, so
 	delta := e.getDeltaSnapshot(snap.Generation)
 	ni := snap.NameIndex
 	scratch := make([]byte, 0, 512)
-	queue := func(ref model.FileRef, cm ContentEffectiveMatch) {
-		if e.needsDocument(ref.OpaqueEntryID, ref.FileVersion, cm, epoch) {
-			e.queueDocument(ctx, documentTask(ref, cm, rev, epoch))
+	// A small document can finish before this producer returns. Announce
+	// the first real task before handing it to the worker. A transiently
+	// empty bounded queue during the walk does not mean the job is done.
+	var streaming *sourceRuntime
+	defer func() {
+		if streaming != nil {
+			e.mu.Lock()
+			streaming.contentScheduling = false
+			e.mu.Unlock()
 		}
+	}()
+	queue := func(ref model.FileRef, cm ContentEffectiveMatch) {
+		if !e.needsDocument(ref.OpaqueEntryID, ref.FileVersion, cm, epoch) {
+			return
+		}
+		task := documentTask(ref, cm, rev, epoch)
+		if streaming == nil {
+			e.mu.Lock()
+			if ctx.Err() != nil || !e.taskValidLocked(task) {
+				e.mu.Unlock()
+				return
+			}
+			streaming = e.sources[sourceID]
+			streaming.contentScheduling = true
+			st := &streaming.status
+			if st.State == model.SourceStateReady || st.State == model.SourceStateScanning && st.Stage == model.IndexStageCommitting {
+				st.Stage = model.IndexStageExtracting
+				st.Generation = e.generation
+				e.publishEvent(protocol.EventIndexStatus, *st)
+			}
+			e.mu.Unlock()
+		}
+		e.queueDocument(ctx, task)
 	}
 	if ni != nil {
 		belongs := ni.sourceFilter(sourceID)

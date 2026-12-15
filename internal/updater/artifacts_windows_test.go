@@ -71,8 +71,18 @@ func TestAttestedRelease(t *testing.T) {
 		verify(name, fields[0])
 	}
 	name := "deziromenu-" + v + "-windows-amd64-setup.exe"
-	if !seen[name] || len(seen) != 8 {
-		t.Fatal("distribution is incomplete")
+	want := []string{
+		"PKGBUILD", "default.SRCINFO", name, "deziromenu-" + v + "-windows-arm64-setup.exe",
+		"deziromenu_" + v + "_amd64.deb", "deziromenu_" + v + "_arm64.deb",
+		"deziromenu-" + v + "-1.aarch64.rpm", "deziromenu-" + v + "-1.x86_64.rpm",
+	}
+	for _, asset := range want {
+		if !seen[asset] {
+			t.Fatalf("distribution missing %s", asset)
+		}
+	}
+	if len(seen) != len(want) {
+		t.Fatal("unexpected assets in distribution")
 	}
 	sum := sha256.Sum256(read(name))
 	digest := hex.EncodeToString(sum[:])
@@ -98,6 +108,7 @@ func testVerifiedUpgrade(t *testing.T, dir, v, name, digest string) {
 		if err = json.Unmarshal(data, &rel); err != nil {
 			t.Fatal(err)
 		}
+		checkPublishedPlatforms(t, rel, v)
 	} else {
 		for i, a := range rel.Assets {
 			st, err := os.Stat(filepath.Join(dir, a.Name))
@@ -200,4 +211,37 @@ func testVerifiedUpgrade(t *testing.T, dir, v, name, digest string) {
 		t.Fatalf("unexpected upgrade %v err=%v", steps, err)
 	}
 	t.Logf("%s -> %s verified up to locked installer handoff", from, v)
+}
+
+// Confirm what each updater would actually offer from a GitHub release
+// object. This does not claim that an ARM64 device ran the selected binary.
+func checkPublishedPlatforms(t *testing.T, r GitHubRelease, v string) {
+	t.Helper()
+	for arch, rpmArch := range map[string]string{"amd64": "x86_64", "arm64": "aarch64"} {
+		for _, target := range []struct {
+			os     string
+			family LinuxDistroFamily
+			name   string
+		}{
+			{"windows", "", "deziromenu-" + v + "-windows-" + arch + "-setup.exe"},
+			{"linux", DistroDebian, "deziromenu_" + v + "_" + arch + ".deb"},
+			{"linux", DistroRPM, "deziromenu-" + v + "-1." + rpmArch + ".rpm"},
+			{"linux", DistroArch, "PKGBUILD"},
+		} {
+			c := New(Options{OS: target.os, Arch: arch, LinuxDistro: target.family})
+			info := SelectInstallerAsset(r, target.os, arch, target.family)
+			if !c.candidate(r) || info.Version != v || info.ChecksumURL != DefaultWebRepoURL+"/releases/download/v"+v+"/SHA256SUMS.txt" {
+				t.Fatalf("not a complete release for %s", target.name)
+			}
+			if target.family == DistroArch {
+				if info.InstallHint == "" || r.Prerelease && info.InstallHint != DefaultWebRepoURL+"/releases/download/v"+v+"/PKGBUILD" {
+					t.Fatal("bad Arch hint", info.InstallHint)
+				}
+				continue
+			}
+			if info.AssetName != target.name || info.AssetSize <= 0 {
+				t.Fatalf("offered %s instead of %s", info.AssetName, target.name)
+			}
+		}
+	}
 }

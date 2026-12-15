@@ -6,6 +6,8 @@ Windows 11 和 Linux 上的原生启动台、文件名与正文搜索。支持 a
 
 ## v0.2.0 预览
 
+[预览版和稳定版下载](https://github.com/qiyuanhuakai/deziromenu/releases) · [各平台验收记录](docs/preview/verification.md) · [升级验证步骤](tests/release/README.md)
+
 在搜索框中输入 `>` 或点击“命令”，按 Ctrl+K 打开当前结果的操作菜单。外观设置可切换紧凑搜索。详情见 [命令指南](docs/commands.md) 和 [预览升级与权限边界](docs/adr/008-command-service-and-release.md)。预览是自愿安装，v0.1.10 用户首次加入需要手动下载并核实完整标签对应的构建证明。关闭预览通道不会自动降级。
 
 - [文件操作与目录集成](docs/file-integrations.md)涵盖文件引用、批量选择、预览、临时目录浏览，以及对话框跳转的手动方式。
@@ -60,6 +62,13 @@ deziromenuctl diagnostics --json
 
 可用 `sources update --source <id> --names=false --content=true` 切换到仅正文。`content configure --source <id> --enable=false` 会保留其他正文设置。`content clear --source <id>` 清除该位置的正文，不指定 `--source` 会作用于所有位置。
 
+## 已知限制
+
+- 在文件结果上按 Ctrl+K 选择「跳转到目录」后，可以复制目录路径，或在文件管理器打开。Windows 与 Linux 的打开和保存对话框仍需手动切换目录，应用不会替你提交对话框。
+- 将片段粘贴到原窗口需要手动开启。Wayland 或无法确认原窗口时只复制。X11 目标应用仍可能拒绝粘贴。全局快捷键和面板按钮的可用性取决于桌面环境。
+- 脚本和插件不随应用提权。Windows 请用普通权限启动菜单，NTFS 加速由独立进程承担。MCP 默认只提供版本和能力，查看内容及调用命令需要各自的授权。
+- ARM64 版本已交叉构建并检查包内容，尚未在 ARM64 设备运行。Linux 桌面检查在 Xvfb 与 Weston 容器中完成，具体文件管理器、输入法和系统托盘的兼容性可能不同。
+
 ## 构建与验证
 
 需要 Go 1.27.5 或支持自动下载该工具链的 Go。Linux 图形环境需要 GTK 4.14 以上。Windows 开发构建要把 `seekfs.exe` 放在 `deziromenud.exe` 同一目录，完整打包脚本会自动处理。
@@ -71,5 +80,23 @@ go test -race -count=1 -tags mygo_nowebview ./internal/... ./cmd/... ./tests/int
 ```
 
 [Windows 构建脚本](scripts/build_seekfs.go) 校验 [seekfs v1.12.1](https://github.com/holdfast-labs/seekfs/tree/v1.12.1) 模块摘要，在临时目录加入服务集成代码。Windows 测试会构建并运行隔离的 seekfs 服务。Linux 不需要下载 seekfs。详见 [CI 工作流](.github/workflows/ci.yml) 和 [第三方许可](THIRD_PARTY_NOTICES.md)。
+
+### Linux 容器测试
+
+在仓库根目录运行。PowerShell 入口会构建镜像并把结果写到 `dist/linux-verification`。
+
+```powershell
+.\tests\docker\run-linux-tests.ps1 -Profile full -Display all
+```
+
+也可用 Docker 命令。镜像构建需要网络，测试时只读挂载仓库，使用容器内的两个普通用户和独立显示会话。
+
+```sh
+docker build -f tests/docker/Dockerfile.linux-test -t deziromenu-linux-test:020 .
+docker run --rm --network=none -v "$PWD:/workspace:ro" \
+  -e TEST_PROFILE=full -e TEST_DISPLAY=all deziromenu-linux-test:020
+```
+
+`TEST_PROFILE` 可用 `quick`（默认，Go 短测试）和 `full`。`TEST_DISPLAY` 可用 `x11`（默认）、`wayland` 和 `all`。X11 使用 Xvfb，Wayland 使用 Weston。运行界面检查无需挂载日常桌面、真实的索引目录或用户主目录。容器不能完整复现各桌面的托盘、输入法、系统快捷键授权和文件管理器行为。
 
 [历史版本](CHANGELOG.md) · [回归测试索引](docs/ci-regression-policy.md) · [设计记录](docs/adr/) · [早期版本验收记录](docs/verification-report.md) · [基准数据集](docs/benchmarks/manifest.md)

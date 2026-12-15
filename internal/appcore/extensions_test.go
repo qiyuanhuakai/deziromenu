@@ -26,6 +26,10 @@ func extensionCoreEngine(t *testing.T, engine EngineClient) *Core {
 }
 func extensionCoreFixture(t *testing.T, engine EngineClient, program string) *Core {
 	t.Helper()
+	return extensionCoreWithState(t, engine, program, t.TempDir())
+}
+func extensionCoreWithState(t *testing.T, engine EngineClient, program, stateDir string) *Core {
+	t.Helper()
 	exe := filepath.Join(t.TempDir(), "deziromenu-worker")
 	if runtime.GOOS == "windows" {
 		exe += ".exe"
@@ -33,7 +37,7 @@ func extensionCoreFixture(t *testing.T, engine EngineClient, program string) *Co
 	if log, e := exec.Command("go", "build", "-tags", "moeluanojit", "-o", exe, program).CombinedOutput(); e != nil {
 		t.Fatal(e, string(log))
 	}
-	c, e := New(CoreOptions{Desktop: newMockDesktop(), Engine: engine, WorkerPath: exe, Paths: persistence.Paths{StateDir: t.TempDir()}, DisableReconnectLoop: true})
+	c, e := New(CoreOptions{Desktop: newMockDesktop(), Engine: engine, WorkerPath: exe, Paths: persistence.Paths{StateDir: stateDir}, DisableReconnectLoop: true})
 	if e != nil {
 		t.Fatal(e)
 	}

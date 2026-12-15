@@ -176,4 +176,46 @@ func TestPluginExamplesAndExplicitTargets(t *testing.T) {
 	if c.Snapshot().Preview != nil || c.workers.Stats().LuaPID != 0 {
 		t.Fatal("worker still active")
 	}
+
+	// Reopen the persisted catalog with an executable that records every
+	// launch, so a worker that exits between two snapshots is detectable.
+	c.Close()
+	t.Run("cold discovery", func(t *testing.T) {
+		reopened := extensionCoreWithState(t, nil, "../worker/testdata/reply", c.opts.Paths.StateDir)
+		marker := filepath.Join(filepath.Dir(reopened.workers.Path), "worker-starts")
+		if err := reopened.DispatchSync(Action{Type: ActionOpenSearch}); err != nil {
+			t.Fatal(err)
+		}
+		if err := reopened.DispatchSync(Action{Type: ActionSetQuery, Query: "> trim"}); err != nil {
+			t.Fatal(err)
+		}
+		if !reopened.Snapshot().CommandMode {
+			t.Fatal("not in command mode")
+		}
+		plugins, err := reopened.HandleMenu(t.Context(), menuapi.Request{Method: "plugins.list", Caller: command.CLI, Limit: 20})
+		if err != nil || len(plugins.Plugins) != 4 {
+			t.Fatal("plugins", plugins, err)
+		}
+		for _, p := range plugins.Plugins {
+			if !p.Enabled {
+				t.Fatal("lost enabled plugin", p.ID)
+			}
+		}
+		const id = "plugin.example.local-text.trim"
+		rows, err := reopened.HandleMenu(t.Context(), menuapi.Request{Method: "commands.list", Caller: command.CLI, Query: id, Limit: 10})
+		if err != nil || len(rows.Commands) != 1 || rows.Commands[0].ID != id {
+			t.Fatal(rows, err)
+		}
+		if _, err = os.Stat(marker); !os.IsNotExist(err) {
+			t.Fatal("discovery started a worker", err)
+		}
+		reply, err := reopened.HandleMenu(t.Context(), menuapi.Request{Method: "commands.invoke", Caller: command.CLI, Command: command.Request{ID: id, Args: map[string]any{"text": "hello"}}})
+		if err != nil || reply.Outcome == nil || reply.Outcome.Text != "ok" {
+			t.Fatal(reply, err)
+		}
+		reopened.Close()
+		if data, err := os.ReadFile(marker); err != nil || len(data) != 1 {
+			t.Fatal("expected exactly one worker for one action", data, err)
+		}
+	})
 }

@@ -1,0 +1,112 @@
+# v0.2.0 预览验收记录
+
+本页按开发规格 r1 的第 19、20 节追踪 53 项验收。阶段以通过检查并公开的 GitHub Release 为准。仅构建过的标签不作为下载来源。点开每阶段的发布说明可查看变化、升级路径和限制。
+
+| 阶段 | 实现范围 | 验证入口 |
+| --- | --- | --- |
+| E0、E1 | 版本、分发、Docker、命令目录、菜单服务、紧凑面板 | [Alpha.2](alpha.2.md) · [构建](https://github.com/qiyuanhuakai/deziromenu/actions/runs/49466401282) |
+| E2 | 文件引用、目录、收藏、保存搜索、独立预览 | [Alpha.2](alpha.2.md) |
+| E3 | 快捷链接、片段、模板和显式插入 | [Alpha.3](alpha.3.md) · [构建](https://github.com/qiyuanhuakai/deziromenu/actions/runs/49472365810) |
+| E4 | MoeLua、原生界面、插件、权限和工作进程 | [Alpha.5](alpha.5.md) · [构建](https://github.com/qiyuanhuakai/deziromenu/actions/runs/49480207903) |
+| E5、E6 | CLI、MCP、选择器、手动导入书签、目录工具、诊断和安装升级 | [Alpha.11](alpha.11.md) · [构建](https://github.com/qiyuanhuakai/deziromenu/actions/runs/49508605458) |
+
+## 如何阅读
+
+- 表中的“两端”表示 Windows amd64 和 Ubuntu 24.04 容器 amd64 上的自动测试。代码列的包名相对于 `internal/`，单元测试使用真实函数名。桌面流程见 [workflow](../../tests/desktop/workflow/main.go)，安装和升级步骤见[分发测试](../../tests/release/README.md)。
+- Windows 使用原生 Go 1.27.5 构建、独立桌面及 GitHub 托管测试机。实际安装、卸载、剪贴板与 Win32 文本框只在临时测试机操作。高权限宿主拒绝运行脚本，成功执行路径另在普通权限桌面验证。
+- Windows 任务栏单独启用 `DEZIROMENU_DESKTOP_TEST=1` 运行，只向临时测试按钮发送消息。主屏测试依次核对左、中、右和自定位置，避开现有控件并移除测试按钮。MCP 的普通权限联动另通过 `DEZIROMENU_TEST_BIN` 指向打包目录。
+- Linux 使用 [Docker 测试镜像](../../tests/docker/Dockerfile.linux-test)，在容器文件系统中以非 root 用户、隔离 HOME 和 XDG 目录运行。全量测试包含第二 UID、Xvfb 和独立 D-Bus、Weston headless、带输入席位的嵌套 Weston。测试阶段禁用外网。X11 和 Wayland 分别保留窗口截图与退出码。
+- 只对下表列出的路径给出结论。「降级」为已实现的手动替代操作。「未测」表示当前环境无法判断真实互操作性。Windows 真实整盘特权负载、真实 ARM64 设备和各 Linux 桌面的系统集成不在本轮结果中。
+
+## 搜索与文件
+
+| 编号 | 实现和检查内容 | 测试或脚本 | 平台与结果 |
+| --- | --- | --- | --- |
+| AC2-CMD-01 | appcore 在索引离线时提供应用、命令和链接 | `TestMenuWithoutIndex`、`TestTemplateInteractionsAndPrivacy` | 两端通过 |
+| AC2-CMD-02 | extension 核对四个示例，在全部启用后重启并枚举，进程启动次数为零 | `TestPluginExamplesAndExplicitTargets` | 两端通过 |
+| AC2-CMD-03 | command、query 区分来源、别名、盘符和路径 | `TestRoutesAndInvocation`、`TestWindowsDrivePathDisambiguation`、`TestDirectoryIsData` | 两端通过 |
+| AC2-CMD-04 | appcore 发新查询和退出页面均取消旧请求，丢弃延迟回复 | `TestSupersededProviderAfterWorkerStart` | 两端实进程通过 |
+| AC2-CMD-05 | ui/mygo 按稳定 ID 选择，原目标消失后 Enter 不误触 | `TestActionSheetKeyboardAndCompact`、`TestCoreStableSelectionEnterAndActionsHistoryFencing` | 两端通过 |
+| AC2-CMD-06 | ui/mygo 表单输入、列表分页、详情返回、Tab 和组合输入 | `TestExtensionEditorAndNavigation`、`TestLauncherUIViewsSeparatedSurfacesI18nAndIMEGuard` | 两端通过合成事件，系统输入法候选窗未测 |
+| AC2-UX-01 | appcore 和 ui/mygo 共享面板状态，隐藏、重开、启动台切换 | `TestCommandScopeAndNavigation`、`TestTabSwitchesLauncherAndCanRestoreFocusTraversal`、workflow | 两端通过 |
+| AC2-UX-02 | appcore 来源未就绪时仍可输入并先显示本地结果 | `TestMenuWithoutIndex`、`TestCoreEmptyInputScopeSwitchAndStaleQueryIsolation`、`TestContentFirstPageAndPartialPreview` | 两端通过，未用整盘计时 |
+| AC2-FILE-01 | desktop 将含中文、空格和特殊字符的文件及目录交给独立接收进程 | `windows-transfer.ps1`、`tests/desktop/transfer`、workflow | Windows、X11、带席位的 Weston 通过，第三方文件管理器未测 |
+| AC2-FILE-02 | ui/mygo 拖放只发复制请求，取消和接受均保留源与选择，换查询后作废 | `TestFileDragLifetime`、`workflow-drag.sh` | 两端手势通过，X11 跨进程通过，Windows、Wayland 真实外拖未测 |
+| AC2-FILE-03 | appcore 在交接前核对路径、对象和可读性，无效项提示并跳过 | `TestTransferInvalidation`、`TestSelectionBoundedAndStable` | 两端通过 |
+| AC2-DIR-01 | cmd/deziromenuctl 与 appcore 结构化传入路径，目录范围和查询分别处理 | `TestDirectoryIsData`、`TestDirectoryDispatch`、`TestParseFlags`、workflow | 两端通过，Explorer 和 Linux 文件管理器菜单实点未测 |
+| AC2-DIR-02 | appcore 标注未覆盖或失效位置，只经用户操作浏览本层 | `TestBrowseExplicitNonrecursiveAndStale`、`TestDirectoryDispatch` | 两端通过 |
+| AC2-FAV-01 | library 保存稳定引用，手动修复路径，重算日期并保留搜索设置 | `TestLibraryFavoriteAndRelocation`、`TestSavedSearchScopeAndOptions`、`TestPresetReevaluatesDates`、`TestCatalogAtomicRevisionsAndCorruption` | 两端通过 |
+
+## 链接、片段和预览
+
+| 编号 | 实现和检查内容 | 测试或脚本 | 平台与结果 |
+| --- | --- | --- | --- |
+| AC2-LNK-01 | library 对路径和查询参数分别编码，appcore 只在确认后打开，记录使用次数需另行开启 | `TestLinkComponents`、`TestTemplateInteractionsAndPrivacy`、`TestQuicklinkUsageOptIn` | 两端通过 |
+| AC2-LNK-02 | library 固定协议与主机，拒绝危险模板和 URI | `TestLinkComponents`、`TestTemplatesLimitsAndFields` | 两端通过 |
+| AC2-SNP-01 | library、ui/mygo 处理分组、别名、日期、变量校验和显式正文搜索 | `TestTemplateInteractionsAndPrivacy`、`TestSnippetSingleExpansionAndPrivateStore`、`TestExplicitSnippetTextButton` | 两端通过 |
+| AC2-SNP-02 | appcore 不提前读取剪贴板，不向搜索、导出或 MCP 泄露私密内容 | `TestBodySearchSkipsPrivateAndStale`、`TestMenuAccessRevisionsAndPrivacy`、`TestTemplateInteractionsAndPrivacy` | 两端通过 |
+| AC2-SNP-03 | desktop 复查焦点，不能安全插入时只复制 | `TestHostedWin32Paste`、`TestX11PasteTarget` | Windows 原生控件和 X11 通过，Wayland 降级为复制 |
+| AC2-PRV-01 | worker、extractor 预览文本、图片和提取的文档文字 | `TestIsolatedPreview`、`TestPoolWorkerPDFAndOOXML`、workflow | 两端通过，PDF 和 Office 不保留排版 |
+| AC2-PRV-02 | 识别超大图片、损坏文档和超限容器，限制解压和解码 | `TestIsolatedPreview`、`TestPDFExtractionAndClassifications_AC_TXT_02_03`、`TestOOXMLExtractionAndAntiAbuse_AC_TXT_02_03` | 两端通过 |
+| AC2-PRV-03 | appcore 跟踪目标变化，切换和关闭时取消旧任务，释放临时图像 | `TestRapidPreviewCancellationAndClose`、`TestPreviewTracksRevisionAndRejectsReplacedObject`、`TestHiddenPanelReleasesTransientContent`、workflow | 两端通过，桌面流程切换五次 |
+
+## Lua 与插件
+
+| 编号 | 实现和检查内容 | 测试或脚本 | 平台与结果 |
+| --- | --- | --- | --- |
+| AC2-LUA-01 | appcore、ui/mygo 显示文本、列表、表单和受限动作，校验会话及参数 | `TestNativeScriptLifecycle`、`TestExtensionEditorAndNavigation`、`TestPluginExamplesAndExplicitTargets` | 两端普通权限通过，高权限宿主禁止执行 |
+| AC2-LUA-02 | worker 限制指令和虚拟机分配，超时取消，宿主回调阻塞时仍能退出 | `TestRealLuaWorker`、`TestBlockedHostCallbackDoesNotBlockShutdown` | 两端通过，VM 预算不等于整个进程的内存上限 |
+| AC2-LUA-03 | worker 限制系统库、外部模块和宿主能力 | `TestRealLuaWorker`、`TestBrokerFences` | 两端通过 |
+| AC2-PLG-01 | extension 校验清单、归档路径、大小、重复文件和 API 版本 | `TestManifestArchive`、`TestReviewReloadsBytesAndRejectsChangedTrust` | 两端通过 |
+| AC2-PLG-02 | extension 原子安装、启用、更新、撤回授权、回退和移除 | `TestPluginLifecycle`、`TestReviewReloadsBytesAndRejectsChangedTrust` | 两端通过 |
+| AC2-PLG-03 | capfs 和 extension 核对授权根、目标身份及调用来源，拒绝越界与写入 | `TestAuthorizedObject`、`TestDeniedObjects`、`TestBrokerFences`、`TestDOSAliasGrantAndExclusions` | 两端通过，DOS 别名仅 Windows |
+| AC2-PLG-04 | extension 提交权限变化时撤销有效任务，校验返回时的版本 | `TestBrokerFences`、`TestMenuAccessRevisionsAndPrivacy`、`TestExplicitToolGrantsAndActiveRevocation` | 两端通过，单次授权消耗与主动撤权分开检查 |
+| AC2-PLG-05 | worker 拒绝损坏、重复、混合、错会话及超长回复，下一项可运行 | `TestInvalidWorkerExitAndRecovery`、`TestRealLuaWorker` | 两端独立子进程通过 |
+| AC2-PLG-06 | extension 记录测试进程的每次启动，执行一项命令只启动一个，结束后退出 | `TestPluginExamplesAndExplicitTargets`、`TestNativeScriptLifecycle` | 两端通过 |
+
+## CLI、MCP 与选择器
+
+| 编号 | 实现和检查内容 | 测试或脚本 | 平台与结果 |
+| --- | --- | --- | --- |
+| AC2-API-01 | cmd/deziromenuctl 保留旧版检索命令、退出码和独立 JSON 输出 | `TestAC_REL_03_HeadlessCLI`、`TestCLIHeadlessSearchSourcesAndDiagnostics`、`TestCLINoStartReturnsBackendUnavailable` | 两端通过 |
+| AC2-API-02 | menuapi、command 共用操作 ID 和参数，需交互时交还菜单，单独处理菜单离线 | `TestService`、`TestMenuWithoutIndex`、`TestRoutesAndInvocation`、`TestMenuToolsWithoutGUI` | 两端通过，显式启动另在安装流程验证 |
+| AC2-MCP-01 | mcpserver 仅用标准流握手、列举工具、执行与取消 | `TestStdio`、`TestExplicitToolGrantsAndActiveRevocation` | 两端通过 |
+| AC2-MCP-02 | mcppolicy、capfs 限定目录、正文和返回字段，禁止泄露全局计数与路径 | `TestSearchScopeNeverLeaksGlobalMetadata`、`TestStdioIndexProjection`、`TestDirectoryAccessIsPerRequest` | Linux DZN2 和 Windows 普通模式 SeekFS 实索引通过 |
+| AC2-MCP-03 | appcore、mcpserver 不因客户端自报身份授予权限，插件还需单独授权 | `TestMenuAccessRevisionsAndPrivacy`、`TestExplicitToolGrantsAndActiveRevocation` | 两端通过 |
+| AC2-MCP-04 | 策略变更阻断在途调用和旧分页，离线时不升权 | `TestExplicitToolGrantsAndActiveRevocation`、`TestStdioIndexProjection`、`TestMenuToolsWithoutGUI` | 两端验证服务中途退出、旧授权失效和禁止重启 |
+| AC2-SEL-01 | selector 保留原行、空行和重名项的索引 | `TestFrameAndOriginalIndices`、`windows-selector.ps1`、`selector.sh` | Windows 和 Linux 容器通过 |
+| AC2-SEL-02 | selector 处理 Esc、输入限制和无图形环境，独立于常用菜单 | `TestRejectRatherThanTruncate`、`TestSelectorConsoleErrors`、`windows-selector.ps1`、`selector.sh` | Windows、X11、Weston 按能力验证 |
+
+## 有限集成、资源与发布
+
+| 编号 | 实现和检查内容 | 测试或脚本 | 平台与结果 |
+| --- | --- | --- | --- |
+| AC2-WEB-01 | library 解析用户选定的 HTML，检查重复与不安全链接，预览确认后合并 | `TestBookmarksReviewAtomicImport`、`TestBookmarkInputLimits`、`TestBookmarksRequireLivePreview`、workflow | 两端通过 |
+| AC2-DLG-01 | appcore 提供「跳转到目录」，核对当前文件及目录，展示降级原因 | `TestJumpFallbackFileAndDirectory`、workflow | 两端手动降级通过，可复制路径或打开目录。无通用第三方对话框控制 |
+| AC2-EXT-01 | gittool 校验用户选择的可执行文件、摘要和固定参数。appcore 临时浏览仅查看本层 | `TestGitProbeMissingAndBounded`、`TestGitVersionExplicitGrant`、`TestBrowseExplicitNonrecursiveAndStale` | 两端通过，Git 示例只执行 `git --version` |
+| AC2-RES-01 | worker、ui/mygo 取消旧任务，隐藏后释放画面和表单，诊断按需刷新 | `TestHiddenPanelReleasesTransientContent`、`TestTaskDiagnosticsManualFreshness`、`TestLowPresetReleasesWorkersAndKeepsLauncher`、workflow | 两端通过，无新增空闲常驻进程 |
+| AC2-REL-01 | persistence 兼容旧状态，安装、拒绝降级和保留数据 | `TestAC_REL_01_ConfigMigrationAndCrossOSExport`、`profile.py`、`windows-upgrade.ps1`、`linux-packages.sh` | 两端迁移测试通过，真实升级按发布批次记录 |
+| AC2-REL-02 | packaging 检查应用、无界面 CLI、索引服务、worker、许可、文档及示例 | `check-linux-assets.sh`、`windows-upgrade.ps1`、`TestAC_REL_03_HeadlessCLI` | 两架构打包，amd64 运行，ARM64 仅交叉构建与静态检查 |
+| AC2-REL-03 | desktop 热键、传输、驻留按钮和输入事件 | `TestX11Gestures`、`TestX11Taskbar`、`TestSecondaryBarVisibility`、`TestDesktopButton`、`desktop.sh` | X11 容器通过。Windows 主屏已测四种位置和两种点击，副屏仅几何测试。Wayland 权限、系统托盘、桌面定位和输入法未在实体 Linux 桌面验证 |
+| AC2-REL-04 | 退出时停止插件、预览、已排队任务和相应安装目录中的进程 | `TestUpgradeClosesActiveAndQueuedWorker`、`TestInstallationLifetime`、`TestInstallerSignalScope`、`TestUpgradeRetiresOnlyProbedSession` | 两端通过，特权服务交接另按进程归属判断 |
+| AC2-VER-01 | release、updater 比较预览序号、渠道、草稿与正式版顺序 | `TestVersion`、`TestPreviewChannel`、`TestUpgradeSequence`、`check-versions.sh` | 两端通过。RC 到正式版测试只验证排序和通道 |
+| AC2-VER-02 | updater 绑定精确标签、工作流、仓库、证书、文件名及摘要。拒绝校验失败和中途退出预览 | `TestAttestedRelease`、`TestReleaseProvenance`、`TestDownloadIntegrityAndCancellation` | Windows amd64 真实签署文件回放，最后的启动安装器动作由测试接管 |
+| AC2-VER-03 | release 统一 PE、DEB、RPM 与 Arch 元数据 | `TestVersion`、`windows-upgrade.ps1`、`linux-packages.sh`、`check-versions.sh` | 用包管理工具核对版本和内容，实包结果按批次记录 |
+| AC2-LNX-01 | 使用容器内文件、两个 UID 和真实 IPC，拒绝跨用户请求并验证撤权 | `run-linux-tests.sh`、`menu.sh`、`TestService`、`TestStdioIndexProjection`、`TestRealLuaWorker` | Ubuntu 非 root 容器通过 |
+| AC2-LNX-02 | 显式连接 X11 和 Wayland，窗口、选择器、传输、预览和退出出错时返回非零 | `desktop.sh`、workflow、`tests/desktop/transfer` | Xvfb、Weston 通过。剪贴板另在带输入席位的 Weston 测试 |
+| AC2-LNX-03 | 测试容器安装、升级和卸载 DEB，验证源、条目与用户设置保留 | `linux-packages.sh`、`profile.py` | 每批用签署的 amd64 包验证。RPM、Arch 另用相应工具核对构建和清单 |
+
+## 性能与兼容性补充
+
+- Windows 保留 SeekFS 服务所有权、磁盘索引和按设置回收的策略。`TestRealSeekFSWalkService` 启动普通模式服务，`TestHiddenReleaseDelayAndCancellation` 核对回收延迟，`TestCoreNTFSHelperStatusAndSourceModeToggle` 检查状态切换。NTFS 回放的树更新用小型输入核对顺序和增量。未主动请求 UAC，也未重新扫描用户系统盘。
+- Linux 的 `TestIdleReturnsMappedPagesAndPreservesReader`、`TestLinuxPauseDuringExtractionAndRestore`、`TestLinuxCachedTreeOfflineEditsAndLiveWatches` 分别覆盖缓存、提取暂停恢复和目录变更。未测长期常驻时各桌面的工作集。
+- 更新默认留在稳定通道。从 v0.1.10 首次加入预览须手动下载并验证。新配置按需建立，隐私和授权分别管理。关闭预览不会自动回退。跨版本操作前建议备份，安装器拒绝降级时保留当前版本。没有给 Windows 安装包添加自签名或 Authenticode 发布者签名。
+
+## 功能冻结与分发结果
+
+### [Alpha.11](https://github.com/qiyuanhuakai/deziromenu/releases/tag/v0.2.0-alpha.11)
+
+- Windows amd64 托管机分别从 v0.1.10 与 Alpha.5 升级。验证了安装后的启动和菜单通信、拒绝降级、文件仍被占用时中止、重装和卸载。使用本地普通权限的隔离桌面补测了 Lua，未操作用户的安装目录。
+- Ubuntu 24.04 amd64 两个独立容器分别从 v0.1.10 与 Alpha.5 升级 DEB，检查启动、数据保留和卸载。RPM 核对元数据及内容。Arch 从标签源码执行 `makepkg`，检查包版本、程序、工作进程、文档和示例。双用户、Xvfb、Weston 和截图归档均通过。
+- 以 GitHub Actions 的签名清单逐项核对两架构的八个分发文件。公开后核对十个资产的文件名、长度和摘要，用公开元数据回放 Alpha.5 的预览更新，校验到锁定安装包交接。安装包实测与回放分开进行。
+- Windows 普通扫描的小样本含 24 个文本文件。暂停后先观察 4 秒，再清理缓存并观察 5 秒。同一 SeekFS 进程的工作集从 35.39 MiB 降到 0.46 MiB，后者私有提交量为 58.93 MiB。两段采样未观察到新增 CPU 时间、缺页或文件写入。后续查询和增量恢复复用了同一进程，显式卸载后退出。这组短时结果仅用于核对暂停与回收行为，不能推算整盘 NTFS 负载。

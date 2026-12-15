@@ -1,8 +1,14 @@
 # DeziroMenu 安装与验证
 
+## 选择版本
+
+从[发布页](https://github.com/qiyuanhuakai/deziromenu/releases)选择稳定版或标注为 Pre-release 的预览版。下文的 `<版本>` 取自标签，去掉开头的 `v`，保留完整后缀。程序、安装器和证明要来自同一份 Release。不要按源码标签猜测可安装版本。
+
+稳定通道默认不显示预览。v0.1.10 用户首次加入预览需手动安装并验证。若要继续接收预览，请在新版的「软件更新」中选择预览通道。关闭后不会自动降级。升级前建议备份配置、历史和收藏。若发现数据版本过新，请恢复对应备份或切回支持该格式的程序。
+
 ## Windows 11
 
-根据设备架构选择 `deziromenu-0.1.10-windows-amd64-setup.exe` 或 `deziromenu-0.1.10-windows-arm64-setup.exe`。安装到当前用户目录。开始菜单提供搜索和启动台两个入口。旧版仍在运行时，建议先从托盘退出旧版再安装。卸载保留 `%LOCALAPPDATA%\DeziroMenu` 的配置和数据。
+根据设备架构选择 `deziromenu-<版本>-windows-amd64-setup.exe` 或 `deziromenu-<版本>-windows-arm64-setup.exe`。安装到当前用户目录。开始菜单提供搜索和启动台两个入口。旧版仍在运行时，建议先从托盘退出旧版再安装。卸载保留 `%LOCALAPPDATA%\DeziroMenu` 的配置和数据。
 
 | 文件 | 用途 |
 | --- | --- |
@@ -10,10 +16,11 @@
 | `deziromenuctl.exe` | 命令行 |
 | `deziromenud.exe` | 用户会话的 IPC 接口，也提供单独提权的会话控制入口 |
 | `seekfs.exe` | 目录、NTFS 和正文索引服务 |
+| `deziromenu-worker.exe` | 按需启动的预览和 Lua 工作进程 |
 
 首次运行可以直接使用启动台。需要文件搜索时，在“搜索位置与索引”里添加目录。每次运行首次打开面板时，若没有可复用的特权会话，会先询问是否启用 NTFS 加速。点“是”才会出现 Windows 管理员授权提示。点“否”、按 Esc 或关闭弹窗后，可在设置中手动启用。自动模式未获授权时只在系统盘个人目录中搜索。选择普通扫描可以指定其他目录。正文仅在所选目录内以普通权限索引。
 
-v0.1.10 会在托盘退出时结束本应用的索引工作进程，默认只保留轻量的提权会话供下次启动复用。勾选“退出时停止本应用启动的特权服务”后也会结束该会话。独立安装的 seekfs 由其管理员维护。
+从托盘退出时，程序会结束本应用的索引工作进程，默认只保留轻量的提权会话供下次启动复用。勾选“退出时停止本应用启动的特权服务”后也会结束该会话。独立安装的 seekfs 由其管理员维护。
 
 在“设置 → 性能”中选择运行方式。切换档位自动保存，高级参数单独保留。
 
@@ -29,16 +36,25 @@ v0.1.10 会在托盘退出时结束本应用的索引工作进程，默认只保
 
 ### 验证来源
 
-v0.1.10 的安装包和 SHA256SUMS.txt 由 GitHub Actions 使用 Sigstore 签署构建证明。Windows 版本没有 Authenticode 签名，系统可能显示未知发布者。v0.1.9 可直接在应用内更新。
+发布文件与 SHA256SUMS.txt 使用 GitHub Actions 的 Sigstore 构建证明。Windows 安装包没有 Authenticode 发布者签名，系统可能显示未知发布者。请在运行安装器前核对证明与摘要。
+
+下载安装包、`SHA256SUMS.txt` 和 `deziromenu-<版本>.sigstore.json` 到同一目录。以下命令适用于 PowerShell 和 GitHub CLI。按提示输入完整版本，例如 `0.1.10` 或预览标签中 `v` 之后的全部字符。ARM64 用户把 `amd64` 换成 `arm64`。
 
 ```powershell
-$file = '.\deziromenu-0.1.10-windows-amd64-setup.exe'
-Get-FileHash -LiteralPath $file -Algorithm SHA256
-gh attestation verify $file --repo qiyuanhuakai/deziromenu --source-ref refs/tags/v0.1.10
-gh attestation verify .\SHA256SUMS.txt --repo qiyuanhuakai/deziromenu --source-ref refs/tags/v0.1.10 --bundle .\deziromenu-0.1.10.sigstore.json
+$version = Read-Host '版本号（不含 v）'
+$file = "deziromenu-$version-windows-amd64-setup.exe"
+$bundle = "deziromenu-$version.sigstore.json"
+foreach ($asset in @('SHA256SUMS.txt', $file)) {
+    gh attestation verify $asset --repo qiyuanhuakai/deziromenu --source-ref "refs/tags/v$version" --bundle $bundle
+    if ($LASTEXITCODE) { throw "构建证明验证失败 $asset" }
+}
+$hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
+if ((Get-Content -LiteralPath 'SHA256SUMS.txt') -notcontains "$hash  $file") {
+    throw '安装包摘要或文件名不匹配'
+}
 ```
 
-最后一条命令需要 GitHub CLI 和工作流为该文件生成的[构建证明](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations)。证明用于核对仓库与构建来源。Windows 对发布者的信任由代码签名证书链决定。遇到旧版自签证书不受信任，请核对来源并获取受信任的签名版本，避免将随包提供的证书加入根信任库。v0.1.8 的应用内更新要求系统信任 EXE 签名，升级到修复版需要先手动安装一次。从 v0.1.9 起，应用会先用内置的 Sigstore 公共信任根验证 GitHub Actions 构建证明，核对仓库、发布工作流、标签、架构、文件名和 SHA-256，再停掉后台并启动安装程序。验证失败时保留正在运行的应用。用户无需安装 GitHub CLI。
+手动验证使用工作流为对应文件生成的[构建证明](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations)。证明用于核对仓库与构建来源。Windows 对发布者的信任由代码签名证书链决定。遇到旧版自签证书不受信任，请核对来源并获取受信任的签名版本，避免将随包提供的证书加入根信任库。v0.1.8 的应用内更新要求系统信任 EXE 签名，升级到修复版需要先手动安装一次。从 v0.1.9 起，应用会先用内置的 Sigstore 公共信任根验证 GitHub Actions 构建证明，核对仓库、发布工作流、标签、架构、文件名和 SHA-256，再停掉后台并启动安装程序。验证失败时保留正在运行的应用。用户无需安装 GitHub CLI。
 
 维护者更新信任根时，使用 `gh attestation trusted-root` 获取已验证的根，选取包含 `https://rekor.sigstore.dev` 的公共实例并更新 `internal/updater/sigstore-public-root.json`，再运行 Windows 更新验签测试。
 
@@ -57,14 +73,15 @@ GitHub Actions 的 `v*` 标签构建要求标签匹配版本，签署全部发�
 
 ## Linux
 
-需要 GTK 4.14 以上。Debian、Ubuntu 和 Linux Mint 可选择 `amd64` 或 `arm64` 的 deb。安装后提供 `deziromenu`、`deziromenuctl`、`deziromenud` 和隔离正文提取进程 `deziromenu-extractor`。
+需要 GTK 4.14 以上。Debian、Ubuntu 和 Linux Mint 可选择 `amd64` 或 `arm64` 的 deb。安装后提供 `deziromenu`、`deziromenuctl`、`deziromenud`、正文提取进程 `deziromenu-extractor` 和预览及脚本进程 `deziromenu-worker`。使用已下载的包时，先核对构建证明和摘要，再由系统包管理器安装。以下命令适用于从源码构建的场景。
 
 ```sh
 ARCH=amd64 bash packaging/linux/build-deb.sh
-sudo apt install ./dist/deziromenu_0.1.10_amd64.deb
+version=$(go run ./scripts/version.go)
+sudo apt install "./dist/deziromenu_${version}_amd64.deb"
 ```
 
-RPM 构建说明见 `packaging/linux/deziromenu.spec`，Arch 构建文件在 `packaging/linux/aur/`。Linux 使用用户权限扫描、inotify 监听和本地索引。若桌面限制全局快捷键，可将 `deziromenu --search` 和 `deziromenu --launchpad` 绑定到系统快捷键。Wayland 面板集成还取决于桌面环境和 `libgtk4-layer-shell.so.0`。
+RPM 构建说明见 `packaging/linux/deziromenu.spec`，Arch 预览在应用内提供对应发布页的 `PKGBUILD` 链接。用发布附件中的构建配方和源文件摘要，运行前检查内容与证明。仓库中的 `packaging/linux/aur/` 为打包模板。Linux 使用用户权限扫描、inotify 监听和本地索引。若桌面限制全局快捷键，可将 `deziromenu --search` 和 `deziromenu --launchpad` 绑定到系统快捷键。Wayland 面板集成还取决于桌面环境和 `libgtk4-layer-shell.so.0`。
 
 ## 快捷操作
 

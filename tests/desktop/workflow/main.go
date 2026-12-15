@@ -16,7 +16,6 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/qiyuanhuakai/deziromenu/internal/appcore"
 	"github.com/qiyuanhuakai/deziromenu/internal/client"
-	"github.com/qiyuanhuakai/deziromenu/internal/command"
 	"github.com/qiyuanhuakai/deziromenu/internal/desktop"
 	"github.com/qiyuanhuakai/deziromenu/internal/desktop/native"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
@@ -300,16 +299,26 @@ func exercise(ctx context.Context, c *appcore.Core, view *mygoui.LauncherUI, w *
 		}
 		do(appcore.Action{Type: appcore.ActionExtension, Extension: a})
 	}
-	run(appcore.ExtensionAction{Op: "new"})
-	m := c.Snapshot().ExtensionSheet.Plugin.Manifest
-	m.Commands[0].Kind = command.View
+	// Import the actual source shown in the editor. Never mutate the
+	// manifest slice from the published snapshot.
+	const program = `local m = require("deziromenu")
+function run(args)
+    local item = {id="one", title="测试结果"}
+    item.actions = {{id="enter", title="Enter"}}
+    return m.result.list{items={item}}
+end`
+	source := filepath.Join(filepath.Dir(path), "demo.lua")
+	check(os.WriteFile(source, []byte(program), 0600))
+	run(appcore.ExtensionAction{Op: "list"})
+	run(appcore.ExtensionAction{Op: "import", Path: source})
+	imported := wait("script import", func(v appcore.ViewModel) bool { return !v.ExtensionBusy && v.ExtensionSheet != nil }).ExtensionSheet
+	check(os.Remove(source))
+	assert(imported.Page == "edit" && imported.Code == program && imported.Result.Type == "", "unexpected execution on import")
+	m := imported.Plugin.Manifest
 	run(appcore.ExtensionAction{Op: "test", Manifest: m, Code: `function run(a) while true do end end`})
 	run(appcore.ExtensionAction{Op: "cancel"})
 	assert(!c.Snapshot().ExtensionBusy, "cancel did not reset busy state")
-	run(appcore.ExtensionAction{Op: "test", Manifest: m, Code: `local m=require("deziromenu")
-function run(a)
- return m.result.list{items={{id="one",title="测试结果",actions={{id="enter",title="Enter"}}}}}
-end`})
+	run(appcore.ExtensionAction{Op: "test", Manifest: m, Code: imported.Code})
 	v = wait("script", func(v appcore.ViewModel) bool { return !v.ExtensionBusy && v.ExtensionSheet != nil })
 	s := v.ExtensionSheet
 	assert(s.Error == "" && len(s.Result.Items) == 1 && s.Result.Items[0].Title == "测试结果", "script failed: "+s.Error)

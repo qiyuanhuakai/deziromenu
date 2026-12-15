@@ -12,6 +12,18 @@ import (
 )
 
 func main() {
+	// The supervisor sets the working directory to this test executable's
+	// temporary directory. Count launches, including short-lived processes.
+	f, err := os.OpenFile("worker-starts", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+	if err != nil {
+		os.Exit(2)
+	}
+	if _, err = f.Write([]byte{1}); err != nil {
+		os.Exit(2)
+	}
+	if err = f.Close(); err != nil {
+		os.Exit(2)
+	}
 	sc := bufio.NewScanner(os.Stdin)
 	if !sc.Scan() {
 		os.Exit(2)
@@ -28,8 +40,16 @@ func main() {
 			Args    map[string]any `json:"args"`
 		} `json:"params"`
 	}
-	if json.Unmarshal(sc.Bytes(), &job) != nil || job.ID == "" {
-		os.Exit(2)
+	for {
+		if json.Unmarshal(sc.Bytes(), &job) != nil || job.ID == "" {
+			os.Exit(2)
+		}
+		if job.Method != "module" {
+			break
+		}
+		if !sc.Scan() {
+			os.Exit(2)
+		}
 	}
 	prefix := fmt.Sprintf(`{"v":1,"id":%q,`, job.ID)
 	good := prefix + `"method":"result","result":{"outcome":{"type":"text","text":"ok"}}}`
@@ -72,7 +92,7 @@ func main() {
 		fmt.Println(good)
 		sc.Scan()
 		os.Exit(17)
-	case "ok":
+	case "ok", "trim":
 		fmt.Println(good)
 	default:
 		os.Exit(2)

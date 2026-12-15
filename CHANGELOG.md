@@ -2,6 +2,16 @@
 
 All notable changes to DeziroMenu are documented in this file.
 
+## [0.2.0 preview]
+
+- Switch between compact search and the full launcher, find commands with `>`, and open actions with Ctrl+K. Save searches, favorite stable targets and repair broken paths.
+- Search inside a folder, copy native file references, drag multiple results and preview documents or images in a temporary worker. Open unindexed folders one level at a time.
+- Create Quicklinks and snippets, review HTML bookmarks before import and opt into local usage order per link. Template expansion and clipboard access require user actions.
+- Run on-demand MoeLua commands and local plugins with host-rendered forms, scoped grants and cancellation. Include the SDK, example plugins and a separate worker in each installer.
+- Add a user-scoped menu API, CLI command discovery, a one-shot selector and local MCP over stdio. Data access and command invocation start disabled.
+- Pause idle Windows SeekFS replay independently of cache cleanup, bound journal processing and preserve the ordinary service across searches. Improve Linux index recovery, X11 gestures and panel placement.
+- Check preview channels, package order and GitHub Actions provenance before updating. Stable users must opt into previews, with a manual first install from v0.1.10. See [verification and platform limitations](docs/preview/verification.md).
+
 ## [0.1.10] - 2026-12-14
 
 - Keep private Windows search workers open when the panel is hidden. Pause USN replay, directory refresh and document extraction, then catch up on changes when searching again.

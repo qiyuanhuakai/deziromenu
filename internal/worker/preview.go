@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/qiyuanhuakai/deziromenu/internal/command"
@@ -11,8 +12,9 @@ import (
 )
 
 const (
-	PreviewTextLimit = 256 << 10
-	ThumbnailEdge    = 384 // at most 768 KiB in a base64 JSONL frame
+	ArchiveEntryLimit = 100
+	PreviewTextLimit  = 256 << 10
+	ThumbnailEdge     = 384 // at most 768 KiB in a base64 JSONL frame
 )
 
 func SourceRevision(id platform.FileIdentity) string {
@@ -39,6 +41,10 @@ func (p *Preview) Validate(j Job) error {
 	}
 	switch p.Kind {
 	case "text", "extracted":
+	case "archive":
+		if j.Folder || !strings.EqualFold(filepath.Ext(j.File), ".zip") || strings.Count(p.Text, "\n") >= ArchiveEntryLimit {
+			return command.ErrInvalid
+		}
 	case "folder":
 		if !j.Folder {
 			return command.ErrDenied

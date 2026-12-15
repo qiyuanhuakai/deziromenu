@@ -15,13 +15,16 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/qiyuanhuakai/deziromenu/internal/command"
 	"github.com/qiyuanhuakai/deziromenu/internal/engine/platform"
 	"github.com/qiyuanhuakai/deziromenu/internal/extractor"
 	"github.com/qiyuanhuakai/deziromenu/internal/worker"
+	_ "golang.org/x/image/bmp"
 	"golang.org/x/image/draw"
+	_ "golang.org/x/image/tiff"
 	_ "golang.org/x/image/webp"
 )
 
@@ -79,7 +82,7 @@ func list(ctx context.Context, path string, p *worker.Preview) {
 			p.Truncated = true
 			break
 		}
-		name := strings.NewReplacer("\n", "⏎", "\r", "⏎", "\t", " ").Replace(strings.ToValidUTF8(entry.Name(), "�"))
+		name := displayName(entry.Name(), p)
 		if entry.IsDir() {
 			name += "/"
 		}
@@ -93,20 +96,31 @@ func extract(ctx context.Context, path string, p *worker.Preview) {
 	capBytes := int64(1 << 20)
 	kind := "text"
 	switch ext {
-	case ".png", ".jpg", ".jpeg", ".webp", ".gif":
+	case ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff":
 		kind = "image"
+		capBytes = 16 << 20
+	case ".zip":
+		kind = "archive"
 		capBytes = 16 << 20
 	case ".html", ".htm", ".pdf", ".docx", ".pptx", ".xlsx":
 		kind = "extracted"
 		capBytes = 32 << 20
-	case ".txt", ".md", ".markdown", ".json", ".jsonl", ".yaml", ".yml", ".csv", ".tsv", ".log", ".xml", ".toml", ".ini", ".go", ".py", ".rs", ".sh", ".lua", ".cpp", ".cc", ".c", ".h", ".hpp", ".kt", ".cs", ".java", ".php", ".js", ".jsx", ".ts", ".tsx", ".vue", ".css", ".sql", ".rb", ".ps1", ".bat", ".conf", ".cfg", ".tex", ".diff", ".patch", ".srt", ".vtt", ".gitignore", ".svg":
+	case ".txt", ".md", ".markdown", ".json", ".jsonl", ".yaml", ".yml", ".csv", ".tsv", ".log", ".xml", ".toml", ".ini", ".go", ".py", ".rs", ".sh", ".lua", ".cpp", ".cc", ".c", ".h", ".hpp", ".kt", ".cs", ".java", ".php", ".js", ".jsx", ".ts", ".tsx", ".vue", ".css", ".sql", ".rb", ".ps1", ".bat", ".conf", ".cfg", ".tex", ".diff", ".patch", ".srt", ".vtt", ".gitignore", ".svg", ".swift", ".kts", ".mjs", ".cjs", ".csproj", ".lock", ".mod", ".sum", ".zig", ".dart", ".scss", ".less", ".gradle", ".rst", ".org", ".properties", ".cmake", ".editorconfig", ".gitattributes":
 	default:
-		p.Error = "format_unsupported"
-		return
+		switch strings.ToLower(filepath.Base(path)) {
+		case "readme", "license", "licence", "copying", "notice", "changelog", "makefile", "dockerfile":
+		default:
+			p.Error = "format_unsupported"
+			return
+		}
 	}
 	r, status, _, err := extractor.OpenAndReadVerified(ctx, path, filepath.Dir(path), capBytes, kind != "text")
 	if status != extractor.StatusOK || err != nil || r == nil {
 		p.Error = string(status)
+		return
+	}
+	if kind == "archive" {
+		archiveList(ctx, r.Data, p)
 		return
 	}
 	if kind == "image" {
@@ -170,6 +184,68 @@ func extract(ctx context.Context, path string, p *worker.Preview) {
 		p.Text = p.Text[:len(p.Text)*3/4]
 		p.Truncated = true
 	}
+}
+
+// Directory names are display text. Do not let controls in one entry look
+// like extra entries, or allow a single ZIP name to exhaust the text budget.
+func displayName(name string, p *worker.Preview) string {
+	var line strings.Builder
+	for _, r := range name {
+		if line.Len() >= 512 {
+			line.WriteRune('…')
+			p.Truncated = true
+			break
+		}
+		switch {
+		case r == '\n' || r == '\r' || r == '\u2028' || r == '\u2029':
+			r = '⏎'
+		case unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r):
+			r = '�'
+		}
+		line.WriteRune(r)
+	}
+	return line.String()
+}
+
+// Bound the central directory *while* archive/zip parses it, before the
+// number of entries is available. Never decompress or open a member.
+type directoryReader struct {
+	*bytes.Reader
+	left int
+}
+
+func (r *directoryReader) ReadAt(b []byte, offset int64) (int, error) {
+	r.left -= len(b)
+	if r.left < 0 {
+		return 0, command.ErrLimit
+	}
+	return r.Reader.ReadAt(b, offset)
+}
+
+func archiveList(ctx context.Context, data []byte, p *worker.Preview) {
+	r := &directoryReader{bytes.NewReader(data), 1 << 20}
+	z, err := zip.NewReader(r, int64(len(data)))
+	if r.left < 0 || (z != nil && len(z.File) > extractor.DefaultMaxZIPEntries) {
+		p.Error = "size_exceeded"
+		return
+	}
+	if err != nil {
+		p.Error = "corrupted"
+		return
+	}
+	p.Kind = "archive"
+	var lines []string
+	for i, f := range z.File {
+		if ctx.Err() != nil {
+			return
+		}
+		if i == worker.ArchiveEntryLimit {
+			p.Truncated = true
+			break
+		}
+		lines = append(lines, displayName(f.Name, p))
+	}
+	p.Text = strings.Join(lines, "\n")
 }
 
 func thumbnail(b []byte, p *worker.Preview) {

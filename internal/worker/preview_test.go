@@ -1,6 +1,7 @@
 package worker_test
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"errors"
@@ -17,6 +18,8 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/command"
 	"github.com/qiyuanhuakai/deziromenu/internal/engine/platform"
 	"github.com/qiyuanhuakai/deziromenu/internal/worker"
+	"golang.org/x/image/bmp"
+	"golang.org/x/image/tiff"
 )
 
 func TestIsolatedPreview(t *testing.T) {
@@ -80,7 +83,72 @@ func TestIsolatedPreview(t *testing.T) {
 			t.Fatal(name, "missing fallback")
 		}
 	}
+	for _, name := range []string{"README", "Dockerfile", "tool.mod", "file.kts"} {
+		if p := read(put(name, []byte("raw {clipboard}")), "text"); p.Text != "raw {clipboard}" {
+			t.Fatal("lost source contents", name)
+		}
+	}
 	var b bytes.Buffer
+	small := image.NewRGBA(image.Rect(0, 0, 23, 17))
+	if e := bmp.Encode(&b, small); e != nil {
+		t.Fatal(e)
+	}
+	if p := read(put("task.BMP", b.Bytes()), "image"); p.Width != 23 || p.Height != 17 {
+		t.Fatal("BMP")
+	}
+	b.Reset()
+	if e := tiff.Encode(&b, small, nil); e != nil {
+		t.Fatal(e)
+	}
+	if p := read(put("task.tiff", b.Bytes()), "image"); p.Width != 23 || p.Height != 17 {
+		t.Fatal("TIFF")
+	}
+	b.Reset()
+	z := zip.NewWriter(&b)
+	for i := range worker.ArchiveEntryLimit + 1 {
+		name := fmt.Sprintf("sub/entry-%03d.txt", i)
+		switch i {
+		case 0:
+			name = "test\nline\u202e.txt"
+		case 1:
+			name = strings.Repeat("大", 3000)
+		}
+		w, e := z.Create(name)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if _, e = w.Write([]byte("NOT-THE-CONTENT")); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if e := z.Close(); e != nil {
+		t.Fatal(e)
+	}
+	arch := put("directory.ZIP", b.Bytes())
+	listing := read(arch, "archive")
+	if !listing.Truncated || len(strings.Split(listing.Text, "\n")) != worker.ArchiveEntryLimit || !strings.Contains(listing.Text, "test⏎line�.txt") || !strings.Contains(listing.Text, "sub/entry-099.txt") || strings.Contains(listing.Text, "NOT-THE-CONTENT") || !utf8.ValidString(listing.Text) {
+		t.Fatal("bad ZIP directory")
+	}
+	arch.File = filepath.Join(root, "unrelated.txt")
+	listing.Name = "unrelated.txt"
+	if listing.Validate(arch) == nil {
+		t.Fatal("accepted a directory with wrong extension")
+	}
+	b.Reset()
+	z = zip.NewWriter(&b)
+	for i := range 24 {
+		_, e := z.Create(fmt.Sprint(i) + strings.Repeat("zip", 20000))
+		if e != nil {
+			t.Fatal(e)
+		}
+	}
+	if e := z.Close(); e != nil {
+		t.Fatal(e)
+	}
+	if q := read(put("excess.zip", b.Bytes()), "metadata"); q.Error != "size_exceeded" {
+		t.Fatal("unbounded ZIP directory", q.Error)
+	}
+	b.Reset()
 	_ = png.Encode(&b, image.NewRGBA(image.Rect(0, 0, 600, 600)))
 	pic := put("image.png", b.Bytes())
 	p := read(pic, "image")

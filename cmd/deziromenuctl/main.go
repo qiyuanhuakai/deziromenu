@@ -355,6 +355,7 @@ func cmdSearch(cfg cliConfig, args []string) int {
 	defer cancel()
 
 	batch, err := cli.Search(ctx, protocol.SearchParams{
+		Background:       true,
 		QuerySequence:    1,
 		Scope:            scope,
 		RawQuery:         qStr,

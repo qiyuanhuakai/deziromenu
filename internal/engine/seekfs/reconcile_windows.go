@@ -27,6 +27,11 @@ type route struct {
 
 func (e *Engine) run() {
 	defer close(e.done)
+	defer func() {
+		e.mu.Lock()
+		e.stopTemporaryWakeLocked()
+		e.mu.Unlock()
+	}()
 	defer func() { e.walk.stop() }()
 	timer := time.NewTimer(time.Hour)
 	defer timer.Stop()
@@ -39,13 +44,8 @@ func (e *Engine) run() {
 		}
 		e.mu.Lock()
 		if e.parked {
-			// Never wake a sleeping index just to retry a failed idle RPC.
-			retry := e.idleRequested
-			remote, walk, trim, unload := e.remote, e.walkEndpoint, e.trimIdle, e.unloadIdle
 			e.mu.Unlock()
-			if retry {
-				e.pauseWorkers(timer, remote, walk, trim, unload)
-			}
+			e.pauseWorkers(timer, e.profile.controlRequest)
 			continue
 		}
 		deferContent := e.contentSleeping
@@ -76,9 +76,7 @@ func (e *Engine) run() {
 			e.finishResumeLocked(deferContent)
 		}
 		if e.idleRequested && cfg.Revision == e.cfg.Revision && e.canParkLocked() {
-			remote, walk, trim, unload := e.remote, e.walkEndpoint, e.trimIdle, e.unloadIdle
 			e.parked = true
-			e.idleRequested = false
 			e.contentSleeping = e.contentSleeping || e.walk != nil && !slices.ContainsFunc(e.routes, func(r route) bool { return !r.content && r.ep == e.walkEndpoint })
 			for _, src := range e.cfg.Sources {
 				if !active(src, e.cfg) || !src.ContentPolicy.Enabled {
@@ -95,7 +93,7 @@ func (e *Engine) run() {
 			e.routes = nil
 			e.mu.Unlock()
 			timer.Stop()
-			e.pauseWorkers(timer, remote, walk, trim, unload)
+			e.pauseWorkers(timer, e.profile.controlRequest)
 			continue
 		}
 		if e.resuming != nil && e.loading {
@@ -119,55 +117,6 @@ func (e *Engine) finishResumeLocked(deferredContent bool) {
 	if !e.loading || e.queryable {
 		close(e.resuming)
 		e.resuming = nil
-	}
-}
-
-// Only an explicit release policy can unload an acknowledged idle worker.
-// Leave the elevated controller alive to keep the current UAC grant.
-func (e *Engine) pauseWorkers(timer *time.Timer, remote, walk endpoint, trim, unload bool) {
-	pause := func(ep endpoint) bool {
-		if ep.pid == 0 || ep.pipe == "" {
-			return true
-		}
-		ctx, cancel := context.WithTimeout(e.ctx, 2*time.Second)
-		defer cancel()
-		res, err := ep.call(ctx, request{Command: "info", MenuStandby: true, MenuIdle: trim && !unload})
-		return err == nil && res.MenuStandby && (!unload || !res.MenuBusy && !res.MenuWriting && !res.Loading)
-	}
-	ok := remote.controller == 0 || pause(remote)
-	if !pause(walk) {
-		ok = false
-	}
-	e.mu.Lock()
-	current := func() bool { return e.parked && e.ctx.Err() == nil && e.trimIdle == trim && e.unloadIdle == unload }
-	if ok && unload && trim && current() {
-		// Process ownership stays on the reconciliation goroutine. Do not
-		// hold the search lock during process shutdown or a controller RPC.
-		proc := e.walk
-		e.walk = nil
-		e.walkKey = ""
-		e.walkEndpoint = endpoint{}
-		e.mu.Unlock()
-		proc.stop()
-		if remote.controller > 0 && remote.pid > 0 {
-			ctx, cancel := context.WithTimeout(e.ctx, 4*time.Second)
-			reply, err := controlRequest(ctx, remote.controller, sessionRequest{Action: "park"})
-			cancel()
-			ok = err == nil && reply.Parked && reply.PID == 0
-		}
-		e.mu.Lock()
-		if ok && remote.controller > 0 {
-			e.remote = endpoint{controller: remote.controller}
-			e.managedKey = ""
-		}
-	}
-	defer e.mu.Unlock()
-	if !current() {
-		return
-	}
-	e.idleRequested = !ok
-	if !ok {
-		timer.Reset(30 * time.Second)
 	}
 }
 
@@ -272,7 +221,7 @@ func (e *Engine) reconcile(ctx context.Context, cfg configuration, jobs map[stri
 	var err error
 	if !e.isolated || e.override != "" {
 		probe, done := context.WithTimeout(ctx, 8*time.Second)
-		remote, managed, info, err = findService(probe, e.override, activate)
+		remote, managed, info, err = e.profile.findService(probe, e.override, activate)
 		done()
 	}
 	// A supervisor with a live private endpoint may still be opening
@@ -319,7 +268,7 @@ func (e *Engine) reconcile(ctx context.Context, cfg configuration, jobs map[stri
 		if e.managedKey != remote.pipe+suffix || len(rebuild) > 0 {
 			sc, done := context.WithTimeout(ctx, 35*time.Second)
 			var next endpoint
-			next, err = sessionCall(sc, sessionRequest{Action: "sync", Volumes: wanted, Rebuild: rebuild})
+			next, err = e.profile.sessionCall(sc, sessionRequest{Action: "sync", Volumes: wanted, Rebuild: rebuild})
 			done()
 			if err == nil {
 				e.managedKey = next.pipe + suffix

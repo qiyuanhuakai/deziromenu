@@ -800,7 +800,7 @@ func (p *Port) SaveFile(title, defaultName string) (string, error) {
 
 // The UI can request elevation but cannot supply a program or its arguments.
 func (p *Port) LaunchNTFSHelperElevated(_ string) error {
-	if err := seekfs.EnsureSession(); err != nil {
+	if err := seekfs.SessionProfile(p.opts.PortableID).EnsureSession(); err != nil {
 		return model.NewError(model.ErrLaunchFailed, fmt.Sprintf("seekfs: %v", err))
 	}
 	return nil

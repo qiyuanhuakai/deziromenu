@@ -44,6 +44,7 @@ type Engine struct {
 	cfg                      configuration
 	file, dir, exe, override string
 	isolated                 bool
+	profile                  SessionProfile
 	protected                []string
 	status                   map[string]model.IndexStatus
 	helper                   model.NTFSHelperInfo
@@ -58,6 +59,8 @@ type Engine struct {
 	buildCancel              context.CancelFunc
 	rebuild                  map[string]string
 	idleRequested            bool
+	standby                  *standbyRequest
+	temporary                *temporaryWake
 	resumePending            bool
 	trimIdle                 bool
 	unloadIdle               bool
@@ -90,7 +93,10 @@ func openWithService(paths persistence.Paths, id string, owner model.OwnerMode, 
 		status:    map[string]model.IndexStatus{}, subs: map[string]chan protocol.EngineEvent{}, rebuild: map[string]string{},
 		ctx: ctx, cancel: cancel, wake: make(chan struct{}, 1), done: make(chan struct{})}
 	normal, err := persistence.ResolvePaths(persistence.PathOptions{})
-	e.isolated = owner != model.OwnerModeGUI && (err != nil || !strings.EqualFold(paths.EngineStateDir, normal.EngineStateDir))
+	e.profile = SessionProfile(paths.PortableID)
+	// Custom data directories without their own namespace cannot use
+	// the installed session, regardless of which process started the daemon.
+	e.isolated = e.profile == "" && (err != nil || !strings.EqualFold(paths.EngineStateDir, normal.EngineStateDir))
 	if err := os.MkdirAll(e.dir, 0700); err != nil {
 		cancel()
 		return nil, err
@@ -252,12 +258,11 @@ func (e *Engine) Capabilities() model.EngineCapabilities {
 		// A settings action can start the session after the last status
 		// refresh. Reconcile immediately only when a new pipe really exists.
 		ctx, cancel := context.WithTimeout(e.ctx, 250*time.Millisecond)
-		_, err := sessionCall(ctx, sessionRequest{Action: "status"})
+		_, err := e.profile.sessionCall(ctx, sessionRequest{Action: "status"})
 		cancel()
 		if err == nil {
 			e.mu.Lock()
-			e.idleRequested = e.idleRequested || e.parked
-			e.parked = false
+			e.interruptStandbyLocked()
 			e.notifyLocked()
 			e.mu.Unlock()
 		}
@@ -326,6 +331,8 @@ func (e *Engine) TrimMemoryWithParams(ctx context.Context, p protocol.MemoryTrim
 		// remains cold. Each later hide is a fresh release request, even if
 		// the user only opened the launcher and never issued a query.
 		if e.override == "" && (trim || !e.parked || e.trimIdle != trim || e.unloadIdle != unload) {
+			e.cancelStandbyLocked()
+			e.stopTemporaryWakeLocked()
 			e.idleRequested = true
 			e.trimIdle = trim
 			e.unloadIdle = unload
@@ -388,9 +395,8 @@ func (e *Engine) notifyLocked() {
 func (e *Engine) scheduleLocked() {
 	// A policy update while asleep may require new indexes. Return to
 	// standby as soon as they are ready unless a search arrives first.
-	e.idleRequested = e.idleRequested || e.parked
+	e.interruptStandbyLocked()
 	e.resumePending = true
-	e.parked = false
 	e.contentSleeping = false
 	if e.buildCancel != nil {
 		e.buildCancel()

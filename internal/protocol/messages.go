@@ -27,6 +27,9 @@ type HelloResult struct {
 
 // SearchParams matches Spec §13.1 search request payload.
 type SearchParams struct {
+	// A background query has no panel hide event. Restore an existing
+	// idle policy after it finishes, without changing foreground searches.
+	Background       bool              `json:"background,omitempty"`
 	QuerySequence    uint64            `json:"query_sequence"`
 	Scope            model.SearchScope `json:"scope"`
 	RawQuery         string            `json:"raw_query,omitempty"`
@@ -61,6 +64,7 @@ func (p SearchParams) ToSearchRequest(requestID string) model.SearchRequest {
 		sortOrder = model.SortRelevance
 	}
 	return model.SearchRequest{
+		Background:       p.Background,
 		RequestID:        requestID,
 		QuerySequence:    p.QuerySequence,
 		Scope:            p.Scope,

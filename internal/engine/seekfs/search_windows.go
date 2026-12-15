@@ -268,8 +268,7 @@ func (e *Engine) Search(parent context.Context, req model.SearchRequest) model.S
 	var wait chan struct{}
 	if !req.Query.IsEmpty() || strings.TrimSpace(req.RawQuery) != "" {
 		e.mu.Lock()
-		e.searches++
-		e.idleRequested = false
+		e.beginSearchLocked(req.Background, content)
 		if e.parked || content && e.contentSleeping {
 			e.parked = false
 			if content {
@@ -282,7 +281,7 @@ func (e *Engine) Search(parent context.Context, req model.SearchRequest) model.S
 		}
 		wait = e.resuming
 		e.mu.Unlock()
-		defer func() { e.mu.Lock(); e.searches--; e.mu.Unlock() }()
+		defer e.finishSearch()
 	}
 	if wait != nil {
 		select {

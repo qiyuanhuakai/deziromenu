@@ -21,8 +21,8 @@ func retireSeekfsForUpgrade() int {
 	return 0
 }
 
-func runSeekfsSession() int {
-	if err := seekfs.RunSession(); err != nil {
+func runSeekfsSession(profile string) int {
+	if err := seekfs.SessionProfile(profile).RunSession(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}

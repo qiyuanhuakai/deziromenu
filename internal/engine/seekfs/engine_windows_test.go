@@ -492,6 +492,7 @@ func checkPrivateService(t *testing.T, exe string) {
 	if r, stop := call("search"); stop || r.Error == "" {
 		t.Fatal("unexpected elevated search")
 	}
+	checkStandbyWhilePeerRetries(t, p)
 	if r, stop := call("park"); stop || r.Error != "" || !r.Parked || r.PID != 0 {
 		t.Fatalf("park: %+v", r)
 	}

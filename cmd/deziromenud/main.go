@@ -39,7 +39,13 @@ func run(args []string) int {
 		return retireSeekfsForUpgrade()
 	}
 	if len(args) > 0 && args[0] == "seekfs-session" {
-		return runSeekfsSession()
+		if len(args) == 1 {
+			return runSeekfsSession("")
+		}
+		if len(args) == 2 && args[1] != "" {
+			return runSeekfsSession(args[1])
+		}
+		return 2
 	}
 	if len(args) > 0 && args[0] == "serve" {
 		args = args[1:]

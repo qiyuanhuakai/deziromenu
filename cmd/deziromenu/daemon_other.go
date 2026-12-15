@@ -72,6 +72,6 @@ func (s *daemonSupervisor) TerminateAndClose(graceWait time.Duration) {
 	}
 }
 
-func endManagedSeekFS(stop bool) error { return nil }
+func endManagedSeekFS(profile string, stop bool) error { return nil }
 
-func needsNTFSConsent(context.Context) bool { return false }
+func needsNTFSConsent(context.Context, string) bool { return false }

@@ -299,6 +299,7 @@ func main() {
 	deskPort := native.New(desktop.PortOptions{
 		IconCacheMaxBytes:     model.DefaultResourceLimits().IconCacheBytes,
 		ExecutablePath:        exePath,
+		PortableID:            paths.PortableID,
 		CustomShortcutCommand: desktop.DefaultCustomShortcutCommand,
 		DispatchMain:          mygo.App.WhenReady,
 		UseMyGoRuntime:        true,
@@ -557,7 +558,7 @@ func main() {
 				return nil
 			}
 			stopOnce.Do(func() {
-				if err := endManagedSeekFS(stop); err != nil {
+				if err := endManagedSeekFS(paths.PortableID, stop); err != nil {
 					log.Printf("deziromenu: release seekfs session: %v", err)
 				}
 			})
@@ -754,7 +755,7 @@ func main() {
 
 	var offerNTFS func(context.Context) bool
 	if runtime.GOOS == "windows" && !flags.noDaemon && flags.smokeCapture == "" && flags.ipcOverride == "" {
-		offerNTFS = needsNTFSConsent
+		offerNTFS = func(ctx context.Context) bool { return needsNTFSConsent(ctx, paths.PortableID) }
 	}
 	core, err = appcore.New(appcore.CoreOptions{
 		ElevatedHost:         worker.ElevatedHost(),

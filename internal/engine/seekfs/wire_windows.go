@@ -96,6 +96,8 @@ func validPipe(pipe string) bool {
 	return strings.HasPrefix(pipe, prefix) && len(pipe) > len(prefix) && !strings.ContainsAny(pipe[len(prefix):], "\\/\x00")
 }
 
+var errPipeOwnerChanged = errors.New("unexpected seekfs pipe owner")
+
 // seekfs handles one exchange per connection. Closing interrupts pending
 // overlapped I/O immediately when the user changes their query.
 func exchange(ctx context.Context, pipe string, expectPID int, in, out any) error {
@@ -120,8 +122,11 @@ func exchange(ctx context.Context, pipe string, expectPID int, in, out any) erro
 	defer conn.Close()
 	if expectPID != 0 {
 		pid, err := platform.PipeServerPID(conn)
-		if err != nil || int(pid) != expectPID {
-			return errors.New("unexpected seekfs pipe owner")
+		if err != nil {
+			return err
+		}
+		if int(pid) != expectPID {
+			return errPipeOwnerChanged
 		}
 	}
 	return exchangeJSON(ctx, conn, in, out)

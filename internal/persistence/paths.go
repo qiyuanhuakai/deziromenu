@@ -34,6 +34,9 @@ type Paths struct {
 	AppsStateFile    string
 	HistoryStateFile string
 	IPCAddress       string
+	// PortableID is an opaque Windows namespace shared by the GUI and
+	// its private NTFS controller. Overriding IPCAddress must not change it.
+	PortableID       string
 	InstanceLockFile string
 	EngineLockFile   string
 }
@@ -76,7 +79,8 @@ func ResolvePaths(opts PathOptions) (Paths, error) {
 			p.RuntimeDir = filepath.Join(base, "run")
 			// Isolate each portable profile, including its sources and MCP approvals.
 			key := sha256.Sum256([]byte(strings.ToLower(base)))
-			p.IPCAddress = fmt.Sprintf("%s-%x", windowsPipeName(opts.Username, getenv), key[:10])
+			p.PortableID = fmt.Sprintf("%x", key[:10])
+			p.IPCAddress = windowsPipeName(opts.Username, getenv) + "-" + p.PortableID
 		} else {
 			p.RuntimeDir = filepath.Join(base, "run")
 			p.IPCAddress = filepath.Join(p.RuntimeDir, "deziromenud.sock")

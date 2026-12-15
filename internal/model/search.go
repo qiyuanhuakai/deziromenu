@@ -259,6 +259,9 @@ type SearchItem struct {
 
 // SearchRequest is sent from AppCore/CLI to providers/engine (Spec §12.1, §13.1).
 type SearchRequest struct {
+	// A background query has no panel hide event. Restore an existing
+	// idle policy after it finishes, without changing foreground searches.
+	Background       bool        `json:"background,omitempty"`
 	RequestID        string      `json:"request_id"`
 	QuerySequence    uint64      `json:"query_sequence"`
 	Scope            SearchScope `json:"scope"`

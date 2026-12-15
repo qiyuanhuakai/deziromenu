@@ -22,9 +22,10 @@ import (
 // executable paths or command lines. The only argument is a set of fixed local
 // NTFS drive letters. Content extraction always runs under the ordinary token.
 type sessionRequest struct {
-	Action  string
-	Volumes []string
-	Rebuild []string
+	Action    string
+	WorkerPID int `json:",omitempty"`
+	Volumes   []string
+	Rebuild   []string
 }
 type sessionReply struct {
 	ControllerVersion string
@@ -35,8 +36,28 @@ type sessionReply struct {
 	Error             string
 }
 
-func controlPipe() (string, error) {
+// SessionProfile is empty for the installed application. A portable GUI
+// and its engine use the same opaque ID even with a custom IPC address.
+// Only a validated hash, never a path, crosses the elevation boundary.
+type SessionProfile string
+
+func (p SessionProfile) valid() bool {
+	return p == "" || len(p) == 20 && strings.Trim(string(p), "0123456789abcdef") == ""
+}
+
+func (p SessionProfile) ownerKey() (string, error) {
+	if !p.valid() {
+		return "", errors.New("invalid seekfs profile")
+	}
 	sid, err := currentSID()
+	if err != nil || p == "" {
+		return sid, err
+	}
+	return sid + "-" + string(p), nil
+}
+
+func (p SessionProfile) controlPipe() (string, error) {
+	sid, err := p.ownerKey()
 	if err != nil {
 		return "", err
 	}
@@ -45,9 +66,9 @@ func controlPipe() (string, error) {
 
 var errUnsupportedControl = errors.New("unsupported session operation")
 
-func controlRequest(ctx context.Context, expectedPID int, req sessionRequest) (sessionReply, error) {
+func (p SessionProfile) controlRequest(ctx context.Context, expectedPID int, req sessionRequest) (sessionReply, error) {
 	var r sessionReply
-	pipe, err := controlPipe()
+	pipe, err := p.controlPipe()
 	if err != nil {
 		return r, err
 	}
@@ -63,8 +84,8 @@ func controlRequest(ctx context.Context, expectedPID int, req sessionRequest) (s
 	return r, nil
 }
 
-func sessionCall(ctx context.Context, req sessionRequest) (endpoint, error) {
-	r, err := controlRequest(ctx, 0, req)
+func (p SessionProfile) sessionCall(ctx context.Context, req sessionRequest) (endpoint, error) {
+	r, err := p.controlRequest(ctx, 0, req)
 	if err != nil {
 		return endpoint{}, err
 	}
@@ -78,8 +99,8 @@ func sessionCall(ctx context.Context, req sessionRequest) (endpoint, error) {
 }
 
 // Never stop or reconfigure a third-party/SCM service.
-func StopSession(ctx context.Context) error {
-	_, err := sessionCall(ctx, sessionRequest{Action: "stop"})
+func (p SessionProfile) StopSession(ctx context.Context) error {
+	_, err := p.sessionCall(ctx, sessionRequest{Action: "stop"})
 	if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
 		return nil
 	}
@@ -88,8 +109,8 @@ func StopSession(ctx context.Context) error {
 
 // ParkSession releases the private index worker on GUI exit. The small
 // elevated controller retains its token and can resume without a UAC prompt.
-func ParkSession(ctx context.Context) error {
-	_, err := parkController(ctx, sessionCall)
+func (p SessionProfile) ParkSession(ctx context.Context) error {
+	_, err := parkController(ctx, p.sessionCall)
 	return err
 }
 
@@ -112,9 +133,9 @@ func parkController(ctx context.Context, call func(context.Context, sessionReque
 	return ep, err
 }
 
-func findService(ctx context.Context, override string, activate bool) (endpoint, bool, response, error) {
+func (p SessionProfile) findService(ctx context.Context, override string, activate bool) (endpoint, bool, response, error) {
 	if override == "" {
-		if ep, err := sessionCall(ctx, sessionRequest{Action: "status"}); err == nil {
+		if ep, err := p.sessionCall(ctx, sessionRequest{Action: "status"}); err == nil {
 			if ep.pipe == "" {
 				// Reconcile syncs the desired drives in a single launch. An
 				// empty worker would be immediately replaced on every wake.
@@ -126,6 +147,9 @@ func findService(ctx context.Context, override string, activate bool) (endpoint,
 			return ep, true, res, err
 		} else if isTimeout(err) {
 			return endpoint{}, true, response{}, err
+		} else if p != "" {
+			// Never discover or resume another profile's service.
+			return endpoint{}, false, response{}, err
 		}
 		override = DefaultPipe
 	}
@@ -181,39 +205,42 @@ func retireController(ctx context.Context, installing bool, call func(context.Co
 // RetireForUpgrade runs from the newly installed daemon, even when an
 // older launcher has already exited without stopping its controller.
 func RetireForUpgrade(ctx context.Context) error {
-	return retireController(ctx, true, controlRequest)
+	return retireController(ctx, true, SessionProfile("").controlRequest)
 }
 
 // NeedsConsent is a read-only probe. A parked controller retains its token.
 // Treat a slow pipe as occupied, just as we do before requesting elevation.
-func NeedsConsent(ctx context.Context) bool {
-	return !probeSession(ctx) && ctx.Err() == nil
+func (p SessionProfile) NeedsConsent(ctx context.Context) bool {
+	return !p.probeSession(ctx) && ctx.Err() == nil
 }
 
 // Only a confirmed prompt or an explicit settings action can request UAC.
-func EnsureSession() error {
+func (p SessionProfile) EnsureSession() error {
 	// Also handle manual upgrades and old installers without the retire step.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	err := retireController(ctx, false, controlRequest)
+	err := retireController(ctx, false, p.controlRequest)
 	cancel()
 	if err != nil && !isTimeout(err) {
 		return err
 	}
-	return ensureSession(probeSession, requestElevation)
+	return ensureSession(p.probeSession, p.requestElevation)
 }
 
 // The controller can answer while the NTFS service is loading a large mmap.
 // A busy controller is an existing session too. Never launch a second UAC
 // prompt just because the data pipe is temporarily slow.
-func probeSession(ctx context.Context) bool {
-	if _, err := sessionCall(ctx, sessionRequest{Action: "status"}); err == nil || errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+func (p SessionProfile) probeSession(ctx context.Context) bool {
+	if _, err := p.sessionCall(ctx, sessionRequest{Action: "status"}); err == nil || errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
 		return true
+	}
+	if p != "" {
+		return false
 	}
 	info, err := (endpoint{pipe: DefaultPipe}).info(ctx)
 	return err == nil && info.Elevated
 }
 
-func requestElevation() error {
+func (p SessionProfile) requestElevation() error {
 	if _, err := sibling("seekfs.exe"); err != nil {
 		return err
 	}
@@ -221,8 +248,15 @@ func requestElevation() error {
 	if err != nil {
 		return err
 	}
+	args := "seekfs-session"
+	if !p.valid() {
+		return errors.New("invalid seekfs profile")
+	}
+	if p != "" {
+		args += " " + string(p)
+	}
 	return windows.ShellExecute(0, windows.StringToUTF16Ptr("runas"), windows.StringToUTF16Ptr(exe),
-		windows.StringToUTF16Ptr("seekfs-session"), windows.StringToUTF16Ptr(filepath.Dir(exe)), windows.SW_HIDE)
+		windows.StringToUTF16Ptr(args), windows.StringToUTF16Ptr(filepath.Dir(exe)), windows.SW_HIDE)
 }
 
 func ensureSession(present func(context.Context) bool, elevate func() error) error {
@@ -253,8 +287,8 @@ func ensureSession(present func(context.Context) bool, elevate func() error) err
 
 // Keep privileged .gsi, WAL and service configuration out of the profile's
 // user-writable data directories. Refuse pre-created untrusted directories.
-func privateVolumeDir() (string, error) {
-	sid, err := currentSID()
+func (p SessionProfile) privateVolumeDir() (string, error) {
+	sid, err := p.ownerKey()
 	if err != nil {
 		return "", err
 	}
@@ -452,7 +486,11 @@ func serveControl(conn net.Conn, s *volumeSession) bool {
 	switch req.Action {
 	case "status":
 	case "stop", "park":
-		s.stop()
+		if req.Action == "park" && req.WorkerPID != 0 && s.p != nil && req.WorkerPID != s.p.pid {
+			reply.Error = "seekfs worker changed before standby"
+		} else {
+			s.stop()
+		}
 	case "resume":
 		if s.p == nil {
 			// Start empty. Only the current configuration may select drives.
@@ -486,11 +524,11 @@ func serveControl(conn net.Conn, s *volumeSession) bool {
 
 // RunSession is the UAC entry point. Only seekfs owns the index. This small
 // supervisor sleeps in Accept and retains the job handle across GUI restarts.
-func RunSession() error {
+func (p SessionProfile) RunSession() error {
 	if !windows.GetCurrentProcessToken().IsElevated() {
 		return errors.New("start the seekfs session using the administrator prompt")
 	}
-	name, err := controlPipe()
+	name, err := p.controlPipe()
 	if err != nil {
 		return err
 	}
@@ -503,7 +541,7 @@ func RunSession() error {
 	if err != nil {
 		return err
 	}
-	dir, err := privateVolumeDir()
+	dir, err := p.privateVolumeDir()
 	if err != nil {
 		return err
 	}

@@ -74,7 +74,7 @@ func (s Scope) Search(ctx context.Context, client Searcher, protected []string, 
 	if d, ok := ctx.Deadline(); ok {
 		ms = min(ms, max(1, int(time.Until(d).Milliseconds())))
 	}
-	batch, err := client.Search(ctx, protocol.SearchParams{Query: ast, Scope: scope, Limit: limit, Cursor: cursor, Sort: model.SortRelevance, DeadlineMS: ms})
+	batch, err := client.Search(ctx, protocol.SearchParams{Background: true, Query: ast, Scope: scope, Limit: limit, Cursor: cursor, Sort: model.SortRelevance, DeadlineMS: ms})
 	if ctx.Err() != nil {
 		return Page{}, ctx.Err()
 	}

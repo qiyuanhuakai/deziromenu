@@ -28,6 +28,7 @@ func CustomShortcutCommandForSurface(surface model.SurfaceMode) string {
 type PortOptions struct {
 	IconCacheMaxBytes     int64
 	ExecutablePath        string
+	PortableID            string
 	CustomShortcutCommand string
 	DispatchMain          func(func())
 	// UseMyGoRuntime enables MyGo Shell/Clipboard/GlobalShortcut bindings.

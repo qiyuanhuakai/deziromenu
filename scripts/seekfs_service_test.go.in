@@ -169,6 +169,9 @@ func TestDeziroMenuService(t *testing.T) {
 	}
 	idle, _ := strconv.Atoi(os.Getenv("DEZIROMENU_TEST_IDLE_SECONDS"))
 	if idle > 0 {
+		initialLimit := debug.SetMemoryLimit(-1)
+		before := menuTrimCount.Load()
+		defer menuSetStandby(false)
 		var buf bytes.Buffer
 		s.serviceCommandInfo(&buf, &serviceRequest{MenuStandby: true, MenuIdle: true})
 		var res serviceResponse
@@ -181,9 +184,25 @@ func TestDeziroMenuService(t *testing.T) {
 				close(resumed)
 			}
 		}()
+		// Separate the initial cleanup from the idle measurement. The
+		// service acknowledges standby before the asynchronous trim.
+		for deadline := time.Now().Add(10 * time.Second); menuTrimCount.Load() == before && time.Now().Before(deadline); {
+			time.Sleep(10 * time.Millisecond)
+		}
+		isParked := func() bool {
+			menuIdle.Lock()
+			defer menuIdle.Unlock()
+			return menuIdle.heap.parked
+		}
+		if menuTrimCount.Load() != before+1 || !isParked() {
+			t.Fatal("initial release did not enter pressure-driven standby")
+		}
 		check("start idle")
 		time.Sleep(time.Duration(idle) * time.Second)
 		check("end idle")
+		if menuTrimCount.Load() != before+1 || !isParked() {
+			t.Fatal("unexpected trim or resume during standby")
+		}
 		select {
 		case <-resumed:
 			t.Fatal("replay resumed without a query")
@@ -196,6 +215,9 @@ func TestDeziroMenuService(t *testing.T) {
 			t.Fatal("replay did not resume")
 		}
 		check("first query after idle")
+		if isParked() || debug.SetMemoryLimit(-1) != initialLimit {
+			t.Fatal("search did not restore the worker memory budget")
+		}
 	}
 	runtime.KeepAlive(s)
 }

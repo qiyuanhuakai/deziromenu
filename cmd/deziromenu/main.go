@@ -303,9 +303,10 @@ func main() {
 		DispatchMain:          mygo.App.WhenReady,
 		UseMyGoRuntime:        true,
 	})
-	// Only the Windows GUI changes the runtime's collection policy while
-	// hidden. The command line tools and search workers have their own heaps.
-	panelMemory, _ := deskPort.(interface {
+	// Windows can retain keyboard focus on a hidden child. Clear it on
+	// hide and change the GUI heap policy only after the idle delay.
+	windowsPanel, _ := deskPort.(interface {
+		ReleaseHiddenFocus(uintptr)
 		ReclaimHiddenPanel()
 		ResumePanel()
 	})
@@ -433,8 +434,8 @@ func main() {
 	// Synchronous window Show/Focus + Win32 Foreground Z-order helper executed directly inside native
 	// activation callbacks (hotkey, second-instance, tray, taskbar restore) (AC-UX-06, REG-046).
 	showPanelSync := func() {
-		if panelMemory != nil {
-			panelMemory.ResumePanel()
+		if windowsPanel != nil {
+			windowsPanel.ResumePanel()
 		}
 		if flags.smokeCapture == "" && (win == nil || win.IsDestroyed() || !win.IsVisible() || win.IsMinimized()) {
 			core.CapturePasteTarget()
@@ -529,6 +530,9 @@ func main() {
 			win.Minimize()
 		} else {
 			win.Hide()
+		}
+		if windowsPanel != nil && win != nil && !win.IsDestroyed() {
+			windowsPanel.ReleaseHiddenFocus(win.NativeHandle())
 		}
 		if launcherUI != nil {
 			launcherUI.NotifyHidden()
@@ -792,8 +796,8 @@ func main() {
 				if win != nil && !win.IsDestroyed() && win.IsVisible() && !win.IsMinimized() {
 					return
 				}
-				if panelMemory != nil {
-					panelMemory.ReclaimHiddenPanel()
+				if windowsPanel != nil {
+					windowsPanel.ReclaimHiddenPanel()
 				} else {
 					go func() { _ = deskPort.TrimWorkingSet() }()
 				}
@@ -960,8 +964,8 @@ func main() {
 
 		// Native Windows Taskbar click restores minimized resident window cleanly above taskbar (REG-041 & REG-046)!
 		w.OnRestore(func() {
-			if panelMemory != nil {
-				panelMemory.ResumePanel()
+			if windowsPanel != nil {
+				windowsPanel.ResumePanel()
 			}
 			cur := core.Snapshot()
 			if cur.ResolvedMaterial == model.MaterialLiquidGlass {

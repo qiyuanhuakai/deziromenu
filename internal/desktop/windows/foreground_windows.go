@@ -3,6 +3,9 @@
 package windows
 
 var (
+	procGetFocus                 = user32.NewProc("GetFocus")
+	procIsChild                  = user32.NewProc("IsChild")
+	procIsWindowVisible          = user32.NewProc("IsWindowVisible")
 	procAllowSetForegroundWindow = user32.NewProc("AllowSetForegroundWindow")
 	procGetForegroundWindow      = user32.NewProc("GetForegroundWindow")
 	procGetWindowThreadProcessId = user32.NewProc("GetWindowThreadProcessId")
@@ -69,4 +72,29 @@ func ForceForegroundWindow(hwnd uintptr, keepTopmost bool) {
 // BringWindowToFront implements desktop.DesktopPort on Windows 11.
 func (p *Port) BringWindowToFront(nativeHandle uintptr, keepTopmost bool) {
 	ForceForegroundWindow(nativeHandle, keepTopmost)
+}
+
+// ReleaseHiddenFocus runs on the panel's UI thread after Hide or Minimize.
+// If Windows has no next focus target, the retained text field can keep
+// blinking for 30 seconds. Only relinquish focus within this hidden panel.
+// A dialog or another window may already have received it.
+func (p *Port) ReleaseHiddenFocus(hwnd uintptr) {
+	if hwnd == 0 {
+		return
+	}
+	focus, _, _ := procGetFocus.Call()
+	if focus == 0 {
+		return
+	}
+	if focus != hwnd {
+		if child, _, _ := procIsChild.Call(hwnd, focus); child == 0 {
+			return
+		}
+	}
+	if visible, _, _ := procIsWindowVisible.Call(hwnd); visible != 0 {
+		if minimized, _, _ := procIsIconic.Call(hwnd); minimized == 0 {
+			return
+		}
+	}
+	procSetFocus.Call(0)
 }

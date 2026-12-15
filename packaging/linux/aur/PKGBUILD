@@ -1,7 +1,7 @@
 # Maintainer: DeziroMenu Maintainers <maintainers@deziro.io>
 pkgname=deziromenu
-pkgver=0.2.0beta3
-_appver=0.2.0-beta.3
+pkgver=0.2.0beta4
+_appver=0.2.0-beta.4
 pkgrel=1
 pkgdesc='Native cross-platform application launchpad and local file/content search (zero WebView)'
 arch=('x86_64' 'aarch64')

@@ -58,7 +58,9 @@ jobs:
         run: go vet -tags mygo_nowebview ./internal/... ./cmd/... ./tests/integration/... ./tests/desktop/...
 
       - name: Run full -race test suite + i18n AST audit + historical REG regressions
-        run: go test -race -count=1 -tags mygo_nowebview ./internal/... ./cmd/... ./tests/integration/... ./tests/desktop/...
+        # Limit concurrent package builds and tests on the shared Windows disk.
+        # Keep the race detector and in-package concurrency for every package.
+        run: go test -p 2 -race -count=1 -tags mygo_nowebview ./internal/... ./cmd/... ./tests/integration/... ./tests/desktop/...
 
       - name: Verify file references across two independent native Windows processes
         env:

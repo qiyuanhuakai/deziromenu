@@ -84,8 +84,8 @@
 | AC2-WEB-01 | library 解析用户选定的 HTML，检查重复与不安全链接，预览确认后合并 | `TestBookmarksReviewAtomicImport`、`TestBookmarkInputLimits`、`TestBookmarksRequireLivePreview`、workflow | 两端通过 |
 | AC2-DLG-01 | appcore 提供「跳转到目录」，核对当前文件及目录，展示降级原因 | `TestJumpFallbackFileAndDirectory`、workflow | 两端手动降级通过，可复制路径或打开目录。无通用第三方对话框控制 |
 | AC2-EXT-01 | gittool 校验用户选择的可执行文件、摘要和固定参数。appcore 临时浏览仅查看本层 | `TestGitProbeMissingAndBounded`、`TestGitVersionExplicitGrant`、`TestBrowseExplicitNonrecursiveAndStale` | 两端通过，Git 示例只执行 `git --version` |
-| AC2-RES-01 | worker、ui/mygo 取消旧任务，隐藏后释放画面和表单，诊断按需刷新 | `TestHiddenPanelReleasesTransientContent`、`TestTaskDiagnosticsManualFreshness`、`TestLowPresetReleasesWorkersAndKeepsLauncher`、workflow | 两端通过，无新增空闲常驻进程 |
-| AC2-REL-01 | persistence 兼容旧状态，安装、拒绝降级和保留数据 | `TestAC_REL_01_ConfigMigrationAndCrossOSExport`、`profile.py`、`windows-upgrade.ps1`、`linux-packages.sh`、`preview-data.sh` | 两端迁移测试通过，真实升级按发布批次记录 |
+| AC2-RES-01 | worker、ui/mygo 取消旧任务，隐藏后释放画面和表单，诊断按需刷新 | `TestHiddenPanelReleasesTransientContent`、`TestTaskDiagnosticsManualFreshness`、`TestLowPresetReleasesWorkersAndKeepsLauncher`、workflow、`idle-panel.py` | 两端通过，无新增空闲常驻进程 |
+| AC2-REL-01 | persistence 兼容旧状态，安装、拒绝降级和保留数据 | `TestAC_REL_01_ConfigMigrationAndCrossOSExport`、`TestImportedNTFSPreferenceFallsBackToDirectoryWalk`、`profile.py`、`windows-upgrade.ps1`、`linux-packages.sh`、`preview-data.sh` | 两端迁移测试通过，真实升级按发布批次记录 |
 | AC2-REL-02 | packaging 检查应用、无界面 CLI、索引服务、worker、许可、文档及示例 | `check-linux-assets.sh`、`windows-upgrade.ps1`、`TestAC_REL_03_HeadlessCLI` | 两架构打包，amd64 运行，ARM64 仅交叉构建与静态检查 |
 | AC2-REL-03 | desktop 热键、传输、驻留按钮和输入事件 | `TestX11Gestures`、`TestX11Taskbar`、`TestSecondaryBarVisibility`、`TestDesktopButton`、`desktop.sh` | X11 容器通过。Windows 主屏已测四种位置和两种点击，副屏仅几何测试。Wayland 权限、系统托盘、桌面定位和输入法未在实体 Linux 桌面验证 |
 | AC2-REL-04 | 退出时停止插件、预览、已排队任务和相应安装目录中的进程 | `TestUpgradeClosesActiveAndQueuedWorker`、`TestInstallationLifetime`、`TestInstallerSignalScope`、`TestUpgradeRetiresOnlyProbedSession` | 两端通过，特权服务交接另按进程归属判断 |
@@ -100,7 +100,7 @@
 
 - Windows 保留 SeekFS 服务所有权、磁盘索引和按设置回收的策略。`TestRealSeekFSWalkService` 启动普通模式服务，`TestHiddenReleaseDelayAndCancellation` 核对回收延迟，`TestCoreNTFSHelperStatusAndSourceModeToggle` 检查状态切换。NTFS 回放的树更新用小型输入核对顺序和增量。未主动请求 UAC，也未重新扫描用户系统盘。
 - Linux 的 `TestIdleReturnsMappedPagesAndPreservesReader`、`TestLinuxPauseDuringExtractionAndRestore`、`TestLinuxCachedTreeOfflineEditsAndLiveWatches` 分别覆盖缓存、提取暂停恢复和目录变更。未测长期常驻时各桌面的工作集。
-- 更新默认留在稳定通道。从 v0.1.10 首次加入预览须手动下载并验证。新配置按需建立，隐私和授权分别管理。关闭预览不会自动回退。跨版本操作前建议备份，安装器拒绝降级时保留当前版本。没有给 Windows 安装包添加自签名或 Authenticode 发布者签名。
+- 稳定版默认仅接收正式更新。在未设置通道时，手动安装的预览版会跟随预览。从 v0.1.10 首次加入预览须手动下载并验证。新配置按需建立，隐私和授权分别管理。关闭预览不会自动回退。跨版本操作前建议备份，安装器拒绝降级时保留当前版本。没有给 Windows 安装包添加自签名或 Authenticode 发布者签名。
 
 ## 功能冻结与分发结果
 
@@ -123,3 +123,11 @@
 - Beta.2 的 Linux 测试通过，Windows 托管机的收藏保存测试在 1 秒轮询期限内未读到条目，未公开发布。原测试在本地 Windows 连续运行 40 次均通过，未复现该次超时，无法从原错误判断写盘原因。
 - Beta.3 按应用的异步保存和命令完成通知检查结果，从磁盘重新加载目标、标识和修订版，同时核对移动前后文件身份。模拟写入路径被占用，确认报错、保留原文件并能重试。Windows 与 Linux 的三项相关竞态测试分别重复 20 次通过。
 - 采用 Alpha.11 旧版源码准备数据，在离线容器从 Alpha.11 升级到 Beta.1 构建，验证两次菜单启动、私密片段隐藏、无额外授权、旧版读取以及卸载保留。见[同格式预览数据测试](../../tests/release/README.md)。
+
+### [Beta.3 构建与索引复验](https://github.com/qiyuanhuakai/deziromenu/actions/runs/49520970935)
+
+- 托管机的 Windows 收藏测试与实际 SeekFS 测试、Linux 全量流程已通过。DZN2 导入 NTFS 偏好后回退到普通扫描的测试超出原先的 5 秒等待时间，未公开发布。原测试在本地 Windows、Linux 各重复 32 次未复现，原日志无法区分扫描和提交延迟。
+- Beta.4 为该项测试订阅扫描状态，按其他扫描测试的 15 秒期限等待提交与空闲，另给查询独立的 5 秒期限。比对返回的模式与原因、就绪状态和磁盘清单，再以摘要重开索引并查找目标。Windows 和 Linux 的该项竞态测试各重复 40 次通过。Windows CI 同时运行的 Go 包数量限制为两个，保留全部测试与竞态检测。程序的扫描和搜索时限不变。
+- Beta.3 本地 Windows amd64 打包目录中，用临时数据、独立桌面、24 个文本文件运行菜单及其普通权限索引服务。平衡档两次隐藏后同一 SeekFS 进程的工作集分别为 0.48 和 0.47 MiB，私有提交分别为 58.16 和 58.36 MiB。第一次回收后的 4 秒内无新增 CPU 时间或文件写入，出现 3 次缺页。低性能档两次卸载空闲引擎，唤起并查询时能补入新文件。高级档保留卸载选项但关闭内存清理后，两次隐藏均复用原进程。
+- 单测启动台时关闭索引服务。在隔离的 Windows 桌面，平衡档隐藏约 23 秒后工作集 4.67 MiB，私有驻留 1.96 MiB，私有提交 123.86 MiB。隐藏后工作集有回升，同期进程读写字节计数未增长。未测长时间静置。
+- X11 图形测试的强制渲染设置会影响内存测量。[启动台复测](../../tests/release/README.md)提供默认与指定 Cairo 两种方式。嵌套 Weston 在退出时报告图层警告，经确认测试客户端已退出，单独用 Weston 自带的 `weston-simple-shm` 可复现同一警告。

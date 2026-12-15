@@ -32,12 +32,12 @@ docker run --rm --network=none --user root \
 
 ## 预览版收藏、插件和权限
 
-从 Alpha.11 起可额外检查同一存储格式的两个预览版。用上面的流程分别对两个版本验签、核对清单并构建镜像，再在新的离线容器内执行。下面以 Alpha.11 升级到 Beta.3 为例。
+从 Alpha.11 起可额外检查同一存储格式的两个预览版。用上面的流程分别对两个版本验签、核对清单并构建镜像，再在新的离线容器内执行。下面以 Alpha.11 升级到 Beta.4 为例。
 
 ```sh
 set -eu
 prev=0.2.0-alpha.11
-cur=0.2.0-beta.3
+cur=0.2.0-beta.4
 repo=qiyuanhuakai/deziromenu
 curl -fsSL --retry 3 "https://github.com/$repo/archive/refs/tags/v$prev.tar.gz" -o "bundles/$prev.tar.gz"
 docker run --rm --network=none --user root \
@@ -48,6 +48,19 @@ docker run --rm --network=none --user root \
 ```
 
 脚本按来源包的 PKGBUILD 核对源码摘要，用旧版代码生成置顶链接、两条中文片段、未授予额外权限的已启用示例插件和单项只读 MCP 授权。分别启动升级前后的菜单，对比默认列表，检查私密标题、片段正文、链接地址及仅限界面的命令未被公开。退出后再次用旧版读取数据，比较原始文件摘要，卸载后再次确认数据保留。仅在开发格式冻结的预览版之间要求逐字节一致。
+
+## X11 启动台隐藏复测
+
+用已核对证明和摘要的 amd64 DEB，沿用上文的 `cur`、`bundles` 和测试镜像。每个容器只提取包，在私有 HOME 下以 UID 1050 运行。平衡和低性能各用独立配置，关闭索引服务，分别通过第二次启动唤起与隐藏两轮，最后退出。测试会检查窗口可见性、原进程存活和空闲时无子进程，内存数值仅供分析。
+
+```sh
+docker run --rm --network=none -e DEZIROMENU_DISTRIBUTION_TEST=1 -e CUR="$cur" \
+  -v "$PWD/bundles/$cur:/new:ro" -v "$PWD:/workspace:ro" deziro-check \
+  timeout 110s dbus-run-session -- xvfb-run -a -s "-screen 0 1440x960x24 -noreset" \
+  python3 -u /workspace/tests/release/idle-panel.py
+```
+
+加上 `--force-cairo` 可复现常规图形测试强制设置 `GSK_RENDERER=cairo` 的环境。两组均限制为软件绘制。Ubuntu 24.04 的 GTK 4.14 在显式指定渲染器时可能额外加载 LLVM 和 Mesa，脚本单独列出这些映射的驻留量。比较时同时记录 RSS、按比例分摊共享页的 PSS、私有驻留、CPU 和磁盘读写。容器共享宿主内核和库页，PSS 会随并行测试变化。这些结果只适用于该容器，不能代表真实显卡或其他桌面环境。
 
 ## 安装目录中的 MCP 与索引联动
 

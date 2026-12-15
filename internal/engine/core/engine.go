@@ -3058,6 +3058,36 @@ func (e *Engine) TrimMemory(ctx context.Context) (*protocol.MemoryTrimResult, er
 	})
 }
 
+// The engine owns the mappings. Never advise arbitrary heap pages or
+// mappings belonging to a different process. Pin the generation across
+// madvise and skip a busy snapshot rather than evicting a running search.
+func (e *Engine) discardIdleMappings() error {
+	if runtime.GOOS != "linux" || e.inFlightScans.Load() != 0 || e.hasActiveContentWork() {
+		return nil
+	}
+	snap, id := e.acquireCurrentSnapshot(nil)
+	if snap == nil {
+		return nil
+	}
+	defer snap.Release(id)
+	if snap.ActiveReaders() != 1 {
+		return nil
+	}
+	var names platform.MappedFile
+	if snap.NameIndex != nil {
+		names = snap.NameIndex.mf
+	}
+	var first error
+	for _, m := range []platform.MappedFile{names, snap.contentMap} {
+		if cold, ok := m.(interface{ DiscardResident() error }); ok {
+			if err := cold.DiscardResident(); err != nil && first == nil {
+				first = err
+			}
+		}
+	}
+	return first
+}
+
 // TrimMemoryWithParams executes a selective or full memory trim and returns before/after memory stats.
 func (e *Engine) TrimMemoryWithParams(ctx context.Context, p protocol.MemoryTrimParams) (*protocol.MemoryTrimResult, error) {
 	if ctx != nil {
@@ -3071,6 +3101,10 @@ func (e *Engine) TrimMemoryWithParams(ctx context.Context, p protocol.MemoryTrim
 
 	clearCaches := p.ClearCaches
 	trimWorkingSet := p.TrimWorkingSet
+	if !clearCaches && !trimWorkingSet && p.PanelHidden {
+		m := captureProcessMemorySnapshot()
+		return &protocol.MemoryTrimResult{Before: m, After: m}, nil
+	}
 	if !clearCaches && !trimWorkingSet {
 		clearCaches = true
 		trimWorkingSet = true
@@ -3127,13 +3161,13 @@ func (e *Engine) TrimMemoryWithParams(ctx context.Context, p protocol.MemoryTrim
 	if e.inFlightScans.Load() == 0 {
 		e.applyIdleGCMode()
 	}
-	debug.FreeOSMemory()
-
+	if !trimWorkingSet || runtime.GOOS != "linux" {
+		debug.FreeOSMemory()
+	}
 	workingSetTrimmed := false
 	if trimWorkingSet {
-		if err := platform.TrimProcessWorkingSet(); err == nil {
-			workingSetTrimmed = true
-		}
+		mapErr := e.discardIdleMappings()
+		workingSetTrimmed = platform.TrimProcessWorkingSet() == nil && mapErr == nil
 	}
 
 	after := captureProcessMemorySnapshot()

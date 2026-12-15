@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,7 +18,9 @@ import (
 )
 
 type stubDesktop struct {
-	apps []model.AppEntry
+	elevations atomic.Int32
+	launches   atomic.Int32
+	apps       []model.AppEntry
 }
 
 func (s *stubDesktop) Capabilities(context.Context) model.DesktopCapabilities {
@@ -39,7 +42,7 @@ func (s *stubDesktop) ValidateAppTarget(context.Context, model.AppEntry) (bool, 
 func (s *stubDesktop) ValidateFilePath(context.Context, string, []byte) (bool, string) {
 	return true, ""
 }
-func (s *stubDesktop) LaunchApp(context.Context, model.AppEntry) error { return nil }
+func (s *stubDesktop) LaunchApp(context.Context, model.AppEntry) error { s.launches.Add(1); return nil }
 func (s *stubDesktop) OpenPath(context.Context, string, []byte) error  { return nil }
 func (s *stubDesktop) RevealPath(context.Context, string, []byte) (desktop.RevealResult, error) {
 	return desktop.RevealResult{SelectedInManager: true}, nil
@@ -60,7 +63,7 @@ func (s *stubDesktop) StartHotkeyCapture(model.HotkeyTrigger, int, func(model.Ho
 func (s *stubDesktop) StopHotkeyCapture()                        {}
 func (s *stubDesktop) PickFile(string, []string) (string, error) { return "", nil }
 func (s *stubDesktop) SaveFile(string, string) (string, error)   { return "", nil }
-func (s *stubDesktop) LaunchNTFSHelperElevated(string) error     { return nil }
+func (s *stubDesktop) LaunchNTFSHelperElevated(string) error     { s.elevations.Add(1); return nil }
 func (s *stubDesktop) TrimWorkingSet() error                     { return nil }
 func (s *stubDesktop) ListSystemFonts() []string {
 	return []string{"Segoe UI", "Microsoft YaHei UI", "Inter", "JetBrains Mono"}
@@ -237,7 +240,8 @@ func TestLauncherUIViewsSeparatedSurfacesI18nAndIMEGuard(t *testing.T) {
 		return lastLocale == model.LangZhCN
 	})
 
-	// 1. Initial onboarding view shows localized setup steps
+	// 1. Launch straight into search. The setup view is still accessible explicitly.
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewOnboarding})
 	waitForText(t, tt, "欢迎使用 DeziroMenu")
 
 	// Complete onboarding -> transitions to unified Search tab
@@ -342,7 +346,19 @@ func TestLauncherUIViewsSeparatedSurfacesI18nAndIMEGuard(t *testing.T) {
 	}
 
 	lui.SetSettingsTab("performance")
-	waitForText(t, tt, "低内存模式")
+	waitForText(t, tt, "平衡")
+	waitForText(t, tt, "低性能")
+	if tt.HasText("后台裁剪时间（秒）") {
+		t.Fatal("custom controls leaked into balanced mode")
+	}
+	if err := tt.Click("低性能"); err != nil {
+		t.Fatal(err)
+	}
+	waitForCond(t, tt, "lower texture budget", func() bool { return lui.textures.BudgetBytes() == 3<<20 })
+	if err := tt.Click("高级"); err != nil {
+		t.Fatal(err)
+	}
+
 	waitForText(t, tt, "后台裁剪时间（秒）")
 	lui.setIdleSeconds.Set("27")
 	waitForCond(t, tt, "idle seconds saved without a button", func() bool { return core.Snapshot().LowMemory.IdleSeconds == 27 })
@@ -408,17 +424,18 @@ func TestSettingsScrollPreservedOnToggleClick(t *testing.T) {
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionCompleteOnboarding, Onboarding: &appcore.OnboardingInput{}})
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewSettings})
 	lui.SetSettingsTab("performance")
-	waitForText(t, tt, "低内存模式")
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetPerformanceMode, PerformanceMode: model.PerformanceAdvanced})
+	waitForText(t, tt, "后台裁剪时间（秒）")
 
 	// Scroll down inside the right Settings ScrollView (x=500, y=240)
 	tt.Scroll(ui.Point{X: 500, Y: 240}, 0, 180)
 	tt.Frame()
 
-	// Toggle LowMemory.Enabled via persistent signal (simulating switch click) -> ScrollView must NOT remount/jump!
+	// Toggle memory cleanup via persistent signal (simulating switch click) -> ScrollView must NOT remount/jump!
 	before := lui.shellKey.Peek()
-	lui.setLMEnabledSig.Set(true)
-	waitForCond(t, tt, "LowMemory.Enabled propagated", func() bool {
-		return core.Snapshot().LowMemory.Enabled
+	lui.setLMTrimEngSig.Set(true)
+	waitForCond(t, tt, "custom cleanup propagated", func() bool {
+		return core.Snapshot().LowMemory.TrimEngineMemoryOnHide
 	})
 	tt.Frame()
 
@@ -1228,5 +1245,47 @@ func TestNextPagePrefetchDecodesOnceAcrossSizes(t *testing.T) {
 	small := l.resolveItemIcon(item, 18)
 	if small == nil || l.resolveItemIcon(item, 48) != small {
 		t.Fatal("first page switch or folder rendering missed predecoded texture")
+	}
+}
+
+func TestNTFSStartupDialog(t *testing.T) {
+	for _, choice := range []string{"否，普通权限", "是，启用加速", "escape", "enter"} {
+		t.Run(choice, func(t *testing.T) {
+			paths, err := persistence.ResolvePaths(persistence.PathOptions{PortableDir: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			desk := &stubDesktop{}
+			core, err := appcore.New(appcore.CoreOptions{Paths: paths, Desktop: desk, NeedsNTFSConsent: func(context.Context) bool { return true }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			core.Start(t.Context())
+			defer core.Close()
+			_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetLanguage, Language: model.LangZhCN})
+			l := NewLauncherUI(core, HostHooks{})
+			defer l.Close()
+			tt := ui.NewTester(l.Render, 920, 640)
+			defer tt.Close()
+			l.NotifyShown()
+			waitForText(t, tt, "要启用 NTFS 加速吗？")
+			if !l.HasActiveOverlay() || desk.elevations.Load() != 0 {
+				t.Fatal("prompt missing or UAC started early")
+			}
+			if choice == "enter" {
+				tt.KeyPress(0, ui.KeyEnter)
+			} else if choice == "escape" {
+				tt.KeyPress(0, ui.KeyEscape)
+			} else if err := tt.Click(choice); err != nil {
+				t.Fatal(err)
+			}
+			want := int32(0)
+			if choice == "是，启用加速" {
+				want = 1
+			}
+			waitForCond(t, tt, "close NTFS consent", func() bool {
+				return core.Snapshot().Modal == appcore.ModalNone && !tt.HasText("要启用 NTFS 加速吗？") && desk.elevations.Load() == want
+			})
+		})
 	}
 }

@@ -414,3 +414,37 @@ func TestIdleSecondsRoundTrip(t *testing.T) {
 		t.Fatalf("idle seconds lost: %v %v", loaded.LowMemory, err)
 	}
 }
+
+func TestPerformanceModesRetainCustomPolicy(t *testing.T) {
+	c := persistence.DefaultConfig()
+	if c.PerformanceMode != model.PerformanceBalanced || c.ReduceEffects() || c.EffectiveLowMemory().UnloadWorkersOnHide || !c.EffectiveLowMemory().TrimEngineMemoryOnHide {
+		t.Fatal("wrong balanced defaults")
+	}
+	c.LowMemory.IdleSeconds = 29
+	c.LowMemory.UnloadWorkersOnHide = true
+	c.PerformanceMode = model.PerformanceLow
+	lm := c.EffectiveLowMemory()
+	if !c.ReduceEffects() || lm.IdleSeconds != 3 || !lm.TrimWorkingSetOnHide || !lm.UnloadWorkersOnHide || lm.DestroyWindowOnHide {
+		t.Fatal(lm)
+	}
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := persistence.SaveConfig(path, c); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := persistence.LoadConfig(path)
+	if err != nil || loaded.PerformanceMode != model.PerformanceLow || loaded.LowMemory != c.LowMemory {
+		t.Fatal("preset overwrote custom options", err)
+	}
+	loaded.PerformanceMode = model.PerformanceAdvanced
+	if lm := loaded.EffectiveLowMemory(); lm.IdleSeconds != 29 || lm.UnloadWorkersOnHide {
+		t.Fatal("disabled cleanup must keep workers", lm)
+	}
+	legacy := fmt.Sprintf("schema_version = %d\n[low_memory]\nidle_seconds = 33\n", model.ConfigSchemaVersion)
+	if err := os.WriteFile(path, []byte(legacy), 0600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err = persistence.LoadConfig(path)
+	if err != nil || loaded.PerformanceMode != model.PerformanceAdvanced || loaded.EffectiveLowMemory().IdleSeconds != 33 {
+		t.Fatal("lost legacy settings", err)
+	}
+}

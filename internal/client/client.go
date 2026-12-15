@@ -476,12 +476,12 @@ func (c *Client) DiagnosticsSummary(ctx context.Context, includeUnsanitized bool
 
 // A pause-only message keeps Windows indexes warm without clearing caches.
 // Other backends only support trimming and interpret empty flags as trim-all.
-func (c *Client) ReleaseIdle(ctx context.Context, trim bool) error {
+func (c *Client) ReleaseIdle(ctx context.Context, trim, unload bool) error {
 	if !trim && runtime.GOOS != "windows" {
 		return nil
 	}
 	var out protocol.MemoryTrimResult
-	return c.call(ctx, protocol.MethodMemoryTrim, protocol.MemoryTrimParams{PanelHidden: true, ClearCaches: trim, TrimWorkingSet: trim}, &out)
+	return c.call(ctx, protocol.MethodMemoryTrim, protocol.MemoryTrimParams{PanelHidden: true, ReleaseWorkers: trim && unload, ClearCaches: trim, TrimWorkingSet: trim}, &out)
 }
 
 func (c *Client) TrimMemory(ctx context.Context) (*protocol.MemoryTrimResult, error) {

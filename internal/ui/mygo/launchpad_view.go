@@ -15,9 +15,76 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 )
 
-// lpDragApp is the typed drag-and-drop payload when dragging an app tile onto another app or folder.
+// The drop target uses stable IDs so a delayed event cannot move a
+// neighboring tile after the grid was resized or a discovery finished.
 type lpDragApp struct {
-	AppID string
+	AppID, FolderID string
+}
+
+func toggleSelection(selected *ui.Signal[*map[string]bool], id string) {
+	cur := *selected.Peek()
+	next := make(map[string]bool, len(cur)+1)
+	for k, v := range cur {
+		next[k] = v
+	}
+	if next[id] {
+		delete(next, id)
+	} else {
+		next[id] = true
+	}
+	selected.Set(&next)
+}
+
+func (l *LauncherUI) gridDrop(tile ui.Element, target lpDragApp, key string, loc i18n.Localizer) {
+	if l.lpMultiSelect.Peek() {
+		return
+	}
+	tile.Drag(target).OnDragOver(func(d lpDragApp, over bool) {
+		if d == target {
+			return
+		}
+		if over {
+			l.lpHoverDropKey.Set(key)
+		} else if l.lpHoverDropKey.Peek() == key {
+			l.lpHoverDropKey.Set("")
+		}
+	}).OnDrop(func(d lpDragApp, at ui.Point) {
+		l.lpHoverDropKey.Set("")
+		if d == target {
+			return
+		}
+		b := tile.Bounds()
+		x := (at.X - b.X) / max(1, b.W)
+		if d.FolderID != "" || x < 0.22 || x > 0.78 {
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadReorderApp, AppID: d.AppID, FolderID: d.FolderID, DropTarget: key, DropAfter: x >= 0.5})
+		} else if target.FolderID != "" {
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionAddAppToFolder, FolderID: target.FolderID, AppID: d.AppID})
+		} else {
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionCreateLaunchpadFolder, TargetAppID: target.AppID, DraggedAppID: d.AppID, Name: loc.T("folder.default_name")})
+		}
+	})
+}
+
+func (l *LauncherUI) pageDrop(el ui.Element, lp appcore.LaunchpadViewModel, page int) {
+	if page < 0 || page >= lp.TotalPages || page == lp.Page || l.lpMultiSelect.Peek() || lp.FilterQuery != "" {
+		return
+	}
+	key := fmt.Sprintf("page:%d", page)
+	el.OnDragOver(func(_ lpDragApp, over bool) {
+		if over {
+			l.lpHoverDropKey.Set(key)
+		} else if l.lpHoverDropKey.Peek() == key {
+			l.lpHoverDropKey.Set("")
+		}
+	}).OnDrop(func(d lpDragApp, _ ui.Point) {
+		l.lpHoverDropKey.Set("")
+		for _, g := range lp.AllGridItems {
+			if g.Page == page {
+				l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadReorderApp, AppID: d.AppID, FolderID: d.FolderID, DropTarget: g.Key(), DropAfter: lp.Page < page})
+				return
+			}
+		}
+	})
 }
 
 func configuredGridDims(w, h int, vm appcore.ViewModel) (int, int, float32, float32) {
@@ -342,6 +409,10 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 
 		// 3. Fixed Non-Scrolling Viewport Grid (supports Apps + 1x1/2x1/2x2 Drag-and-Drop Folders + Wheel paging!)
 		pageBody := func() {
+			if vm.Modal == appcore.ModalHiddenApps {
+				ui.Box().Style(style.Grow(1))
+				return
+			}
 			if len(gridItems) == 0 {
 				ui.Column().Key("lp-empty").
 					Style(
@@ -371,18 +442,24 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 			gridH := float32(maxRows)*(tileH+6) - 6
 			ui.Column().Key(fmt.Sprintf("lp-grid-p%d-s%d-l%d-c%d-r%d", lp.Page, iconSize, labelMaxChars, cols, maxRows)).
 				Role(ui.RoleList).Label(loc.T("launchpad.title")).
+				OnDrop(func(d lpDragApp, _ ui.Point) {
+					for _, f := range lp.Folders {
+						for _, member := range f.Apps {
+							if member.Entry.AppID == d.AppID {
+								l.core.Dispatch(appcore.Action{Type: appcore.ActionRemoveAppFromFolder, FolderID: f.Folder.ID, AppID: d.AppID})
+								return
+							}
+						}
+					}
+				}).
 				Style(style.Grow(1), style.Width(style.Percent(100)), style.MinHeight(0), style.Align(style.Center), style.Justify(style.Start)).
 				Children(func() {
 					ui.Box().Key("lp-grid-cells").Style(style.Width(gridW), style.Height(gridH), style.Shrink(0)).Children(func() {
 						for _, gi := range gridItems {
 							w := float32(gi.ColumnSpan)*(tileW+6) - 6
 							h := float32(gi.RowSpan)*(tileH+6) - 6
-							key := ""
-							if gi.Folder != nil {
-								key = "folder:" + gi.Folder.Folder.ID
-							} else if gi.App != nil {
-								key = "app:" + gi.App.Entry.AppID
-							} else {
+							key := gi.Key()
+							if key == "" {
 								continue
 							}
 							ui.Box().Key("lp-cell-"+key).Style(
@@ -390,7 +467,7 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 								style.Width(w), style.Height(h), style.Shrink(0),
 							).Children(func() {
 								if gi.Folder != nil {
-									l.renderLaunchpadFolderTile(c, uk, mat, sem, loc, *gi.Folder, iconSize, labelMaxChars, gi.ColumnSpan, tileW)
+									l.renderLaunchpadFolderTile(c, uk, mat, sem, loc, *gi.Folder, iconSize, labelMaxChars, gi.ColumnSpan, tileW, tileH)
 								} else {
 									l.renderLaunchpadTile(c, uk, mat, sem, loc, *gi.App, iconSize, labelMaxChars, tileW, multiSelect, selMap[gi.App.Entry.AppID])
 								}
@@ -399,13 +476,13 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 					})
 				})
 			// The next page has lower priority than all currently visible tiles.
-			if !vm.Config.Appearance.LowPerformance && lp.Page+1 < lp.TotalPages && lp.OpenFolderID == "" {
+			if !vm.Config.ReduceEffects() && lp.Page+1 < lp.TotalPages && lp.OpenFolderID == "" {
 				l.prefetchPage(lp)
 			}
 		}
 
 		uikit.WheelHotZone(c, func(ev ui.ScrollEvent) {
-			if l.HasOpenContextMenu() || lp.OpenFolderID != "" {
+			if l.HasOpenContextMenu() || vm.Modal != appcore.ModalNone || lp.OpenFolderID != "" {
 				return
 			}
 			delta := ev.DY
@@ -434,15 +511,16 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 				style.Gap(10),
 				style.Shrink(0),
 			).Children(func() {
-			uk.IconButton(c, "back", loc.T("launchpad.prev_page"), false, lp.Page <= 0).Key("lp-prev").OnClick(func() {
+			prev := uk.IconButton(c, "back", loc.T("launchpad.prev_page"), false, lp.Page <= 0).Key("lp-prev").OnClick(func() {
 				l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPage, Page: lp.Page - 1})
 			})
 
-			ui.Row().Key("lp-page-dots").
+			l.pageDrop(prev, lp, lp.Page-1)
+			ui.Row().Key("lp-page-dots").Tooltip(loc.T("launchpad.drag_hint")).
 				Style(
 					style.Align(style.Center),
 					style.Gap(6),
-					style.Padding(4, 12),
+					style.Padding(1, 8),
 					style.Radius(999),
 					style.Background(sem.SurfaceAlt),
 					style.BorderWidth(1),
@@ -462,18 +540,19 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 						dotW = 20
 						dotBg = palette.Accent
 					}
-					ui.ButtonBase().
-						Key(fmt.Sprintf("lp-dot-%d", pageIdx)).
+					dot := ui.ButtonBase().Key(fmt.Sprintf("lp-dot-%d", pageIdx)).
 						Label(loc.Tf("launchpad.page_indicator", pageIdx+1, lp.TotalPages)).
 						Tooltip(loc.Tf("launchpad.page_indicator", pageIdx+1, lp.TotalPages)).
-						Style(
-							style.Width(dotW),
-							style.Height(7),
-							style.Radius(999),
-							style.Background(dotBg),
-							style.Cursor(style.CursorPointer),
-						).OnClick(func() {
-						l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPage, Page: pageIdx})
+						Style(style.Width(max(16, dotW)), style.Height(22), style.Radius(10), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer), style.Hover(style.Background(sem.AccentSoft))).
+						OnClick(func() { l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPage, Page: pageIdx}) })
+					l.pageDrop(dot, lp, pageIdx)
+					dot.Children(func() {
+						ui.Box().PassThrough(true).Style(style.Width(dotW), style.Height(7), style.Radius(999), style.Dynamic(func() style.Attr {
+							if l.lpHoverDropKey.Get() == fmt.Sprintf("page:%d", pageIdx) {
+								return style.Background(palette.Accent)
+							}
+							return style.Background(dotBg)
+						}))
 					})
 				}
 				ui.Text(loc.Tf("launchpad.page_indicator", lp.Page+1, lp.TotalPages)).Style(
@@ -483,9 +562,10 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 				)
 			})
 
-			uk.IconButton(c, "forward", loc.T("launchpad.next_page"), false, lp.Page+1 >= lp.TotalPages).Key("lp-next").OnClick(func() {
+			next := uk.IconButton(c, "forward", loc.T("launchpad.next_page"), false, lp.Page+1 >= lp.TotalPages).Key("lp-next").OnClick(func() {
 				l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPage, Page: lp.Page + 1})
 			})
+			l.pageDrop(next, lp, lp.Page+1)
 		})
 	})
 	_ = kit
@@ -519,31 +599,6 @@ func (l *LauncherUI) renderLaunchpadTile(c *ui.Context, uk uikit.Kit, mat Materi
 		Role(ui.RoleListItem).
 		Label(primaryLabel).
 		Tooltip(tooltip).
-		Drag(lpDragApp{AppID: app.Entry.AppID}).
-		OnDragOver(func(d lpDragApp, over bool) {
-			if d.AppID == "" || d.AppID == app.Entry.AppID {
-				return
-			}
-			if over {
-				l.lpHoverDropKey.Set(dropKey)
-			} else if l.lpHoverDropKey.Peek() == dropKey {
-				l.lpHoverDropKey.Set("")
-			}
-		}).
-		OnDrop(func(d lpDragApp, _ ui.Point) {
-			if l.lpHoverDropKey.Peek() == dropKey {
-				l.lpHoverDropKey.Set("")
-			}
-			if d.AppID == "" || d.AppID == app.Entry.AppID {
-				return
-			}
-			l.core.Dispatch(appcore.Action{
-				Type:         appcore.ActionCreateLaunchpadFolder,
-				TargetAppID:  app.Entry.AppID,
-				DraggedAppID: d.AppID,
-				Name:         loc.T("folder.default_name"),
-			})
-		}).
 		Style(
 			style.Width(tileW),
 			style.Shrink(0),
@@ -578,17 +633,7 @@ func (l *LauncherUI) renderLaunchpadTile(c *ui.Context, uk uikit.Kit, mat Materi
 			}),
 		).OnClick(func() {
 		if multiSelect {
-			cur := *l.lpSelectedIDs.Peek()
-			next := make(map[string]bool, len(cur)+1)
-			for k, v := range cur {
-				next[k] = v
-			}
-			if next[app.Entry.AppID] {
-				delete(next, app.Entry.AppID)
-			} else {
-				next[app.Entry.AppID] = true
-			}
-			l.lpSelectedIDs.Set(&next)
+			toggleSelection(l.lpSelectedIDs, app.Entry.AppID)
 			return
 		}
 		l.core.Dispatch(appcore.Action{
@@ -598,6 +643,7 @@ func (l *LauncherUI) renderLaunchpadTile(c *ui.Context, uk uikit.Kit, mat Materi
 		})
 	})
 
+	l.gridDrop(tile, lpDragApp{AppID: app.Entry.AppID}, dropKey, loc)
 	uk.AttachContextMenu(c, tile, menuOpen, func() []uikit.MenuAction {
 		return l.buildAppTileContextActions(loc, app)
 	})
@@ -648,7 +694,7 @@ func (l *LauncherUI) renderLaunchpadTile(c *ui.Context, uk uikit.Kit, mat Materi
 }
 
 // renderLaunchpadFolderTile renders a macOS/iPadOS Launchpad Folder in 1x1, 2x1, or 2x2 size.
-func (l *LauncherUI) renderLaunchpadFolderTile(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, fv appcore.LaunchpadFolderView, iconSize int, labelMaxChars int, colSpan int, tileW float32) {
+func (l *LauncherUI) renderLaunchpadFolderTile(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, fv appcore.LaunchpadFolderView, iconSize int, labelMaxChars int, colSpan int, tileW, tileH float32) {
 	palette := c.Theme()
 	folder := fv.Folder
 	dropKey := "folder:" + folder.ID
@@ -658,29 +704,6 @@ func (l *LauncherUI) renderLaunchpadFolderTile(c *ui.Context, uk uikit.Kit, mat 
 		Role(ui.RoleListItem).
 		Label(folder.Name).
 		Tooltip(folder.Name).
-		OnDragOver(func(d lpDragApp, over bool) {
-			if d.AppID == "" {
-				return
-			}
-			if over {
-				l.lpHoverDropKey.Set(dropKey)
-			} else if l.lpHoverDropKey.Peek() == dropKey {
-				l.lpHoverDropKey.Set("")
-			}
-		}).
-		OnDrop(func(d lpDragApp, _ ui.Point) {
-			if l.lpHoverDropKey.Peek() == dropKey {
-				l.lpHoverDropKey.Set("")
-			}
-			if d.AppID == "" {
-				return
-			}
-			l.core.Dispatch(appcore.Action{
-				Type:     appcore.ActionAddAppToFolder,
-				FolderID: folder.ID,
-				AppID:    d.AppID,
-			})
-		}).
 		Style(
 			style.Width(tileW*float32(colSpan)+6*float32(colSpan-1)),
 			style.Shrink(0),
@@ -710,6 +733,7 @@ func (l *LauncherUI) renderLaunchpadFolderTile(c *ui.Context, uk uikit.Kit, mat 
 		l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenLaunchpadFolder, FolderID: folder.ID})
 	})
 
+	l.gridDrop(tile, lpDragApp{FolderID: folder.ID}, dropKey, loc)
 	uk.AttachContextMenu(c, tile, menuOpen, func() []uikit.MenuAction {
 		return []uikit.MenuAction{
 			{
@@ -751,48 +775,50 @@ func (l *LauncherUI) renderLaunchpadFolderTile(c *ui.Context, uk uikit.Kit, mat 
 	sz := float32(iconSize)
 	tile.Children(func() {
 		switch folder.Size {
-		case model.FolderSize2x1:
-			ui.Row().Style(
-				style.Align(style.Center),
-				style.Justify(style.Center),
-				style.Gap(8),
-				style.Padding(4, 10),
-				style.Radius(10),
-				style.Background(mat.RowBg),
-				style.BorderWidth(1),
-				style.BorderColor(sem.Divider),
-			).Children(func() {
-				limit := len(fv.Apps)
-				if limit > 4 {
-					limit = 4
-				}
-				miniSz := min(sz*0.68, (tileW*2-60)/float32(max(1, limit)))
-				if miniSz < 24 {
-					miniSz = 24
-				}
-				for i := 0; i < limit; i++ {
-					a := fv.Apps[i]
-					l.renderAppIconBox(a.SearchItem, effectiveLaunchpadLabel(a), miniSz, palette, sem)
-				}
-			})
-		case model.FolderSize2x2:
-			// A real two-row preview. Clicking anywhere opens the folder,
-			// including a child icon, avoiding conflicting nested click handlers.
-			miniSz := min(sz, (tileW*2-42)/2)
-			ui.Column().Key("lp-folder-preview-"+folder.ID).Style(
-				style.Gap(10), style.Padding(8), style.Radius(12), style.Background(mat.RowBg),
-				style.Align(style.Center), style.Justify(style.Center),
-			).Children(func() {
-				for row := 0; row < 2; row++ {
-					ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
-						for col := 0; col < 2; col++ {
-							idx := row*2 + col
-							if idx < len(fv.Apps) {
-								a := fv.Apps[idx]
-								l.renderAppIconBox(a.SearchItem, effectiveLaunchpadLabel(a), miniSz, palette, sem)
-							} else {
-								ui.Box().Style(style.Width(miniSz), style.Height(miniSz))
+		case model.FolderSize2x1, model.FolderSize2x2:
+			rows, columns := 1, 4
+			if folder.Size == model.FolderSize2x2 {
+				rows, columns = 2, 2
+			}
+			columns = min(columns, max(1, len(fv.Apps)))
+			limit := min(rows*columns, len(fv.Apps))
+			cellW := (tileW*2 - 20) / float32(columns)
+			cellH := (tileH*float32(rows) - 38) / float32(rows)
+			miniSz := max(16, min(sz, cellW-8, cellH-4))
+			ui.Column().Key("lp-folder-preview-"+folder.ID).Style(style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+				for row := 0; row < rows && row*columns < limit; row++ {
+					ui.Row().Style(style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+						for col := 0; col < columns; col++ {
+							idx := row*columns + col
+							if idx >= limit {
+								ui.Box().Style(style.Width(cellW), style.Height(cellH))
+								continue
 							}
+							app := fv.Apps[idx]
+							id, lbl := app.Entry.AppID, effectiveLaunchpadLabel(app)
+							child := ui.ButtonBase().Key("folder-direct-"+id).Label(lbl).Tooltip(lbl).Style(
+								style.Width(cellW), style.Height(cellH), style.Radius(10), style.Cursor(style.CursorPointer), style.Justify(style.Center), style.Align(style.Center),
+								style.Hover(style.Background(mat.RowHoverBg)), style.Dynamic(func() style.Attr {
+									if l.lpMultiSelect.Get() && (*l.lpSelectedIDs.Get())[id] {
+										return style.Background(sem.AccentSoft)
+									}
+									return style.Background(style.Transparent)
+								}),
+							).OnClick(func() { l.activateFolderApp(app) })
+							if !l.lpMultiSelect.Peek() {
+								child.Drag(lpDragApp{AppID: id})
+							}
+							l.attachFolderActions(c, uk, child, loc, folder.ID, app, "direct")
+							child.Children(func() {
+								if rows == 2 && cellH >= 55 {
+									ui.Column().Style(style.Align(style.Center), style.Gap(3), style.MaxWidth(cellW-4)).Children(func() {
+										l.renderAppIconBox(app.SearchItem, lbl, min(miniSz, cellH-22), palette, sem)
+										ui.Text(truncateLabelRunes(lbl, labelMaxChars)).Style(style.TextColor(palette.Text), style.FontSize(11), style.MaxWidth(cellW-6), style.MaxLines(1), style.Ellipsis("…"))
+									})
+								} else {
+									l.renderAppIconBox(app.SearchItem, lbl, miniSz, palette, sem)
+								}
+							})
 						}
 					})
 				}
@@ -832,7 +858,7 @@ func (l *LauncherUI) renderLaunchpadFolderTile(c *ui.Context, uk uikit.Kit, mat 
 		}
 
 		ui.Row().Style(style.Align(style.Center), style.Justify(style.Center), style.Gap(4), style.MaxWidth(style.Percent(100))).Children(func() {
-			ui.Text(truncateLabelRunes(folder.Name, labelMaxChars)).Style(
+			ui.Text(truncateLabelRunes(folder.Name, labelMaxChars)).Style(style.MinWidth(0), style.Shrink(1),
 				style.TextColor(palette.Text),
 				style.FontSize(float32(max(10, mat.Tokens.FontSize-2))),
 				style.FontWeight(style.Weight(600)),
@@ -840,17 +866,39 @@ func (l *LauncherUI) renderLaunchpadFolderTile(c *ui.Context, uk uikit.Kit, mat 
 				style.Ellipsis("…"),
 			)
 			ui.Box().Style(style.Padding(0, 4), style.Radius(999), style.Background(sem.BadgeBg), style.Shrink(0)).Children(func() {
-				ui.Text(fmt.Sprintf("%d", len(fv.Apps))).Style(style.TextColor(palette.TextMuted), style.FontSize(9), style.FontWeight(style.Weight(600)))
+				ui.Text(fmt.Sprintf("%d ›", len(fv.Apps))).Style(style.TextColor(palette.TextMuted), style.FontSize(9), style.FontWeight(style.Weight(600)))
 			})
 		})
 	})
 }
 
-// renderFolderOverlay renders the iPadOS / Tablet-style Folder Overlay (Fix #9):
-//   - Rounded centered glass/themed folder card;
-//   - Top bar: Click directly on title text -> inline rename input (NO separate form!), compact 1x1/2x1/2x2 switcher,
-//     top-right Dissolve/Ungroup icon button right next to single top-right Close (×) icon button (NO duplicate bottom Close!);
-//   - Body: Crisp 4-column APP ICON GRID (click to launch, right-click to remove from folder — NOT a text list!).
+func (l *LauncherUI) activateFolderApp(app appcore.AppItemView) {
+	if l.lpMultiSelect.Peek() {
+		toggleSelection(l.lpSelectedIDs, app.Entry.AppID)
+		return
+	}
+	l.core.Dispatch(appcore.Action{Type: appcore.ActionInvokeItem, ResultID: app.SearchItem.ResultID, ItemAction: model.ActionLaunch})
+}
+
+func (l *LauncherUI) attachFolderActions(c *ui.Context, uk uikit.Kit, tile ui.Element, loc i18n.Localizer, folderID string, app appcore.AppItemView, scope string) {
+	id := app.Entry.AppID
+	uk.AttachContextMenu(c, tile, l.contextMenuSignal(scope+":"+folderID+":"+id), func() []uikit.MenuAction {
+		actions := []uikit.MenuAction{
+			{Label: loc.T("action.launch"), Run: func() {
+				l.core.Dispatch(appcore.Action{Type: appcore.ActionInvokeItem, ResultID: app.SearchItem.ResultID, ItemAction: model.ActionLaunch})
+			}},
+			{Label: loc.T("folder.remove_app"), Run: func() {
+				l.core.Dispatch(appcore.Action{Type: appcore.ActionRemoveAppFromFolder, FolderID: folderID, AppID: id})
+			}},
+			{Label: loc.T("action.hide_app"), Run: func() { l.core.Dispatch(appcore.Action{Type: appcore.ActionHideApp, AppID: id}) }},
+		}
+		if app.Entry.SourceKind == model.AppSourceManual {
+			actions = append(actions, l.removeManualAction(loc, id))
+		}
+		return actions
+	})
+}
+
 func (l *LauncherUI) renderFolderOverlay(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
 	openID := vm.Launchpad.OpenFolderID
 	if openID == "" {
@@ -894,36 +942,46 @@ func (l *LauncherUI) renderFolderOverlay(c *ui.Context, uk uikit.Kit, mat Materi
 				style.Right(0),
 				style.Bottom(0),
 				style.Left(0),
-				style.Background(style.RGBA(0, 0, 0, 0.28)),
+				style.Background(style.RGBA(0, 0, 0, 0.10)),
 				style.Justify(style.Center),
 				style.Align(style.Center),
 				style.ZIndex(80),
 			).OnClick(func() {
 			l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenLaunchpadFolder, FolderID: ""})
 		}).Children(func() {
-			cardBg := mat.OverlayCardBg()
+			surface := mat
+			surface.RowBg = mat.OverlayCardBg()
+			surface.RowRadius = 20
 			cardBorder := palette.Border
 			if mat.Material == model.MaterialLiquidGlass && mat.SpecularRim.A > 0 {
 				cardBorder = mat.SpecularRim
 			}
+			surface.RowBorder = cardBorder
+			cols := 4
+			if l.winWidth.Get() < 560 {
+				cols = 3
+			}
+			size := float32(max(30, min(54, vm.LaunchpadIconSize)))
+			cellH := size + float32(max(40, mat.Tokens.FontSize+26))
+			bodyH := min(float32(max(108, min(380, l.winHeight.Get()-176))), float32((len(active.Apps)+cols-1)/cols)*(cellH+8))
 			card := ui.Column().Key("tablet-folder-card").
 				Role(ui.RoleDialog).
 				Label(active.Folder.Name).
 				Style(
-					style.Width(480),
+					style.Width(530),
 					style.MaxWidth(style.Percent(92)),
 					style.Padding(18),
 					style.Gap(14),
-					style.Radius(18),
-					style.Background(cardBg),
-					style.BorderWidth(1),
-					style.BorderColor(cardBorder),
-					style.Shadow(style.BoxShadow{X: 0, Y: 14, Blur: 36, Color: style.RGBA(0, 0, 0, 0.24)}),
 				).OnClick(func() {
 				// Stop click propagation to backdrop
 			})
 
+			surface.ApplySingleLevelSurface(card, false, palette.Accent, sem.AccentSoft, false)
 			card.Children(func() {
+				if mat.UseGlass {
+					// Keep the inner face legible over high-contrast icons behind the glass.
+					ui.Box().PassThrough(true).Style(style.Position(style.Absolute), style.Top(1), style.Bottom(1), style.Left(1), style.Right(1), style.Radius(19), style.Background(mat.CanvasBase.Alpha(0.32)))
+				}
 				// Tablet Folder Top Bar: Clickable Title (inline rename!) + Size pills + Dissolve icon + single Close (×) icon!
 				ui.Row().Key("tablet-folder-header").
 					Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(8)).
@@ -980,23 +1038,25 @@ func (l *LauncherUI) renderFolderOverlay(c *ui.Context, uk uikit.Kit, mat Materi
 						})
 
 						// Authentic deziro-ui segmented 1x1 / 2x1 / 2x2 size switcher (v0.1.5 REG-026)
-						ui.Box().Key("tablet-folder-sizes").Style(style.Shrink(0)).Children(func() {
-							sizeOpts := []uikit.SelectOption{
-								{Value: string(model.FolderSize1x1), Label: loc.T("folder.size.1x1")},
-								{Value: string(model.FolderSize2x1), Label: loc.T("folder.size.2x1")},
-								{Value: string(model.FolderSize2x2), Label: loc.T("folder.size.2x2")},
-							}
-							uk.SettingsChoices(c, loc.T("folder.size"), func() string {
-								return string(active.Folder.Size)
-							}, sizeOpts, true, nil, func(val string) {
-								l.core.Dispatch(appcore.Action{
-									Type:       appcore.ActionResizeLaunchpadFolder,
-									FolderID:   active.Folder.ID,
-									FolderSize: model.FolderSize(val),
+						if !l.folderRenaming.Get() && l.winWidth.Get() >= 490 {
+							ui.Box().Key("tablet-folder-sizes").Style(style.Shrink(0)).Children(func() {
+								sizeOpts := []uikit.SelectOption{
+									{Value: string(model.FolderSize1x1), Label: loc.T("folder.size.1x1")},
+									{Value: string(model.FolderSize2x1), Label: loc.T("folder.size.2x1")},
+									{Value: string(model.FolderSize2x2), Label: loc.T("folder.size.2x2")},
+								}
+								uk.SettingsChoices(c, loc.T("folder.size"), func() string {
+									return string(active.Folder.Size)
+								}, sizeOpts, true, nil, func(val string) {
+									l.core.Dispatch(appcore.Action{
+										Type:       appcore.ActionResizeLaunchpadFolder,
+										FolderID:   active.Folder.ID,
+										FolderSize: model.FolderSize(val),
+									})
 								})
 							})
-						})
 
+						}
 						// Authentic deziro-ui Liquid Glass top-right Dissolve & single Close icon buttons!
 						uk.IconButton(c, "clear", loc.T("folder.ungroup"), false, false).Key("folder-ungroup-btn").OnClick(func() {
 							l.core.Dispatch(appcore.Action{Type: appcore.ActionDeleteLaunchpadFolder, FolderID: active.Folder.ID})
@@ -1006,82 +1066,51 @@ func (l *LauncherUI) renderFolderOverlay(c *ui.Context, uk uikit.Kit, mat Materi
 						})
 					})
 
-				// Tablet Folder Body: Crisp 4-column APP ICON GRID (NOT a text list!)
-				ui.ScrollView().Key("tablet-folder-grid-scroll").
-					Style(style.Width(style.Percent(100)), style.MaxHeight(320)).
-					Children(func() {
-						ui.Box().Key("tablet-folder-icon-grid").
-							Style(
-								style.Width(style.Percent(100)),
-								style.Columns(style.Repeat(4, style.Fr(1))),
-								style.Gap(10),
-								style.Padding(4, 2),
-							).Children(func() {
-							for _, app := range active.Apps {
-								app := app
-								lbl := effectiveLaunchpadLabel(app)
-								shortLbl := truncateLabelRunes(lbl, labelMaxChars)
-								appMenu := l.contextMenuSignal("folder-app-menu:" + active.Folder.ID + ":" + app.Entry.AppID)
-
-								appTile := ui.Column().Key("folder-app-"+app.Entry.AppID).
-									Role(ui.RoleListItem).
-									Label(lbl).
-									Tooltip(lbl).
-									Style(
-										style.Width(style.Percent(100)),
-										style.Padding(8, 6),
-										style.Radius(12),
-										style.Align(style.Center),
-										style.Justify(style.Center),
-										style.Gap(6),
-										style.Cursor(style.CursorPointer),
-										style.Hover(style.Background(palette.SurfaceHover)),
-									).OnClick(func() {
-									l.core.Dispatch(appcore.Action{
-										Type:       appcore.ActionInvokeItem,
-										ResultID:   app.SearchItem.ResultID,
-										ItemAction: model.ActionLaunch,
-									})
-								})
-
-								uk.AttachContextMenu(c, appTile, appMenu, func() []uikit.MenuAction {
-									return []uikit.MenuAction{
-										{
-											Label: loc.T("action.launch"),
-											Run: func() {
-												l.core.Dispatch(appcore.Action{
-													Type:       appcore.ActionInvokeItem,
-													ResultID:   app.SearchItem.ResultID,
-													ItemAction: model.ActionLaunch,
-												})
-											},
-										},
-										{
-											Label: loc.T("folder.remove_app"),
-											Run: func() {
-												l.core.Dispatch(appcore.Action{
-													Type:     appcore.ActionRemoveAppFromFolder,
-													FolderID: active.Folder.ID,
-													AppID:    app.Entry.AppID,
-												})
-											},
-										},
-									}
-								})
-
-								appTile.Children(func() {
-									l.renderAppIconBox(app.SearchItem, lbl, 42, palette, sem)
-									ui.Text(shortLbl).Style(
-										style.TextColor(palette.Text),
-										style.FontSize(float32(max(10, mat.Tokens.FontSize-2))),
-										style.FontWeight(style.Weight(500)),
-										style.MaxLines(1),
-										style.Ellipsis("…"),
-									)
-								})
+				ui.ScrollView().Key("tablet-folder-grid-scroll").Style(style.Width(style.Percent(100)), style.Height(bodyH)).Children(func() {
+					ui.Box().Key("tablet-folder-icon-grid").Style(style.Width(style.Percent(100)), style.Columns(style.Repeat(cols, style.Fr(1))), style.Gap(8), style.Padding(4)).Children(func() {
+						for _, app := range active.Apps {
+							id, lbl := app.Entry.AppID, effectiveLaunchpadLabel(app)
+							bg, edge := sem.SurfaceAlt, mat.Hairline
+							if l.lpMultiSelect.Get() && (*l.lpSelectedIDs.Get())[id] {
+								bg, edge = sem.AccentSoft, palette.Accent
 							}
-						})
+							tile := ui.Column().Key("folder-app-"+id).Role(ui.RoleButton).Label(lbl).Tooltip(lbl).Style(
+								style.MinWidth(0), style.Height(cellH), style.Padding(4), style.Radius(13), style.Align(style.Center), style.Justify(style.Center), style.Gap(6),
+								style.Background(bg), style.BorderWidth(1), style.BorderColor(edge), style.Cursor(style.CursorPointer), style.Hover(style.Background(mat.RowHoverBg)),
+							).OnClick(func() { l.activateFolderApp(app) })
+							l.attachFolderActions(c, uk, tile, loc, openID, app, "inside")
+							if !l.lpMultiSelect.Peek() {
+								tile.Drag(lpDragApp{AppID: id})
+							}
+							tile.Children(func() {
+								l.renderAppIconBox(app.SearchItem, lbl, size, palette, sem)
+								ui.Text(truncateLabelRunes(lbl, labelMaxChars)).Style(style.TextColor(palette.Text), style.FontSize(float32(max(10, mat.Tokens.FontSize-2))), style.FontWeight(style.Weight(500)), style.MaxLines(1), style.MaxWidth(style.Percent(100)), style.Ellipsis("…"))
+							})
+						}
 					})
+				})
+				if !l.lpMultiSelect.Peek() {
+					ui.Box().Key("folder-drag-out").Style(style.Width(style.Percent(100)), style.Height(32), style.Radius(10), style.Align(style.Center), style.Justify(style.Center),
+						style.Dynamic(func() style.Attr {
+							if l.lpHoverDropKey.Get() == "outside" {
+								return style.Background(sem.AccentSoft)
+							}
+							return style.Background(sem.SurfaceAlt)
+						})).
+						OnDragOver(func(_ lpDragApp, over bool) {
+							if over {
+								l.lpHoverDropKey.Set("outside")
+							} else {
+								l.lpHoverDropKey.Set("")
+							}
+						}).
+						OnDrop(func(d lpDragApp, _ ui.Point) {
+							l.core.Dispatch(appcore.Action{Type: appcore.ActionRemoveAppFromFolder, FolderID: openID, AppID: d.AppID})
+						}).
+						Children(func() {
+							ui.Text(loc.T("folder.drag_out")).Style(style.TextColor(palette.Text), style.FontSize(12))
+						})
+				}
 			})
 		})
 	})

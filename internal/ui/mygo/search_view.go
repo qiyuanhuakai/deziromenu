@@ -951,7 +951,9 @@ func (l *LauncherUI) renderResultRowCard(c *ui.Context, uk uikit.Kit, kit contro
 
 					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 						ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(6)).Children(func() {
+							l.renderResultKind(item.Kind, loc, palette, sem)
 							ui.Text(item.DisplayName).Style(
+								style.MinWidth(0), style.Shrink(1),
 								style.TextColor(palette.Text),
 								style.FontSize(float32(mat.Tokens.FontSize)),
 								style.FontWeight(style.Weight(600)),
@@ -988,7 +990,7 @@ func (l *LauncherUI) renderResultRowCard(c *ui.Context, uk uikit.Kit, kit contro
 
 					if item.Kind != model.ItemKindApp {
 						var meta []string
-						if sz := FormatBytes(item.SizeBytes); sz != "" {
+						if sz := FormatBytes(item.SizeBytes); item.Kind != model.ItemKindFolder && sz != "" {
 							meta = append(meta, sz)
 						}
 						stamp := item.ModTime
@@ -1142,6 +1144,24 @@ func actionIconSVG(act model.ActionKind, isPinned bool) *ui.SVG {
 	default:
 		return svgMore
 	}
+}
+
+// Keep the localized kind visible even when the OS supplies the same
+// bitmap for a filename result and a full-text match.
+func (l *LauncherUI) renderResultKind(kind model.SearchItemKind, loc i18n.Localizer, palette *ui.Theme, sem SemanticColors) {
+	bg, fg := sem.BadgeBg, palette.Text
+	switch kind {
+	case model.ItemKindApp:
+		bg, fg = sem.AccentSoft, palette.Accent
+	case model.ItemKindFolder:
+		bg, fg = sem.WarningSoft, sem.Warning
+	case model.ItemKindContentHit:
+		bg, fg = sem.SuccessSoft, sem.Success
+	case model.ItemKindFile:
+	default:
+		return
+	}
+	l.renderMiniTag(loc.T("result."+string(kind)), bg, fg)
 }
 
 func (l *LauncherUI) renderMiniTag(text string, bg, fg style.Color) {

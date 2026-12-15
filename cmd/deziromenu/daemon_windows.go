@@ -155,3 +155,5 @@ func endManagedSeekFS(stop bool) error {
 	}
 	return seekfs.StopSession(ctx)
 }
+
+func needsNTFSConsent(ctx context.Context) bool { return seekfs.NeedsConsent(ctx) }

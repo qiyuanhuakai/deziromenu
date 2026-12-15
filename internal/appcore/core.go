@@ -21,6 +21,7 @@ import (
 // CoreOptions configures AppCore construction and dependency injection.
 type CoreOptions struct {
 	StartHidden               bool
+	NeedsNTFSConsent          func(context.Context) bool
 	DisableSystemRecents      bool
 	Paths                     persistence.Paths
 	Desktop                   desktop.DesktopPort
@@ -71,6 +72,7 @@ const (
 	evHotkeyCaptureCancelled
 	evIconsPrewarmed
 	evNTFSLaunchFinished
+	evNTFSProbed
 	evToast
 )
 
@@ -121,6 +123,7 @@ type internalEvent struct {
 	shortcutID      string
 	capturedBinding *model.HotkeyBinding
 	ntfsHelperInfo  *model.NTFSHelperInfo
+	needsNTFS       bool
 
 	// Updater state
 	updateInfo      *model.UpdateInfo
@@ -166,40 +169,42 @@ type Core struct {
 	doneCh   chan struct{}
 
 	// Loop-private mutable state (ONLY touched inside run())
-	vm                  ViewModel
-	querySeq            uint64
-	requestSeq          uint64
-	toastSeq            uint64
-	toastTimer          *time.Timer
-	userMovedSelect     bool
-	nextCursor          string
-	loadingMoreCursor   string
-	searchStartedAt     time.Time
-	searchTimer         *time.Timer
-	searchCancel        context.CancelFunc
-	activeRequestID     string
-	backendInstanceID   string
-	lastEventSeq        uint64
-	sourceRefreshID     atomic.Uint64
-	subCancel           context.CancelFunc
-	reconnectAttempt    int
-	reconnectTimer      *time.Timer
-	ntfsPollCancel      context.CancelFunc
-	iconWarmCancel      context.CancelFunc
-	deferredDiscovery   bool
-	panelHidden         bool
-	scanPollCancel      context.CancelFunc
-	idleGCTimer         *time.Timer
-	idleReleaseTimer    *time.Timer
-	idleReleaseCancel   context.CancelFunc
-	recentErrors        map[model.ErrorCode]int
-	startedAt           time.Time
-	rawFileResults      []model.SearchItem
-	launchpadFiltered   []AppItemView
-	launchpadFolders    []LaunchpadFolderView
-	launchpadGridItems  []LaunchpadGridItem
-	launchpadPages      []launchpadPage
-	launchpadCacheDirty bool
+	vm                       ViewModel
+	querySeq                 uint64
+	requestSeq               uint64
+	toastSeq                 uint64
+	toastTimer               *time.Timer
+	userMovedSelect          bool
+	nextCursor               string
+	loadingMoreCursor        string
+	searchStartedAt          time.Time
+	searchTimer              *time.Timer
+	searchCancel             context.CancelFunc
+	activeRequestID          string
+	backendInstanceID        string
+	lastEventSeq             uint64
+	sourceRefreshID          atomic.Uint64
+	subCancel                context.CancelFunc
+	reconnectAttempt         int
+	reconnectTimer           *time.Timer
+	ntfsPollCancel           context.CancelFunc
+	ntfsProbing, ntfsOffered bool
+	iconWarmCancel           context.CancelFunc
+	deferredDiscovery        bool
+	panelHidden              bool
+	scanPollCancel           context.CancelFunc
+	idleGCTimer              *time.Timer
+	idleGCCancel             context.CancelFunc
+	idleReleaseTimer         *time.Timer
+	idleReleaseCancel        context.CancelFunc
+	recentErrors             map[model.ErrorCode]int
+	startedAt                time.Time
+	rawFileResults           []model.SearchItem
+	launchpadFiltered        []AppItemView
+	launchpadFolders         []LaunchpadFolderView
+	launchpadGridItems       []LaunchpadGridItem
+	launchpadPages           []launchpadPage
+	launchpadCacheDirty      bool
 
 	// Lock-free published snapshot & subscriber registry
 	latestSnap atomic.Pointer[ViewModel]
@@ -292,9 +297,6 @@ func New(opts CoreOptions) (*Core, error) {
 	}
 
 	initialView := ViewLauncher
-	if !cfg.SetupComplete {
-		initialView = ViewOnboarding
-	}
 	deskCap := opts.Desktop.Capabilities(context.Background())
 	searchHKSt := opts.Desktop.SurfaceHotkeyStatus(model.SurfaceSearch)
 	if searchHKSt.CustomCommand == "" {
@@ -329,7 +331,7 @@ func New(opts CoreOptions) (*Core, error) {
 		AvailableFonts:         opts.Desktop.ListSystemFonts(),
 		TaskbarResident:        cfg.Startup.TaskbarResident,
 		TaskbarPosition:        model.NormalizeTaskbarPosition(cfg.Startup.TaskbarPosition),
-		LowMemory:              cfg.LowMemory,
+		LowMemory:              cfg.EffectiveLowMemory(),
 		ColorScheme:            cfg.Appearance.ColorScheme,
 		ResolvedTheme:          resolvedTheme,
 		Language:               cfg.Appearance.Language,
@@ -657,6 +659,7 @@ func (c *Core) handleActionLocked(a Action) error {
 	}
 	switch a.Type {
 	case ActionPanelShown:
+		c.probeNTFSOnShowLocked()
 		resume := c.panelHidden
 		c.panelHidden = false
 		c.syncScanProgressPollerLocked()
@@ -680,6 +683,9 @@ func (c *Core) handleActionLocked(a Action) error {
 			return nil
 		}
 		c.panelHidden = true
+		if c.vm.Modal == ModalNTFSConsent {
+			c.vm.Modal = ModalNone
+		}
 		c.syncScanProgressPollerLocked()
 		if c.recentCancel != nil {
 			c.resetRecentsLocked()
@@ -698,12 +704,17 @@ func (c *Core) handleActionLocked(a Action) error {
 			c.vm.ContentResults = nil
 			c.vm.FlatResults = nil
 		}
-		c.desktop.ReleaseHiddenCaches()
+		if icons, ok := c.desktop.(interface{ PurgeHiddenIcons() }); ok && c.config.PerformanceMode == model.PerformanceLow {
+			icons.PurgeHiddenIcons()
+		} else {
+			c.desktop.ReleaseHiddenCaches()
+		}
 		c.triggerLowMemoryOnHideLocked()
 		c.scheduleIdleGCLocked()
 		return nil
 
 	case ActionOpenSearch:
+		c.vm.Launchpad.OpenFolderID = ""
 		refresh := c.panelHidden || c.vm.Surface != model.SurfaceSearch
 		c.panelHidden = false
 		c.syncScanProgressPollerLocked()
@@ -744,6 +755,7 @@ func (c *Core) handleActionLocked(a Action) error {
 
 	case ActionToggleSurface:
 		if c.vm.Surface == model.SurfaceLaunchpad {
+			c.vm.Launchpad.OpenFolderID = ""
 			c.vm.Surface = model.SurfaceSearch
 		} else {
 			c.vm.Surface = model.SurfaceLaunchpad
@@ -753,6 +765,9 @@ func (c *Core) handleActionLocked(a Action) error {
 		return nil
 
 	case ActionLaunchpadSetPage:
+		if c.vm.Modal != ModalNone || c.vm.Launchpad.OpenFolderID != "" {
+			return nil
+		}
 		// O(1) instant page switch: NEVER re-filter, re-sort, or recompute Pinyin!
 		if a.MoveDelta != 0 {
 			c.vm.Launchpad.Page += a.MoveDelta
@@ -831,7 +846,7 @@ func (c *Core) handleActionLocked(a Action) error {
 		return nil
 
 	case ActionLaunchpadReorderApp:
-		return c.handleLaunchpadReorderLocked(a.AppID, a.Order)
+		return c.handleLaunchpadReorderLocked(a)
 
 	case ActionCreateLaunchpadFolder:
 		name := strings.TrimSpace(a.Name)
@@ -843,10 +858,23 @@ func (c *Core) handleActionLocked(a Action) error {
 			c.setErrorToastLocked(err)
 			return err
 		}
+		// Text and pinned-only views intentionally flatten folders. Reveal
+		// the new folder so it can be named and populated immediately.
+		c.vm.Launchpad.FilterQuery = ""
+		if c.vm.Launchpad.UnifiedFilter == "pinned" {
+			c.vm.Launchpad.UnifiedFilter = "all"
+		}
 		c.persistAppsStateLocked()
 		c.markLaunchpadDirtyLocked()
 		c.refreshLaunchpadLocked()
-		c.vm.Launchpad.OpenFolderID = f.ID
+		for _, g := range c.vm.Launchpad.AllGridItems {
+			if g.Folder != nil && g.Folder.Folder.ID == f.ID {
+				c.vm.Launchpad.Page = g.Page
+				c.vm.Launchpad.OpenFolderID = f.ID
+				c.sliceLaunchpadPageLocked()
+				break
+			}
+		}
 		return nil
 
 	case ActionAddAppToFolder:
@@ -921,7 +949,13 @@ func (c *Core) handleActionLocked(a Action) error {
 		c.vm.Modal = a.Modal
 		c.vm.EditingApp = nil
 		c.vm.EditingAppOverride = nil
-		if a.Modal == ModalEditApp && a.AppID != "" {
+		if a.Modal == ModalRemoveApp {
+			if ent, _, ok := c.catalog.Get(a.AppID); !ok || ent.SourceKind != model.AppSourceManual {
+				c.vm.Modal = ModalNone
+				return model.NewError(model.ErrActionUnsupported, "only manual entries can be removed")
+			}
+		}
+		if (a.Modal == ModalEditApp || a.Modal == ModalRemoveApp) && a.AppID != "" {
 			if ent, ov, ok := c.catalog.Get(a.AppID); ok {
 				cpE := ent
 				cpE.LaunchTarget = ent.LaunchTarget.Clone()
@@ -1033,6 +1067,11 @@ func (c *Core) handleActionLocked(a Action) error {
 		if err := c.catalog.DeleteManualApp(a.AppID); err != nil {
 			c.setErrorToastLocked(err)
 			return err
+		}
+		if c.vm.Modal == ModalRemoveApp {
+			c.vm.Modal = ModalNone
+			c.vm.EditingApp = nil
+			c.vm.EditingAppOverride = nil
 		}
 		c.persistAppsStateLocked()
 		c.refreshCatalogViewsAndQueryLocked()
@@ -1231,6 +1270,13 @@ func (c *Core) handleActionLocked(a Action) error {
 		c.vm.WindowPinned = a.Pinned
 		return nil
 
+	case ActionSetPerformanceMode:
+		if !a.PerformanceMode.Valid() {
+			return model.NewError(model.ErrInvalidQuery, "invalid performance mode")
+		}
+		c.config.PerformanceMode = a.PerformanceMode
+		c.applyPerformanceLocked()
+		return nil
 	case ActionSetLowMemoryConfig:
 		return c.handleSetLowMemoryConfigLocked(a.LowMemory)
 
@@ -1271,7 +1317,14 @@ func (c *Core) handleActionLocked(a Action) error {
 		c.vm.Config = c.config
 		c.persistConfigLocked()
 		return nil
+	case ActionConfirmNTFS:
+		if c.vm.Modal != ModalNTFSConsent || c.panelHidden {
+			return nil
+		}
+		c.vm.Modal = ModalNone
+		return c.handleLaunchNTFSHelperElevatedLocked("")
 	case ActionLaunchNTFSHelperElevated:
+		c.ntfsOffered = true
 		return c.handleLaunchNTFSHelperElevatedLocked(a.HelperPath)
 
 	case ActionExportDiagnosticsJSON:
@@ -1550,6 +1603,21 @@ func (c *Core) handleInternalEventLocked(ev internalEvent) bool {
 		c.vm.IconsReadySeq++
 		return false
 
+	case evNTFSProbed:
+		c.ntfsProbing = false
+		if c.panelHidden || c.ntfsOffered {
+			return false
+		}
+		if !ev.needsNTFS {
+			c.ntfsOffered = true
+			return false
+		}
+		if c.vm.Modal != ModalNone || c.vm.RecordingHotkeySurface != "" || c.vm.RecordingShortcutID != "" || c.vm.Launchpad.OpenFolderID != "" {
+			return false
+		}
+		c.ntfsOffered = true
+		c.vm.Modal = ModalNTFSConsent
+		return true
 	case evNTFSLaunchFinished:
 		if c.ntfsPollCancel != nil {
 			c.ntfsPollCancel()
@@ -1829,7 +1897,7 @@ func (c *Core) spawnCapabilitiesProbe() {
 // spawnPrewarmAppIconsLocked decodes the first 2 pages (~48 apps) of Launchpad app icons at compact 48px
 // asynchronously right after discovery so initial Launchpad open stays snappy without decoding 300+ unused icons (v0.1.6).
 func (c *Core) spawnPrewarmAppIconsLocked() {
-	if c.panelHidden || c.config.Appearance.LowPerformance {
+	if c.panelHidden || c.config.ReduceEffects() {
 		return
 	}
 	if c.iconWarmCancel != nil {
@@ -1895,13 +1963,17 @@ func (c *Core) spawnPrewarmAppIconsLocked() {
 }
 
 type idleReleaser interface {
-	ReleaseIdle(context.Context, bool) error
+	ReleaseIdle(context.Context, bool, bool) error
 }
 
-// New engines receive exactly one delayed idle request. Older clients can
-// only trim immediately and must still honor the individual switch.
+// A worker with live background maintenance can pause it without evicting
+// the hot index. Older clients only support a single trim request.
+type idlePauser interface {
+	PauseIdle(context.Context) error
+}
+
 func (c *Core) triggerLowMemoryOnHideLocked() {
-	lm := c.config.LowMemory
+	lm := c.vm.LowMemory
 	_, delayed := c.engine.(idleReleaser)
 	if !delayed && lm.TrimEngineMemoryOnHide && c.engine != nil && c.vm.BackendConnected {
 		eng := c.engine
@@ -1910,14 +1982,6 @@ func (c *Core) triggerLowMemoryOnHideLocked() {
 			tCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 			defer cancel()
 			_, _ = callEngineTrimMemory(tCtx, eng)
-		}()
-	}
-	if lm.TrimWorkingSetOnHide {
-		desk := c.desktop
-		go func() {
-			if desk != nil {
-				_ = desk.TrimWorkingSet()
-			}
 		}()
 	}
 }
@@ -1934,6 +1998,10 @@ func (c *Core) cancelIdleReleaseLocked() {
 }
 func (c *Core) cancelIdleGCLocked() {
 	c.cancelIdleReleaseLocked()
+	if c.idleGCCancel != nil {
+		c.idleGCCancel()
+		c.idleGCCancel = nil
+	}
 	if c.idleGCTimer != nil {
 		c.idleGCTimer.Stop()
 		c.idleGCTimer = nil
@@ -1941,7 +2009,7 @@ func (c *Core) cancelIdleGCLocked() {
 }
 
 // Pausing background work and clearing the search cache are independent.
-// Neither the low-memory master nor low-performance mode overrides this choice.
+// Resolve the active preset once so changes can cancel the entire request.
 func (c *Core) scheduleIdleReleaseLocked() {
 	c.cancelIdleReleaseLocked()
 	eng, ok := c.engine.(idleReleaser)
@@ -1950,40 +2018,72 @@ func (c *Core) scheduleIdleReleaseLocked() {
 	}
 	ctx, stop := context.WithCancel(c.loopCtx)
 	c.idleReleaseCancel = stop
-	trim := c.config.LowMemory.TrimEngineMemoryOnHide
-	delay := time.Duration(c.config.LowMemory.IdleDelaySeconds()) * time.Second
-	c.idleReleaseTimer = time.AfterFunc(delay, func() {
+	lm := c.vm.LowMemory
+	delay := time.Duration(lm.IdleDelaySeconds()) * time.Second
+	first := delay
+	pauser, canPause := eng.(idlePauser)
+	if canPause {
+		first = 350 * time.Millisecond
+	}
+	deadline := time.Now().Add(delay)
+	c.idleReleaseTimer = time.AfterFunc(first, func() {
+		if ctx.Err() != nil {
+			return
+		}
+		if canPause {
+			// Stop journal replay and extraction after the hide animation.
+			// Keep the user's full delay for cache eviction and unloading.
+			req, cancel := context.WithTimeout(ctx, min(time.Until(deadline), 2*time.Second))
+			err := pauser.PauseIdle(req)
+			cancel()
+			if err == nil && !lm.TrimEngineMemoryOnHide {
+				return
+			}
+			timer := time.NewTimer(time.Until(deadline))
+			defer timer.Stop()
+			select {
+			case <-ctx.Done():
+				return
+			case <-timer.C:
+			}
+		}
 		if ctx.Err() != nil {
 			return
 		}
 		req, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		_ = eng.ReleaseIdle(req, trim)
+		_ = eng.ReleaseIdle(req, lm.TrimEngineMemoryOnHide, lm.UnloadWorkersOnHide)
 	})
 }
 
-// scheduleIdleGCLocked schedules a gentle background GC + FreeOSMemory 3s after panel hide
-// (even outside Low-Memory Mode) so idle GUI background memory stays compact without slowing rapid reopen (v0.1.6).
+// Wait for the last hide frame and queued icon releases before reclaiming
+// the GUI working set. A quick reopen cancels the entire operation.
 func (c *Core) scheduleIdleGCLocked() {
 	c.cancelIdleGCLocked()
 	c.scheduleIdleReleaseLocked()
 	if c.loopCtx == nil {
 		return
 	}
-	ctx := c.loopCtx
-	trimmedGUI := c.config.LowMemory.TrimWorkingSetOnHide
-	c.idleGCTimer = time.AfterFunc(3*time.Second, func() {
-		if trimmedGUI {
-			return
-		}
+	ctx, stop := context.WithCancel(c.loopCtx)
+	c.idleGCCancel = stop
+	trim := c.vm.LowMemory.TrimWorkingSetOnHide
+	custom := c.config.PerformanceMode == model.PerformanceAdvanced
+	desk := c.desktop
+	delay := 3 * time.Second
+	if trim {
+		delay = 700 * time.Millisecond
+	}
+	c.idleGCTimer = time.AfterFunc(delay, func() {
 		if ctx.Err() != nil {
 			return
 		}
-		if c.opts.OnPanelIdle != nil {
+		if (trim || !custom) && c.opts.OnPanelIdle != nil {
 			c.opts.OnPanelIdle()
-			return
+		} else if trim && desk != nil {
+			_ = desk.TrimWorkingSet()
+		} else {
+			debug.FreeOSMemory()
 		}
-		debug.FreeOSMemory()
 	})
 }
 

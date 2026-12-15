@@ -2,8 +2,10 @@
 
 package platform
 
-// TrimProcessWorkingSet is a clean no-op on Linux because Go's runtime.GC() +
-// debug.FreeOSMemory() already return freed spans to the kernel via madvise(MADV_DONTNEED).
+import "runtime/debug"
+
+// Go heap scavenging is independent of the read-only shard mappings.
 func TrimProcessWorkingSet() error {
+	debug.FreeOSMemory()
 	return nil
 }

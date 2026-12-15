@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"os/exec"
 	"sync"
 	"time"
@@ -72,3 +73,5 @@ func (s *daemonSupervisor) TerminateAndClose(graceWait time.Duration) {
 }
 
 func endManagedSeekFS(stop bool) error { return nil }
+
+func needsNTFSConsent(context.Context) bool { return false }

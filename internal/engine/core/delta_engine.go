@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"runtime/debug"
 	"sort"
 	"time"
@@ -109,7 +110,10 @@ func (e *Engine) scheduleAsyncTrim() {
 		if e.inFlightScans.Load() == 0 {
 			e.applyIdleGCMode()
 		}
-		debug.FreeOSMemory()
+		if runtime.GOOS != "linux" {
+			debug.FreeOSMemory()
+		}
+		_ = e.discardIdleMappings()
 		_ = platform.TrimProcessWorkingSet()
 	}()
 }

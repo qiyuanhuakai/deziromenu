@@ -490,33 +490,19 @@ func ApplyMaterialPalette(pal *ui.Theme, mat MaterialSpec) {
 	}
 }
 
-// OverlayCardBg returns a material-authentic crisp frosted overlay surface (ZERO hardcoded flat white & ZERO muddy bleed!).
+// A folder sits above other icons. Leave a translucent tint for label
+// contrast and let the active material supply its own refraction or blur.
 func (m MaterialSpec) OverlayCardBg() style.Color {
-	switch m.Material {
-	case model.MaterialLiquidGlass:
-		if m.Dark {
-			return style.RGBA(24, 34, 54, 0.94)
-		}
-		return style.RGBA(245, 250, 255, 0.94)
-	case model.MaterialAcrylic:
-		if m.Dark {
-			return style.RGBA(30, 32, 40, 0.94)
-		}
-		return style.RGBA(246, 247, 250, 0.95)
-	case model.MaterialMica:
-		if m.Dark {
-			return style.RGBA(28, 30, 38, 0.95)
-		}
-		return style.RGBA(248, 249, 252, 0.96)
-	default:
-		if m.Dark {
-			return style.Hex("#20232e")
-		}
-		return style.Hex("#f9fafc")
+	if m.Material == model.MaterialFlat {
+		return m.RowBg
 	}
+	alpha := float32(0.46 + 0.34*max(0, min(1, m.Opacity)))
+	if m.Material == model.MaterialLiquidGlass {
+		alpha -= 0.14
+	}
+	return m.CanvasBase.Alpha(alpha)
 }
 
-// SemanticColors holds derived light/dark accessible semantic colors.
 type SemanticColors struct {
 	SurfaceAlt  style.Color
 	AccentSoft  style.Color

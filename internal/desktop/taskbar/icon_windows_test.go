@@ -42,7 +42,7 @@ func TestDesktopButton(t *testing.T) {
 		t.Fatal("cannot create button")
 	}
 	peek, dispatch := user.NewProc("PeekMessageW"), user.NewProc("DispatchMessageW")
-	for end := time.Now().Add(4 * time.Second); b.reading != nil && time.Now().Before(end); {
+	for end := time.Now().Add(4 * time.Second); b.measuring() && time.Now().Before(end); {
 		var msg [64]byte
 		if ok, _, _ := peek.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0, 1); ok != 0 {
 			dispatch.Call(uintptr(unsafe.Pointer(&msg)))
@@ -53,7 +53,12 @@ func TestDesktopButton(t *testing.T) {
 	if b.Native() || b.slot.Empty() || len(b.busy) == 0 {
 		t.Fatalf("no reachable slot on %v with %d controls", b.bar, len(b.busy))
 	}
-	t.Logf("taskbar=%v bounds=%v", b.bar, b.busy)
+	t.Logf("taskbar=%v secondary=%d", b.bar, len(b.secondary))
+	for _, other := range b.secondary {
+		if other.Native() || !slotVisible(monitorBounds(other.shell), other.bar, windowRect(other.hwnd)) {
+			t.Fatalf("secondary bar %v slot %v", other.bar, other.slot)
+		}
+	}
 	for _, pos := range []string{"left", "center", "right", "at:260"} {
 		b.Configure(pos, buf.Bytes(), fn)
 		got := windowRect(b.hwnd)
@@ -79,4 +84,13 @@ func TestDesktopButton(t *testing.T) {
 	if ok, _, _ := user.NewProc("IsWindow").Call(h); ok != 0 || !b.Native() || current != nil {
 		t.Fatal("failed to detach")
 	}
+}
+
+func (b *Icon) measuring() bool {
+	for _, other := range b.secondary {
+		if other.reading != nil {
+			return true
+		}
+	}
+	return b.reading != nil
 }

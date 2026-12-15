@@ -1,6 +1,7 @@
 package appcore
 
 import (
+	"slices"
 	"sort"
 	"strings"
 
@@ -69,7 +70,8 @@ func (c *Core) markLaunchpadDirtyLocked() {
 // Cache page boundaries and coordinates together. Cutting a flat slice
 // before considering folder spans loses the tiles that overflow the page.
 type launchpadPage struct {
-	start, end int
+	start, end       int
+	appStart, appEnd int
 }
 
 func gridSize(size, columns, rows int) (int, int) {
@@ -99,7 +101,7 @@ func layoutLaunchpad(items []LaunchpadGridItem, columns, rows int) ([]LaunchpadG
 	grid := append([]LaunchpadGridItem(nil), items...)
 	pages := []launchpadPage{{}}
 	var occupied [10]uint16
-	pos := 0
+	pos, appCount := 0, 0
 	for i := range grid {
 		g := &grid[i]
 		w, h := 1, 1
@@ -115,7 +117,8 @@ func layoutLaunchpad(items []LaunchpadGridItem, columns, rows int) ([]LaunchpadG
 			x, y := pos%columns, pos/columns
 			if y+h > rows {
 				pages[len(pages)-1].end = i
-				pages = append(pages, launchpadPage{start: i})
+				pages[len(pages)-1].appEnd = appCount
+				pages = append(pages, launchpadPage{start: i, appStart: appCount})
 				occupied = [10]uint16{}
 				pos = 0
 				continue
@@ -132,10 +135,16 @@ func layoutLaunchpad(items []LaunchpadGridItem, columns, rows int) ([]LaunchpadG
 			g.Page = len(pages) - 1
 			g.Column, g.Row, g.ColumnSpan, g.RowSpan = x, y, w, h
 			pos += w
+			if g.Folder != nil {
+				appCount += len(g.Folder.Apps)
+			} else if g.App != nil {
+				appCount++
+			}
 			break
 		}
 	}
 	pages[len(pages)-1].end = len(grid)
+	pages[len(pages)-1].appEnd = appCount
 	return grid, pages
 }
 
@@ -144,6 +153,14 @@ func (c *Core) reflowLaunchpadLocked(anchor int) {
 	lp.Columns, lp.Rows = gridSize(lp.PageSize, lp.Columns, lp.Rows)
 	lp.PageSize = lp.Columns * lp.Rows
 	c.launchpadGridItems, c.launchpadPages = layoutLaunchpad(c.launchpadGridItems, lp.Columns, lp.Rows)
+	if lp.OpenFolderID != "" {
+		for _, tile := range c.launchpadGridItems {
+			if tile.Folder != nil && tile.Folder.Folder.ID == lp.OpenFolderID {
+				lp.Page = tile.Page
+				return
+			}
+		}
+	}
 	if anchor >= 0 {
 		lp.Page = sort.Search(len(c.launchpadPages), func(i int) bool { return c.launchpadPages[i].end > anchor })
 	}
@@ -192,10 +209,12 @@ func (c *Core) sliceLaunchpadPageLocked() {
 	lp.Page = max(0, min(lp.Page, lp.TotalPages-1))
 	page := c.launchpadPages[lp.Page]
 	lp.GridItems = gridAll[page.start:page.end:page.end]
-	// Retain the flat, manually ordered list for older non-grid callers.
-	start := min(len(filtered), lp.Page*lp.PageSize)
-	end := min(len(filtered), start+lp.PageSize)
-	lp.PageApps = filtered[start:end:end]
+	// Batch actions must match the actual page, including the members
+	// of visible folders. PageSize is a cell count, not an app count.
+	lp.PageApps = nil
+	if page.appEnd <= len(filtered) {
+		lp.PageApps = filtered[page.appStart:page.appEnd:page.appEnd]
+	}
 }
 
 func (c *Core) rebuildLaunchpadFilteredCacheLocked() {
@@ -258,7 +277,6 @@ func (c *Core) rebuildLaunchpadFilteredCacheLocked() {
 		filtered = append(filtered, pinnedGroup...)
 		filtered = append(filtered, otherGroup...)
 	}
-	c.launchpadFiltered = filtered[:len(filtered):len(filtered)]
 
 	// Build resolved folder views from visible filtered apps.
 	byID := make(map[string]AppItemView, len(filtered))
@@ -328,11 +346,25 @@ func (c *Core) rebuildLaunchpadFilteredCacheLocked() {
 		})
 	}
 	if filterText == "" {
+		order := make(map[string]int, len(c.catalog.gridOrder))
+		for i, key := range c.catalog.gridOrder {
+			order[key] = i
+		}
 		sort.SliceStable(grid, func(i, j int) bool {
 			pi := grid[i].Kind == "app" && grid[i].App != nil && grid[i].App.Override.Pinned
 			pj := grid[j].Kind == "app" && grid[j].App != nil && grid[j].App.Override.Pinned
 			if pi != pj {
 				return pi
+			}
+			if len(order) > 0 {
+				a, okA := order[grid[i].Key()]
+				b, okB := order[grid[j].Key()]
+				if okA != okB {
+					return okA
+				}
+				if a != b {
+					return a < b
+				}
 			}
 			li, idi := launchpadGridItemSortMeta(grid[i])
 			lj, idj := launchpadGridItemSortMeta(grid[j])
@@ -349,6 +381,21 @@ func (c *Core) rebuildLaunchpadFilteredCacheLocked() {
 			return idi < idj
 		})
 	}
+	// Flatten only on a catalog/filter change. Rebind tile pointers to
+	// the new immutable backing store so the old list can be collected.
+	flat := make([]AppItemView, 0, len(filtered))
+	for i := range grid {
+		g := &grid[i]
+		if g.App != nil {
+			flat = append(flat, *g.App)
+			g.App = &flat[len(flat)-1]
+		} else if g.Folder != nil {
+			start := len(flat)
+			flat = append(flat, g.Folder.Apps...)
+			g.Folder.Apps = flat[start:len(flat):len(flat)]
+		}
+	}
+	c.launchpadFiltered = flat[:len(flat):len(flat)]
 	c.launchpadGridItems = grid[:len(grid):len(grid)]
 }
 
@@ -410,47 +457,107 @@ func matchesOriginFilter(ent model.AppEntry, filter model.AppOrigin) bool {
 	return origin == filter
 }
 
-func (c *Core) handleLaunchpadReorderLocked(appID string, targetIndex int) error {
-	if appID == "" {
-		return model.NewError(model.ErrInvalidQuery, "app_id is required to reorder")
+// Key is stable across discovery, renames, DPI changes and page reflow.
+func (g LaunchpadGridItem) Key() string {
+	if g.App != nil {
+		return "app:" + g.App.Entry.AppID
 	}
-	if !c.catalog.exists(appID) {
-		return model.NewError(model.ErrNotFound, "application not found")
+	if g.Folder != nil {
+		return "folder:" + g.Folder.Folder.ID
 	}
-	c.refreshLaunchpadLocked()
-	all := c.launchpadFiltered
-	if len(all) == 0 {
-		return c.catalog.SetOrder(appID, targetIndex)
-	}
+	return ""
+}
 
-	// Move appID to targetIndex within the visible ordered list and assign dense deterministic Order values.
-	curIdx := -1
-	for i, av := range all {
-		if av.Entry.AppID == appID {
-			curIdx = i
+func (c *Core) handleLaunchpadReorderLocked(a Action) error {
+	c.refreshLaunchpadLocked()
+	lp := &c.vm.Launchpad
+	if strings.TrimSpace(lp.FilterQuery) != "" {
+		return nil
+	}
+	key := "app:" + a.AppID
+	if a.FolderID != "" {
+		key = "folder:" + a.FolderID
+	}
+	// Pulling a child out of a large folder can dissolve that folder.
+	// Validate the destination first and rebuild before looking up its index.
+	extracted := false
+	if a.AppID != "" && a.DropTarget != "" {
+		for _, group := range lp.Folders {
+			if !slices.Contains(group.Folder.AppIDs, a.AppID) {
+				continue
+			}
+			if a.DropTarget == "folder:"+group.Folder.ID || !slices.ContainsFunc(lp.AllGridItems, func(g LaunchpadGridItem) bool { return g.Key() == a.DropTarget }) {
+				return nil
+			}
+			if _, err := c.catalog.RemoveAppFromFolder(group.Folder.ID, a.AppID); err != nil {
+				return err
+			}
+			extracted = true
+			c.markLaunchpadDirtyLocked()
+			c.refreshLaunchpadLocked()
 			break
 		}
 	}
-	if curIdx < 0 {
-		return c.catalog.SetOrder(appID, targetIndex)
+	keys := make([]string, 0, len(lp.AllGridItems))
+	from, to := -1, a.Order
+	visible := make(map[string]bool, len(lp.AllGridItems))
+	for i, tile := range lp.AllGridItems {
+		k := tile.Key()
+		if k == key {
+			from = i
+		}
+		keys = append(keys, k)
+		visible[k] = true
 	}
-	if targetIndex < 0 {
-		targetIndex = 0
+	if from < 0 {
+		return model.NewError(model.ErrNotFound, "launchpad tile not found")
 	}
-	if targetIndex >= len(all) {
-		targetIndex = len(all) - 1
+	if a.DropTarget != "" {
+		if !visible[a.DropTarget] || key == a.DropTarget {
+			return nil
+		}
+		for i, k := range keys {
+			if k == a.DropTarget {
+				to = i
+				break
+			}
+		}
+		if from < to {
+			to--
+		}
+		if a.DropAfter {
+			to++
+		}
 	}
+	to = max(0, min(to, len(keys)-1))
+	if from == to && !extracted {
+		return nil
+	}
+	keys = slices.Delete(keys, from, from+1)
+	keys = slices.Insert(keys, to, key)
 
-	moved := all[curIdx]
-	reordered := make([]AppItemView, 0, len(all))
-	reordered = append(reordered, all[:curIdx]...)
-	reordered = append(reordered, all[curIdx+1:]...)
-	reordered = append(reordered[:targetIndex], append([]AppItemView{moved}, reordered[targetIndex:]...)...)
-
-	for idx, av := range reordered {
-		_ = c.catalog.SetOrder(av.Entry.AppID, idx)
+	// Keep slots belonging to other categories and hidden apps intact.
+	var merged []string
+	for _, old := range c.catalog.gridOrder {
+		if visible[old] {
+			if len(keys) > 0 {
+				merged = append(merged, keys[0])
+				keys = keys[1:]
+			}
+			continue
+		}
+		merged = append(merged, old)
 	}
+	c.catalog.gridOrder = append(merged, keys...)
 	c.persistAppsStateLocked()
-	c.refreshCatalogViewsAndQueryLocked()
+	c.markLaunchpadDirtyLocked()
+	c.refreshLaunchpadLocked()
+	for _, g := range lp.AllGridItems {
+		if g.Key() == key {
+			lp.Page = g.Page
+			c.sliceLaunchpadPageLocked()
+			break
+		}
+	}
 	return nil
 }

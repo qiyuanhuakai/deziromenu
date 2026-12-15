@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ebitengine/purego"
 	"github.com/egoist/mygo"
 	"github.com/qiyuanhuakai/deziromenu/internal/desktop"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
@@ -40,6 +41,8 @@ type Port struct {
 	registeredWithMG bool
 	surfaceHotkeys   map[model.SurfaceMode]*desktop.HotkeyManager
 	surfaceComboAccs map[model.SurfaceMode]string
+	gestures         *gestureSource
+	gestureActions   map[model.SurfaceMode]func()
 }
 
 // NewPort creates a Linux DesktopPort implementation.
@@ -482,6 +485,10 @@ func (p *Port) ReleaseHiddenCaches() {
 	p.iconCache.ShrinkTo(stats.MaxBytes / 2)
 }
 
+// PurgeHiddenIcons releases decoded launcher assets without tearing down
+// the window, tray, global shortcuts or application catalog.
+func (p *Port) PurgeHiddenIcons() { p.iconCache.ShrinkTo(0) }
+
 // RegisterHotkey registers the global hotkey on X11 or via the Wayland GlobalShortcuts portal (Spec §2.3, AC-UX-06).
 // On Wayland, never repeatedly prompts the portal if already prompted once without user-initiated change;
 // actual bound keys arrive asynchronously via OnKeys callback.
@@ -582,8 +589,8 @@ func (p *Port) HotkeyStatus() desktop.HotkeyStatus {
 	return p.SurfaceHotkeyStatus(model.SurfaceSearch)
 }
 
-// RegisterSurfaceHotkey registers a Combo or reports honest platform status for Double-Tap / Long-Press
-// on Linux (Wayland compositors restrict raw global single-modifier hooks; provides copyable custom commands).
+// RegisterSurfaceHotkey uses XI2 for gestures on X11. Wayland users can
+// register a combo or assign the displayed command in desktop settings.
 func (p *Port) RegisterSurfaceHotkey(ctx context.Context, surface model.SurfaceMode, binding model.HotkeyBinding, onActivate func()) (desktop.HotkeyStatus, error) {
 	if !surface.IsValid() {
 		surface = model.SurfaceSearch
@@ -607,9 +614,22 @@ func (p *Port) RegisterSurfaceHotkey(ctx context.Context, surface model.SurfaceM
 		return st, nil
 	}
 
-	// On Linux Wayland (and unprivileged X11 without root evdev), raw global single-modifier tap/hold
-	// hooks are restricted by compositor security; surface explicit fallback guidance cleanly.
+	// XWayland cannot provide global events outside its own X server.
 	if binding.Trigger == model.HotkeyTriggerDoubleTap || binding.Trigger == model.HotkeyTriggerLongPress {
+		if session == model.SessionX11 {
+			fn := onActivate
+			if p.opts.UseMyGoRuntime && fn != nil {
+				fn = func() { mygo.App.WhenReady(onActivate) }
+			}
+			if err := p.bindGesture(surface, &binding, fn); err != nil {
+				st := hm.SetUnavailable(err.Error() + "; " + customCmd)
+				st.Trigger = binding.Trigger
+				return st, nil
+			}
+			hm.BeginRegistering(binding.DisplayString(), false)
+			hm.SetActive(binding.DisplayString())
+			return p.SurfaceHotkeyStatus(surface), nil
+		}
 		reason := fmt.Sprintf("global %s modifier hooks are restricted on Linux %s; select a Combo shortcut or bind a desktop shortcut to: %s",
 			binding.DisplayString(), session, customCmd)
 		st := hm.SetUnavailable(reason)
@@ -693,6 +713,9 @@ func (p *Port) UnregisterSurfaceHotkey(_ context.Context, surface model.SurfaceM
 	if !surface.IsValid() {
 		surface = model.SurfaceSearch
 	}
+	if err := p.bindGesture(surface, nil, nil); err != nil {
+		return err
+	}
 	p.mu.Lock()
 	prev := p.surfaceComboAccs[surface]
 	delete(p.surfaceComboAccs, surface)
@@ -712,6 +735,14 @@ func (p *Port) UnregisterSurfaceHotkey(_ context.Context, surface model.SurfaceM
 // SurfaceHotkeyStatus returns the current hotkey status for Search or Launchpad.
 func (p *Port) SurfaceHotkeyStatus(surface model.SurfaceMode) desktop.HotkeyStatus {
 	st := p.managerForSurface(surface).Status()
+	p.mu.Lock()
+	if p.gestures != nil {
+		if b, ok := p.gestures.bindings[surface]; ok {
+			st.Trigger = b.Trigger
+			st.GestureSupported = true
+		}
+	}
+	p.mu.Unlock()
 	st.CustomCommand = desktop.CustomShortcutCommandForSurface(surface)
 	return st
 }
@@ -786,14 +817,31 @@ func (p *Port) LaunchNTFSHelperElevated(_ string) error {
 	return model.NewError(model.ErrActionUnsupported, "NTFS privileged helper is only available on Windows")
 }
 
-// TrimWorkingSet releases free Go heap pages back to the OS on Linux.
+var trimNative = sync.OnceValue(func() func(uintptr) int32 {
+	var trim func(uintptr) int32
+	if addr, err := purego.Dlsym(purego.RTLD_DEFAULT, "malloc_trim"); err == nil && addr != 0 {
+		purego.RegisterFunc(&trim, addr)
+	}
+	return trim
+})
+
 func (p *Port) TrimWorkingSet() error {
 	debug.FreeOSMemory()
+	// GTK, fonts and decoders also allocate through libc. glibc can
+	// return free arenas without destroying the hotkey/window owner.
+	if trim := trimNative(); trim != nil {
+		trim(0)
+	}
 	return nil
 }
 
 // Close releases Linux DesktopPort resources cleanly.
 func (p *Port) Close() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.gestures.close()
+	p.gestures = nil
+	p.gestureActions = nil
 	return nil
 }
 

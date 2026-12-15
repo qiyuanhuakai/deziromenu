@@ -146,8 +146,10 @@ func (s *goSearchService) menuRelease(gen uint64) {
 	s.settingsVolumeMu.Lock()
 	busy = busy || len(s.settingsVolumeTasks) > 0
 	s.settingsVolumeMu.Unlock()
-	if c := s.contentHealthSnapshot(); c != nil && menuWakeChannel() == nil {
-		busy = busy || c.State == "indexing" || c.State == "reconciling" || c.State == "building" || c.QueueDepth > 0
+	if menuWakeChannel() == nil {
+		if c := s.contentHealthSnapshot(); c != nil {
+			busy = busy || c.State == "indexing" || c.State == "reconciling" || c.State == "building" || c.QueueDepth > 0
+		}
 	}
 	menuIdle.Lock()
 	if gen != menuIdle.generation || menuIdle.timer == nil {

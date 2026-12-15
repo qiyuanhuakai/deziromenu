@@ -258,7 +258,7 @@ func TestRealSeekFSWalkService(t *testing.T) {
 		t.Fatalf("health poll resumed standby: %v", err)
 	}
 	// Even a stale GUI's unload flag must not tear down a warm worker.
-	if result, err := e.TrimMemoryWithParams(t.Context(), protocol.MemoryTrimParams{PanelHidden: true, UnloadIndexes: true}); err != nil || result.WorkingSetTrimmed {
+	if result, err := e.TrimMemoryWithParams(t.Context(), protocol.MemoryTrimParams{PanelHidden: true, UnloadIndexes: true, ReleaseWorkers: true}); err != nil || result.WorkingSetTrimmed {
 		t.Fatalf("pause-only: %+v %v", result, err)
 	}
 	eventually(t, "hidden worker paused", func() bool {
@@ -275,6 +275,17 @@ func TestRealSeekFSWalkService(t *testing.T) {
 	eventually(t, "trim while paused without restarting", func() bool {
 		r, err := stopped.info(t.Context())
 		return err == nil && r.MenuStandby && r.MenuTrimCount > beforePause.MenuTrimCount
+	})
+	paused, err := stopped.info(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.TrimMemoryWithParams(t.Context(), protocol.MemoryTrimParams{PanelHidden: true, ClearCaches: true, TrimWorkingSet: true}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "second hide reclaims same sleeping worker", func() bool {
+		r, err := stopped.info(t.Context())
+		return err == nil && r.PID == paused.PID && r.MenuStandby && r.MenuTrimCount > paused.MenuTrimCount
 	})
 	// A notification arriving while paused must survive until the next
 	// search. The watcher must not process it or discard its handle early.
@@ -308,6 +319,23 @@ func TestRealSeekFSWalkService(t *testing.T) {
 	})
 	if r, err := stopped.info(t.Context()); err != nil || r.PID != stopped.pid || r.MenuStandby {
 		t.Fatalf("search failed to reuse warm worker: %v", err)
+	}
+	if _, err = e.TrimMemoryWithParams(t.Context(), protocol.MemoryTrimParams{PanelHidden: true, ClearCaches: true, TrimWorkingSet: true, ReleaseWorkers: true}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "explicit unload after idle", func() bool {
+		e.mu.RLock()
+		defer e.mu.RUnlock()
+		return e.parked && e.walkEndpoint.pid == 0
+	})
+	if b := search("report_001", model.ScopeFiles, 1, ""); len(b.Items) != 1 {
+		t.Fatalf("failed to reload disk index: %+v", b)
+	}
+	e.mu.RLock()
+	reloaded := e.walkEndpoint.pid
+	e.mu.RUnlock()
+	if reloaded == 0 || reloaded == stopped.pid {
+		t.Fatal("idle worker was not replaced")
 	}
 	if _, err = e.RemoveSource(id); err != nil {
 		t.Fatal(err)

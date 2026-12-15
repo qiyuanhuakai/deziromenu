@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -37,6 +38,7 @@ type indexedApp struct {
 // and precomputed Pinyin indices (Spec APP-001..004).
 // All mutations are performed exclusively on AppCore's single-writer loop.
 type AppCatalog struct {
+	gridOrder    []string
 	systemApps   map[string]model.AppEntry    // keyed by AppID
 	manualApps   map[string]model.AppEntry    // keyed by manual UUID AppID
 	overrides    map[string]model.AppOverride // keyed by AppID (stored separately from system catalog)
@@ -49,6 +51,7 @@ type AppCatalog struct {
 // NewAppCatalog initializes an AppCatalog from persisted AppsState.
 func NewAppCatalog(st persistence.AppsState) *AppCatalog {
 	cat := &AppCatalog{
+		gridOrder:    append([]string(nil), st.GridOrder...),
 		systemApps:   make(map[string]model.AppEntry),
 		manualApps:   make(map[string]model.AppEntry),
 		overrides:    make(map[string]model.AppOverride),
@@ -96,6 +99,7 @@ func NewAppCatalog(st persistence.AppsState) *AppCatalog {
 // System-discovered catalog entries are intentionally stored separately (Spec APP-004).
 func (c *AppCatalog) ExportState() persistence.AppsState {
 	st := persistence.NewAppsState()
+	st.GridOrder = append([]string(nil), c.gridOrder...)
 	for k, v := range c.overrides {
 		st.Overrides[k] = v
 	}
@@ -350,6 +354,7 @@ func (c *AppCatalog) DeleteManualApp(appID string) error {
 		return model.NewError(model.ErrNotFound, fmt.Sprintf("manual app %q not found", appID))
 	}
 	delete(c.manualApps, appID)
+	c.forgetTile("app:" + appID)
 	delete(c.overrides, appID)
 	c.removeAppFromAllFoldersLocked(appID)
 	c.dirtyIndex = true
@@ -625,12 +630,12 @@ func (c *AppCatalog) Folders() []model.LaunchpadFolder {
 	return out
 }
 
-// CreateFolder merges two distinct apps into a new Launchpad folder (v0.1.3).
+// CreateFolder accepts either a single context-menu target or a pair dropped together.
 func (c *AppCatalog) CreateFolder(targetAppID, draggedAppID, name string) (model.LaunchpadFolder, error) {
-	if targetAppID == "" || draggedAppID == "" || targetAppID == draggedAppID {
-		return model.LaunchpadFolder{}, model.NewError(model.ErrInvalidQuery, "two distinct apps are required to create a folder")
+	if targetAppID == "" || targetAppID == draggedAppID {
+		return model.LaunchpadFolder{}, model.NewError(model.ErrInvalidQuery, "a target and an optional distinct app are required")
 	}
-	if !c.exists(targetAppID) || !c.exists(draggedAppID) {
+	if !c.exists(targetAppID) || (draggedAppID != "" && !c.exists(draggedAppID)) {
 		return model.LaunchpadFolder{}, model.NewError(model.ErrNotFound, "one or both apps not found")
 	}
 	cleanName := strings.TrimSpace(name)
@@ -639,7 +644,11 @@ func (c *AppCatalog) CreateFolder(targetAppID, draggedAppID, name string) (model
 	}
 	// Remove either app from any previous folder first (dissolving old folders if <=1 remains).
 	c.removeAppFromAllFoldersLocked(targetAppID)
-	c.removeAppFromAllFoldersLocked(draggedAppID)
+	ids := []string{targetAppID}
+	if draggedAppID != "" {
+		c.removeAppFromAllFoldersLocked(draggedAppID)
+		ids = append(ids, draggedAppID)
+	}
 
 	order := len(c.folders)
 	if ov, ok := c.overrides[targetAppID]; ok && ov.Order >= 0 {
@@ -648,11 +657,14 @@ func (c *AppCatalog) CreateFolder(targetAppID, draggedAppID, name string) (model
 	f := model.LaunchpadFolder{
 		ID:     "folder:" + uuid.NewString(),
 		Name:   cleanName,
-		AppIDs: []string{targetAppID, draggedAppID},
+		AppIDs: ids,
 		Size:   model.FolderSize1x1,
 		Order:  order,
 	}
 	c.folders = append(c.folders, f)
+	if idx := slices.Index(c.gridOrder, "app:"+targetAppID); idx >= 0 {
+		c.gridOrder = slices.Insert(c.gridOrder, idx, "folder:"+f.ID)
+	}
 	sortFolders(c.folders)
 	return f, nil
 }
@@ -700,7 +712,11 @@ func (c *AppCatalog) RemoveAppFromFolder(folderID, appID string) (dissolved bool
 				kept = append(kept, id)
 			}
 		}
+		if len(kept) == len(c.folders[i].AppIDs) {
+			return false, model.NewError(model.ErrNotFound, "app is not in folder")
+		}
 		if len(kept) <= 1 {
+			c.forgetTile("folder:" + folderID)
 			c.folders = append(c.folders[:i], c.folders[i+1:]...)
 			return true, nil
 		}
@@ -739,10 +755,15 @@ func (c *AppCatalog) ResizeFolder(folderID string, size model.FolderSize) error 
 	return model.NewError(model.ErrNotFound, fmt.Sprintf("folder %q not found", folderID))
 }
 
+func (c *AppCatalog) forgetTile(key string) {
+	c.gridOrder = slices.DeleteFunc(c.gridOrder, func(k string) bool { return k == key })
+}
+
 // DeleteFolder ungroups a Launchpad folder without hiding or deleting any member apps (v0.1.3).
 func (c *AppCatalog) DeleteFolder(folderID string) error {
 	for i := range c.folders {
 		if c.folders[i].ID == folderID {
+			c.forgetTile("folder:" + folderID)
 			c.folders = append(c.folders[:i], c.folders[i+1:]...)
 			return nil
 		}
@@ -759,9 +780,11 @@ func (c *AppCatalog) removeAppFromAllFoldersLocked(appID string) {
 				keptApps = append(keptApps, id)
 			}
 		}
-		if len(keptApps) > 1 {
+		if len(keptApps) == len(f.AppIDs) || len(keptApps) > 1 {
 			f.AppIDs = keptApps
 			keptFolders = append(keptFolders, f)
+		} else {
+			c.forgetTile("folder:" + f.ID)
 		}
 	}
 	c.folders = keptFolders

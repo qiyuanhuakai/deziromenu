@@ -70,15 +70,16 @@ type AdvancedConfig struct {
 
 // Config is the root TOML configuration schema (Spec §14.2, §17.1).
 type Config struct {
-	SchemaVersion int                    `toml:"schema_version" json:"schema_version"`
-	SetupComplete bool                   `toml:"setup_complete" json:"setup_complete"`
-	Startup       StartupConfig          `toml:"startup" json:"startup"`
-	Appearance    AppearanceConfig       `toml:"appearance" json:"appearance"`
-	History       HistoryConfig          `toml:"history" json:"history"`
-	Indexing      IndexingConfig         `toml:"indexing" json:"indexing"`
-	AutoUpdate    model.AutoUpdateConfig `toml:"auto_update" json:"auto_update"`
-	LowMemory     model.LowMemoryConfig  `toml:"low_memory" json:"low_memory"`
-	Advanced      AdvancedConfig         `toml:"advanced" json:"advanced"`
+	PerformanceMode model.PerformanceMode  `toml:"performance_mode" json:"performance_mode"`
+	SchemaVersion   int                    `toml:"schema_version" json:"schema_version"`
+	SetupComplete   bool                   `toml:"setup_complete" json:"setup_complete"`
+	Startup         StartupConfig          `toml:"startup" json:"startup"`
+	Appearance      AppearanceConfig       `toml:"appearance" json:"appearance"`
+	History         HistoryConfig          `toml:"history" json:"history"`
+	Indexing        IndexingConfig         `toml:"indexing" json:"indexing"`
+	AutoUpdate      model.AutoUpdateConfig `toml:"auto_update" json:"auto_update"`
+	LowMemory       model.LowMemoryConfig  `toml:"low_memory" json:"low_memory"`
+	Advanced        AdvancedConfig         `toml:"advanced" json:"advanced"`
 }
 
 // DefaultConfig returns a valid schema_version=1 configuration using Spec §15.2 budgets and v0.1.2 defaults.
@@ -87,8 +88,9 @@ func DefaultConfig() Config {
 	searchHK := model.DefaultSearchHotkey()
 	launchpadHK := model.DefaultLaunchpadHotkey()
 	return Config{
-		SchemaVersion: model.ConfigSchemaVersion,
-		SetupComplete: false,
+		PerformanceMode: model.PerformanceBalanced,
+		SchemaVersion:   model.ConfigSchemaVersion,
+		SetupComplete:   false,
 		Startup: StartupConfig{
 			LaunchOnLogin:   false,
 			TaskbarResident: false,
@@ -220,6 +222,9 @@ func (c *Config) Validate() error {
 		c.AutoUpdate.CheckIntervalHours = 24
 	}
 
+	if !c.PerformanceMode.Valid() {
+		c.PerformanceMode = model.PerformanceBalanced
+	}
 	c.LowMemory.IdleSeconds = c.LowMemory.IdleDelaySeconds()
 	switch c.Appearance.Density {
 	case "", "comfortable", "compact":
@@ -282,6 +287,10 @@ func LoadConfig(path string) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("decode config %q: %w", path, err)
 	}
+	// Preserve explicit choices from installations predating the presets.
+	if !md.IsDefined("performance_mode") && (cfg.Appearance.LowPerformance || cfg.Appearance.ReducedMotion || cfg.LowMemory != model.DefaultLowMemoryConfig()) {
+		cfg.PerformanceMode = model.PerformanceAdvanced
+	}
 	// Preserve legacy v0/v0.0.1 appearance.theme when color_scheme is not explicitly set (AC-REL-01).
 	if !md.IsDefined("appearance", "color_scheme") && md.IsDefined("appearance", "theme") && cfg.Appearance.Theme != "" {
 		cfg.Appearance.ColorScheme = model.ColorScheme(cfg.Appearance.Theme)
@@ -336,4 +345,23 @@ func SaveConfig(path string, cfg Config) error {
 		return fmt.Errorf("encode config TOML: %w", err)
 	}
 	return WriteFileAtomic(path, buf.Bytes(), 0o600)
+}
+
+// Presets are resolved at use time, so trying one never overwrites Advanced.
+func (c Config) EffectiveLowMemory() model.LowMemoryConfig {
+	switch c.PerformanceMode {
+	case model.PerformanceLow:
+		return model.LowMemoryConfig{Enabled: true, IdleSeconds: 3, TrimWorkingSetOnHide: true, TrimEngineMemoryOnHide: true, UnloadWorkersOnHide: true}
+	case model.PerformanceAdvanced:
+		lm := c.LowMemory
+		lm.IdleSeconds = lm.IdleDelaySeconds()
+		lm.UnloadWorkersOnHide = lm.UnloadWorkersOnHide && lm.TrimEngineMemoryOnHide
+		return lm
+	default:
+		return model.LowMemoryConfig{IdleSeconds: model.DefaultIdleSeconds, TrimEngineMemoryOnHide: true}
+	}
+}
+
+func (c Config) ReduceEffects() bool {
+	return c.PerformanceMode == model.PerformanceLow || c.PerformanceMode == model.PerformanceAdvanced && c.Appearance.LowPerformance
 }

@@ -526,6 +526,10 @@ func (p *Port) ReleaseHiddenCaches() {
 	p.iconCache.ShrinkTo(stats.MaxBytes / 2)
 }
 
+// PurgeHiddenIcons releases decoded launcher assets without tearing down
+// the window, tray, global shortcuts or application catalog.
+func (p *Port) PurgeHiddenIcons() { p.iconCache.ShrinkTo(0) }
+
 // RegisterHotkey registers a global hotkey on Windows and updates the 6-state HotkeyManager (Spec §2.3, AC-UX-06).
 func (p *Port) RegisterHotkey(_ context.Context, accelerator string, onActivate func()) (desktop.HotkeyStatus, error) {
 	acc := strings.TrimSpace(accelerator)

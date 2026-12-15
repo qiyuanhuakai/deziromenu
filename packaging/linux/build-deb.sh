@@ -63,7 +63,7 @@ Section: utils
 Priority: optional
 Architecture: ${ARCH}
 Maintainer: DeziroMenu Maintainers <maintainers@deziro.io>
-Depends: libc6, libgtk-4-1 (>= 4.14)
+Depends: libc6, libgtk-4-1 (>= 4.14), libx11-6, libxi6
 Recommends: libgtk4-layer-shell0, xdg-desktop-portal
 Description: Native cross-platform application launchpad and local search
  DeziroMenu is a native GTK4 application launchpad and local filename/content

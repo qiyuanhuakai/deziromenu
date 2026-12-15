@@ -190,3 +190,12 @@ func TestPrivilegedServiceSurvivesQuitByDefault(t *testing.T) {
 		}
 	}
 }
+
+func TestSecondaryMonitorPanelAnchor(t *testing.T) {
+	d := mygo.Display{Bounds: mygo.Rectangle{X: -1600, Y: -100, Width: 1600, Height: 900}, WorkArea: mygo.Rectangle{X: -1552, Y: -100, Width: 1552, Height: 900}, ScaleFactor: 1.5}
+	tb := displayTaskbarBounds(d)
+	x, y, _, _ := computeTaskbarAnchor(tb, "center", 900, 580)
+	if tb.Edge != "left" || x != -1540 || y != 60 {
+		t.Fatalf("secondary display incorrectly scaled: %v @ %d,%d", tb, x, y)
+	}
+}

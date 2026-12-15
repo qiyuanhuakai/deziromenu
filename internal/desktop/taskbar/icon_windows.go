@@ -12,39 +12,43 @@ import (
 )
 
 var (
-	user            = windows.NewLazySystemDLL("user32.dll")
-	registerClass   = user.NewProc("RegisterClassExW")
-	loadCursor      = user.NewProc("LoadCursorW")
-	createWindow    = user.NewProc("CreateWindowExW")
-	destroyWindow   = user.NewProc("DestroyWindow")
-	showWindow      = user.NewProc("ShowWindow")
-	setWindowPos    = user.NewProc("SetWindowPos")
-	defaultProc     = user.NewProc("DefWindowProcW")
-	findWindow      = user.NewProc("FindWindowW")
-	getRect         = user.NewProc("GetWindowRect")
-	visible         = user.NewProc("IsWindowVisible")
-	shellDesktop    = user.NewProc("GetShellWindow")
-	classOf         = user.NewProc("GetClassNameW")
-	foreground      = user.NewProc("GetForegroundWindow")
-	metrics         = user.NewProc("GetSystemMetrics")
-	setTimer        = user.NewProc("SetTimer")
-	killTimer       = user.NewProc("KillTimer")
-	post            = user.NewProc("PostMessageW")
-	trackMouse      = user.NewProc("TrackMouseEvent")
-	getCursorPos    = user.NewProc("GetCursorPos")
-	setCapture      = user.NewProc("SetCapture")
-	releaseCapture  = user.NewProc("ReleaseCapture")
-	registerMessage = user.NewProc("RegisterWindowMessageW")
-	registerShell   = user.NewProc("RegisterShellHookWindow")
-	unregisterShell = user.NewProc("DeregisterShellHookWindow")
-	hookEvent       = user.NewProc("SetWinEventHook")
-	unhookEvent     = user.NewProc("UnhookWinEvent")
-	windowProc      = windows.NewCallback(handleMessage)
-	eventProc       = windows.NewCallback(handleEvent)
-	className       = windows.StringToUTF16Ptr("DeziroMenu.TaskbarIcon")
-	registered      bool
-	current         *Icon // one launcher, accessed only by the owning GUI thread
+	user              = windows.NewLazySystemDLL("user32.dll")
+	registerClass     = user.NewProc("RegisterClassExW")
+	loadCursor        = user.NewProc("LoadCursorW")
+	createWindow      = user.NewProc("CreateWindowExW")
+	destroyWindow     = user.NewProc("DestroyWindow")
+	showWindow        = user.NewProc("ShowWindow")
+	setWindowPos      = user.NewProc("SetWindowPos")
+	defaultProc       = user.NewProc("DefWindowProcW")
+	findWindow        = user.NewProc("FindWindowW")
+	getRect           = user.NewProc("GetWindowRect")
+	visible           = user.NewProc("IsWindowVisible")
+	shellDesktop      = user.NewProc("GetShellWindow")
+	classOf           = user.NewProc("GetClassNameW")
+	foreground        = user.NewProc("GetForegroundWindow")
+	findNext          = user.NewProc("FindWindowExW")
+	monitorFromWindow = user.NewProc("MonitorFromWindow")
+	getMonitorInfo    = user.NewProc("GetMonitorInfoW")
+	setTimer          = user.NewProc("SetTimer")
+	killTimer         = user.NewProc("KillTimer")
+	post              = user.NewProc("PostMessageW")
+	trackMouse        = user.NewProc("TrackMouseEvent")
+	getCursorPos      = user.NewProc("GetCursorPos")
+	setCapture        = user.NewProc("SetCapture")
+	releaseCapture    = user.NewProc("ReleaseCapture")
+	registerMessage   = user.NewProc("RegisterWindowMessageW")
+	registerShell     = user.NewProc("RegisterShellHookWindow")
+	unregisterShell   = user.NewProc("DeregisterShellHookWindow")
+	hookEvent         = user.NewProc("SetWinEventHook")
+	unhookEvent       = user.NewProc("UnhookWinEvent")
+	windowProc        = windows.NewCallback(handleMessage)
+	eventProc         uintptr
+	className         = windows.StringToUTF16Ptr("DeziroMenu.TaskbarIcon")
+	registered        bool
+	current           *Icon // one launcher, accessed only by the owning GUI thread
 )
+
+func init() { eventProc = windows.NewCallback(handleEvent) }
 
 type windowClass struct {
 	size, style                        uint32
@@ -60,6 +64,8 @@ type measurement struct {
 }
 
 type Icon struct {
+	secondary                                                               map[uintptr]*Icon // keyed by Explorer taskbar HWND, owned by the primary icon
+	activeHook, activeWindow                                                uintptr
 	fn                                                                      Callbacks
 	hwnd, shell, locationHook, foregroundHook, taskbarCreated, shellMessage uintptr
 	picture                                                                 image.Image
@@ -87,6 +93,13 @@ func (b *Icon) Configure(pos string, pngBytes []byte, fn Callbacks) {
 	}
 	if b.hwnd != 0 {
 		b.fn = fn
+		for _, other := range b.secondary {
+			other.fn = fn
+			if other.position != pos {
+				other.position = pos
+				other.arrange()
+			}
+		}
 		if b.position != pos {
 			b.position = pos
 			b.arrange()
@@ -110,19 +123,73 @@ func (b *Icon) Configure(pos string, pngBytes []byte, fn Callbacks) {
 		}
 		registered = true
 	}
-	const ex = 0x80000 | 0x80 | 0x08000000 | 0x8 // LAYERED | TOOLWINDOW | NOACTIVATE | TOPMOST
-	title := windows.StringToUTF16Ptr(model.AppName)
-	hwnd, _, _ := createWindow.Call(ex, uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(title)), 0x80000000, 0, 0, 1, 1, 0, 0, uintptr(module), 0)
+	hwnd := newButton(module)
 	if hwnd == 0 {
 		return
 	}
-	*b = Icon{hwnd: hwnd, fn: fn, position: pos, picture: img}
+	*b = Icon{hwnd: hwnd, fn: fn, position: pos, picture: img, secondary: make(map[uintptr]*Icon)}
 	current = b
 	b.taskbarCreated, _, _ = registerMessage.Call(uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("TaskbarCreated"))))
 	b.shellMessage, _, _ = registerMessage.Call(uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("SHELLHOOK"))))
 	registerShell.Call(hwnd)
 	b.foregroundHook, _, _ = hookEvent.Call(foregroundChange, foregroundChange, 0, eventProc, 0, 0, 0)
 	b.refresh()
+	fg, _, _ := foreground.Call()
+	handleEvent(0, foregroundChange, fg, 0, 0, 0, 0)
+}
+
+func newButton(module windows.Handle) uintptr {
+	const ex = 0x80000 | 0x80 | 0x08000000 | 0x8 // LAYERED | TOOLWINDOW | NOACTIVATE | TOPMOST
+	title := windows.StringToUTF16Ptr(model.AppName)
+	hwnd, _, _ := createWindow.Call(ex, uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(title)), 0x80000000, 0, 0, 1, 1, 0, 0, uintptr(module), 0)
+	return hwnd
+}
+
+// Explorer creates and destroys secondary taskbars independently of the
+// primary one. Keep one lightweight layered window per existing taskbar.
+func (b *Icon) refresh() {
+	if b != current {
+		b.measure(b.shell)
+		return
+	}
+	b.measure(shellWindow())
+	class := windows.StringToUTF16Ptr("Shell_SecondaryTrayWnd")
+	seen := make(map[uintptr]bool)
+	var module windows.Handle
+	var h uintptr
+	for {
+		h, _, _ = findNext.Call(0, h, uintptr(unsafe.Pointer(class)), 0)
+		if h == 0 || seen[h] {
+			break
+		}
+		seen[h] = true
+		other := b.secondary[h]
+		if other == nil {
+			if windows.GetModuleHandleEx(windows.GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, nil, &module) != nil {
+				continue
+			}
+			hwnd := newButton(module)
+			if hwnd == 0 {
+				continue
+			}
+			other = &Icon{hwnd: hwnd, picture: b.picture, position: b.position, fn: b.fn}
+			b.secondary[h] = other
+		}
+		other.measure(h)
+	}
+	for shell, other := range b.secondary {
+		if !seen[shell] {
+			delete(b.secondary, shell)
+			other.destroy()
+		}
+	}
+}
+
+func (b *Icon) syncAll() {
+	b.syncVisibility()
+	for _, other := range b.secondary {
+		other.syncVisibility()
+	}
 }
 
 func (b *Icon) Close() {
@@ -130,12 +197,19 @@ func (b *Icon) Close() {
 		return
 	}
 	current = nil
-	for _, hook := range []uintptr{b.locationHook, b.foregroundHook} {
+	for _, other := range b.secondary {
+		other.destroy()
+	}
+	unregisterShell.Call(b.hwnd)
+	b.destroy()
+}
+
+func (b *Icon) destroy() {
+	for _, hook := range []uintptr{b.locationHook, b.foregroundHook, b.activeHook} {
 		if hook != 0 {
 			unhookEvent.Call(hook)
 		}
 	}
-	unregisterShell.Call(b.hwnd)
 	killTimer.Call(b.hwnd, 1)
 	killTimer.Call(b.hwnd, 2)
 	destroyWindow.Call(b.hwnd)
@@ -154,12 +228,11 @@ func windowRect(h uintptr) image.Rectangle {
 	return image.Rect(int(r.Left), int(r.Top), int(r.Right), int(r.Bottom))
 }
 
-func (b *Icon) refresh() {
+func (b *Icon) measure(h uintptr) {
 	if b.reading != nil {
 		b.again = true
 		return
 	}
-	h := shellWindow()
 	if b.shell != h {
 		if b.locationHook != 0 {
 			unhookEvent.Call(b.locationHook)
@@ -168,7 +241,7 @@ func (b *Icon) refresh() {
 		b.shell = h
 		b.busy = nil
 		b.misses = 0
-		if h != 0 {
+		if h != 0 && b == current {
 			var pid uint32
 			if _, err := windows.GetWindowThreadProcessId(windows.HWND(h), &pid); err == nil && pid != 0 {
 				b.locationHook, _, _ = hookEvent.Call(locationChange, locationChange, 0, eventProc, uintptr(pid), 0, 0)
@@ -176,6 +249,10 @@ func (b *Icon) refresh() {
 		}
 	}
 	if h == 0 {
+		if b.misses < 4 {
+			b.misses++
+			setTimer.Call(b.hwnd, 1, 1500, 0)
+		}
 		b.arrange()
 		return
 	}
@@ -192,19 +269,24 @@ func (b *Icon) refresh() {
 }
 
 func (b *Icon) arrange() {
+	prev := b.slot
 	b.bar = windowRect(b.shell)
-	controls := 0
-	for _, r := range b.busy {
-		if r.Overlaps(b.bar) {
-			controls++
-		}
-	}
 	b.slot = place(b.bar, b.busy, model.TaskbarPermille(b.position))
-	fallback := controls == 0 || b.slot.Empty() || !paint(b.hwnd, b.picture, b.slot, b.hover)
+	fallback := !hasControls(b.busy, b.bar) || b.slot.Empty()
+	// A shell notification often leaves the icon untouched. Reuse the
+	// layered bitmap instead of uploading it on every event.
+	if !fallback && (b.fallback || prev != b.slot) {
+		fallback = !paint(b.hwnd, b.picture, b.slot, b.hover)
+	}
 	changed := fallback != b.fallback
 	b.fallback = fallback
 	b.syncVisibility()
-	if changed && b.fn.Changed != nil {
+	if changed && b == current {
+		for _, other := range b.secondary {
+			other.syncVisibility()
+		}
+	}
+	if changed && b == current && b.fn.Changed != nil {
 		b.fn.Changed()
 	}
 }
@@ -221,18 +303,31 @@ func shellSurface(hwnd uintptr) bool {
 	return false
 }
 
+func monitorBounds(shell uintptr) image.Rectangle {
+	mon, _, _ := monitorFromWindow.Call(shell, 2)
+	var info struct {
+		size         uint32
+		screen, work windows.Rect
+		flags        uint32
+	}
+	info.size = uint32(unsafe.Sizeof(info))
+	if ok, _, _ := getMonitorInfo.Call(mon, uintptr(unsafe.Pointer(&info))); ok == 0 {
+		return image.Rectangle{}
+	}
+	r := info.screen
+	return image.Rect(int(r.Left), int(r.Top), int(r.Right), int(r.Bottom))
+}
+
 func (b *Icon) syncVisibility() {
 	if b.hwnd == 0 {
 		return
 	}
 	on, _, _ := visible.Call(b.shell)
-	w, _, _ := metrics.Call(0)
-	h, _, _ := metrics.Call(1)
-	screen := image.Rect(0, 0, int(w), int(h))
+	screen := monitorBounds(b.shell)
 	fg, _, _ := foreground.Call()
 	desktop, _, _ := shellDesktop.Call()
 	full := fg != 0 && fg != desktop && fg != b.shell && screen.In(windowRect(fg)) && !shellSurface(fg)
-	if b.fallback || on == 0 || full || b.slot.Empty() || !b.slot.In(screen) || !b.slot.In(windowRect(b.shell)) {
+	if b.fallback || current == nil || current.fallback || on == 0 || full || !slotVisible(screen, windowRect(b.shell), b.slot) {
 		showWindow.Call(b.hwnd, 0)
 		return
 	}
@@ -247,16 +342,36 @@ func handleEvent(hook, event, hwnd, object, child, thread, when uintptr) uintptr
 	}
 	switch event {
 	case foregroundChange:
-		b.syncVisibility()
-		if hwnd == b.shell {
-			setTimer.Call(b.hwnd, 2, 32, 0)
+		// A fullscreen window can move to another display without a
+		// foreground change. Watch just the active process, never poll.
+		if b.activeHook != 0 {
+			unhookEvent.Call(b.activeHook)
+			b.activeHook = 0
 		}
+		b.activeWindow = hwnd
+		if hwnd != 0 && !shellSurface(hwnd) {
+			var pid uint32
+			if _, err := windows.GetWindowThreadProcessId(windows.HWND(hwnd), &pid); err == nil && pid != 0 {
+				b.activeHook, _, _ = hookEvent.Call(locationChange, locationChange, 0, eventProc, uintptr(pid), 0, 0)
+			}
+		}
+		b.syncAll()
+		setTimer.Call(b.hwnd, 2, 48, 0)
 	case locationChange:
-		if hwnd == b.shell && int32(object) == 0 {
-			// Hide while Explorer is auto-hiding, then measure once it settles.
-			b.syncVisibility()
-			if windowRect(b.shell) != b.bar {
-				setTimer.Call(b.hwnd, 1, 200, 0)
+		if int32(object) != 0 || hwnd == 0 {
+			return 0
+		}
+		if hwnd == b.activeWindow {
+			setTimer.Call(b.hwnd, 2, 48, 0)
+		}
+		target := b
+		if hwnd != b.shell {
+			target = b.secondary[hwnd]
+		}
+		if target != nil {
+			target.syncVisibility()
+			if windowRect(hwnd) != target.bar {
+				setTimer.Call(b.hwnd, 1, 160, 0)
 			}
 		}
 	}
@@ -270,23 +385,38 @@ func cursorPoint() image.Point {
 }
 
 func handleMessage(h, msg, w, l uintptr) uintptr {
-	if b := current; b != nil && h == b.hwnd {
+	b := current
+	if b != nil && b.hwnd != h {
+		for _, other := range b.secondary {
+			if other.hwnd == h {
+				b = other
+				break
+			}
+		}
+	}
+	if b != nil && h == b.hwnd {
 		switch msg {
 		case wmMeasured:
 			select {
 			case m := <-b.reading:
 				b.reading = nil
-				if m.shell == b.shell {
+				if m.shell == b.shell && (b != current || b.shell == shellWindow()) {
 					// During an Explorer activation UI Automation can briefly
-					// return an empty tree. Keep a still-valid slot for two retries.
-					if len(m.busy) == 0 && !b.slot.Empty() && !b.fallback && windowRect(b.shell) == b.bar && b.misses < 2 {
+					// return stale coordinates or an empty tree. Retry after layout settles.
+					if !hasControls(m.busy, windowRect(b.shell)) && b.misses < 3 && !b.fallback {
 						b.misses++
 						b.syncVisibility()
 						setTimer.Call(h, 1, 120, 0)
 					} else {
-						b.misses = 0
 						b.busy = m.busy
 						b.arrange()
+						if hasControls(b.busy, b.bar) {
+							b.misses = 0
+						} else if b.misses < 5 && !b.bar.Empty() && b.bar.In(monitorBounds(b.shell)) {
+							b.misses++
+							// Reconnect after Explorer or a display has taken longer to initialize.
+							setTimer.Call(h, 1, 5000, 0)
+						}
 					}
 				}
 				if b.again {
@@ -296,13 +426,14 @@ func handleMessage(h, msg, w, l uintptr) uintptr {
 			default:
 			}
 			return 0
-		case b.taskbarCreated, 0x7e, 0x1a, 0x02e0: // Explorer restart, display, settings or DPI change
-			setTimer.Call(h, 1, 350, 0)
-		case b.shellMessage:
+		case current.taskbarCreated, 0x7e, 0x1a, 0x02e0: // Explorer restart, display, settings or DPI change
+			b.misses = 0
+			setTimer.Call(current.hwnd, 1, 350, 0)
+		case current.shellMessage:
 			// Explorer can raise its own topmost window after foreground
 			// change. Reassert Z order without an expensive UIA rescan.
 			if w == 4 || w == 0x8004 {
-				b.syncVisibility()
+				b.syncAll()
 				setTimer.Call(h, 2, 32, 0)
 			}
 			if w == 1 || w == 2 || w == 13 {
@@ -311,7 +442,7 @@ func handleMessage(h, msg, w, l uintptr) uintptr {
 		case 0x113: // WM_TIMER, one-shot and coalesced
 			if w == 2 {
 				killTimer.Call(h, 2)
-				b.syncVisibility()
+				b.syncAll()
 				return 0
 			}
 			killTimer.Call(h, 1)
@@ -368,6 +499,16 @@ func handleMessage(h, msg, w, l uintptr) uintptr {
 			if dragged {
 				b.position = "at:" + strconv.Itoa(dropPosition(b.bar, cursorPoint()))
 				b.arrange()
+				if current.position != b.position {
+					current.position = b.position
+					current.arrange()
+				}
+				for _, other := range current.secondary {
+					if other.position != b.position {
+						other.position = b.position
+						other.arrange()
+					}
+				}
 				if b.fn.Moved != nil {
 					b.fn.Moved(b.position)
 				}

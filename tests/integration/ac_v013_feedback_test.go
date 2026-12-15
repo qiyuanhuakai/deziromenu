@@ -260,11 +260,9 @@ func TestV013_AppCoreAutoToastFoldersWSLFiltersNTFSAutoSwitchAndContent(t *testi
 	core.Start(ctx)
 	defer core.Close()
 
-	waitUntil(t, 5*time.Second, "10 apps discovered & default source seeded", func() bool {
-		eng.mu.Lock()
-		nSrc := len(eng.addedSources)
-		eng.mu.Unlock()
-		return core.Snapshot().Launchpad.TotalApps == 10 && nSrc >= 1
+	waitUntil(t, 5*time.Second, "10 apps discovered with no file indexes", func() bool {
+		vm := core.Snapshot()
+		return vm.BackendConnected && vm.Launchpad.TotalApps == 10 && len(vm.Sources) == 0
 	})
 
 	// 1. Verify Windows vs WSL auto-categorization and AppsExpanded == true (all 8 WinTools shown without 5-item cap).
@@ -390,7 +388,14 @@ func TestV013_AppCoreAutoToastFoldersWSLFiltersNTFSAutoSwitchAndContent(t *testi
 		t.Errorf("ZERO OPACITY VIOLATION: ViewModel.Opacity=%.2f, want 0.00", got)
 	}
 
-	// 5. NTFS auto-switch updates existing configured sources via SourcesUpdate + triggers auto-dismissing Toast!
+	// 5. Only user-selected sources participate in a subsequent mode change.
+	if err := core.DispatchSync(appcore.Action{Type: appcore.ActionAddSource, NativeRoot: t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 3*time.Second, "explicitly chosen source", func() bool {
+		src := core.Snapshot().Sources
+		return len(src) == 1 && src[0].NamePolicy.Enabled && !src[0].ContentPolicy.Enabled
+	})
 	ntfsMode := model.SourceModeNTFSAccelerated
 	if err := core.DispatchSync(appcore.Action{Type: appcore.ActionSetDefaultIndexMode, SourceMode: &ntfsMode}); err != nil {
 		t.Fatalf("ActionSetDefaultIndexMode: %v", err)

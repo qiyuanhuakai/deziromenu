@@ -25,9 +25,11 @@ const (
 	ModalNone             ModalKind = ""
 	ModalAddApp           ModalKind = "add_app"
 	ModalEditApp          ModalKind = "edit_app"
+	ModalRemoveApp        ModalKind = "remove_manual_app"
 	ModalHiddenApps       ModalKind = "hidden_apps"
 	ModalManageCategories ModalKind = "manage_categories"
 	ModalAddSource        ModalKind = "add_source"
+	ModalNTFSConsent      ModalKind = "ntfs_consent"
 	ModalContentSetup     ModalKind = "content_setup"
 )
 
@@ -294,6 +296,7 @@ const (
 	ActionTrimEngineMemoryNow            ActionType = "trim_engine_memory_now"
 	ActionToggleWindowPin                ActionType = "toggle_window_pin"
 	ActionSetWindowPin                   ActionType = "set_window_pin"
+	ActionSetPerformanceMode             ActionType = "set_performance_mode"
 	ActionSetLowMemoryConfig             ActionType = "set_low_memory_config"
 	ActionSetTheme                       ActionType = "set_theme"
 	ActionSetLanguage                    ActionType = "set_language"
@@ -304,6 +307,7 @@ const (
 	ActionCompleteHotkeyCapture          ActionType = "complete_hotkey_capture"
 	ActionCopySurfaceHotkeyCommand       ActionType = "copy_surface_hotkey_command"
 	ActionSetStopPrivilegedServiceOnExit ActionType = "set_stop_privileged_service_on_exit"
+	ActionConfirmNTFS                    ActionType = "confirm_ntfs"
 	ActionLaunchNTFSHelperElevated       ActionType = "launch_ntfs_helper_elevated"
 	ActionExportDiagnosticsJSON          ActionType = "export_diagnostics_json"
 	ActionSetAutostart                   ActionType = "set_autostart"
@@ -361,6 +365,8 @@ type Action struct {
 
 	// Launchpad Folders (v0.1.3)
 	FolderID     string
+	DropTarget   string
+	DropAfter    bool
 	TargetAppID  string
 	DraggedAppID string
 	FolderSize   model.FolderSize
@@ -416,6 +422,7 @@ type Action struct {
 	TaskbarResident    bool
 	TaskbarPosition    string
 	ShortcutID         string
+	PerformanceMode    model.PerformanceMode
 	LowMemory          *model.LowMemoryConfig
 	ColorScheme        model.ColorScheme
 	Language           model.Language

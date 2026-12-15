@@ -282,7 +282,7 @@ func TestV012_EngineMemoryTrimOverIPC(t *testing.T) {
 }
 
 // TestV012_AppCoreFeaturesAndDesktopPort verifies end-to-end v0.1.2 AppCore features:
-// - Default C:\ (Windows) / $HOME (Linux) filename-only auto-seeding + zero top banner spam
+// - Explicit search locations + zero top banner spam
 // - Windows vs WSL vs Manual origin filtering
 // - Multi-select batch hide + batch restore (partial & restore-all)
 // - Multi-alias persistence searchable in BOTH Search and Launchpad
@@ -340,22 +340,16 @@ func TestV012_AppCoreFeaturesAndDesktopPort(t *testing.T) {
 	core.Start(ctx)
 	defer core.Close()
 
-	// 1. Wait for app discovery AND first-run default C:\ / $HOME filename-only source seeding.
-	waitUntil(t, 5*time.Second, "4 apps discovered & default source seeded", func() bool {
-		eng.mu.Lock()
-		nSrc := len(eng.addedSources)
-		eng.mu.Unlock()
-		return core.Snapshot().Launchpad.TotalApps == 4 && nSrc >= 1
+	// 1. App discovery does not opt the user into any disk indexes.
+	waitUntil(t, 5*time.Second, "apps available without file indexing", func() bool {
+		vm := core.Snapshot()
+		return vm.BackendConnected && vm.Launchpad.TotalApps == 4
 	})
-
 	eng.mu.Lock()
-	seeded := append([]protocol.SourcesAddParams(nil), eng.addedSources...)
+	nSources := len(eng.addedSources)
 	eng.mu.Unlock()
-	if runtime.GOOS == "windows" && !strings.EqualFold(seeded[0].NativeRoot, `C:\`) {
-		t.Errorf("DEFAULT SOURCE VIOLATION: expected C:\\ seeded on Windows, got %q", seeded[0].NativeRoot)
-	}
-	if seeded[0].ContentPolicy.Enabled {
-		t.Errorf("DEFAULT SOURCE VIOLATION: default seeded source must be filename-only (ContentPolicy.Enabled=false)")
+	if nSources != 0 {
+		t.Fatalf("startup added %d unrequested sources", nSources)
 	}
 
 	vm := core.Snapshot()
@@ -480,11 +474,11 @@ func TestV012_AppCoreFeaturesAndDesktopPort(t *testing.T) {
 }
 
 // TestV012_UIControlsAndPackagingContracts verifies structural v0.1.2 UI & packaging requirements:
-// - Topbar has Pin/Unpin (topbar-pin) and REMOVED Light/Dark toggle & Diagnostics buttons
-// - Launchpad uses non-blocking IconCached, origin filters, multi-select batch hide, and ZERO ScrollView
-// - Settings uses Opacity slider, IconSize slider, LowMemory controls, NTFS admin launch, Export Diagnostics JSON,
-//   and real hotkey capture (NO Key dropdown, NO "已生效" active badge, NO double "vv")
-// - All Windows/Linux/AUR packaging scripts are bumped to 0.1.2 with -H=windowsgui on Windows.
+//   - Topbar has Pin/Unpin (topbar-pin) and REMOVED Light/Dark toggle & Diagnostics buttons
+//   - Launchpad uses non-blocking IconCached, origin filters, multi-select batch hide, and ZERO ScrollView
+//   - Settings uses Opacity slider, IconSize slider, LowMemory controls, NTFS admin launch, Export Diagnostics JSON,
+//     and real hotkey capture (NO Key dropdown, NO "已生效" active badge, NO double "vv")
+//   - All Windows/Linux/AUR packaging scripts are bumped to 0.1.2 with -H=windowsgui on Windows.
 func TestV012_UIControlsAndPackagingContracts(t *testing.T) {
 	root := repoRoot(t)
 

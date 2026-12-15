@@ -98,6 +98,32 @@ func materialToVibrancy(mat model.ThemeMaterial) mygo.Vibrancy {
 
 // Anchor the popup in the usable work area, including vertical taskbars and
 // custom positions. Windows reports screen pixels while MyGo expects DIPs.
+func panelTaskbarBounds(primary desktop.TaskbarInfo) desktop.TaskbarInfo {
+	if runtime.GOOS != "windows" && runtime.GOOS != "linux" {
+		return primary
+	}
+	d := mygo.Screen.DisplayNearestPoint(mygo.Screen.CursorScreenPoint())
+	if d.Primary && runtime.GOOS == "windows" || d.WorkArea.Width <= 0 || d.WorkArea.Height <= 0 {
+		return primary
+	}
+	return displayTaskbarBounds(d)
+}
+
+// MyGo has already converted the entire virtual desktop into logical units.
+func displayTaskbarBounds(d mygo.Display) desktop.TaskbarInfo {
+	w, b := d.WorkArea, d.Bounds
+	edge := "bottom"
+	switch {
+	case w.X > b.X:
+		edge = "left"
+	case w.Y > b.Y:
+		edge = "top"
+	case w.X+w.Width < b.X+b.Width:
+		edge = "right"
+	}
+	return desktop.TaskbarInfo{WorkX: w.X, WorkY: w.Y, WorkW: w.Width, WorkH: w.Height, ScreenW: b.Width, ScreenH: b.Height, Scale: 1, Edge: edge}
+}
+
 func computeTaskbarAnchor(tb desktop.TaskbarInfo, position string, winW, winH int) (targetX, targetY, startX, startY int) {
 	scale := tb.Scale
 	if scale <= 0 {
@@ -213,7 +239,7 @@ func main() {
 
 	// Early config read BEFORE creating MyGo windows: honor LowMemory.SoftwareRendering via MYGO_GPU=0!
 	if earlyCfg, cfgErr := persistence.LoadConfig(paths.ConfigFile); cfgErr == nil {
-		if earlyCfg.LowMemory.Enabled && earlyCfg.LowMemory.SoftwareRendering {
+		if lm := earlyCfg.EffectiveLowMemory(); lm.Enabled && lm.SoftwareRendering {
 			_ = os.Setenv("MYGO_GPU", "0")
 		}
 	}
@@ -248,13 +274,6 @@ func main() {
 	daemonSup := newDaemonSupervisor()
 
 	if !flags.noDaemon && flags.smokeCapture == "" {
-		// Only the primary interactive GUI can request elevation. Retries
-		// of the ordinary IPC bridge and secondary activations never prompt.
-		if runtime.GOOS == "windows" && flags.ipcOverride == "" {
-			if err := deskPort.LaunchNTFSHelperElevated(""); err != nil {
-				log.Printf("deziromenu: seekfs NTFS unavailable: %v", err)
-			}
-		}
 		engineClient = client.New(client.Options{
 			IPCAddress:    paths.IPCAddress,
 			ClientName:    "deziromenu-gui",
@@ -304,7 +323,7 @@ func main() {
 		if core != nil {
 			snap := core.Snapshot()
 			dark = mygoui.ResolveDark(snap.ColorScheme, dark)
-			clear = mygoui.ClearBackdrop(resolved, snap.Opacity, snap.Config.Appearance.LowPerformance)
+			clear = mygoui.ClearBackdrop(resolved, snap.Opacity, snap.Config.ReduceEffects())
 		}
 		if clear {
 			win.SetVibrancy(mygo.VibrancyNone)
@@ -344,9 +363,9 @@ func main() {
 			winH = unifiedWindowHeight
 		}
 		if snap.TaskbarResident && flags.smokeCapture == "" {
-			tb := deskPort.TaskbarBounds()
+			tb := panelTaskbarBounds(deskPort.TaskbarBounds())
 			tx, ty, sx, sy := computeTaskbarAnchor(tb, snap.TaskbarPosition, winW, winH)
-			if snap.Config.Appearance.LowPerformance {
+			if snap.Config.ReduceEffects() {
 				w.SetPosition(tx, ty)
 				w.Show()
 				w.Focus()
@@ -526,6 +545,7 @@ func main() {
 			residentIcon.Close()
 		} else {
 			residentIcon.Configure(vm.TaskbarPosition, mygoui.AppIconPNG(), taskbar.Callbacks{
+				Post: mygo.App.WhenReady,
 				Activate: func(launchpad bool) {
 					if launchpad {
 						openOrToggleSurfaceSync(model.SurfaceLaunchpad)
@@ -612,7 +632,12 @@ func main() {
 		return err
 	}, daemonSup, stopSessionOnExit)
 
+	var offerNTFS func(context.Context) bool
+	if runtime.GOOS == "windows" && !flags.noDaemon && flags.smokeCapture == "" && flags.ipcOverride == "" {
+		offerNTFS = needsNTFSConsent
+	}
 	core, err = appcore.New(appcore.CoreOptions{
+		NeedsNTFSConsent:     offerNTFS,
 		StartHidden:          flags.background,
 		DisableSystemRecents: flags.smokeCapture != "",
 		Paths:                paths,
@@ -641,22 +666,13 @@ func main() {
 					return
 				}
 				snap := core.Snapshot()
-				if snap.PanelVisible || snap.WindowPinned {
+				if snap.PanelVisible {
 					return
 				}
-				// After the quick-reopen grace period the launcher can release
-				// its renderer. Keep a native taskbar window and respect explicit
-				// low-memory preferences. Ignore a show that raced the timer.
-				if win != nil && !win.IsDestroyed() {
-					if win.IsVisible() && !win.IsMinimized() {
-						return
-					}
-					if !snap.LowMemory.Enabled && !(snap.TaskbarResident && residentIcon.Native()) {
-						old := win
-						win = nil
-						launcherUI.ResetWindowBinding()
-						old.Destroy()
-					}
+				// Keep the launcher ready for hotkeys. Only Advanced can opt
+				// into window destruction in hidePanelSync.
+				if win != nil && !win.IsDestroyed() && win.IsVisible() && !win.IsMinimized() {
+					return
 				}
 				go func() { _ = deskPort.TrimWorkingSet() }()
 			})
@@ -720,7 +736,7 @@ func main() {
 					if winH < 320 {
 						winH = unifiedWindowHeight
 					}
-					tb := deskPort.TaskbarBounds()
+					tb := panelTaskbarBounds(deskPort.TaskbarBounds())
 					tx, ty, _, _ := computeTaskbarAnchor(tb, pos, winW, winH)
 					win.SetPosition(tx, ty)
 				}
@@ -832,7 +848,7 @@ func main() {
 				if ch < 320 {
 					ch = unifiedWindowHeight
 				}
-				tb := deskPort.TaskbarBounds()
+				tb := panelTaskbarBounds(deskPort.TaskbarBounds())
 				tx, ty, _, _ := computeTaskbarAnchor(tb, cur.TaskbarPosition, cw, ch)
 				w.SetPosition(tx, ty)
 			}

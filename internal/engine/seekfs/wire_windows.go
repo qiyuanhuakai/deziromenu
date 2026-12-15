@@ -64,6 +64,7 @@ type volumeState struct {
 	Entries                  int64
 }
 type response struct {
+	MenuWriting                          bool             `json:"menu_writing,omitempty"`
 	MenuStandby                          bool             `json:"menu_standby,omitempty"`
 	MenuBusy                             bool             `json:"menu_busy,omitempty"`
 	MenuTrimCount                        uint64           `json:"menu_trim_count,omitempty"`

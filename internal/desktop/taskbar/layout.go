@@ -1,4 +1,4 @@
-// Package taskbar hosts the optional Windows launcher button. All callbacks
+// Package taskbar hosts the optional launcher button. All callbacks
 // run on the GUI thread. System-managed taskbar placement remains available.
 package taskbar
 
@@ -9,6 +9,7 @@ import (
 )
 
 type Callbacks struct {
+	Post     func(func())
 	Activate func(launchpad bool)
 	Moved    func(string)
 	Changed  func()
@@ -66,4 +67,16 @@ func place(bar image.Rectangle, busy []image.Rectangle, permille int) image.Rect
 
 func dropPosition(bar image.Rectangle, point image.Point) int {
 	return max(0, min(1000, (axis(bar, point)-axis(bar, bar.Min))*1000/max(1, axis(bar, bar.Size()))))
+}
+
+func slotVisible(screen, bar, slot image.Rectangle) bool {
+	return !slot.Empty() && slot.In(screen) && slot.In(bar)
+}
+func hasControls(controls []image.Rectangle, bar image.Rectangle) bool {
+	for _, r := range controls {
+		if r.Overlaps(bar) {
+			return true
+		}
+	}
+	return false
 }

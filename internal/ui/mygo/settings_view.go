@@ -318,11 +318,12 @@ func (l *LauncherUI) bindSettingsWatches() {
 	dispatchLowMem := func() {
 		seconds, ok := parseIdleSeconds(l.setIdleSeconds.Peek())
 		if !ok {
-			seconds = l.vm.Peek().LowMemory.IdleDelaySeconds()
+			seconds = l.vm.Peek().Config.LowMemory.IdleDelaySeconds()
 		}
 		cfg := model.LowMemoryConfig{
 			IdleSeconds:            seconds,
-			Enabled:                l.setLMEnabledSig.Peek(),
+			Enabled:                true,
+			UnloadWorkersOnHide:    l.setLMUnloadSig.Peek(),
 			DestroyWindowOnHide:    l.setLMDestroySig.Peek(),
 			TrimWorkingSetOnHide:   l.setLMTrimWSSig.Peek(),
 			TrimEngineMemoryOnHide: l.setLMTrimEngSig.Peek(),
@@ -335,7 +336,7 @@ func (l *LauncherUI) bindSettingsWatches() {
 			dispatchLowMem()
 		}
 	})
-	watchBool(l.setLMEnabledSig, func(bool) { dispatchLowMem() })
+	watchBool(l.setLMUnloadSig, func(bool) { dispatchLowMem() })
 	watchBool(l.setLMDestroySig, func(bool) { dispatchLowMem() })
 	watchBool(l.setLMTrimWSSig, func(bool) { dispatchLowMem() })
 	watchBool(l.setLMTrimEngSig, func(bool) { dispatchLowMem() })
@@ -582,8 +583,11 @@ func (l *LauncherUI) renderSettingsStartup(c *ui.Context, uk uikit.Kit, mat Mate
 			{Value: "auto", Label: loc.T("settings.startup.taskbar_position.auto")},
 		}
 		hint := ""
-		if runtime.GOOS == "windows" {
+		if runtime.GOOS == "windows" || runtime.GOOS == "linux" {
 			hint = loc.T("settings.startup.taskbar_position.hint")
+			if runtime.GOOS == "linux" {
+				hint = loc.T("settings.startup.taskbar_position.x11")
+			}
 			if pos := l.setTaskbarPosSig.Get(); strings.HasPrefix(pos, "at:") {
 				posOpts = append(posOpts, uikit.SelectOption{Value: pos, Label: fmt.Sprintf("%s · %.1f%%", loc.T("settings.startup.taskbar_position.custom"), float64(model.TaskbarPermille(pos))/10)})
 			}
@@ -984,7 +988,7 @@ func (l *LauncherUI) renderSettingsSources(c *ui.Context, uk uikit.Kit, mat Mate
 }
 
 // -----------------------------------------------------------------------------
-// 4. Performance & Low-Memory Mode (Master switch + 4 granular switches!)
+// 4. Performance presets and custom resource settings
 // -----------------------------------------------------------------------------
 func parseIdleSeconds(text string) (int, bool) {
 	n, err := strconv.ParseUint(strings.TrimSpace(text), 10, 32)
@@ -992,30 +996,62 @@ func parseIdleSeconds(text string) (int, bool) {
 }
 
 func (l *LauncherUI) renderSettingsPerformance(c *ui.Context, uk uikit.Kit, sem SemanticColors, loc i18n.Localizer) {
-	subDisabled := func() bool { return !l.setLMEnabledSig.Get() }
-
+	modes := []uikit.SelectOption{
+		{Value: string(model.PerformanceLow), Label: loc.T("performance.low")},
+		{Value: string(model.PerformanceBalanced), Label: loc.T("performance.balanced")},
+		{Value: string(model.PerformanceAdvanced), Label: loc.T("performance.advanced")},
+	}
 	uk.SettingsSectionCard(c, loc.T("settings.group.performance"), nil, func() {
-		l.settingsField(c, uk).Children(func() {
-			label := loc.T("settings.performance.idle")
-			uk.SettingsFieldLabel(c, label, "", loc.T("settings.performance.idle.desc"))
-			uk.TextField(c, l.setIdleSeconds, label).Keyboard(ui.KeyboardNumber).Key("idle-release-seconds").Style(style.Width(100), style.Shrink(0)).OnFocusLeave(func() {
-				if _, ok := parseIdleSeconds(l.setIdleSeconds.Peek()); !ok {
-					l.setIdleSeconds.Set(strconv.Itoa(l.vm.Peek().LowMemory.IdleDelaySeconds()))
+		uk.SettingsField(c, uikit.SettingsFieldOptions{Last: true, Stacked: true}).Children(func() {
+			uk.SettingsChoices(c, loc.T("settings.group.performance"), l.setPerformanceMode.Get, modes, true, nil, func(v string) {
+				if v != l.setPerformanceMode.Peek() {
+					l.core.Dispatch(appcore.Action{Type: appcore.ActionSetPerformanceMode, PerformanceMode: model.PerformanceMode(v)})
 				}
 			})
+			ui.Dynamic(func() {
+				desc := loc.T("performance.balanced.desc")
+				switch model.PerformanceMode(l.setPerformanceMode.Get()) {
+				case model.PerformanceLow:
+					desc = loc.T("performance.low.desc")
+					if runtime.GOOS == "windows" {
+						desc = loc.T("performance.low.windows")
+					}
+				case model.PerformanceAdvanced:
+					desc = loc.T("performance.advanced.desc")
+				}
+				ui.Text(desc).Style(style.Wrap(true), style.TextColor(c.Theme().TextMuted), style.FontSize(13))
+			})
 		})
-		uk.SettingsToggleField(c, l.setLowPerformanceSig, loc.T("settings.performance.low"), "", loc.T("settings.performance.low.desc"), nil).Key("low-performance-toggle")
 	})
-	uk.SettingsSectionCard(c, loc.T("settings.low_memory.title"), nil, func() {
-		uk.SettingsToggleField(c, l.setLMEnabledSig, loc.T("settings.low_memory.enabled"), "", loc.T("settings.low_memory.desc"), nil)
-		uk.SettingsToggleField(c, l.setLMDestroySig, loc.T("settings.low_memory.destroy_window"), "", loc.T("settings.low_memory.destroy_window.desc"), subDisabled)
-		uk.SettingsToggleField(c, l.setLMTrimWSSig, loc.T("settings.low_memory.trim_working_set"), "", loc.T("settings.low_memory.trim_working_set.desc"), subDisabled)
-		uk.SettingsToggleField(c, l.setLMTrimEngSig, loc.T("settings.low_memory.trim_engine"), "", loc.T("settings.low_memory.trim_engine.desc"), nil)
-		uk.SettingsToggleField(c, l.setLMSoftRenderSig, loc.T("settings.low_memory.software_render"), "", loc.T("settings.low_memory.software_render.desc"), subDisabled)
-		uk.SettingsField(c, uikit.SettingsFieldOptions{Last: true}).Children(func() {
-			uk.SettingsFieldLabel(c, loc.T("settings.low_memory.trim_engine"), "", loc.T("settings.low_memory.trim_engine.desc"))
-			renderSecondaryButton(c, uk, loc.T("settings.low_memory.trim_now"), 32, false).Key("trim-engine-memory-now-btn").OnClick(func() {
-				l.core.Dispatch(appcore.Action{Type: appcore.ActionTrimEngineMemoryNow})
+	ui.Dynamic(func() {
+		if model.PerformanceMode(l.setPerformanceMode.Get()) != model.PerformanceAdvanced {
+			return
+		}
+		uk.SettingsSectionCard(c, loc.T("performance.interface"), nil, func() {
+			uk.SettingsToggleField(c, l.setLowPerformanceSig, loc.T("settings.performance.low"), "", loc.T("settings.performance.low.desc"), nil).Key("low-performance-toggle")
+			uk.SettingsToggleField(c, l.setLMTrimWSSig, loc.T("settings.low_memory.trim_working_set"), "", loc.T("settings.low_memory.trim_working_set.desc"), nil)
+			uk.SettingsToggleField(c, l.setLMDestroySig, loc.T("settings.low_memory.destroy_window"), "", loc.T("settings.low_memory.destroy_window.desc"), nil)
+			uk.SettingsToggleField(c, l.setLMSoftRenderSig, loc.T("settings.low_memory.software_render"), "", loc.T("settings.low_memory.software_render.desc"), nil)
+		})
+		uk.SettingsSectionCard(c, loc.T("performance.search"), nil, func() {
+			l.settingsField(c, uk).Children(func() {
+				label := loc.T("settings.performance.idle")
+				uk.SettingsFieldLabel(c, label, "", loc.T("settings.performance.idle.desc"))
+				uk.TextField(c, l.setIdleSeconds, label).Keyboard(ui.KeyboardNumber).Key("idle-release-seconds").Style(style.Width(100), style.Shrink(0)).OnFocusLeave(func() {
+					if _, ok := parseIdleSeconds(l.setIdleSeconds.Peek()); !ok {
+						l.setIdleSeconds.Set(strconv.Itoa(l.vm.Peek().Config.LowMemory.IdleDelaySeconds()))
+					}
+				})
+			})
+			uk.SettingsToggleField(c, l.setLMTrimEngSig, loc.T("settings.low_memory.trim_engine"), "", loc.T("settings.low_memory.trim_engine.desc"), nil).Key("trim-engine-on-hide")
+			if runtime.GOOS == "windows" {
+				uk.SettingsToggleField(c, l.setLMUnloadSig, loc.T("performance.unload"), "", loc.T("performance.unload.desc"), func() bool { return !l.setLMTrimEngSig.Get() }).Key("unload-workers")
+			}
+			uk.SettingsField(c, uikit.SettingsFieldOptions{Last: true}).Children(func() {
+				uk.SettingsFieldLabel(c, loc.T("performance.manual"), "", "")
+				renderSecondaryButton(c, uk, loc.T("settings.low_memory.trim_now"), 32, false).Key("trim-engine-memory-now-btn").OnClick(func() {
+					l.core.Dispatch(appcore.Action{Type: appcore.ActionTrimEngineMemoryNow})
+				})
 			})
 		})
 	})

@@ -202,7 +202,6 @@ func (c *Core) handleBackendSourcesLoadedLocked(ev internalEvent) bool {
 	c.refreshContentCoverageSummaryLocked()
 	c.refreshIndexingProgressLocked()
 	c.refreshStatusBannerLocked()
-	c.maybeSeedDefaultSourceLocked()
 	c.checkModifiedLocked()
 	if c.refreshProvisionalSearchLocked(wasBuilding) {
 		return true
@@ -216,54 +215,20 @@ func (c *Core) handleBackendSourcesLoadedLocked(ev internalEvent) bool {
 	return true
 }
 
-// maybeSeedDefaultSourceLocked automatically seeds C:\ on Windows (or $HOME on Linux) as a
-// filename-only source on first startup when no sources exist yet (v0.1.2).
-// Marks DefaultsSeeded=true so explicitly removing all sources later never re-seeds them.
-func (c *Core) maybeSeedDefaultSourceLocked() {
-	if c.config.Indexing.DefaultsSeeded || len(c.vm.Sources) > 0 || c.engine == nil || !c.vm.BackendConnected {
+// Do not block startup, login, hotkeys or the first frame on IPC or UAC.
+// A hidden launch only probes after the user opens a panel. A pending
+// prompt can be dismissed without changing any index selection.
+func (c *Core) probeNTFSOnShowLocked() {
+	probe := c.opts.NeedsNTFSConsent
+	if probe == nil || c.ntfsProbing || c.ntfsOffered || c.ntfsPollCancel != nil {
 		return
 	}
-	defaultRoot := defaultSystemSearchRoot()
-	if defaultRoot == "" {
-		return
-	}
-	c.config.Indexing.DefaultsSeeded = true
-	c.vm.Config = c.config
-	c.persistConfigLocked()
-
-	cp := model.DefaultContentPolicy()
-	cp.Enabled = false // Filename-only by default (never silently index full-disk content!)
-	params := protocol.SourcesAddParams{
-		NativeRoot:    defaultRoot,
-		DisplayName:   defaultRoot,
-		Mode:          model.SourceModeAuto,
-		NamePolicy:    model.NamePolicy{Enabled: true},
-		ContentPolicy: cp,
-	}
-	ctx := c.loopCtx
+	c.ntfsProbing = true
+	ctx, cancel := context.WithTimeout(c.loopCtx, 3*time.Second)
 	go func() {
-		rCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		if _, err := c.engine.SourcesAdd(rCtx, params); err == nil {
-			c.spawnSourcesRefresh()
-		}
+		c.emitInternal(internalEvent{kind: evNTFSProbed, needsNTFS: probe(ctx)})
 	}()
-}
-
-func defaultSystemSearchRoot() string {
-	if runtime.GOOS == "windows" {
-		if info, err := os.Stat(`C:\`); err == nil && info.IsDir() {
-			return `C:\`
-		}
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
-			return home
-		}
-		return ""
-	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		return home
-	}
-	return ""
 }
 
 func (c *Core) handleProtocolEventLocked(f *protocol.Frame) bool {
@@ -1007,6 +972,9 @@ func (c *Core) handleUpdateAppearanceLocked(ap *persistence.AppearanceConfig) er
 	}
 	nextCfg := c.config
 	nextCfg.Appearance = *ap
+	if nextCfg.Appearance.LowPerformance != c.config.Appearance.LowPerformance {
+		nextCfg.PerformanceMode = model.PerformanceAdvanced
+	}
 	if err := nextCfg.Validate(); err != nil {
 		c.setErrorToastLocked(err)
 		return err
@@ -1171,13 +1139,22 @@ func (c *Core) handleSetLowMemoryConfigLocked(lm *model.LowMemoryConfig) error {
 	}
 	c.config.LowMemory = *lm
 	c.config.LowMemory.IdleSeconds = lm.IdleDelaySeconds()
+	c.config.PerformanceMode = model.PerformanceAdvanced
+	c.applyPerformanceLocked()
+	return nil
+}
+
+func (c *Core) applyPerformanceLocked() {
 	c.vm.Config = c.config
-	c.vm.LowMemory = c.config.LowMemory
+	c.vm.LowMemory = c.config.EffectiveLowMemory()
 	if c.panelHidden {
 		c.scheduleIdleReleaseLocked()
 	}
+	if c.config.ReduceEffects() && c.iconWarmCancel != nil {
+		c.iconWarmCancel()
+		c.iconWarmCancel = nil
+	}
 	c.persistConfigLocked()
-	return nil
 }
 
 func (c *Core) handleStartHotkeyCaptureLocked(surface model.SurfaceMode, trigger model.HotkeyTrigger, shortcutID string) error {
@@ -1424,7 +1401,7 @@ func (c *Core) syncAppearanceViewLocked() {
 	c.vm.TaskbarResident = c.config.Startup.TaskbarResident
 	c.vm.TaskbarPosition = model.NormalizeTaskbarPosition(c.config.Startup.TaskbarPosition)
 	c.vm.ActionShortcuts = model.NormalizeActionShortcuts(c.config.Startup.ActionShortcuts)
-	c.vm.LowMemory = c.config.LowMemory
+	c.vm.LowMemory = c.config.EffectiveLowMemory()
 	c.vm.ColorScheme = c.config.Appearance.ColorScheme
 	c.vm.ResolvedTheme = resolveColorScheme(c.config.Appearance.ColorScheme, c.desktop.SystemTheme(c.loopCtx))
 	c.vm.Language = c.config.Appearance.Language

@@ -21,7 +21,7 @@ func (a *automationObject) call(method int, args ...uintptr) bool {
 }
 func (a *automationObject) release() { a.call(2) }
 
-// Query only the control type and screen bounds in the primary taskbar.
+// Query only the control type and screen bounds in this taskbar.
 // A batched UI Automation cache request keeps this to one enumeration,
 // performed off the GUI thread, on layout changes only. Unknown layouts
 // fall back to Windows' own taskbar button.

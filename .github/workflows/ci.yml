@@ -80,13 +80,18 @@ jobs:
       - name: Install GTK4, Xvfb, and Debian packaging tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends libgtk-4-dev libgtk-4-1 xvfb dpkg-dev
+          sudo apt-get install -y -qq --no-install-recommends libgtk-4-dev libgtk-4-1 libxi6 xvfb xauth dpkg-dev
 
       - name: Run go vet (Linux)
         run: go vet -tags mygo_nowebview ./internal/... ./cmd/... ./tests/integration/...
 
       - name: Run full -race test suite + i18n AST audit + historical REG regressions (Xvfb)
         run: xvfb-run -a go test -race -count=1 -tags mygo_nowebview ./internal/... ./cmd/... ./tests/integration/...
+
+      - name: Test X11 gestures and panel placement in isolated displays
+        run: |
+          DEZIROMENU_XVFB_TEST=1 xvfb-run -a go test -race -count=1 -tags mygo_nowebview ./internal/desktop/linux -run '^TestX11Gestures$'
+          DEZIROMENU_XVFB_TEST=1 xvfb-run -a -s "-screen 0 1280x960x24 -noreset" go test -race -count=5 -tags mygo_nowebview ./internal/desktop/taskbar -run '^TestX11Taskbar$'
 
       - name: Build linux/amd64 and linux/arm64 .deb packages and verify zero WebKitGTK linkage
         run: |

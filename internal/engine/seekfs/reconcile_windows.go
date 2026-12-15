@@ -41,10 +41,10 @@ func (e *Engine) run() {
 		if e.parked {
 			// Never wake a sleeping index just to retry a failed idle RPC.
 			retry := e.idleRequested
-			remote, walk, trim := e.remote, e.walkEndpoint, e.trimIdle
+			remote, walk, trim, unload := e.remote, e.walkEndpoint, e.trimIdle, e.unloadIdle
 			e.mu.Unlock()
 			if retry {
-				e.pauseWorkers(timer, remote, walk, trim)
+				e.pauseWorkers(timer, remote, walk, trim, unload)
 			}
 			continue
 		}
@@ -76,7 +76,7 @@ func (e *Engine) run() {
 			e.finishResumeLocked(deferContent)
 		}
 		if e.idleRequested && cfg.Revision == e.cfg.Revision && e.canParkLocked() {
-			remote, walk, trim := e.remote, e.walkEndpoint, e.trimIdle
+			remote, walk, trim, unload := e.remote, e.walkEndpoint, e.trimIdle, e.unloadIdle
 			e.parked = true
 			e.idleRequested = false
 			e.contentSleeping = e.contentSleeping || e.walk != nil && !slices.ContainsFunc(e.routes, func(r route) bool { return !r.content && r.ep == e.walkEndpoint })
@@ -95,7 +95,7 @@ func (e *Engine) run() {
 			e.routes = nil
 			e.mu.Unlock()
 			timer.Stop()
-			e.pauseWorkers(timer, remote, walk, trim)
+			e.pauseWorkers(timer, remote, walk, trim, unload)
 			continue
 		}
 		if e.resuming != nil && e.loading {
@@ -122,25 +122,47 @@ func (e *Engine) finishResumeLocked(deferredContent bool) {
 	}
 }
 
-// Keep the worker processes, their mappings and watcher handles alive.
-// An unresponsive worker is not permission to tear down a warm index.
-func (e *Engine) pauseWorkers(timer *time.Timer, remote, walk endpoint, trim bool) {
+// Only an explicit release policy can unload an acknowledged idle worker.
+// Leave the elevated controller alive to keep the current UAC grant.
+func (e *Engine) pauseWorkers(timer *time.Timer, remote, walk endpoint, trim, unload bool) {
 	pause := func(ep endpoint) bool {
 		if ep.pid == 0 || ep.pipe == "" {
 			return true
 		}
 		ctx, cancel := context.WithTimeout(e.ctx, 2*time.Second)
 		defer cancel()
-		res, err := ep.call(ctx, request{Command: "info", MenuStandby: true, MenuIdle: trim})
-		return err == nil && res.MenuStandby
+		res, err := ep.call(ctx, request{Command: "info", MenuStandby: true, MenuIdle: trim && !unload})
+		return err == nil && res.MenuStandby && (!unload || !res.MenuBusy && !res.MenuWriting && !res.Loading)
 	}
 	ok := remote.controller == 0 || pause(remote)
 	if !pause(walk) {
 		ok = false
 	}
 	e.mu.Lock()
+	current := func() bool { return e.parked && e.ctx.Err() == nil && e.trimIdle == trim && e.unloadIdle == unload }
+	if ok && unload && trim && current() {
+		// Process ownership stays on the reconciliation goroutine. Do not
+		// hold the search lock during process shutdown or a controller RPC.
+		proc := e.walk
+		e.walk = nil
+		e.walkKey = ""
+		e.walkEndpoint = endpoint{}
+		e.mu.Unlock()
+		proc.stop()
+		if remote.controller > 0 && remote.pid > 0 {
+			ctx, cancel := context.WithTimeout(e.ctx, 4*time.Second)
+			reply, err := controlRequest(ctx, remote.controller, sessionRequest{Action: "park"})
+			cancel()
+			ok = err == nil && reply.Parked && reply.PID == 0
+		}
+		e.mu.Lock()
+		if ok && remote.controller > 0 {
+			e.remote = endpoint{controller: remote.controller}
+			e.managedKey = ""
+		}
+	}
 	defer e.mu.Unlock()
-	if !e.parked || e.ctx.Err() != nil || e.trimIdle != trim {
+	if !current() {
 		return
 	}
 	e.idleRequested = !ok

@@ -60,6 +60,7 @@ type Engine struct {
 	idleRequested            bool
 	resumePending            bool
 	trimIdle                 bool
+	unloadIdle               bool
 	parked                   bool
 	contentSleeping          bool
 	resuming                 chan struct{}
@@ -319,10 +320,15 @@ func (e *Engine) TrimMemoryWithParams(ctx context.Context, p protocol.MemoryTrim
 	}
 	if p.PanelHidden {
 		trim := p.ClearCaches || p.TrimWorkingSet
+		unload := trim && p.ReleaseWorkers
 		e.mu.Lock()
-		if e.override == "" && (!e.parked || e.trimIdle != trim) {
+		// Standby stops replay, but does not guarantee the resident set
+		// remains cold. Each later hide is a fresh release request, even if
+		// the user only opened the launcher and never issued a query.
+		if e.override == "" && (trim || !e.parked || e.trimIdle != trim || e.unloadIdle != unload) {
 			e.idleRequested = true
 			e.trimIdle = trim
+			e.unloadIdle = unload
 			e.notifyLocked()
 		}
 		e.mu.Unlock()

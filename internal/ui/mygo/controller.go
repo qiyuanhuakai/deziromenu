@@ -166,7 +166,8 @@ type LauncherUI struct {
 	setIncogSig           *ui.Signal[bool]
 	setAutoUpdateSig      *ui.Signal[bool]
 	setIdleSeconds        *ui.Signal[string]
-	setLMEnabledSig       *ui.Signal[bool]
+	setPerformanceMode    *ui.Signal[string]
+	setLMUnloadSig        *ui.Signal[bool]
 	setLMDestroySig       *ui.Signal[bool]
 	setLMTrimWSSig        *ui.Signal[bool]
 	setLMTrimEngSig       *ui.Signal[bool]
@@ -237,15 +238,17 @@ type LauncherUI struct {
 	syncingLP          bool
 }
 
+func textureBudget(vm appcore.ViewModel) int64 {
+	if vm.Config.PerformanceMode == model.PerformanceLow {
+		return 3 << 20
+	}
+	return DefaultTextureCacheMaxBytes
+}
+
 // NewLauncherUI creates a LauncherUI bound to an existing AppCore instance.
 func NewLauncherUI(core *appcore.Core, hooks HostHooks) *LauncherUI {
 	initial := core.Snapshot()
-	defaultRoots := make([]string, 0, len(initial.SuggestedRoots))
-	for _, r := range initial.SuggestedRoots {
-		if r.Recommended && r.NativePath != "" {
-			defaultRoots = append(defaultRoots, r.NativePath)
-		}
-	}
+	defaultRoots := []string{}
 	emptyCRoots := make([]string, 0)
 	defaultFmts := []string{"text", "html", "pdf", "ooxml"}
 
@@ -254,7 +257,7 @@ func NewLauncherUI(core *appcore.Core, hooks HostHooks) *LauncherUI {
 		logoBmp = bmp
 	}
 
-	budget := int64(DefaultTextureCacheMaxBytes)
+	budget := textureBudget(initial)
 	emptySourceStatuses := indexStatusMap(initial.IndexStatuses)
 
 	emptySel1 := make(map[string]bool)
@@ -366,12 +369,13 @@ func NewLauncherUI(core *appcore.Core, hooks HostHooks) *LauncherUI {
 		setHistEnabledSig:     ui.NewSignal(initial.Config.History.Enabled),
 		setIncogSig:           ui.NewSignal(initial.Incognito),
 		setAutoUpdateSig:      ui.NewSignal(initial.AutoUpdate.Enabled),
-		setIdleSeconds:        ui.NewSignal(fmt.Sprint(initial.LowMemory.IdleDelaySeconds())),
-		setLMEnabledSig:       ui.NewSignal(initial.LowMemory.Enabled),
-		setLMDestroySig:       ui.NewSignal(initial.LowMemory.DestroyWindowOnHide),
-		setLMTrimWSSig:        ui.NewSignal(initial.LowMemory.TrimWorkingSetOnHide),
-		setLMTrimEngSig:       ui.NewSignal(initial.LowMemory.TrimEngineMemoryOnHide),
-		setLMSoftRenderSig:    ui.NewSignal(initial.LowMemory.SoftwareRendering),
+		setIdleSeconds:        ui.NewSignal(fmt.Sprint(initial.Config.LowMemory.IdleDelaySeconds())),
+		setPerformanceMode:    ui.NewSignal(string(initial.Config.PerformanceMode)),
+		setLMUnloadSig:        ui.NewSignal(initial.Config.LowMemory.UnloadWorkersOnHide),
+		setLMDestroySig:       ui.NewSignal(initial.Config.LowMemory.DestroyWindowOnHide),
+		setLMTrimWSSig:        ui.NewSignal(initial.Config.LowMemory.TrimWorkingSetOnHide),
+		setLMTrimEngSig:       ui.NewSignal(initial.Config.LowMemory.TrimEngineMemoryOnHide),
+		setLMSoftRenderSig:    ui.NewSignal(initial.Config.LowMemory.SoftwareRendering),
 		menuSignals:           make(map[string]*ui.Signal[bool]),
 		listState:             &patterns.VirtualListState{},
 		appFormName:           ui.NewSignal(""),
@@ -668,7 +672,7 @@ func (l *LauncherUI) computeShellKey(vm appcore.ViewModel, sysDark bool) string 
 	// Surface IS included so Search's VirtualList mounts ONCE and NEVER resets scroll on ActionSelectResult!
 	return fmt.Sprintf("%s|%s|%s|%v|%s|%s|%s|%d|%v",
 		vm.ActiveView, vm.Surface, mat, dark, vm.ActiveLocale,
-		vm.Config.Appearance.Density, vm.FontFamily, fontSize, vm.Config.Appearance.LowPerformance)
+		vm.Config.Appearance.Density, vm.FontFamily, fontSize, vm.Config.ReduceEffects())
 }
 
 func (l *LauncherUI) updateShellKey(vm appcore.ViewModel, sysDark bool) {
@@ -857,7 +861,9 @@ func (l *LauncherUI) Render() {
 				}
 				l.renderModals(c, uk, kit, mat, sem, loc, *cur)
 				l.renderAliasModal(c, uk, kit, sem, loc)
-				l.renderFolderOverlay(c, uk, mat, sem, loc, *cur)
+				if cur.Modal == appcore.ModalNone && cur.Surface == model.SurfaceLaunchpad && cur.ActiveView == appcore.ViewLauncher {
+					l.renderFolderOverlay(c, uk, mat, sem, loc, *cur)
+				}
 			})
 
 			// 4. Leaf Toast overlay (reads ONLY l.toastSig so toast pop/dismiss NEVER tears down modals/menus!)
@@ -905,7 +911,7 @@ func (l *LauncherUI) appearancePrefs(vm appcore.ViewModel) AppearancePrefs {
 		Opacity:           opacity,
 		OpacitySet:        true,
 		LaunchpadIconSize: iconSz,
-		LowPerformance:    vm.Config.Appearance.LowPerformance,
+		LowPerformance:    vm.Config.ReduceEffects(),
 		BlurAvailable:     blur,
 	}
 }
@@ -928,6 +934,7 @@ func (l *LauncherUI) applySnapshotOnUI(snap appcore.ViewModel) {
 	if snap.Revision < l.lastRev {
 		return
 	}
+	l.textures.setBudget(textureBudget(snap))
 	prevRev := l.lastRev
 	l.lastRev = snap.Revision
 
@@ -997,7 +1004,7 @@ func (l *LauncherUI) applySnapshotOnUI(snap appcore.ViewModel) {
 	if !effectiveMat.IsValid() || effectiveMat == model.MaterialSystem {
 		effectiveMat = ResolveMaterial(snap.Material)
 	}
-	clearBackdrop := ClearBackdrop(effectiveMat, snap.Opacity, snap.Config.Appearance.LowPerformance)
+	clearBackdrop := ClearBackdrop(effectiveMat, snap.Opacity, snap.Config.ReduceEffects())
 	if effectiveMat != l.lastAppliedMaterial || clearBackdrop != l.lastClearBackdrop {
 		l.lastClearBackdrop = clearBackdrop
 		l.lastAppliedMaterial = effectiveMat
@@ -1028,6 +1035,11 @@ func (l *LauncherUI) applySnapshotOnUI(snap appcore.ViewModel) {
 		l.lastSelectedResultID = ""
 	}
 
+	if snap.Modal == appcore.ModalHiddenApps && l.vm.Peek().Modal != appcore.ModalHiddenApps {
+		l.hiddenFilterText.Set("")
+		l.hiddenOriginFilt.Set("")
+		l.hiddenSelectedIDs.Set(&map[string]bool{})
+	}
 	if folderID := snap.Launchpad.OpenFolderID; folderID != l.folderRenameID {
 		l.folderRenameID = folderID
 		l.folderRenaming.Set(false)
@@ -1237,11 +1249,15 @@ func (l *LauncherUI) syncSettingsSignalsFromVM(vm appcore.ViewModel) {
 	setBool(l.setIncogSig, vm.Incognito)
 	setBool(l.setAutoUpdateSig, vm.AutoUpdate.Enabled)
 
-	setBool(l.setLMEnabledSig, vm.LowMemory.Enabled)
-	setBool(l.setLMDestroySig, vm.LowMemory.DestroyWindowOnHide)
-	setBool(l.setLMTrimWSSig, vm.LowMemory.TrimWorkingSetOnHide)
-	setBool(l.setLMTrimEngSig, vm.LowMemory.TrimEngineMemoryOnHide)
-	setBool(l.setLMSoftRenderSig, vm.LowMemory.SoftwareRendering)
+	if string(vm.Config.PerformanceMode) != l.setPerformanceMode.Peek() {
+		setStr(l.setPerformanceMode, string(vm.Config.PerformanceMode))
+		setStr(l.setIdleSeconds, fmt.Sprint(vm.Config.LowMemory.IdleDelaySeconds()))
+	}
+	setBool(l.setLMUnloadSig, vm.Config.LowMemory.UnloadWorkersOnHide)
+	setBool(l.setLMDestroySig, vm.Config.LowMemory.DestroyWindowOnHide)
+	setBool(l.setLMTrimWSSig, vm.Config.LowMemory.TrimWorkingSetOnHide)
+	setBool(l.setLMTrimEngSig, vm.Config.LowMemory.TrimEngineMemoryOnHide)
+	setBool(l.setLMSoftRenderSig, vm.Config.LowMemory.SoftwareRendering)
 }
 
 func (l *LauncherUI) focusSearchAndSelect() {
@@ -1371,7 +1387,7 @@ func (l *LauncherUI) dispatchConfiguredShortcut(shortcutID string) {
 		return
 	}
 	vm := l.vm.Peek()
-	if vm == nil {
+	if vm == nil || vm.Modal == appcore.ModalNTFSConsent {
 		return
 	}
 	switch shortcutID {
@@ -1844,6 +1860,13 @@ func (l *LauncherUI) handleLaunchpadTextKey(k ui.TextKey) bool {
 		return false
 	}
 	snap := l.vm.Peek()
+	if snap.Launchpad.OpenFolderID != "" || snap.Modal != appcore.ModalNone {
+		if k.Key == ui.KeyEscape {
+			l.handleEscape()
+			return true
+		}
+		return k.Key == ui.KeyPageDown || k.Key == ui.KeyPageUp || k.Key == ui.KeyEnter
+	}
 	switch k.Key {
 	case ui.KeyEscape:
 		if l.lpMultiSelect.Peek() {
@@ -1883,12 +1906,12 @@ func (l *LauncherUI) handleLaunchpadTextKey(k ui.TextKey) bool {
 
 func (l *LauncherUI) handleEscape() {
 	snap := l.vm.Peek()
-	if snap.Launchpad.OpenFolderID != "" {
-		l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenLaunchpadFolder, FolderID: ""})
-		return
-	}
 	if snap.Modal != appcore.ModalNone {
 		l.core.Dispatch(appcore.Action{Type: appcore.ActionCloseModal})
+		return
+	}
+	if snap.Launchpad.OpenFolderID != "" {
+		l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenLaunchpadFolder, FolderID: ""})
 		return
 	}
 	if snap.ActiveView == appcore.ViewSettings || snap.ActiveView == appcore.ViewDiagnostics {
@@ -2053,7 +2076,16 @@ func (l *LauncherUI) buildAppTileContextActions(loc i18n.Localizer, app appcore.
 			})
 		},
 	})
+	if app.Entry.SourceKind == model.AppSourceManual {
+		actions = append(actions, l.removeManualAction(loc, app.Entry.AppID))
+	}
 	return actions
+}
+
+func (l *LauncherUI) removeManualAction(loc i18n.Localizer, id string) uikit.MenuAction {
+	return uikit.MenuAction{Label: loc.T("manual.remove"), Run: func() {
+		l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenModal, Modal: appcore.ModalRemoveApp, AppID: id})
+	}}
 }
 
 func (l *LauncherUI) openAliasModal(appID, displayName string) {
@@ -2078,6 +2110,8 @@ func (l *LauncherUI) openAliasModalWithValue(appID, displayName, existing string
 
 func (l *LauncherUI) dispatchItemAction(item model.SearchItem, act model.ActionKind, isPinned bool) {
 	switch act {
+	case model.ActionDeleteManual:
+		l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenModal, Modal: appcore.ModalRemoveApp, AppID: item.AppID})
 	case model.ActionPin:
 		if item.AppID != "" {
 			l.core.Dispatch(appcore.Action{

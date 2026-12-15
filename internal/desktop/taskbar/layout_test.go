@@ -35,3 +35,17 @@ func TestFindSlotAvoidsControls(t *testing.T) {
 		}
 	}
 }
+
+func TestSecondaryBarVisibility(t *testing.T) {
+	for _, screen := range []image.Rectangle{image.Rect(-2560, -360, 0, 1080), image.Rect(1920, 0, 3840, 1080), image.Rect(0, -1080, 1920, 0)} {
+		bar := image.Rect(screen.Min.X, screen.Max.Y-72, screen.Max.X, screen.Max.Y)
+		busy := []image.Rectangle{image.Rect(bar.Min.X, bar.Min.Y, bar.Min.X+300, bar.Max.Y)}
+		slot := place(bar, busy, 0)
+		if !hasControls(busy, bar) || !slotVisible(screen, bar, slot) || slot.Overlaps(busy[0]) {
+			t.Fatalf("lost secondary button %v on %v", slot, bar)
+		}
+		if slotVisible(image.Rect(0, 0, 1920, 1080), bar, slot) || slotVisible(screen, bar.Add(image.Pt(0, 70)), slot) {
+			t.Fatal("stale display or auto-hidden bar accepted")
+		}
+	}
+}

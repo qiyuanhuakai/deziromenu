@@ -11,6 +11,7 @@ import (
 // AppsState stores user application overrides, manual entries, flat categories,
 // and Launchpad folders separately from system-discovered apps (Spec APP-004, §14.2, v0.1.3).
 type AppsState struct {
+	GridOrder     []string                     `json:"grid_order,omitempty"`
 	SchemaVersion int                          `json:"schema_version"`
 	Overrides     map[string]model.AppOverride `json:"overrides"`
 	ManualApps    []model.AppEntry             `json:"manual_apps"`

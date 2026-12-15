@@ -36,6 +36,22 @@ func (l *LauncherUI) renderModals(c *ui.Context, uk uikit.Kit, kit controls.Kit,
 	modalUK := uk.WithSurfaceOpacity(100)
 
 	switch vm.Modal {
+	case appcore.ModalRemoveApp:
+		if app := vm.EditingApp; app != nil && app.SourceKind == model.AppSourceManual {
+			modalUK.Confirmation(c, openSig, uikit.ConfirmationOptions{
+				DialogViewOptions: uikit.DialogViewOptions{Title: loc.T("manual.remove"), CloseLabel: loc.T("nav.close"), Layout: uikit.ConfirmationDialog},
+				Message:           loc.Tf("manual.prompt", app.DisplayName), CancelLabel: loc.T("modal.cancel"), ConfirmLabel: loc.T("manual.confirm"),
+				Confirm: func() { l.core.Dispatch(appcore.Action{Type: appcore.ActionDeleteManualApp, AppID: app.AppID}) },
+			})
+		}
+	case appcore.ModalNTFSConsent:
+		modalUK.Confirmation(c, openSig, uikit.ConfirmationOptions{
+			DialogViewOptions: uikit.DialogViewOptions{Title: loc.T("ntfs.consent.title"), CloseLabel: loc.T("nav.close"), Layout: uikit.ConfirmationDialog},
+			Message:           loc.T("ntfs.consent.message"),
+			CancelLabel:       loc.T("ntfs.consent.no"), ConfirmLabel: loc.T("ntfs.consent.yes"),
+			Confirm: func() { l.core.Dispatch(appcore.Action{Type: appcore.ActionConfirmNTFS}) },
+		})
+
 	case appcore.ModalAddApp, appcore.ModalEditApp:
 		title := loc.T("modal.manual_app.add")
 		if vm.Modal == appcore.ModalEditApp {
@@ -184,7 +200,7 @@ func (l *LauncherUI) renderManualAppForm(c *ui.Context, uk uikit.Kit, mat Materi
 }
 
 // renderHiddenAppsManager renders a searchable, origin-filterable, multi-select Hidden Apps Manager modal
-// using 100% authentic uikit.SearchField + uikit.Checkbox + uikit.Button controls!
+// with the same icons and label aliases as the launchpad.
 func (l *LauncherUI) renderHiddenAppsManager(c *ui.Context, uk uikit.Kit, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
 	palette := c.Theme()
 
@@ -194,15 +210,22 @@ func (l *LauncherUI) renderHiddenAppsManager(c *ui.Context, uk uikit.Kit, sem Se
 		ui.Dynamic(func() {
 			activeOrig := l.hiddenOriginFilt.Get()
 			ui.Row().Style(style.Width(style.Percent(100)), style.Wrap(true), style.Align(style.Center), style.Gap(6)).Children(func() {
-				for _, opt := range []struct {
-					val, key string
-				}{
-					{"", "launchpad.origin.all"},
-					{string(model.AppOriginWindows), "launchpad.origin.windows"},
-					{string(model.AppOriginWSL), "launchpad.origin.wsl"},
-				} {
+				filters := []struct{ val, label string }{{"", loc.T("launchpad.origin.all")}}
+				for _, origin := range []model.AppOrigin{model.AppOriginWindows, model.AppOriginWSL, model.AppOriginLinux} {
+					for _, h := range vm.HiddenApps {
+						if h.Entry.Origin == origin {
+							name := map[model.AppOrigin]string{model.AppOriginWindows: "Windows", model.AppOriginWSL: "WSL", model.AppOriginLinux: "Linux"}[origin]
+							filters = append(filters, struct{ val, label string }{string(origin), name})
+							break
+						}
+					}
+				}
+				if len(filters) <= 2 && activeOrig == "" {
+					return
+				}
+				for _, opt := range filters {
 					opt := opt
-					l.renderCompactChip("hid-orig-"+opt.val, loc.T(opt.key), activeOrig == opt.val, palette, sem, func() {
+					l.renderCompactChip("hid-orig-"+opt.val, opt.label, activeOrig == opt.val, palette, sem, func() {
 						l.hiddenOriginFilt.Set(opt.val)
 					})
 				}
@@ -219,7 +242,7 @@ func (l *LauncherUI) renderHiddenAppsManager(c *ui.Context, uk uikit.Kit, sem Se
 				if orig != "" && string(h.Entry.Origin) != orig {
 					continue
 				}
-				if q != "" && !strings.Contains(strings.ToLower(h.Entry.DisplayName), q) && !strings.Contains(strings.ToLower(h.Entry.AppID), q) {
+				if q != "" && !strings.Contains(strings.ToLower(h.Entry.DisplayName), q) && !strings.Contains(strings.ToLower(effectiveLaunchpadLabel(h)), q) && !strings.Contains(strings.ToLower(h.Entry.AppID), q) {
 					continue
 				}
 				filtered = append(filtered, h)
@@ -230,48 +253,42 @@ func (l *LauncherUI) renderHiddenAppsManager(c *ui.Context, uk uikit.Kit, sem Se
 					ui.Text(loc.T("hidden.empty")).Style(style.TextColor(palette.TextMuted), style.FontSize(13))
 				})
 			} else {
-				ui.ScrollView().Key("hidden-apps-scroll").Style(style.Width(style.Percent(100)), style.MaxHeight(260)).Children(func() {
-					ui.Column().Style(style.Width(style.Percent(100)), style.Gap(4)).Children(func() {
+				cols := 4
+				if l.winWidth.Get() < 600 {
+					cols = 3
+				}
+				height := min(260, ((len(filtered)+cols-1)/cols)*94)
+				ui.ScrollView().Key("hidden-apps-scroll").Style(style.Width(style.Percent(100)), style.Height(height)).Children(func() {
+					ui.Box().Key("hidden-apps-grid").Style(style.Width(style.Percent(100)), style.Columns(style.Repeat(cols, style.Fr(1))), style.Gap(6), style.Padding(2)).Children(func() {
 						for _, h := range filtered {
-							h := h
-							checked := selMap[h.Entry.AppID]
-							chkSig := ui.NewSignal(checked)
-							first := true
-							ui.Watch(chkSig.Get, func(next, _ bool) {
-								if first {
-									first = false
-									return
-								}
-								cur := *l.hiddenSelectedIDs.Peek()
-								upd := make(map[string]bool, len(cur)+1)
-								for k, v := range cur {
-									upd[k] = v
-								}
-								if next {
-									upd[h.Entry.AppID] = true
-								} else {
-									delete(upd, h.Entry.AppID)
-								}
-								l.hiddenSelectedIDs.Set(&upd)
+							id, lbl := h.Entry.AppID, effectiveLaunchpadLabel(h)
+							checked := selMap[id]
+							bg, border := sem.SurfaceAlt, sem.Divider
+							if checked {
+								bg, border = sem.AccentSoft, palette.Accent
+							}
+							tile := ui.ButtonBase().Key("hidden-"+id).Role(ui.RoleToggleButton).Checked(checked).Label(lbl).Tooltip(h.Entry.DisplayName).Style(
+								style.Height(88), style.MinWidth(0), style.Radius(12), style.Background(bg), style.BorderWidth(1), style.BorderColor(border),
+								style.Justify(style.Center), style.Align(style.Center), style.Cursor(style.CursorPointer), style.Hover(style.Background(palette.SurfaceHover)),
+							).OnClick(func() { toggleSelection(l.hiddenSelectedIDs, id) })
+							uk.AttachContextMenu(c, tile, l.contextMenuSignal("hidden:"+id), func() []uikit.MenuAction {
+								return []uikit.MenuAction{{Label: loc.T("action.restore"), Run: func() {
+									if (*l.hiddenSelectedIDs.Peek())[id] {
+										toggleSelection(l.hiddenSelectedIDs, id)
+									}
+									l.core.Dispatch(appcore.Action{Type: appcore.ActionRestoreApp, AppID: id})
+								}}}
 							})
-
-							ui.Row().Key("hid-row-"+h.Entry.AppID).Style(
-								style.Width(style.Percent(100)),
-								style.Padding(6, 10),
-								style.Radius(8),
-								style.Background(sem.SurfaceAlt),
-								style.Align(style.Center),
-								style.Gap(8),
-							).Children(func() {
-								ui.Box().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
-									renderThemedCheckbox(c, chkSig, h.Entry.DisplayName)
+							tile.Children(func() {
+								ui.Column().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(6), style.Padding(4)).Children(func() {
+									l.renderAppIconBox(h.SearchItem, lbl, 36, palette, sem)
+									ui.Text(truncateLabelRunes(lbl, 12)).Style(style.TextColor(palette.Text), style.FontSize(12), style.MaxWidth(style.Percent(100)), style.MaxLines(1), style.Ellipsis("…"))
 								})
-								if h.Entry.Origin == model.AppOriginWSL {
-									l.renderMiniTag(loc.T("badge.wsl"), sem.BadgeBg, palette.TextMuted)
+								if checked {
+									ui.Text("✓").Style(style.Position(style.Absolute), style.Top(4), style.Right(6), style.TextColor(palette.Accent), style.FontWeight(style.Weight(700)))
+								} else if h.Entry.Origin == model.AppOriginWSL {
+									ui.Text(loc.T("badge.wsl")).Style(style.Position(style.Absolute), style.Top(4), style.Right(6), style.TextColor(palette.TextMuted), style.FontSize(9))
 								}
-								uk.CompactSettingsAction(c, loc.T("action.restore"), false).OnClick(func() {
-									l.core.Dispatch(appcore.Action{Type: appcore.ActionRestoreApp, AppID: h.Entry.AppID})
-								})
 							})
 						}
 					})

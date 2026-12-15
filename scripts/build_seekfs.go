@@ -244,8 +244,8 @@ func prepareSource(dest, source string) error {
 		},
 		"service_protocol.go": {
 			{"type overlayBaseIDSet struct {", "type overlayBaseIDSet struct {\n menuSorted []int32"},
-			{"type serviceResponse struct {", "type serviceResponse struct {\n MenuStandby bool `json:\"menu_standby,omitempty\"`\n MenuBusy bool `json:\"menu_busy,omitempty\"`\n MenuTrimCount uint64 `json:\"menu_trim_count,omitempty\"`\n MenuScanned map[string]int64 `json:\"menu_scanned,omitempty\"`"},
-			{"resp.ExecutableHash = executableContentHash(exe)", "if menuPrivate {resp.ExecutableHash=menuImageHash();resp.MenuScanned=menuProgress();resp.MenuStandby=menuWakeChannel()!=nil;resp.MenuTrimCount=menuTrimCount.Load();resp.MenuBusy=menuMaintaining.Load()>0||serviceActiveQueries.Load()>0}else{resp.ExecutableHash = executableContentHash(exe)}"},
+			{"type serviceResponse struct {", "type serviceResponse struct {\n MenuStandby bool `json:\"menu_standby,omitempty\"`\n MenuWriting bool `json:\"menu_writing,omitempty\"`\n MenuBusy bool `json:\"menu_busy,omitempty\"`\n MenuTrimCount uint64 `json:\"menu_trim_count,omitempty\"`\n MenuScanned map[string]int64 `json:\"menu_scanned,omitempty\"`"},
+			{"resp.ExecutableHash = executableContentHash(exe)", "if menuPrivate {resp.ExecutableHash=menuImageHash();resp.MenuScanned=menuProgress();resp.MenuStandby=menuWakeChannel()!=nil;resp.MenuTrimCount=menuTrimCount.Load();resp.MenuWriting=menuReaders.Load()>0;resp.MenuBusy=menuMaintaining.Load()>0||serviceActiveQueries.Load()>0}else{resp.ExecutableHash = executableContentHash(exe)}"},
 			{"func serviceLog(format string, args ...any) {", "func serviceLog(format string, args ...any) {\n if menuPrivate{return}"},
 		},
 		"bench.go": {
@@ -299,6 +299,7 @@ func prepareSource(dest, source string) error {
 			{"if cur := vol.replayGen.Load(); cur != gen {", "if !s.menuAwaitReplay() {return}\n if cur := vol.replayGen.Load(); cur != gen {"},
 			{"cancel := func() bool {\n\t\tif vol.replayGen.Load() != gen {", "cancel := func() bool {\n if menuWakeChannel()!=nil {return true}\n if vol.replayGen.Load() != gen {"},
 			{"for batch := 0; batch < serviceUSNReplayDrainBatches; batch++ {", "for batch := 0; batch < serviceUSNReplayDrainBatches; batch++ {\n if menuWakeChannel()!=nil {return applied,nil}"},
+			{"case <-ticker.C:\n\t\t\ts.indexMu.RLock()\n\t\t\tvolumes := append([]*serviceVolumeIndex(nil), s.volumes...)", "case <-ticker.C:\n if menuWakeChannel()!=nil {ticker.Stop(); if !s.menuAwaitReplay(){return}; ticker.Reset(replayStallCheck); continue}\n s.indexMu.RLock()\n volumes := append([]*serviceVolumeIndex(nil), s.volumes...)"},
 			{"func (s *goSearchService) checkReplayStall(vol *serviceVolumeIndex) {", "func (s *goSearchService) checkReplayStall(vol *serviceVolumeIndex) {\n if menuWakeChannel()!=nil {return}"},
 			{"s.sweepStaleIndexTempFilesIfDue(time.Now())", "if !s.menuAwaitReplay() {return}\n s.sweepStaleIndexTempFilesIfDue(time.Now())"},
 			{"case <-time.After(delay):\n\t\t}\n\t\ts.indexMu.RLock()", "case <-time.After(delay):\n }\n if !s.menuAwaitReplay(){return}\n s.indexMu.RLock()"},

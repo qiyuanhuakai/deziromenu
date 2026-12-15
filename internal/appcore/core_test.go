@@ -251,6 +251,7 @@ type mockEngine struct {
 	cancelCalls atomic.Int32
 	idleCalls   atomic.Int32
 	idleTrim    atomic.Bool
+	idleUnload  atomic.Bool
 	trimCalls   atomic.Int32
 	onEventFn   func(protocol.Frame)
 }
@@ -378,10 +379,45 @@ func (e *mockEngine) DiagnosticsSummary(context.Context, bool) (*model.Diagnosti
 func (e *mockEngine) DaemonStop(context.Context, string) (*protocol.DaemonStopResult, error) {
 	return &protocol.DaemonStopResult{Accepted: true, CheckpointCommitted: true}, nil
 }
-func (e *mockEngine) ReleaseIdle(_ context.Context, trim bool) error {
+func (e *mockEngine) ReleaseIdle(_ context.Context, trim, unload bool) error {
 	e.idleTrim.Store(trim)
+	e.idleUnload.Store(unload)
 	e.idleCalls.Add(1)
 	return nil
+}
+
+type pausableMock struct {
+	*mockEngine
+	pauses atomic.Int32
+}
+
+func (e *pausableMock) PauseIdle(context.Context) error {
+	e.pauses.Add(1)
+	return nil
+}
+
+func TestPauseBeforeEvictionAndReopen(t *testing.T) {
+	eng := &pausableMock{mockEngine: newMockEngine()}
+	desk := newMockDesktop()
+	c := &Core{loopCtx: t.Context(), panelHidden: true, engine: eng, desktop: desk}
+	c.vm.BackendConnected = true
+	c.vm.LowMemory = model.LowMemoryConfig{IdleSeconds: 1, TrimWorkingSetOnHide: true, TrimEngineMemoryOnHide: true}
+	defer c.cancelIdleGCLocked()
+	c.scheduleIdleGCLocked()
+	waitUntil(t, time.Second, func() bool { return eng.pauses.Load() == 1 })
+	if eng.idleCalls.Load() != 0 || desk.trimWSHits.Load() != 0 {
+		t.Fatal("pause evicted caches or trimmed the last frame")
+	}
+	c.cancelIdleGCLocked()
+	time.Sleep(time.Second)
+	if eng.idleCalls.Load() != 0 || desk.trimWSHits.Load() != 0 {
+		t.Fatal("reopened panel was trimmed")
+	}
+	c.scheduleIdleGCLocked()
+	waitUntil(t, 2*time.Second, func() bool { return eng.idleCalls.Load() == 1 && desk.trimWSHits.Load() == 1 })
+	if eng.pauses.Load() != 2 || !eng.idleTrim.Load() || eng.idleUnload.Load() {
+		t.Fatal("expected pause followed by trim without unload")
+	}
 }
 
 func TestHiddenReleaseDelayAndCancellation(t *testing.T) {
@@ -1231,21 +1267,15 @@ func TestCoreV012DefaultSourceOriginBatchHideAliasesCaptureLowMemoryAndExport(t 
 	}
 
 	eng := newMockEngine()
-	eng.sources = nil  // Empty on first startup -> triggers automatic default source seeding!
+	eng.sources = nil  // App-only startup must stay unconfigured.
 	eng.statuses = nil // Routine empty state -> ZERO banner spam!
 
 	core := newTestCore(t, desk, eng)
 
-	// 1. Default source seeded automatically (C:\ on Windows, $HOME on Linux) with ZERO top banner spam!
-	waitUntil(t, 2*time.Second, func() bool {
-		return len(core.Snapshot().Sources) == 1 && core.Snapshot().Config.Indexing.DefaultsSeeded
-	})
+	// No implicit file indexing or setup wizard is required for app discovery.
 	vm := core.Snapshot()
-	if vm.Banner != nil {
-		t.Fatalf("expected ZERO top banner spam on normal startup, got %+v", vm.Banner)
-	}
-	if vm.Sources[0].ContentPolicy.Enabled {
-		t.Fatalf("default seeded source must be filename-only (ContentPolicy.Enabled=false)")
+	if vm.Banner != nil || len(vm.Sources) != 0 || vm.ActiveView != ViewLauncher {
+		t.Fatalf("unexpected first run: %v, %v, %v", vm.Banner, vm.Sources, vm.ActiveView)
 	}
 	// Background icon pre-warmer ran without blocking.
 	waitUntil(t, 2*time.Second, func() bool { return core.Snapshot().IconsReadySeq > 0 })
@@ -2160,5 +2190,83 @@ func TestContentFirstPageAndPartialPreview(t *testing.T) {
 		if calls.Load() != 2 {
 			t.Fatal(calls.Load())
 		}
+	}
+}
+
+func TestNTFSConsentOnFirstVisiblePanel(t *testing.T) {
+	for _, mode := range []string{"decline", "accept", "available", "hide"} {
+		t.Run(mode, func(t *testing.T) {
+			desk := newMockDesktop()
+			var probes atomic.Int32
+			tmp := t.TempDir()
+			paths, err := persistence.ResolvePaths(persistence.PathOptions{PortableDir: tmp})
+			if err != nil {
+				t.Fatal(err)
+			}
+			c, err := New(CoreOptions{Desktop: desk, Paths: paths, StartHidden: true, NeedsNTFSConsent: func(context.Context) bool { probes.Add(1); return mode != "available" }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.Start(t.Context())
+			defer c.Close()
+			send := func(a ActionType) {
+				t.Helper()
+				if err := c.DispatchSync(Action{Type: a}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			send(ActionConfirmNTFS)
+			if probes.Load() != 0 || desk.ntfsElevatedHits.Load() != 0 {
+				t.Fatal("prompt before a visible panel")
+			}
+			send(ActionPanelShown)
+			send(ActionPanelShown)
+			waitUntil(t, 2*time.Second, func() bool {
+				return probes.Load() == 1 && (mode == "available" || c.Snapshot().Modal == ModalNTFSConsent)
+			})
+			if (c.Snapshot().Modal == ModalNTFSConsent) != (mode != "available") || desk.ntfsElevatedHits.Load() != 0 {
+				t.Fatal("bad initial prompt")
+			}
+			want := int32(0)
+			switch mode {
+			case "accept":
+				send(ActionConfirmNTFS)
+				want = 1
+			case "decline":
+				send(ActionCloseModal)
+			case "hide":
+				send(ActionPanelHidden)
+			}
+			send(ActionConfirmNTFS)
+			send(ActionPanelHidden)
+			send(ActionPanelShown)
+			waitUntil(t, 2*time.Second, func() bool { return desk.ntfsElevatedHits.Load() == want })
+			if probes.Load() != 1 || c.Snapshot().Modal != ModalNone || desk.ntfsElevatedHits.Load() != want {
+				t.Fatal("repeat prompt or unexpected elevation")
+			}
+		})
+	}
+}
+
+func TestLowPresetReleasesWorkersAndKeepsLauncher(t *testing.T) {
+	eng := newMockEngine()
+	desk := newMockDesktop()
+	c := newTestCore(t, desk, eng)
+	if err := c.DispatchSync(Action{Type: ActionSetPerformanceMode, PerformanceMode: model.PerformanceLow}); err != nil {
+		t.Fatal(err)
+	}
+	snap := c.Snapshot()
+	if snap.LowMemory.DestroyWindowOnHide || !snap.Config.ReduceEffects() || snap.LowMemory.IdleSeconds != 3 {
+		t.Fatalf("unexpected low preset %+v", snap.LowMemory)
+	}
+	_ = c.DispatchSync(Action{Type: ActionPanelHidden})
+	waitUntil(t, 5*time.Second, func() bool { return eng.idleCalls.Load() > 0 })
+	if !eng.idleTrim.Load() || !eng.idleUnload.Load() {
+		t.Fatal("missing unload request")
+	}
+	_ = c.DispatchSync(Action{Type: ActionOpenSearch})
+	next := c.Snapshot()
+	if !next.PanelVisible || next.Surface != model.SurfaceSearch || len(next.CatalogApps) != len(snap.CatalogApps) || next.SearchHotkey.DisplayString() != snap.SearchHotkey.DisplayString() {
+		t.Fatal("launcher or shortcut lost on reopen")
 	}
 }

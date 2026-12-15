@@ -279,8 +279,21 @@ func (h HotkeyBinding) DisplayLabel(locale Language) string {
 	}
 }
 
-// LowMemoryConfig controls opt-in aggressive memory reduction behaviors (v0.1.2).
+type PerformanceMode string
+
+const (
+	PerformanceLow      PerformanceMode = "low"
+	PerformanceBalanced PerformanceMode = "balanced"
+	PerformanceAdvanced PerformanceMode = "advanced"
+)
+
+func (m PerformanceMode) Valid() bool {
+	return m == PerformanceLow || m == PerformanceBalanced || m == PerformanceAdvanced
+}
+
+// LowMemoryConfig stores custom settings even when a preset is selected.
 type LowMemoryConfig struct {
+	UnloadWorkersOnHide    bool `json:"unload_workers_on_hide" toml:"unload_workers_on_hide"`
 	IdleSeconds            int  `json:"idle_seconds" toml:"idle_seconds"`
 	Enabled                bool `json:"enabled" toml:"enabled"`
 	DestroyWindowOnHide    bool `json:"destroy_window_on_hide" toml:"destroy_window_on_hide"`

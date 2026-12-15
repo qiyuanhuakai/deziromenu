@@ -62,6 +62,16 @@ func (m *linuxMappedFile) Size() int64 {
 	return m.size
 }
 
+// DiscardResident releases only this process's clean, file-backed pages.
+// The mapping and file descriptor stay valid, so the next lookup can
+// demand-page exactly the records it touches.
+func (m *linuxMappedFile) DiscardResident() error {
+	if m == nil || len(m.data) == 0 {
+		return nil
+	}
+	return unix.Madvise(m.data, unix.MADV_DONTNEED)
+}
+
 func (m *linuxMappedFile) Close() error {
 	if m == nil {
 		return nil

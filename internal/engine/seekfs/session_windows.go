@@ -184,8 +184,13 @@ func RetireForUpgrade(ctx context.Context) error {
 	return retireController(ctx, true, controlRequest)
 }
 
-// EnsureSession is called once after winning the GUI single-instance lock, or
-// by an explicit settings action. No retry path in the bridge can request UAC.
+// NeedsConsent is a read-only probe. A parked controller retains its token.
+// Treat a slow pipe as occupied, just as we do before requesting elevation.
+func NeedsConsent(ctx context.Context) bool {
+	return !probeSession(ctx) && ctx.Err() == nil
+}
+
+// Only a confirmed prompt or an explicit settings action can request UAC.
 func EnsureSession() error {
 	// Also handle manual upgrades and old installers without the retire step.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

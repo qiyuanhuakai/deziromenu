@@ -8,7 +8,7 @@ Windows 11 和 Linux 上的原生启动台、文件名与正文搜索。支持 a
 
 [预览版和稳定版下载](https://github.com/qiyuanhuakai/deziromenu/releases) · [各平台验收记录](docs/preview/verification.md) · [升级验证步骤](tests/release/README.md)
 
-在搜索框中输入 `>` 或点击“命令”，按 Ctrl+K 打开当前结果的操作菜单。外观设置可切换紧凑搜索。详情见 [命令指南](docs/commands.md) 和 [预览升级与权限边界](docs/adr/008-command-service-and-release.md)。预览是自愿安装，v0.1.10 用户首次加入需要手动下载并核实完整标签对应的构建证明。关闭预览通道不会自动降级。
+在搜索框中输入 `>` 或点击“命令”，按 Ctrl+K 打开当前结果的操作菜单。外观设置可切换紧凑搜索。详情见 [命令指南](docs/commands.md) 和 [预览升级与权限边界](docs/adr/008-command-service-and-release.md)。预览是自愿安装，v0.1.10 用户首次加入需要手动下载并核实完整标签对应的构建证明。关闭预览通道不会自动降级。若 GitHub 限制请求，请在设置中提示的本地时间后重试。应用运行期间请避免替换配置文件，恢复备份前先退出。
 
 - [文件操作与目录集成](docs/file-integrations.md)涵盖文件引用、批量选择、预览、临时目录浏览，以及对话框跳转的手动方式。
 - 从「收藏」进入[快捷链接和书签](docs/quicklinks.md)、[文本片段](docs/snippets.md)和[脚本与插件](docs/plugin-sdk/README.md)。示例随包提供，默认不安装和执行。

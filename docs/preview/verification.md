@@ -89,7 +89,7 @@
 | AC2-REL-02 | packaging 检查应用、无界面 CLI、索引服务、worker、许可、文档及示例 | `check-linux-assets.sh`、`windows-upgrade.ps1`、`TestAC_REL_03_HeadlessCLI` | 两架构打包，amd64 运行，ARM64 仅交叉构建与静态检查 |
 | AC2-REL-03 | desktop 热键、传输、驻留按钮和输入事件 | `TestX11Gestures`、`TestX11Taskbar`、`TestSecondaryBarVisibility`、`TestDesktopButton`、`desktop.sh` | X11 容器通过。Windows 主屏已测四种位置和两种点击，副屏仅几何测试。Wayland 权限、系统托盘、桌面定位和输入法未在实体 Linux 桌面验证 |
 | AC2-REL-04 | 退出时停止插件、预览、已排队任务和相应安装目录中的进程 | `TestUpgradeClosesActiveAndQueuedWorker`、`TestInstallationLifetime`、`TestInstallerSignalScope`、`TestUpgradeRetiresOnlyProbedSession` | 两端通过，特权服务交接另按进程归属判断 |
-| AC2-VER-01 | release、updater 比较预览序号、渠道、草稿与正式版顺序 | `TestVersion`、`TestPreviewChannel`、`TestUpgradeSequence`、`check-versions.sh` | 两端通过。RC 到正式版测试只验证排序和通道 |
+| AC2-VER-01 | release、updater 比较预览序号、渠道、草稿与正式版顺序 | `TestVersion`、`TestPreviewChannel`、`TestUpgradeSequence`、`TestReleaseRateLimit`、`TestReleaseRetryHeaders`、`TestLocalizedUpdateLimit`、`TestChannelChangeRejectsOldCheck`、`TestPreviewChannelCommit`、`check-versions.sh` | 两端通过。RC 到正式版通过模拟来源检查，另见下方签名验证 |
 | AC2-VER-02 | updater 绑定精确标签、工作流、仓库、证书、文件名及摘要。拒绝校验失败和中途退出预览 | `TestAttestedRelease`、`TestReleaseProvenance`、`TestDownloadIntegrityAndCancellation` | Windows amd64 真实签署文件回放，最后的启动安装器动作由测试接管 |
 | AC2-VER-03 | release 统一 PE、DEB、RPM 与 Arch 元数据 | `TestVersion`、`windows-upgrade.ps1`、`linux-packages.sh`、`check-versions.sh` | 用包管理工具核对版本和内容，实包结果按批次记录 |
 | AC2-LNX-01 | 使用容器内文件、两个 UID 和真实 IPC，拒绝跨用户请求并验证撤权 | `run-linux-tests.sh`、`menu.sh`、`TestService`、`TestStdioIndexProjection`、`TestRealLuaWorker` | Ubuntu 非 root 容器通过 |
@@ -110,3 +110,10 @@
 - Ubuntu 24.04 amd64 两个独立容器分别从 v0.1.10 与 Alpha.5 升级 DEB，检查启动、数据保留和卸载。RPM 核对元数据及内容。Arch 从标签源码执行 `makepkg`，检查包版本、程序、工作进程、文档和示例。双用户、Xvfb、Weston 和截图归档均通过。
 - 以 GitHub Actions 的签名清单逐项核对两架构的八个分发文件。公开后核对十个资产的文件名、长度和摘要，用公开元数据回放 Alpha.5 的预览更新，校验到锁定安装包交接。安装包实测与回放分开进行。
 - Windows 普通扫描的小样本含 24 个文本文件。暂停后先观察 4 秒，再清理缓存并观察 5 秒。同一 SeekFS 进程的工作集从 35.39 MiB 降到 0.46 MiB，后者私有提交量为 58.93 MiB。两段采样未观察到新增 CPU 时间、缺页或文件写入。后续查询和增量恢复复用了同一进程，显式卸载后退出。这组短时结果仅用于核对暂停与回收行为，不能推算整盘 NTFS 负载。
+
+### [Beta.1 功能冻结](beta.1.md)
+
+- [Beta.1 构建](https://github.com/qiyuanhuakai/deziromenu/actions/runs/49513794394)对应提交 `1c0a2e7`。Windows amd64 的全量竞态、原生文件引用、文本框粘贴和隔离桌面流程通过。普通权限下两次启动 MCP，收窄目录和正文授权并验证服务断开。Ubuntu 24.04.5、GTK 4.14.5、Go 1.27.5 容器通过两个 UID、Xvfb 与 Weston 全量流程，另一用户可归档 70 个非私有测试文件。
+- 冻结后追加复测发现，运行期间外部替换配置时切换通道可能覆盖高版本或损坏的配置。预览与稳定通道来回切换时，旧请求也可能影响新的结果。Beta.1 只保留标签与构建记录，跳过公开发布。
+- Beta.2 修复上述失败。用临时文件模拟更高版本、损坏配置、不可读路径和正常切回，两端重复运行时均保留原有数据。Windows 和 Linux 分别复测取消、拒收迟到结果、错误翻译和限流恢复。没有新增配置格式或后台任务。
+- Windows 测试客户端模拟已安装 `0.1.10-rc.1`，通过两个更新通道回放 v0.1.10 官方稳定版的发布元数据、安装包及构建证明，均完成验签和锁定交接。相同文件换用其他标签的证明被拒绝。v0.2.0 的 RC 与正式版顺序另用版本测试和各分发工具确认。没有发布或验证 v0.2.0 正式版安装包。

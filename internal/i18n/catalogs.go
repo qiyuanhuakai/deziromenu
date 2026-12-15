@@ -643,6 +643,9 @@ var catalogZhCN = map[string]string{
 	"update.aur_hint":             "安装方式：%s",
 	"update.aur_hint_copied":      "已复制安装信息：%s",
 	"update.check_failed":         "检查更新失败：%s",
+	"update.api_retry":            "GitHub 暂时限制了请求。请在本地时间 %s 后重试。",
+	"update.api_denied":           "GitHub 拒绝访问更新列表。请检查网络或访问权限。",
+	"update.channel_failed":       "更新通道未更改。请备份配置，检查版本兼容性和写入权限。",
 	"update.error":                "更新失败：%s",
 
 	// Onboarding Wizard
@@ -1372,6 +1375,9 @@ var catalogEn = map[string]string{
 	"update.aur_hint":             "Install using %s",
 	"update.aur_hint_copied":      "Copied installation details for %s",
 	"update.check_failed":         "Update check failed: %s",
+	"update.api_retry":            "GitHub is limiting requests. Try again after %s local time.",
+	"update.api_denied":           "GitHub denied access to releases. Check your connection or permissions.",
+	"update.channel_failed":       "Update channel unchanged. Back up settings and check compatibility and write access.",
 	"update.error":                "Update error: %s",
 
 	// Onboarding Wizard
@@ -2101,6 +2107,9 @@ var catalogEo = map[string]string{
 	"update.aur_hint":             "Instalu per %s",
 	"update.aur_hint_copied":      "Kopiis informojn pri instalado de %s",
 	"update.check_failed":         "Ĝisdatiga kontrolo malsukcesis: %s",
+	"update.api_retry":            "GitHub limigas petojn. Reprovu post %s laŭ loka horo.",
+	"update.api_denied":           "GitHub rifuzis aliron al eldonoj. Kontrolu la konekton aŭ permesojn.",
+	"update.channel_failed":       "La ĝisdatiga kanalo ne ŝanĝiĝis. Sekurkopiu la agordojn kaj kontrolu kongruecon kaj skribpermeson.",
 	"update.error":                "Ĝisdatiga eraro: %s",
 
 	// Onboarding Wizard

@@ -74,7 +74,7 @@ type Options struct {
 	GitHubToken    string
 }
 
-// Client checks GitHub Releases without hitting unauthenticated API 403 rate limits,
+// Client checks GitHub Releases, respects quota responses from the API,
 // downloads platform installers, verifies SHA-256, and executes Spec §17.1 safe upgrade hooks.
 type Client struct {
 	webRepoURL     string
@@ -91,6 +91,7 @@ type Client struct {
 
 	mu           sync.Mutex
 	preview      atomic.Bool
+	apiLimit     APIAccessError
 	listETag     string
 	listBest     GitHubRelease
 	cachedETag   string
@@ -410,6 +411,9 @@ func extractTagFromPath(rawPath string) string {
 }
 
 func (c *Client) fetchAPIRelease(ctx context.Context) (GitHubRelease, error) {
+	if err := c.apiCooldown(ctx); err != nil {
+		return GitHubRelease{}, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.endpoint, nil)
 	if err != nil {
 		return GitHubRelease{}, err
@@ -434,6 +438,9 @@ func (c *Client) fetchAPIRelease(ctx context.Context) (GitHubRelease, error) {
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusForbidden {
+		return GitHubRelease{}, c.apiDenied(resp)
+	}
 	if resp.StatusCode == http.StatusNotModified && cached != nil {
 		return *cached, nil
 	}

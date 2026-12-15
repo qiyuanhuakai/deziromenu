@@ -152,7 +152,7 @@ type internalEvent struct {
 	// Updater state
 	updateInfo      *model.UpdateInfo
 	updateAvailable bool
-	updateChannel   string
+	updateCheckID   uint64
 	updateCheckedAt time.Time
 	updateState     model.UpdateState
 	updateProgress  int
@@ -220,6 +220,8 @@ type Core struct {
 	// Loop-private mutable state (ONLY touched inside run())
 	vm                       ViewModel
 	querySeq                 uint64
+	updateCheckID            uint64
+	updateCheckCancel        context.CancelFunc
 	requestSeq               uint64
 	toastSeq                 uint64
 	toastTimer               *time.Timer
@@ -1546,20 +1548,7 @@ func (c *Core) handleActionLocked(a Action) error {
 		return c.handleSkipUpdateLocked()
 
 	case ActionSetPreviewChannel:
-		switch c.vm.UpdateStatus.State {
-		case model.UpdateStateInstalling, model.UpdateStateVerifying, model.UpdateStateDownloading:
-			return model.NewError(model.ErrActionUnsupported, "update running")
-		}
-		c.config.AutoUpdate.Channel = "stable"
-		if a.Enabled {
-			c.config.AutoUpdate.Channel = "preview"
-		}
-		c.updater.SetPreview(a.Enabled)
-		c.vm.Config = c.config
-		c.vm.AutoUpdate = c.config.AutoUpdate
-		c.vm.UpdateStatus = model.UpdateStatus{State: model.UpdateStateIdle}
-		c.persistConfigLocked()
-		return nil
+		return c.handleSetPreviewChannelLocked(a.Enabled)
 	case ActionSetAutoUpdate:
 		return c.handleSetAutoUpdateLocked(a.Enabled, a.CheckIntervalHours)
 

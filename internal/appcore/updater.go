@@ -2,12 +2,15 @@ package appcore
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
+	"github.com/qiyuanhuakai/deziromenu/internal/persistence"
+	"github.com/qiyuanhuakai/deziromenu/internal/updater"
 )
 
 func (c *Core) handleCheckUpdatesLocked(manual bool) error {
@@ -21,19 +24,20 @@ func (c *Core) handleCheckUpdatesLocked(manual bool) error {
 		return nil
 	}
 
-	c.vm.UpdateStatus.State = model.UpdateStateChecking
-	c.vm.UpdateStatus.Error = ""
-	c.vm.UpdateStatus.ProgressPct = 0
-
-	channel := c.config.AutoUpdate.Channel
+	c.vm.UpdateStatus = model.UpdateStatus{
+		State: model.UpdateStateChecking, CurrentVersion: model.AppVersion,
+		LastCheckedAt: c.vm.UpdateStatus.LastCheckedAt,
+	}
+	c.updateCheckID++
+	id := c.updateCheckID
 	skipped := c.config.AutoUpdate.SkippedVersion
 	if manual {
 		// Manual user check should still reveal a newer release even if previously skipped.
 		skipped = ""
 	}
-	ctx := c.loopCtx
+	chkCtx, cancel := context.WithTimeout(c.loopCtx, 20*time.Second)
+	c.updateCheckCancel = cancel
 	go func() {
-		chkCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
 		info, hasUpdate, err := c.updater.Check(chkCtx, skipped)
 		now := c.opts.Now().UTC()
@@ -41,7 +45,7 @@ func (c *Core) handleCheckUpdatesLocked(manual bool) error {
 			kind:            evUpdateChecked,
 			updateInfo:      info,
 			updateAvailable: hasUpdate,
-			updateChannel:   channel,
+			updateCheckID:   id,
 			updateCheckedAt: now,
 			err:             err,
 		})
@@ -50,15 +54,25 @@ func (c *Core) handleCheckUpdatesLocked(manual bool) error {
 }
 
 func (c *Core) handleUpdateCheckedLocked(ev internalEvent) {
-	if ev.updateChannel != c.config.AutoUpdate.Channel {
+	if ev.updateCheckID != c.updateCheckID {
 		return
 	}
+	c.updateCheckCancel = nil
 	ts := ev.updateCheckedAt
 	c.vm.UpdateStatus.LastCheckedAt = &ts
 	if ev.err != nil {
 		c.vm.UpdateStatus.State = model.UpdateStateError
-		c.vm.UpdateStatus.Error = ev.err.Error()
-		c.setToastLocked("error", i18n.Tf(c.vm.ActiveLocale, "update.check_failed", ev.err.Error()))
+		msg := ev.err.Error()
+		var access *updater.APIAccessError
+		if errors.As(ev.err, &access) {
+			if access.RetryAt.IsZero() {
+				msg = i18n.T(c.vm.ActiveLocale, "update.api_denied")
+			} else {
+				msg = i18n.Tf(c.vm.ActiveLocale, "update.api_retry", access.RetryAt.Local().Format(time.DateTime))
+			}
+		}
+		c.vm.UpdateStatus.Error = msg
+		c.setToastLocked("error", i18n.Tf(c.vm.ActiveLocale, "update.check_failed", msg))
 		return
 	}
 	if !ev.updateAvailable || ev.updateInfo == nil {
@@ -82,7 +96,7 @@ func (c *Core) handleInstallUpdateLocked() error {
 		return nil
 	}
 	avail := c.vm.UpdateStatus.Available
-	if avail == nil {
+	if avail == nil || c.vm.UpdateStatus.State != model.UpdateStateAvailable {
 		return model.NewError(model.ErrNotFound, "no update available to install")
 	}
 
@@ -195,6 +209,9 @@ func (c *Core) handleInstallUpdateLocked() error {
 }
 
 func (c *Core) handleSkipUpdateLocked() error {
+	if c.vm.UpdateStatus.State != model.UpdateStateAvailable {
+		return nil
+	}
 	if c.vm.UpdateStatus.Available != nil {
 		c.config.AutoUpdate.SkippedVersion = c.vm.UpdateStatus.Available.Version
 		c.vm.Config = c.config
@@ -204,6 +221,45 @@ func (c *Core) handleSkipUpdateLocked() error {
 	c.vm.UpdateStatus.State = model.UpdateStateIdle
 	c.vm.UpdateStatus.Available = nil
 	c.vm.UpdateStatus.Error = ""
+	return nil
+}
+
+func (c *Core) handleSetPreviewChannelLocked(enabled bool) error {
+	switch c.vm.UpdateStatus.State {
+	case model.UpdateStateInstalling, model.UpdateStateVerifying, model.UpdateStateDownloading:
+		return model.NewError(model.ErrActionUnsupported, "update running")
+	}
+	channel := "stable"
+	if enabled {
+		channel = "preview"
+	}
+	// Revalidate the file on an explicit channel change. It might have
+	// been replaced since launch. Commit before changing the live policy.
+	if path := c.opts.Paths.ConfigFile; path != "" {
+		disk, err := persistence.LoadConfig(path)
+		if err == nil {
+			disk.AutoUpdate.Channel = channel
+			err = persistence.SaveConfig(path, disk)
+		}
+		if err != nil {
+			c.recordErrorLocked(model.ErrInternal)
+			c.setToastLocked("error", i18n.T(c.vm.ActiveLocale, "update.channel_failed"))
+			return err
+		}
+	}
+
+	// A preview -> stable -> preview switch must invalidate the first
+	// response even if it was queued before cancellation.
+	c.updateCheckID++
+	if c.updateCheckCancel != nil {
+		c.updateCheckCancel()
+		c.updateCheckCancel = nil
+	}
+	c.config.AutoUpdate.Channel = channel
+	c.updater.SetPreview(enabled)
+	c.vm.Config = c.config
+	c.vm.AutoUpdate = c.config.AutoUpdate
+	c.vm.UpdateStatus = model.UpdateStatus{State: model.UpdateStateIdle, CurrentVersion: model.AppVersion}
 	return nil
 }
 

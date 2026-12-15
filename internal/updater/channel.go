@@ -4,10 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/qiyuanhuakai/deziromenu/internal/release"
 	"io"
 	"net/http"
 	"strings"
+
+	"github.com/qiyuanhuakai/deziromenu/internal/release"
 )
 
 // SetPreview controls both discovery and installation, including after a channel
@@ -49,6 +50,9 @@ func (c *Client) candidate(r GitHubRelease) bool {
 // Only published release objects qualify. A newer git tag alone proves
 // neither the availability of a complete installer nor its provenance.
 func (c *Client) fetchCandidates(ctx context.Context) (GitHubRelease, error) {
+	if err := c.apiCooldown(ctx); err != nil {
+		return GitHubRelease{}, err
+	}
 	endpoint := strings.TrimSuffix(c.endpoint, "/latest") + "?per_page=50"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
@@ -75,8 +79,8 @@ func (c *Client) fetchCandidates(ctx context.Context) (GitHubRelease, error) {
 		if etag != "" {
 			return saved, nil
 		}
-	case 403, 429:
-		return GitHubRelease{}, fmt.Errorf("GitHub release API rate limit or access denied (HTTP %d, reset %s)", resp.StatusCode, resp.Header.Get("X-RateLimit-Reset"))
+	case http.StatusForbidden, http.StatusTooManyRequests:
+		return GitHubRelease{}, c.apiDenied(resp)
 	}
 	if resp.StatusCode != 200 {
 		return GitHubRelease{}, fmt.Errorf("GitHub releases HTTP %d", resp.StatusCode)

@@ -90,14 +90,41 @@ func TestAttestedRelease(t *testing.T) {
 		t.Fatal("accepted mismatched identity")
 	}
 
+	// The same release series must never share an attestation. Keep the
+	// original filename and digest here to isolate the source-ref check.
+	base, _, preview := strings.Cut(v, "-")
+	other := base
+	if !preview {
+		other = base + "-rc.1"
+	}
+	if verifyProvenance(b, other, name, digest) == nil {
+		t.Fatalf("accepted %s provenance for %s", v, other)
+	}
+
 	if runtime.GOARCH == "amd64" {
-		t.Run("app_upgrade", func(t *testing.T) { testVerifiedUpgrade(t, dir, v, name, digest) })
+		from := os.Getenv("DEZIROMENU_UPGRADE_FROM")
+		if from == "" {
+			from = "0.1.10"
+			if v == from {
+				from = "0.1.9"
+			}
+		}
+		t.Run("app_upgrade", func(t *testing.T) { testVerifiedUpgrade(t, dir, v, name, digest, from, true) })
+		if !preview {
+			// An actual stable release signs the destination. Only the
+			// installed RC version is hypothetical, no RC is published here.
+			for _, on := range []bool{false, true} {
+				t.Run(fmt.Sprintf("rc_to_stable/preview=%v", on), func(t *testing.T) {
+					testVerifiedUpgrade(t, dir, v, name, digest, other, on)
+				})
+			}
+		}
 	}
 }
 
 // Use the actual release assets. Only HTTP transport and starting an installer
 // are simulated. Keep production URLs so this never takes the embedder bypass.
-func testVerifiedUpgrade(t *testing.T, dir, v, name, digest string) {
+func testVerifiedUpgrade(t *testing.T, dir, v, name, digest, from string, preview bool) {
 	rel := previewRelease(v)
 	if meta := os.Getenv("DEZIROMENU_RELEASE_META"); meta != "" {
 		data, err := os.ReadFile(meta)
@@ -118,16 +145,21 @@ func testVerifiedUpgrade(t *testing.T, dir, v, name, digest string) {
 			rel.Assets[i].Size = st.Size()
 		}
 	}
-	from := os.Getenv("DEZIROMENU_UPGRADE_FROM")
-	if from == "" {
-		from = "0.1.10"
-		if v == from {
-			from = "0.1.9"
-		}
-	}
 	prefix := DefaultWebRepoURL + "/releases/download/v" + v + "/"
 	hc := &http.Client{Transport: fixtureTransport(func(r *http.Request) (*http.Response, error) {
 		url := r.URL.String()
+		if !rel.Prerelease && url == DefaultWebRepoURL+"/releases/latest" {
+			w := httptest.NewRecorder()
+			http.Redirect(w, r, rel.HTMLURL, http.StatusFound)
+			return w.Result(), nil
+		}
+		if !rel.Prerelease && url == DefaultLatestReleaseURL {
+			w := httptest.NewRecorder()
+			if err := json.NewEncoder(w).Encode(rel); err != nil {
+				return nil, err
+			}
+			return w.Result(), nil
+		}
 		if url == strings.TrimSuffix(DefaultLatestReleaseURL, "/latest")+"?per_page=50" {
 			w := httptest.NewRecorder()
 			if err := json.NewEncoder(w).Encode([]GitHubRelease{rel}); err != nil {
@@ -152,7 +184,7 @@ func testVerifiedUpgrade(t *testing.T, dir, v, name, digest string) {
 		return nil, fmt.Errorf("unexpected release URL %q", url)
 	})}
 	c := New(Options{CurrentVersion: from, HTTPClient: hc})
-	c.SetPreview(true)
+	c.SetPreview(preview)
 	info, ok, err := c.Check(t.Context(), "")
 	if err != nil || !ok || info == nil || info.Version != v || info.AssetName != name || info.AssetSize <= 0 {
 		t.Fatalf("check %s -> %s: ok=%v err=%v", from, v, ok, err)
@@ -201,7 +233,7 @@ func testVerifiedUpgrade(t *testing.T, dir, v, name, digest string) {
 		if err = c.InstallRelease(t.Context(), path, x, hooks); err == nil || len(steps) > 0 {
 			t.Fatalf("%s: shutdown reached %v err=%v", bad, steps, err)
 		}
-		c.SetPreview(true)
+		c.SetPreview(preview)
 	}
 	path, err = c.DownloadAndVerify(t.Context(), info, filepath.Dir(path), nil)
 	if err != nil {

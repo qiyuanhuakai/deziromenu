@@ -17,7 +17,8 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/persistence"
 )
 
-func extensionCore(t *testing.T) *Core {
+func extensionCore(t *testing.T) *Core { return extensionCoreEngine(t, nil) }
+func extensionCoreEngine(t *testing.T, engine EngineClient) *Core {
 	t.Helper()
 	exe := filepath.Join(t.TempDir(), "deziromenu-worker")
 	if runtime.GOOS == "windows" {
@@ -26,7 +27,7 @@ func extensionCore(t *testing.T) *Core {
 	if log, e := exec.Command("go", "build", "-tags", "moeluanojit", "-o", exe, "../../cmd/deziromenu-worker").CombinedOutput(); e != nil {
 		t.Fatal(e, string(log))
 	}
-	c, e := New(CoreOptions{Desktop: newMockDesktop(), WorkerPath: exe, Paths: persistence.Paths{StateDir: t.TempDir()}, DisableReconnectLoop: true})
+	c, e := New(CoreOptions{Desktop: newMockDesktop(), Engine: engine, WorkerPath: exe, Paths: persistence.Paths{StateDir: t.TempDir()}, DisableReconnectLoop: true})
 	if e != nil {
 		t.Fatal(e)
 	}

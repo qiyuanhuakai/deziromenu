@@ -22,19 +22,23 @@ const (
 // ExtensionSheet is a host-owned immutable page. Only the foreground command
 // retains arguments and navigation state. It is excluded from serialization.
 type ExtensionSheet struct {
-	Confirm     command.Choice
-	pending     *ExtensionAction
-	ID, Page    string
-	Plugin      extension.Installed
-	Descriptor  command.Descriptor
-	Code        string
-	Args        map[string]any
-	Result      command.Outcome
-	Error, Note string
-	parent      *ExtensionSheet
-	selected    map[string]any
+	Confirm        command.Choice
+	pending        *ExtensionAction
+	ID, Page       string
+	Plugin         extension.Installed
+	Descriptor     command.Descriptor
+	Code           string
+	Args           map[string]any
+	Result         command.Outcome
+	Error, Note    string
+	parent         *ExtensionSheet
+	target         *model.SearchItem
+	targetRevision string
 }
 type ExtensionAction struct {
+	Conflicts                 map[string]bool
+	Session, Revision         string
+	Development               bool
 	Op, Sheet, ID, Code, Path string
 	Manifest                  extension.Manifest
 	Change                    extension.Change
@@ -129,6 +133,12 @@ func (c *Core) finishExtensionLocked(r *extensionReply, err error) bool {
 	fresh := c.extensions.Snapshot()
 	changed := c.vm.Extensions != fresh
 	if changed {
+		if notify := c.opts.OnCommandShortcuts; notify != nil {
+			old, now := c.vm.Extensions.Shortcuts(), fresh.Shortcuts()
+			if !slices.Equal(old, now) {
+				notify(now)
+			}
+		}
 		c.vm.Extensions = fresh
 		c.rebuildCommandsLocked()
 		if c.vm.Surface == model.SurfaceSearch && !c.panelHidden && c.vm.RawQuery != "" {
@@ -163,6 +173,10 @@ func editor(man extension.Manifest, code string) *ExtensionSheet {
 }
 func (c *Core) extensionActionLocked(a ExtensionAction) error {
 	s := c.vm.ExtensionSheet
+	if a.Op == "shortcut_status" {
+		c.vm.ShortcutConflicts = a.Conflicts
+		return nil
+	}
 	if a.Sheet != "" && (s == nil || s.ID != a.Sheet) {
 		return command.ErrStale
 	}
@@ -178,6 +192,13 @@ func (c *Core) extensionActionLocked(a ExtensionAction) error {
 		c.cancelExtensionLocked()
 		return nil
 	}
+	if a.Op == "query" {
+		if s == nil || a.Sheet == "" || s.Page != "query" || c.vm.Modal != ModalExtensions {
+			return command.ErrDenied
+		}
+		c.scheduleQueryLocked(s, a.Args)
+		return nil
+	}
 	if c.vm.ExtensionBusy {
 		return command.ErrLimit
 	}
@@ -187,6 +208,18 @@ func (c *Core) extensionActionLocked(a ExtensionAction) error {
 		return command.ErrDenied
 	}
 	switch a.Op {
+	case "hotkey":
+		if c.vm.Modal != ModalNone || c.panelHidden || !c.vm.PanelVisible {
+			return command.ErrDenied
+		}
+		i, cmd, ok := mgr.Snapshot().Lookup(a.ID)
+		if !ok || a.Code == "" || i.Combo(a.ID) != a.Code {
+			return command.ErrStale
+		}
+		d := i.Descriptor(cmd)
+		return c.openPluginLocked(d, command.Request{ID: d.ID, Revision: i.Revision, Caller: command.UI}, nil)
+	case "context":
+		return c.openResultActionLocked(a)
 	case "", "list":
 		c.showExtensionLocked(&ExtensionSheet{Page: "list"})
 		return nil
@@ -222,6 +255,38 @@ func (c *Core) extensionActionLocked(a ExtensionAction) error {
 	}
 	i := s.Plugin
 	switch a.Op {
+	case "inspect":
+		if s.Page != "list" && (s.Page != "manage" || i.User) {
+			return command.ErrDenied
+		}
+		c.extensionJobLocked(func(ctx context.Context) (*ExtensionSheet, error) {
+			v, e := extension.Inspect(ctx, a.Path, a.Development, c.workers)
+			if e != nil {
+				return nil, e
+			}
+			if s.Page == "manage" && i.Manifest.ID != v.Manifest.ID {
+				return nil, command.ErrStale
+			}
+			next := extension.Installed{Version: v}
+			if old, ok := mgr.Snapshot().Find(v.Manifest.ID); ok {
+				if old.User || s.Page == "manage" && i.Revision != old.Revision {
+					return nil, command.ErrStale
+				}
+				next.Revision = old.Revision
+				next.Previous = &old.Version
+			}
+			return &ExtensionSheet{Page: "review", Plugin: next, parent: s}, nil
+		})
+	case "accept_package":
+		if s.Page != "review" || i.User {
+			return command.ErrDenied
+		}
+		c.extensionJobLocked(func(ctx context.Context) (*ExtensionSheet, error) {
+			if e := mgr.Accept(ctx, i.Version, i.Revision); e != nil {
+				return nil, e
+			}
+			return managePage(mgr, i.Manifest.ID, "ext.saved"), nil
+		})
 	case "edit":
 		if s.Page != "manage" || !i.User {
 			return command.ErrDenied
@@ -263,6 +328,15 @@ func (c *Core) extensionActionLocked(a ExtensionAction) error {
 			}
 			return &result, e
 		})
+	case "shortcut":
+		if s.Page != "manage" || !i.Enabled {
+			return command.ErrDenied
+		}
+		d, ok := c.Descriptor(a.ID)
+		if !ok || d.Revision != i.Revision || !d.Visible(command.UI) {
+			return command.ErrStale
+		}
+		c.showExtensionLocked(&ExtensionSheet{Page: "shortcut", Plugin: i, Descriptor: d, parent: s})
 	case "remove_prompt", "permissions", "settings", "approve":
 		if s.Page != "manage" && s.Page != "permissions" {
 			return command.ErrDenied
@@ -283,6 +357,20 @@ func (c *Core) extensionActionLocked(a ExtensionAction) error {
 		case "enable", "disable", "rollback", "revoke":
 			if s.Page != "manage" && s.Page != "permissions" {
 				return command.ErrDenied
+			}
+		case "shortcut":
+			if s.Page != "shortcut" {
+				return command.ErrDenied
+			}
+			ch.Shortcut.ID = s.Descriptor.ID
+			combo := extension.NormalizeCombo(ch.Shortcut.Combo)
+			for _, key := range []model.HotkeyBinding{c.vm.SearchHotkey, c.vm.LaunchpadHotkey} {
+				if combo != "" && key.Trigger == model.HotkeyTriggerCombo && combo == extension.NormalizeCombo(key.Combo) {
+					n := *s
+					n.Error = "HOTKEY_CONFLICT"
+					c.showExtensionLocked(&n)
+					return nil
+				}
 			}
 		case "settings":
 			if s.Page != "settings" {
@@ -318,13 +406,16 @@ func (c *Core) extensionActionLocked(a ExtensionAction) error {
 		}
 		return c.openPluginLocked(d, command.Request{ID: d.ID, Revision: d.Revision, Caller: command.UI}, s)
 	case "submit", "event":
-		if s.Page != "invoke" && s.Page != "result" {
+		if s.Page != "invoke" && s.Page != "result" && s.Page != "query" {
 			return command.ErrDenied
 		}
 		if (s.Page == "invoke") != (a.Op == "submit") {
 			return command.ErrDenied
 		}
 		if a.Op == "event" {
+			if s.Page == "query" && (a.Session == "" || a.Session != s.Result.Session) {
+				return command.ErrStale
+			}
 			choice, err := extension.Choice(&s.Result, command.Request{Session: s.Result.Session, ItemID: a.ItemID, ActionID: a.ActionID, Caller: command.UI})
 			if err != nil {
 				return err
@@ -360,6 +451,12 @@ func (c *Core) openPluginLocked(d command.Descriptor, req command.Request, paren
 	}
 	c.cancelCommandLocked()
 	s := &ExtensionSheet{Page: "invoke", Plugin: i, Descriptor: d, Args: req.Args, parent: parent}
+	if d.Kind == command.Query && len(d.Args) == 1 && d.Args[0].Type == "text" {
+		s.Page = "query"
+		c.showExtensionLocked(s)
+		c.scheduleQueryLocked(s, req.Args)
+		return nil
+	}
 	c.showExtensionLocked(s)
 	if len(d.Args) == 0 {
 		c.startPluginLocked(s, ExtensionAction{})
@@ -369,14 +466,22 @@ func (c *Core) openPluginLocked(d command.Descriptor, req command.Request, paren
 func (c *Core) startPluginLocked(s *ExtensionSheet, a ExtensionAction) {
 	loc := string(c.vm.ActiveLocale)
 	req := command.Request{ID: s.Descriptor.ID, Revision: s.Plugin.Revision, Caller: command.UI, Args: a.Args}
-	inv := extension.Invocation{Request: req, Language: loc, Selected: s.selected}
-	if s.Page == "result" {
+	inv := extension.Invocation{Request: req, Language: loc}
+	if s.Page == "result" || s.Page == "query" {
 		inv.Page = &s.Result
 		inv.Session = s.Result.Session
 		inv.ItemID = a.ItemID
 		inv.ActionID = a.ActionID
 	}
 	c.extensionJobLocked(func(ctx context.Context) (*ExtensionSheet, error) {
+		revision := s.targetRevision
+		if s.target != nil {
+			var err error
+			inv.Selected, revision, err = selectedItem(*s.target, revision)
+			if err != nil {
+				return nil, err
+			}
+		}
 		out, e := c.runPlugin(ctx, inv)
 		if e != nil {
 			return nil, e
@@ -399,7 +504,7 @@ func (c *Core) startPluginLocked(s *ExtensionSheet, a ExtensionAction) {
 		if depth >= 12 {
 			return nil, command.ErrLimit
 		}
-		return &ExtensionSheet{Page: "result", Plugin: s.Plugin, Descriptor: s.Descriptor, Result: out, parent: parent, selected: s.selected}, nil
+		return &ExtensionSheet{Page: "result", Plugin: s.Plugin, Descriptor: s.Descriptor, Result: out, parent: parent, target: s.target, targetRevision: revision}, nil
 	})
 }
 func (c *Core) externalPlugin(ctx context.Context, d command.Descriptor, r command.Request) (command.Outcome, error) {

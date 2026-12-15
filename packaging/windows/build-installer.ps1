@@ -49,6 +49,8 @@ function New-WindowsStage([string]$Arch, [string]$StageDir) {
     } finally {
         $env:GOOS, $env:GOARCH, $env:CGO_ENABLED = $oldOS, $oldArch, $oldCGO
     }
+    & go run ./scripts/stage_guides.go $StageDir
+    if ($LASTEXITCODE) { throw 'Unable to stage documentation and plugin SDK' }
     Copy-Item -LiteralPath 'packaging\README.md','LICENSE','THIRD_PARTY_NOTICES.md' -Destination $StageDir -Force
 }
 

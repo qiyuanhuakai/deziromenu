@@ -39,13 +39,17 @@ func (v extView) submit(item, action string) {
 	if v.busy || v.l.composing.Load() {
 		return
 	}
-	args, e := v.draft.arguments()
+	var args map[string]any
+	var e error
+	if v.s.Page != "query" {
+		args, e = v.draft.arguments()
+	}
 	if e != nil {
 		v.draft.warning.Set("ext.invalid")
 		return
 	}
 	v.draft.warning.Set("")
-	a := appcore.ExtensionAction{Op: "event", ActionID: action, ItemID: item, Args: args}
+	a := appcore.ExtensionAction{Op: "event", Session: v.s.Result.Session, ActionID: action, ItemID: item, Args: args}
 	if v.s.Page == "invoke" {
 		a.Op = "submit"
 	}
@@ -93,7 +97,7 @@ func (v extView) form() {
 }
 func (v extView) renderPage() {
 	s := v.s
-	if s.Page != "result" {
+	if s.Page != "result" && s.Page != "query" {
 		if len(v.draft.fields) > 0 {
 			v.scroll("params", min(265, float32(len(v.draft.fields)*82)), v.form)
 		}
@@ -145,6 +149,19 @@ func (v extView) choices(item string, choices []command.Choice) {
 func (v extView) listPage(rows []command.Row) {
 	d := v.draft
 	const batch = 5
+	if len(d.rows) > 0 && len(rows) > 0 && &d.rows[0] != &rows[0] {
+		// Preserve selection only when the same stable item still exists.
+		id := d.rows[min(len(d.rows)-1, d.offset.Peek())].ID
+		pos := 0
+		for i, r := range rows {
+			if r.ID == id {
+				pos = i
+				break
+			}
+		}
+		d.offset.Set(pos)
+	}
+	d.rows = rows
 	selectRow := func(delta int) {
 		if !v.l.composing.Load() {
 			d.offset.Set(max(0, min(len(rows)-1, d.offset.Peek()+delta)))
@@ -155,7 +172,7 @@ func (v extView) listPage(rows []command.Row) {
 	v.backdrop.OverlayShortcut(0, ui.KeyPageDown, func() { selectRow(batch) })
 	v.backdrop.OverlayShortcut(0, ui.KeyPageUp, func() { selectRow(-batch) })
 	v.backdrop.OverlayShortcut(0, ui.KeyEnter, func() {
-		row := rows[d.offset.Peek()]
+		row := rows[min(len(rows)-1, d.offset.Peek())]
 		if len(row.Actions) == 1 {
 			v.submit(row.ID, row.Actions[0].ID)
 		}

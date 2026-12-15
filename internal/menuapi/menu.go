@@ -38,7 +38,17 @@ type App struct {
 	ID    string `json:"id"`
 	Title string `json:"title"`
 }
+
+// Plugin is deliberately separate from the private installation record.
+type Plugin struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Version string `json:"version"`
+	Enabled bool   `json:"enabled"`
+	Dev     bool   `json:"development,omitempty"`
+}
 type Response struct {
+	Plugins  []Plugin             `json:"plugins,omitempty"`
 	Commands []command.Descriptor `json:"commands,omitempty"`
 	Apps     []App                `json:"apps,omitempty"`
 	Outcome  *command.Outcome     `json:"outcome,omitempty"`
@@ -67,6 +77,12 @@ func Code(err error) string {
 	for _, v := range []error{ErrUnavailable, command.ErrDenied, command.ErrUnsupported, command.ErrInvalid, command.ErrLimit, command.ErrStale, command.ErrInteractive} {
 		if errors.Is(err, v) {
 			return v.Error()
+		}
+	}
+	if err != nil {
+		switch err.Error() {
+		case "PLUGIN_DISABLED", "PLUGIN_API_MISMATCH", "PERMISSION_REQUIRED", "INVALID_MANIFEST", "INVALID_PACKAGE", "WORKER_UNAVAILABLE", "LUA_SYNTAX", "BUDGET_EXCEEDED", "LUA_RUNTIME", "TARGET_CHANGED", "UNSUPPORTED", "LUA_HANDLER_MISSING":
+			return err.Error()
 		}
 	}
 	return "MENU_ERROR"

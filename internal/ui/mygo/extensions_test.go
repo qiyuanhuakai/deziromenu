@@ -22,7 +22,11 @@ func TestExtensionEditorAndNavigation(t *testing.T) {
 		t.Fatal(e, string(out))
 	}
 	core := newCoreWithWorker(t, path)
-	l := NewLauncherUI(core, HostHooks{})
+	example, err := filepath.Abs("../../../docs/plugin-sdk/examples/projects")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := NewLauncherUI(core, HostHooks{PickDirectory: func(string) (string, bool) { return example, true }})
 	t.Cleanup(l.Close)
 	tt := ui.NewTester(l.Render, 920, 640)
 	t.Cleanup(tt.Close)
@@ -81,6 +85,13 @@ func TestExtensionEditorAndNavigation(t *testing.T) {
 	}
 	click("lib.enable")
 	wait("manage", func(s *appcore.ExtensionSheet) bool { return s.Plugin.Enabled })
+	click("ext.shortcut")
+	wait("shortcut", nil)
+	l.extensionDraft.path.Set("Alt+Ctrl+7")
+	click("modal.save")
+	wait("manage", func(s *appcore.ExtensionSheet) bool {
+		return len(s.Plugin.Shortcuts) == 1 && s.Plugin.Shortcuts[0].Combo == "Ctrl+Alt+7"
+	})
 	click("ext.run")
 	wait("invoke", nil)
 	tt.KeyPress(0, ui.KeyTab)
@@ -101,4 +112,26 @@ func TestExtensionEditorAndNavigation(t *testing.T) {
 	wait("result", func(s *appcore.ExtensionSheet) bool { return s.Result.Type == "list" })
 	tt.KeyPress(0, ui.KeyEscape)
 	wait("invoke", nil)
+	if err := core.DispatchSync(appcore.Action{Type: appcore.ActionExtension, Extension: appcore.ExtensionAction{Op: "list"}}); err != nil {
+		t.Fatal(err)
+	}
+	wait("list", nil)
+	click("ext.directory")
+	wait("review", func(s *appcore.ExtensionSheet) bool { return s.Plugin.Manifest.ID == "example.projects" })
+	click("ext.install")
+	wait("manage", func(s *appcore.ExtensionSheet) bool { return !s.Plugin.Enabled })
+	click("lib.enable")
+	wait("manage", func(s *appcore.ExtensionSheet) bool { return s.Plugin.Enabled })
+	click("ext.run")
+	wait("query", func(s *appcore.ExtensionSheet) bool { return s.Result.Session != "" })
+	before := core.Snapshot().ExtensionSheet.Result.Session
+	for _, term := range []string{"old", "test", "中文"} {
+		l.extensionDraft.values["query"].Set(term)
+		tt.Frame()
+	}
+	wait("query", func(s *appcore.ExtensionSheet) bool {
+		return s.Result.Session != "" && s.Result.Session != before && s.Args["query"] == "中文"
+	})
+	tt.KeyPress(0, ui.KeyEscape)
+	wait("manage", nil)
 }

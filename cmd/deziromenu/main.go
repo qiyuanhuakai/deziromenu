@@ -20,6 +20,7 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/desktop"
 	"github.com/qiyuanhuakai/deziromenu/internal/desktop/native"
 	"github.com/qiyuanhuakai/deziromenu/internal/desktop/taskbar"
+	"github.com/qiyuanhuakai/deziromenu/internal/extension"
 	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
 	"github.com/qiyuanhuakai/deziromenu/internal/menuapi"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
@@ -536,6 +537,26 @@ func main() {
 		}
 		return nil
 	}
+	keys := commandKeys{driver: mygo.GlobalShortcut, fire: func(b extension.Shortcut) {
+		if quitting.Load() || dialogOpen.Load() || core == nil || core.Snapshot().Modal != appcore.ModalNone {
+			return
+		}
+		showPanelSync()
+		core.Dispatch(appcore.Action{Type: appcore.ActionOpenSearch})
+		core.Dispatch(appcore.Action{Type: appcore.ActionExtension, Extension: appcore.ExtensionAction{Op: "hotkey", ID: b.ID, Code: b.Combo}})
+	}}
+	syncKeys := func(bindings []extension.Shortcut) {
+		if flags.smokeCapture != "" {
+			return
+		}
+		mygo.App.WhenReady(func() {
+			if quitting.Load() {
+				return
+			}
+			conflicts := keys.sync(bindings)
+			core.Dispatch(appcore.Action{Type: appcore.ActionExtension, Extension: appcore.ExtensionAction{Op: "shortcut_status", Conflicts: conflicts}})
+		})
+	}
 	shutdownAll := func(reason string) {
 		shutdownOnce.Do(func() {
 			quitting.Store(true)
@@ -756,6 +777,7 @@ func main() {
 		OnHotkeyActivate: func() {
 			togglePanelSync()
 		},
+		OnCommandShortcuts: syncKeys,
 		OnSearchHotkeyActivate: func() {
 			openOrToggleSurfaceSync(model.SurfaceSearch)
 		},
@@ -1016,6 +1038,7 @@ func main() {
 
 	// Clean quit sequence (Spec §11.1 + v0.1.5 REG-035): checkpoint + Win32 Job Object forced daemon termination.
 	mygo.App.OnBeforeQuit(func(_ *mygo.QuitEvent) {
+		keys.sync(nil)
 		shutdownAll("gui_exit")
 	})
 
@@ -1088,6 +1111,9 @@ func main() {
 		core.Dispatch(appcore.Action{Type: appcore.ActionSetSurfaceHotkey, Surface: model.SurfaceSearch, HotkeyBinding: &searchHK})
 		core.Dispatch(appcore.Action{Type: appcore.ActionSetSurfaceHotkey, Surface: model.SurfaceLaunchpad, HotkeyBinding: &lpHK})
 
+		if bindings := startSnap.Extensions.Shortcuts(); len(bindings) > 0 {
+			syncKeys(bindings)
+		}
 		if flags.launchpad {
 			core.Dispatch(appcore.Action{Type: appcore.ActionOpenLaunchpad})
 		} else if flags.search || flags.query != "" {

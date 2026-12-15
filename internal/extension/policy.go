@@ -19,6 +19,7 @@ import (
 // Change is an operation from the trusted host. Neither plugins nor external
 // callers can request changes to authority via the execution protocol.
 type Change struct {
+	Shortcut                           Shortcut
 	ID, Revision, Operation            string
 	Capability, Caller, Duration, Path string
 	Settings                           map[string]any
@@ -44,7 +45,20 @@ func (m *Manager) Change(ctx context.Context, r Change) error {
 		i.Enabled = true
 	case "disable":
 		i.Enabled = false
+		i.Shortcuts = nil
 		i.Grants = nil
+	case "shortcut":
+		if !i.bindable(r.Shortcut.ID) {
+			return command.ErrDenied
+		}
+		i.Shortcuts = slices.DeleteFunc(slices.Clone(i.Shortcuts), func(v Shortcut) bool { return v.ID == r.Shortcut.ID })
+		if strings.TrimSpace(r.Shortcut.Combo) != "" {
+			r.Shortcut.Combo = NormalizeCombo(r.Shortcut.Combo)
+			if r.Shortcut.Combo == "" {
+				return command.ErrInvalid
+			}
+			i.Shortcuts = append(i.Shortcuts, r.Shortcut)
+		}
 	case "revoke":
 		i.Grants = nil
 	case "grant":

@@ -1,6 +1,8 @@
 # DeziroMenu v0.2.0-alpha.4
 
-这个预览版可创建和导入 Lua 命令。输入 `> core.scripts.new`，或在“收藏 → 脚本与插件”中开始。[脚本指南与 API](https://github.com/qiyuanhuakai/deziromenu/blob/v0.2.0-alpha.4/docs/plugin-sdk/lua.md)包含可试运行的中文示例。
+本标签保留为开发记录。Windows CI 使用 DOS 短路径时，文件权限检查错误拒绝了已授权目录。未发布此版安装包，相关修改与修复合并到 alpha.5。
+
+这个开发版可创建和导入 Lua 命令。输入 `> core.scripts.new`，或在“收藏 → 脚本与插件”中开始。[脚本指南与 API](https://github.com/qiyuanhuakai/deziromenu/blob/v0.2.0-alpha.4/docs/plugin-sdk/lua.md)包含可试运行的中文示例。
 
 - 原生编辑器支持语法检查、隔离试运行、关键词、参数、内置图标和命令行可见性。脚本可以返回文本、列表、表单、详情和动作。
 - 命令初始停用。文件、搜索、应用和剪贴板权限需要单独授予。可按次、按会话或持续授权，剪贴板读取不提供持续许可。可撤销、回退版本和选择是否保留私有数据。

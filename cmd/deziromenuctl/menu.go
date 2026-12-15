@@ -24,7 +24,7 @@ func cmdMenu(cfg cliConfig, namespace string, args []string) int {
 	r := menuapi.Request{Method: namespace + "." + args[0]}
 	args = args[1:]
 	switch r.Method {
-	case "commands.list", "quicklinks.list", "snippets.list", "favorites.list":
+	case "plugins.list", "commands.list", "quicklinks.list", "snippets.list", "favorites.list":
 	case "commands.invoke":
 		if len(args) == 0 || !command.ValidID(args[0]) {
 			return menuFailure(cfg, command.ErrInvalid)
@@ -102,6 +102,9 @@ func runMenu(cfg cliConfig, r menuapi.Request) int {
 	}
 	if cfg.jsonOut {
 		return writeJSON(cfg.stdout, out)
+	}
+	for _, p := range out.Plugins {
+		fmt.Fprintf(cfg.stdout, "%s\t%s\t%s\tenabled=%t\n", p.ID, p.Name, p.Version, p.Enabled)
 	}
 	for _, d := range out.Commands {
 		fmt.Fprintf(cfg.stdout, "%s\t%s\n", d.ID, d.Title)

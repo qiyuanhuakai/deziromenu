@@ -2084,6 +2084,21 @@ func (l *LauncherUI) buildItemContextActions(loc i18n.Localizer, item model.Sear
 			},
 		})
 	}
+	if snap := l.vm.Peek(); snap != nil {
+		for _, choice := range appcore.ExtensionItems(snap.Extensions, item) {
+			label := choice.Title + "  ·  " + choice.Plugin
+			if choice.Preview {
+				label = loc.T("shortcut.preview") + "  ·  " + label
+			}
+			actions = append(actions, uikit.MenuAction{Label: label, Run: func() {
+				kind := appcore.ActionExtension
+				if choice.Preview {
+					kind = appcore.ActionPreview
+				}
+				l.core.Dispatch(appcore.Action{Type: kind, ResultID: item.ResultID, Enabled: true, Extension: appcore.ExtensionAction{Op: "context", ID: choice.ID, Revision: choice.Revision, ItemID: item.ResultID}})
+			}})
+		}
+	}
 	return actions
 }
 
@@ -2281,8 +2296,8 @@ func (l *LauncherUI) pickFile(title string, onPicked func(path string)) {
 			if l.hooks.PickFile != nil {
 				if p, ok := l.hooks.PickFile(title); ok && p != "" {
 					l.postUI(func() { onPicked(p) })
-					return
 				}
+				return
 			}
 			if desk := l.core.Desktop(); desk != nil {
 				if p, err := desk.PickFile(title, []string{"*.exe", "*.lnk", "*.bat", "*.cmd", "*.desktop", "*"}); err == nil && p != "" {

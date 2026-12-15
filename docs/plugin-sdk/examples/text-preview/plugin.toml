@@ -1,0 +1,27 @@
+id = "example.text-preview"
+name = "Text preview"
+version = "1.0.0"
+api_version = 1
+runtime = "moelua"
+entry = "main.lua"
+license = "MIT"
+
+[[previewers]]
+id = "head"
+title = "文本开头"
+kind = "view"
+handler = "head"
+extensions = [".txt", ".md"]
+
+[[result_actions]]
+id = "filename"
+title = "查看文件名"
+kind = "action"
+handler = "filename"
+kinds = ["file", "content_hit"]
+extensions = [".txt", ".md"]
+
+[[permissions]]
+capability = "fs.read"
+scope = "selected_directory"
+reason = "仅预览指定目录中选中的文字文件。"

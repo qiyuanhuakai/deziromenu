@@ -35,6 +35,7 @@ install -m 0644 %{_sourcedir}/128x128.png %{buildroot}/usr/share/icons/hicolor/1
 install -m 0644 %{_sourcedir}/256x256.png %{buildroot}/usr/share/icons/hicolor/256x256/apps/io.deziro.DeziroMenu.png
 install -m 0644 %{_sourcedir}/512x512.png %{buildroot}/usr/share/icons/hicolor/512x512/apps/io.deziro.DeziroMenu.png
 install -m 0644 %{_sourcedir}/deziromenud.service %{buildroot}/usr/lib/systemd/user/deziromenud.service
+cp -r %{_sourcedir}/docs %{buildroot}/usr/share/doc/deziromenu/
 install -m 0644 %{_sourcedir}/README.md %{buildroot}/usr/share/doc/deziromenu/README.md
 if [ -f "%{_sourcedir}/LICENSE" ]; then
   install -m 0644 %{_sourcedir}/LICENSE %{buildroot}/usr/share/doc/deziromenu/LICENSE

@@ -169,7 +169,7 @@ func (s Scope) open(name string, protected []string) (*os.File, Info, error) {
 		return nil, zero, denied
 	}
 	post, err := safeStat(name)
-	if err != nil || identity(post) != identity(id) || !sameObject(f, id) || !canonical(f, name) {
+	if err != nil || identity(post) != identity(id) || !sameObject(f, id) || !canonical(f, name, protected) {
 		_ = f.Close()
 		return nil, zero, denied
 	}

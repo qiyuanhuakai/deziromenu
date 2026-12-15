@@ -82,6 +82,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	subArgs := rest[1:]
 
 	switch cmd {
+	case "plugins":
+		return cmdPlugins(cfg, subArgs)
+	case "links":
+		return cmdMenu(cfg, "quicklinks", subArgs)
 	case "commands", "quicklinks", "snippets", "favorites":
 		return cmdMenu(cfg, cmd, subArgs)
 	case "mcp":
@@ -878,6 +882,10 @@ func printUsage(w io.Writer) {
 
 Usage:
   deziromenuctl (quicklinks|snippets|favorites) list [--query TEXT] [--offset N] [--limit N] [--json]
+  deziromenuctl plugins schema [--json]
+  deziromenuctl plugins validate PATH [--json]
+  deziromenuctl plugins list [--query TEXT] [--offset N] [--limit N] [--json]
+  deziromenuctl plugins invoke plugin.ID.COMMAND [--args-json OBJECT] [--revision REV] [--json]
   deziromenuctl commands list [--query TEXT] [--offset N] [--limit N] [--json]
   deziromenuctl commands invoke ID [--args-json OBJECT] [--revision REV] [--json]
   deziromenuctl search --scope apps --query TEXT [--json]

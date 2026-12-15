@@ -175,7 +175,7 @@ func (m Manifest) Validate() error {
 		}
 	}
 	for _, p := range m.Previewers {
-		if len(p.Extensions) == 0 || p.Kind != command.View {
+		if len(p.Extensions) == 0 || p.Kind != command.View || len(p.Args) > 0 {
 			return ErrManifest
 		}
 	}

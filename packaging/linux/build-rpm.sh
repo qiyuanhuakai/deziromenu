@@ -39,6 +39,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH="${GOARCH_TARGET}" go build -trimpath -ldflags "
 cp "${ROOT_DIR}/packaging/linux/io.deziro.DeziroMenu.desktop" "${RPMBUILD_TOP}/SOURCES/"
 cp "${ROOT_DIR}/packaging/linux/io.deziro.DeziroMenu.svg" "${RPMBUILD_TOP}/SOURCES/"
 cp "${ROOT_DIR}/packaging/linux/deziromenud.service" "${RPMBUILD_TOP}/SOURCES/"
+go run ./scripts/stage_guides.go "${RPMBUILD_TOP}/SOURCES"
 cp "${ROOT_DIR}/packaging/README.md" "${RPMBUILD_TOP}/SOURCES/"
 for sz in 64 128 256 512; do
   cp "${ROOT_DIR}/packaging/icons/hicolor/${sz}x${sz}.png" "${RPMBUILD_TOP}/SOURCES/"

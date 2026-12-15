@@ -81,6 +81,7 @@ type SourceModeView struct {
 // ViewModel is the immutable state snapshot published by AppCore's single-writer reducer to the UI (Spec §11.3).
 // UI components read ViewModel snapshots and dispatch Actions; they never mutate ViewModel fields.
 type ViewModel struct {
+	ShortcutConflicts  map[string]bool    `json:"-"`
 	Extensions         *extension.Catalog `json:"-"`
 	ExtensionSheet     *ExtensionSheet    `json:"-"`
 	ExtensionBusy      bool               `json:"-"`

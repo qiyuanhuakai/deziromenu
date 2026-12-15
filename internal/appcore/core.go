@@ -42,6 +42,7 @@ type CoreOptions struct {
 	OnHotkeyActivate          func()
 	OnSearchHotkeyActivate    func()
 	OnLaunchpadHotkeyActivate func()
+	OnCommandShortcuts        func([]extension.Shortcut)
 	FileDebounceOverride      *time.Duration
 	ContentDebounceOverride   *time.Duration
 	ToastDurationOverride     *time.Duration

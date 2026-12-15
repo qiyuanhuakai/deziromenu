@@ -3,6 +3,9 @@
 set -euo pipefail
 root=$(mktemp -d)
 ctl=("$BIN_DIR/deziromenuctl" --json --portable "$root")
+for example in local-text greetings projects text-preview; do
+  "${ctl[@]}" plugins validate "docs/plugin-sdk/examples/$example" | grep -Fq "example.$example"
+done
 if "${ctl[@]}" commands list >"$root/out" 2>"$root/error"; then
   exit 1
 else
@@ -12,6 +15,7 @@ test ! -s "$root/out"
 grep -q MENU_UNAVAILABLE "$root/error"
 "${ctl[@]}" --start-menu commands list >"$root/list"
 grep -q core.version "$root/list"
+"${ctl[@]}" plugins list >"$root/plugins"
 "${ctl[@]}" commands invoke core.version | grep -F "$(go run ./scripts/version.go)"
 "${ctl[@]}" commands invoke core.settings | grep -q requires_interaction
 "${ctl[@]}" search --scope apps --query terminal >"$root/apps"

@@ -38,6 +38,13 @@ foreach ($image in 'deziromenu','deziromenud','deziromenuctl','deziromenu-worker
     if ($info.FileVersion -ne $numeric -or $info.ProductVersion -cne $version) { throw "Installed $image metadata mismatch" }
 }
 $ctl = "$target\deziromenuctl.exe"
+foreach ($file in (Get-Content -LiteralPath 'packaging\guides.list')) {
+    if (!(Test-Path -LiteralPath "$target\docs\$file" -PathType Leaf)) { throw "Guide missing from installer $file" }
+}
+foreach ($sample in 'local-text','greetings','projects','text-preview') {
+    $reply = & $ctl --portable $portable plugins validate "$target\docs\plugin-sdk\examples\$sample" --json | ConvertFrom-Json
+    if ($LASTEXITCODE -or !$reply.valid -or $reply.id -cne "example.$sample") { throw "Installed SDK example invalid $sample" }
+}
 $list = & $ctl --portable $portable --start-menu commands list --json | ConvertFrom-Json
 if ($LASTEXITCODE -or $list.commands.id -notcontains 'core.version') { throw 'Background menu unavailable' }
 $reply = & $ctl --portable $portable commands invoke core.version --json | ConvertFrom-Json
@@ -50,4 +57,5 @@ $uninstall = Start-Process -WindowStyle Hidden -FilePath "$target\Uninstall.exe"
 if (!$uninstall.WaitForExit(60000) -or $uninstall.ExitCode) { throw 'Silent uninstall failed' }
 if (Test-Path -LiteralPath "$target\deziromenu-worker.exe") { throw 'Worker left over on uninstall' }
 if ((Get-Content -LiteralPath $marker) -ne 'keep') { throw 'Uninstaller changed user data' }
+if (Test-Path -LiteralPath "$target\docs\plugin-sdk\README.md") { throw 'Installed guide still present' }
 Write-Host "Verified $before -> $version, reinstallation, menu IPC and removal"

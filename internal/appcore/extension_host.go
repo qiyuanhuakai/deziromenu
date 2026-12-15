@@ -16,6 +16,14 @@ import (
 )
 
 func (c *Core) runPlugin(ctx context.Context, r extension.Invocation) (command.Outcome, error) {
+	if r.Preview || r.Caller != command.UI {
+		before := c.extensions.Snapshot()
+		defer func() {
+			if before != c.extensions.Snapshot() {
+				c.emitInternal(internalEvent{kind: evExtension})
+			}
+		}()
+	}
 	var notification atomic.Pointer[string]
 	o, e := c.extensions.Run(ctx, r, func(ctx context.Context, g extension.Grant, call worker.Call) (any, error) {
 		if e := ctx.Err(); e != nil {

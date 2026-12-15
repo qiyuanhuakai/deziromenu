@@ -60,6 +60,7 @@ Source: "..\..\dist\win-stage-{#MyAppArch}\seekfs-NOTICE.md"; DestDir: "{app}"; 
 Source: "..\..\dist\win-stage-{#MyAppArch}\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\icons\deziromenu.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\dist\win-stage-{#MyAppArch}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\dist\win-stage-{#MyAppArch}\docs\*"; DestDir: "{app}\docs"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]

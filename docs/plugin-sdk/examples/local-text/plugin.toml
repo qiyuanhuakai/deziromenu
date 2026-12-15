@@ -1,0 +1,22 @@
+id = "example.local-text"
+name = "Local text"
+version = "1.0.0"
+api_version = 1
+runtime = "moelua"
+entry = "main.lua"
+license = "MIT"
+
+[[commands]]
+id = "trim"
+title = "去掉首尾空格"
+handler = "trim"
+kind = "action"
+aliases = ["trim"]
+keywords = ["text", "clean"]
+icon_ref = "symbol:text"
+expose = ["ui", "cli"]
+
+[[commands.args]]
+name = "text"
+type = "text"
+required = true

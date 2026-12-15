@@ -40,19 +40,20 @@ func (n nativePreview) Preview(ctx context.Context, job worker.Job) (*worker.Pre
 func (c *Core) previewProvider(meta FileMetadata) PreviewProvider { return nativePreview{c.workers} }
 
 type previewState struct {
-	key    string
-	seq    uint64
-	stop   context.CancelFunc
-	timer  *time.Timer
-	folder bool
+	provider PreviewProvider
+	key      string
+	seq      uint64
+	stop     context.CancelFunc
+	timer    *time.Timer
+	folder   bool
 }
 
 // Preview data is immutable and excluded from all persistent snapshots and IPC.
 type PreviewPanel struct {
-	Target, Path string
-	Folder       bool
-	Data         *worker.Preview
-	Error        string
+	Target, Path, Plugin string
+	Folder               bool
+	Data                 *worker.Preview
+	Error                string
 }
 
 func (c *Core) cancelPreviewLocked() {
@@ -82,7 +83,16 @@ func (c *Core) openPreviewLocked(a Action) error {
 		c.setToastLocked("warning", i18n.T(c.vm.ActiveLocale, "prv.select"))
 		return command.ErrInvalid
 	}
+	var provider PreviewProvider
+	if a.Extension.ID != "" {
+		_, d, e := c.itemExtensionLocked(a.Extension, item, true)
+		if e != nil {
+			return e
+		}
+		provider = pluginPreview{c, item, d, string(c.vm.ActiveLocale)}
+	}
 	c.cancelPreviewLocked()
+	c.preview.provider = provider
 	c.vm.SelectedResultID = id
 	c.userMovedSelect = true
 	c.vm.CompactExpanded = true
@@ -112,20 +122,23 @@ func (c *Core) syncPreviewLocked() {
 		c.cancelPreviewLocked()
 	}
 	s.key = key
-	seq, list := s.seq, s.folder
+	seq, list, provider := s.seq, s.folder, s.provider
 	c.vm.Preview = &PreviewPanel{Target: it.ResultID, Path: path, Folder: it.Kind == model.ItemKindFolder}
+	if provider != nil {
+		c.vm.Preview.Plugin = provider.Describe().ID
+	}
 	ctx, cancel := context.WithTimeout(c.loopCtx, 5500*time.Millisecond)
 	s.stop = cancel
 	s.timer = time.AfterFunc(160*time.Millisecond, func() {
 		defer cancel()
-		data, err := c.loadPreview(ctx, it, list)
+		data, err := c.loadPreview(ctx, it, list, provider)
 		if !errors.Is(ctx.Err(), context.Canceled) {
 			c.emitInternal(internalEvent{kind: evPreview, previewSeq: seq, previewData: data, err: err})
 		}
 	})
 }
 
-func (c *Core) loadPreview(ctx context.Context, it model.SearchItem, list bool) (*worker.Preview, error) {
+func (c *Core) loadPreview(ctx context.Context, it model.SearchItem, list bool, provider PreviewProvider) (*worker.Preview, error) {
 	// Bound pending metadata checks on unresponsive removable and network volumes.
 	type meta struct {
 		path, rev string
@@ -150,7 +163,9 @@ func (c *Core) loadPreview(ctx context.Context, it model.SearchItem, list bool) 
 			return nil, m.err
 		}
 		meta := FileMetadata{Name: filepath.Base(m.path), Extension: strings.ToLower(filepath.Ext(m.path)), Folder: it.Kind == model.ItemKindFolder}
-		provider := c.previewProvider(meta)
+		if provider == nil {
+			provider = c.previewProvider(meta)
+		}
 		if !provider.Supports(meta) {
 			return nil, command.ErrUnsupported
 		}
@@ -165,6 +180,9 @@ func (c *Core) finishPreviewLocked(ev internalEvent) bool {
 	p.Data = ev.previewData
 	if ev.err != nil || p.Data == nil {
 		p.Error = "unavailable"
+		if p.Plugin != "" && ev.err != nil {
+			p.Error = extensionError(ev.err)
+		}
 	}
 	c.vm.Preview = &p
 	return true

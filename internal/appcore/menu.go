@@ -2,6 +2,9 @@ package appcore
 
 import (
 	"context"
+	"errors"
+	"strings"
+
 	"github.com/qiyuanhuakai/deziromenu/internal/command"
 	"github.com/qiyuanhuakai/deziromenu/internal/library"
 	"github.com/qiyuanhuakai/deziromenu/internal/menuapi"
@@ -74,7 +77,26 @@ func (c *Core) HandleMenu(ctx context.Context, q menuapi.Request) (menuapi.Respo
 		a, b, next := page(len(items), q.Offset, min(50, q.Limit))
 		out.Commands = items[a:b]
 		out.Next = next
+	case "plugins.list":
+		var matches []menuapi.Plugin
+		for _, item := range c.extensions.Snapshot().Items {
+			m := item.Manifest
+			if q.Query != "" && !strings.Contains(strings.ToLower(m.ID+" "+m.Name), strings.ToLower(q.Query)) {
+				continue
+			}
+			matches = append(matches, menuapi.Plugin{ID: m.ID, Name: m.Name, Version: m.Version, Enabled: item.Enabled, Dev: item.Dev})
+		}
+		a, b, next := page(len(matches), q.Offset, min(50, q.Limit))
+		out.Plugins = matches[a:b]
+		out.Next = next
 	case "commands.invoke":
+		if name, ok := strings.CutPrefix(q.Command.ID, "plugin."); ok {
+			if idx := strings.LastIndexByte(name, '.'); idx > 0 {
+				if i, found := c.extensions.Snapshot().Find(name[:idx]); found && !i.Enabled {
+					return out, errors.New("PLUGIN_DISABLED")
+				}
+			}
+		}
 		q.Command.Caller = q.Caller
 		v, err := reg.Invoke(ctx, q.Command)
 		if err != nil {

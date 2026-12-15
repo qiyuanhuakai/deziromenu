@@ -1,0 +1,42 @@
+# plugin.toml 校验规则
+
+`deziromenuctl plugins schema --json` 导出 TOML 解码后对象的 JSON Schema。`plugins validate PATH --json` 在此基础上检查当前平台、文件、引用、版本、权限和脚本语法。字段名和枚举值按下表的小写拼写，未知字段会拒绝。
+
+## 根表
+
+| 字段 | 规则 |
+| --- | --- |
+| `id` | 由点分隔的两个或更多小写 ASCII 段，每段可含字母、数字、`-`、`_`。合计最多 104 字节。`core.`、`user.`、`plugin.`、`script.` 前缀保留 |
+| `name`、`version`、`api_version` | 非空标题，最多 256 字节。版本采用如 `1.0.0` 的三段式版本。整数 API 为 `1` |
+| `runtime`、`entry` | `moelua` 和根目录下的 Lua 文件名，例如 `main.lua` |
+| `platforms`、`license`、`icon` | 可选。平台数组可含 `windows`、`linux`。许可证为字符串。图标可用 `symbol:command`、`symbol:search`、`symbol:apps`、`symbol:text`、`symbol:copy`、`symbol:file`、`symbol:settings` 或包内图像路径。界面可回退到内置符号 |
+| `commands`、`providers`、`previewers`、`result_actions` | 表数组，合计 1 至 48 个，局部 ID 不重复 |
+| `settings`、`permissions` | 可选，分别为参数表数组、权限表数组 |
+
+## 命令表
+
+必填 `id`、`handler`、`title`、`kind`。ID 和处理函数名匹配 `[A-Za-z_][A-Za-z0-9_-]{0,63}`。完整 ID 为 `plugin.<包 ID>.<局部 ID>`。可选 `subtitle`、`icon_ref`、`keywords`、`aliases`、`args`、`kinds`、`extensions`、`expose`。标题等标签不允许控制字符和双向控制符。关键词最多 32 个，别名最多 12 个，不能使用保留的查询运算符。
+
+- 命令类型为 `action`、`view` 或 `query`。`expose` 默认为 `["ui"]`，可显式添加 `cli` 或 `mcp`。公开入口不自动授予操作权限。
+- `providers` 用 `kind="query"`。使用单个 `text` 参数开启显式动态查询页，其他参数组合按表单提交。只在用户选中命令后查询，禁止隐式写入和打开。结果用 list、text、detail 或 actions。
+- `previewers` 用 `kind="view"`，须列出带点的小写 `extensions`，不带参数。仅显式预览当前选中文件，只有已授权的 `fs.read` 可读取这个文件，禁止列目录和返回可执行动作。结果用 detail 或 text。
+- `result_actions` 用 `kind="action"`，`kinds` 至少包含 `app`、`file`、`folder`、`content_hit` 之一，可同时指定扩展名。预览器和结果动作通过 `menu.context().selected` 读取 `kind`、`name` 和本次选择的 `path` 或 `app_id`，收不到索引正文。
+
+## 参数和权限
+
+`[[commands.args]]` 等参数和 `[[settings]]` 最多 24 个。`name` 使用局部 ID 规则，`type` 见 [Lua 参考](lua.md)。可选 `title`、`required`、`sensitive`、`default`、`options`。选择类使用 1 至 64 个字符串选项。字符串参数上限 16384 字节。选择路径不会授予访问权。
+
+每个 `[[permissions]]` 包含不重复的 `capability`、必要的 `scope` 和用户可读的 `reason`。上限 20 项。
+
+| capability | scope |
+| --- | --- |
+| `ui.render`、`storage.private` | 基础能力，省略或 `invocation` |
+| `open.url`、`open.app`、`search.apps`、`clipboard.read`、`clipboard.write`、`mcp.expose` | 省略或 `invocation`。各能力单独授权 |
+| `fs.read`、`open.file`、`search.files`、`search.content` | `selected_directory` 或 `selected_file`。索引查询需要目录授权 |
+| `process.run` | `configured_tool`。须在宿主配置工具，不能直接传入可执行文件 |
+
+## 归档规则
+
+目录或 ZIP 最多 1024 项、解包内容最多 32 MiB，单项压缩比不超过 200。路径使用相对路径。禁止绝对路径、父目录、链接、设备名、隐藏项、大小写冲突、加密及二进制代码。只允许根目录 `plugin.toml`（64 KiB）、Lua 源文件（根或 `modules/` 下，最多 65 份）、`.png` 和 `.svg`（各 512 KiB）、`.md`、`.txt` 及 `LICENSE`（各 128 KiB）。文本文件使用 UTF-8。
+
+内容摘要按文件名排序，对每个文件依次输入 UTF-8 路径的字节长度、路径、内容字节长度、内容。长度编码为大端 64 位无符号整数。压缩方式和时间戳不会改变摘要。

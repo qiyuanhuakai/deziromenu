@@ -34,9 +34,18 @@ func (l *LauncherUI) previewPane(c *ui.Context, uk uikit.Kit, loc i18n.Localizer
 				ui.Text(s).Tooltip(s).Style(style.Width(style.Percent(100)), style.TextColor(p.TextMuted), style.FontSize(12), style.MaxLines(2), style.Ellipsis("…"))
 			}
 			meta(v.Path)
+			if v.Plugin != "" {
+				meta(v.Plugin)
+				renderSecondaryButton(c, uk, loc.T("ext.nativePreview"), 28, false).Key("native-preview").OnClick(func() {
+					l.core.Dispatch(appcore.Action{Type: appcore.ActionPreview, Enabled: true, ResultID: v.Target})
+				})
+			}
 			d := v.Data
 			if v.Error != "" {
 				meta(loc.T("prv.unavailable"))
+				if v.Plugin != "" {
+					meta(v.Error)
+				}
 				return
 			}
 			if d == nil {

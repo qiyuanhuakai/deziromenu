@@ -16,6 +16,7 @@ import (
 )
 
 type extensionDraft struct {
+	rows                            []command.Row
 	id                              string
 	tab, offset                     *ui.Signal[int]
 	warning, caller, duration, path *ui.Signal[string]
@@ -30,9 +31,11 @@ func newExtensionDraft(s *appcore.ExtensionSheet) *extensionDraft {
 	d := &extensionDraft{id: s.ID, tab: ui.NewSignal(0), offset: ui.NewSignal(0), warning: ui.NewSignal(""), caller: ui.NewSignal(command.UI), duration: ui.NewSignal(extension.Once), path: ui.NewSignal(""), keep: ui.NewSignal(false), values: map[string]*ui.Signal[string]{}, flags: map[string]*ui.Signal[bool]{}}
 	args := s.Args
 	switch s.Page {
+	case "shortcut":
+		d.path.Set(s.Plugin.Combo(s.Descriptor.ID))
 	case "edit":
 		d.script = newScriptDraft(s)
-	case "invoke":
+	case "invoke", "query":
 		d.fields = s.Descriptor.Args
 	case "result":
 		d.fields = s.Result.Fields
@@ -154,8 +157,14 @@ func (l *LauncherUI) extensionDialog(c *ui.Context, uk uikit.Kit, loc i18n.Local
 		if s.Plugin.Revision != "" {
 			title = loc.T("action.edit") + " · Lua"
 		}
+	case "shortcut":
+		title = loc.T("ext.shortcut")
+	case "review":
+		title = loc.T("ext.review")
 	case "permissions", "approve":
 		title = loc.T("ext.permissions")
+	case "query":
+		title = loc.T("ext.query")
 	case "result":
 		title = loc.T("ext.titleView")
 	case "invoke":
@@ -190,7 +199,7 @@ func (l *LauncherUI) extensionDialog(c *ui.Context, uk uikit.Kit, loc i18n.Local
 						renderSecondaryButton(c, uk, "‹ "+v.t("nav.back"), 28, false).Key("ext-back").OnClick(func() { v.op("back") })
 						if s.Page != "edit" {
 							label := s.Plugin.Manifest.Name + "  ·  " + s.Plugin.Manifest.Version
-							if s.Page == "invoke" || s.Page == "result" {
+							if s.Page == "invoke" || s.Page == "result" || s.Page == "query" {
 								label = s.Descriptor.Title + "  ·  " + s.Plugin.Manifest.ID
 							}
 							ui.Text(label).Tooltip(label).Style(style.Grow(1), style.MinWidth(0), style.MaxLines(1), style.Ellipsis("…"), style.FontWeight(style.Weight(600)))
@@ -218,6 +227,23 @@ func (l *LauncherUI) extensionDialog(c *ui.Context, uk uikit.Kit, loc i18n.Local
 				switch s.Page {
 				case "list":
 					v.list(vm.Extensions)
+				case "shortcut":
+					v.note(s.Descriptor.Title + "  ·  " + s.Descriptor.ID)
+					v.note(v.t("ext.shortcutHint"))
+					v.uk.TextField(v.c, v.draft.path, "Ctrl+Alt+P").Style(style.Width(style.Percent(100)))
+					if vm.ShortcutConflicts[s.Descriptor.ID] {
+						v.note(v.t("ext.shortcutBusy"))
+						v.note(`deziromenu --query "> ` + s.Descriptor.ID + `"`)
+					}
+					v.row(func() {
+						save := func(combo string) {
+							v.send(appcore.ExtensionAction{Op: "change", Change: extension.Change{Operation: "shortcut", Shortcut: extension.Shortcut{Combo: combo}}})
+						}
+						v.button("clear-key", v.t("action.delete"), func() { save("") })
+						v.primary("save-key", v.t("modal.save"), func() { save(v.draft.path.Peek()) })
+					})
+				case "review":
+					v.review()
 				case "edit":
 					v.editor()
 				case "manage":
@@ -245,6 +271,8 @@ func (l *LauncherUI) extensionDialog(c *ui.Context, uk uikit.Kit, loc i18n.Local
 					v.primary("remove", v.t("action.delete"), func() {
 						v.send(appcore.ExtensionAction{Op: "change", Change: extension.Change{Operation: "remove", KeepData: v.draft.keep.Peek()}})
 					})
+				case "query":
+					v.queryPage()
 				case "invoke", "settings", "result":
 					v.renderPage()
 				}
@@ -263,6 +291,7 @@ func (v extView) list(catalog *extension.Catalog) {
 			})
 		})
 	})
+	v.packageButtons()
 	if len(catalog.Items) == 0 {
 		v.note(v.t("ext.empty"))
 		return
@@ -288,6 +317,12 @@ func (v extView) manage() {
 	v.note(i.Manifest.ID + " · " + i.Manifest.License + " · SHA-256 " + i.Digest[:12])
 	if i.Source != "" {
 		v.note(i.Source)
+	}
+	if !i.User {
+		if i.Dev {
+			v.button("ext-refresh", v.t("ext.refresh"), func() { v.send(appcore.ExtensionAction{Op: "inspect", Path: i.Source, Development: true}) })
+		}
+		v.packageButtons()
 	}
 	if !i.Enabled {
 		v.note(v.t("ext.trust"))
@@ -323,6 +358,13 @@ func (v extView) manage() {
 					v.note(strings.Join(append([]string{d.Kind}, d.Aliases...), "  ·  "))
 				})
 				if i.Enabled && d.Visible(command.UI) {
+					combo := i.Combo(d.ID)
+					if combo == "" {
+						combo = v.t("ext.shortcut")
+					} else if snap := v.l.vm.Peek(); snap != nil && snap.ShortcutConflicts[d.ID] {
+						combo = "⚠ " + combo
+					}
+					v.button("hotkey", combo, func() { v.send(appcore.ExtensionAction{Op: "shortcut", ID: d.ID}) })
 					v.primary("run", v.t("ext.run"), func() { v.send(appcore.ExtensionAction{Op: "run", ID: d.ID}) })
 				}
 			})

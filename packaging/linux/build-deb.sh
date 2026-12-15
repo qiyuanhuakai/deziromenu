@@ -50,6 +50,7 @@ for sz in 64 128 256 512; do
 done
 install -m 0644 "${ROOT_DIR}/packaging/linux/deziromenud.service" \
   "${PKG_DIR}/usr/lib/systemd/user/deziromenud.service"
+go run ./scripts/stage_guides.go "${PKG_DIR}/usr/share/doc/deziromenu"
 install -m 0644 "${ROOT_DIR}/packaging/README.md" \
   "${PKG_DIR}/usr/share/doc/deziromenu/README.md"
 if [[ -f "${ROOT_DIR}/LICENSE" ]]; then

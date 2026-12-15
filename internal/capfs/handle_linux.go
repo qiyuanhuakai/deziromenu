@@ -20,7 +20,7 @@ func sameObject(f *os.File, id platform.FileIdentity) bool {
 	return e == nil && b.Ino == id.ObjectID && uint64(b.Dev) == id.DeviceID
 }
 
-func canonical(f *os.File, name string) bool {
+func canonical(f *os.File, name string, _ []string) bool {
 	path, err := os.Readlink("/proc/self/fd/" + strconv.FormatUint(uint64(f.Fd()), 10))
 	return err == nil && path == name
 }

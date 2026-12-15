@@ -1,0 +1,35 @@
+# DeziroMenu 插件 SDK v1
+
+Windows 在安装目录的 `docs\plugin-sdk` 查看这些文件，Linux 在 `/usr/share/doc/deziromenu/docs/plugin-sdk`。示例只作为文件分发，安装应用不会自动加载插件。
+
+## 从示例开始
+
+1. 在本目录执行 `deziromenuctl plugins validate ./examples/local-text --json`。也可传入本地 `.dzplugin`。这个命令不需要菜单运行，校验包内容并用配套 worker 编译语法，不执行入口脚本。
+2. 普通权限打开菜单，进入「收藏 → 脚本与插件 → 从目录安装」，选中 `examples/local-text`。核对来源、ID、版本、摘要和权限，然后安装。相同 ID 会进入更新确认。
+3. 在插件管理页启用。综合搜索输入 `> trim`，按 Enter，输入两端带空格的文本，提交后可以看到处理结果。
+4. 用 `deziromenuctl plugins list --json` 查看菜单管理的插件。可执行命令由 `deziromenuctl commands list --query trim --json` 列出。只有显式开放给 CLI 的命令可以从终端调用。菜单未启动会返回 `MENU_UNAVAILABLE`，需要时可加全局选项 `--start-menu`。
+5. 在 Bash 或 PowerShell 7 中运行 `deziromenuctl plugins invoke plugin.example.local-text.trim --args-json '{"text":"  你好  "}' --json`。也可使用同一 ID 和参数调用 `commands invoke`。
+
+| 示例目录 | 入口 | 检查方法 |
+| --- | --- | --- |
+| [local-text](examples/local-text/plugin.toml) | `trim` | 无外部权限，演示包内 `require("modules.clean")` |
+| [greetings](examples/greetings/plugin.toml) | `hello` | 用上下键选择语言，Enter 打开表单，生成问候语。复制需为 UI 单独授权 `clipboard.write` 并确认目标。设置可更改句尾符号 |
+| [projects](examples/projects/plugin.toml) | `proj` | 授予 UI 当前会话的 `fs.read` 目录，进入命令页后输入关键词。只浏览第一层，最多 50 项。连续输入以最后一次结果为准 |
+| [text-preview](examples/text-preview/plugin.toml) | 搜索结果动作 | 对包含测试文件的目录授予 `fs.read`。在 `.txt` 或 `.md` 结果上按 Ctrl+K，选「文本开头」读取至多 4096 字节，选「查看文件名」只显示选中项名称 |
+
+## 全局快捷键
+
+在管理页启用插件，点击可见命令旁的「全局快捷键」。输入 `Ctrl+Alt+P` 一类组合，至少使用 Ctrl、Alt、Shift 中的两个，加一个英文字母或数字。最多可设置 24 项。无参数的动作会在按键后立即运行，请先确认插件及授权可信。表单需要用户继续提交。停用、更新和卸载都会清除该插件的绑定。系统不支持或拒绝注册时会显示警告。Wayland 的实际绑定取决于桌面授权，可改用系统快捷键调用 `deziromenu --query "> plugin.example.local-text.trim"`，随后按 Enter。
+
+## 制作与调试
+
+复制一个示例目录，改成自己的 ID 与标题。开发时可以选择「加载开发目录」。每次调用前、回调时及返回前会复查开发目录，修改后须重新检查、安装并启用。没有文件监听器。在要分发的目录内执行 `zip -r ../sample.dzplugin plugin.toml main.lua modules`，只列出实际存在的目录。Windows 可用 `Compress-Archive -Path plugin.toml,main.lua,modules -DestinationPath ..\sample.zip` 后把副本改名为 `sample.dzplugin`。清单须在包根目录，避免包含编辑器配置和符号链接。发布前从压缩包再运行一次 validate。
+
+核对 [清单字段和验证规则](manifest.md)、[Lua API 与运行限制](lua.md)。源代码仓库中可运行 `go test -tags mygo_nowebview ./internal/extension ./internal/appcore -run 'Plugin|Extension'`。界面和命令行的错误码含义相同。`PLUGIN_API_MISMATCH` 表示 API 不兼容，`INVALID_PACKAGE` 表示目录或归档不合规，`INVALID_MANIFEST` 表示清单校验失败。`PLUGIN_DISABLED` 要求用户在菜单启用，`TARGET_CHANGED` 要求重新核对当前目标，`PERMISSION_REQUIRED` 提示检查调用来源、能力、范围及有效期。`WORKER_UNAVAILABLE` 时检查主程序同目录的配套 worker。`requires_interaction` 表示需要在菜单完成交互。
+
+## 安装与授权
+
+- 安装时校验包结构，确认后重新读取并核对 SHA-256。摘要只用于检查内容变化，请自行核实来源。包保存在用户私有目录中，不按 ZIP 路径解压到磁盘。没有远程插件商店或自动更新。
+- 更新采用原子提交，保留上一个版本供回退。更新、回退后须重新启用和授权。停用和撤销会作废旧授权与执行中的调用。卸载可保留本插件私有 KV。第三方文件和授权目录保持原样。
+- UI、CLI 和 MCP 分别授权。一次授权在下一次同来源调用开始时消耗，包括失败或取消。需要多次动态查询时建议选择会话。读取剪贴板不能持久授权。授权及确认界面均由宿主绘制。
+- 插件没有文件系统、网络、进程或索引的直接入口。Lua 可用能力受宿主约束，独立进程提供故障隔离。Windows 使用 Job Object，Linux 使用进程组和父进程退出信号。当前进程仍以本机普通用户身份运行，操作系统级隔离有限。不要加载未知来源的代码。

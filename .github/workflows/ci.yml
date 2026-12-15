@@ -233,10 +233,12 @@ jobs:
           files: |
             ${{ github.workspace }}\dist\win-stage-amd64\deziromenu.exe
             ${{ github.workspace }}\dist\win-stage-amd64\deziromenud.exe
+            ${{ github.workspace }}\dist\win-stage-amd64\deziromenu-worker.exe
             ${{ github.workspace }}\dist\win-stage-amd64\deziromenuctl.exe
             ${{ github.workspace }}\dist\win-stage-amd64\seekfs.exe
             ${{ github.workspace }}\dist\win-stage-arm64\deziromenu.exe
             ${{ github.workspace }}\dist\win-stage-arm64\deziromenud.exe
+            ${{ github.workspace }}\dist\win-stage-arm64\deziromenu-worker.exe
             ${{ github.workspace }}\dist\win-stage-arm64\deziromenuctl.exe
             ${{ github.workspace }}\dist\win-stage-arm64\seekfs.exe
           file-digest: SHA256

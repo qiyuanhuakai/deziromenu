@@ -69,3 +69,7 @@ RPM 构建说明见 `packaging/linux/deziromenu.spec`，Arch 构建文件在 `pa
 ## 快捷操作
 
 双击 Ctrl 搜索，双击 Alt 打开启动台。可改为长按或组合键。搜索为空时先看最近文件，正文搜索需要在索引设置选择目录。Windows 可打开“常驻任务栏”，拖动图标或选择左侧、中间、右侧、系统排列。任务栏无空位时由系统安排按钮。选择开机启动后默认在后台运行，按快捷键或点击托盘图标可打开。
+
+## 使用指南
+
+安装目录的 [命令](docs/commands.md)、[文件集成](docs/file-integrations.md)、[快捷链接](docs/quicklinks.md)、[文本片段](docs/snippets.md) 和 [插件 SDK](docs/plugin-sdk/README.md) 可离线阅读。Linux 位于 `/usr/share/doc/deziromenu/`。示例插件默认不加载，需在普通用户界面确认安装和启用。

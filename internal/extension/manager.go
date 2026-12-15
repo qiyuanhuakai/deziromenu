@@ -49,11 +49,12 @@ type Grant struct {
 }
 type Installed struct {
 	Version
-	Previous *Version       `json:"previous,omitempty"`
-	Enabled  bool           `json:"enabled"`
-	Revision string         `json:"revision"`
-	Settings map[string]any `json:"settings,omitempty"`
-	Grants   []Grant        `json:"grants,omitempty"`
+	Shortcuts []Shortcut     `json:"shortcuts,omitempty"`
+	Previous  *Version       `json:"previous,omitempty"`
+	Enabled   bool           `json:"enabled"`
+	Revision  string         `json:"revision"`
+	Settings  map[string]any `json:"settings,omitempty"`
+	Grants    []Grant        `json:"grants,omitempty"`
 }
 type Catalog struct {
 	Schema   int         `json:"schema_version"`
@@ -200,7 +201,7 @@ func validCatalog(c *Catalog, disk bool) bool {
 			}
 		}
 	}
-	return true
+	return c.validShortcuts()
 }
 func validGrant(man Manifest, g Grant) bool {
 	if g.Caller != command.UI && g.Caller != command.CLI && g.Caller != command.MCP {

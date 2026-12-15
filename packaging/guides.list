@@ -1,0 +1,16 @@
+commands.md
+file-integrations.md
+quicklinks.md
+snippets.md
+plugin-sdk/README.md
+plugin-sdk/lua.md
+plugin-sdk/manifest.md
+plugin-sdk/examples/local-text/plugin.toml
+plugin-sdk/examples/local-text/main.lua
+plugin-sdk/examples/local-text/modules/clean.lua
+plugin-sdk/examples/greetings/plugin.toml
+plugin-sdk/examples/greetings/main.lua
+plugin-sdk/examples/projects/plugin.toml
+plugin-sdk/examples/projects/main.lua
+plugin-sdk/examples/text-preview/plugin.toml
+plugin-sdk/examples/text-preview/main.lua

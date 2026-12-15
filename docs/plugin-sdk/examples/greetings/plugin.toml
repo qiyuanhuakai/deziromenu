@@ -1,0 +1,25 @@
+id = "example.greetings"
+name = "Greetings"
+version = "1.0.0"
+api_version = 1
+runtime = "moelua"
+entry = "main.lua"
+license = "MIT"
+
+[[commands]]
+id = "greet"
+title = "生成问候语"
+kind = "view"
+handler = "greet"
+aliases = ["hello"]
+
+[[settings]]
+name = "mark"
+title = "结尾符号"
+type = "select"
+options = ["!", "！", "."]
+default = "！"
+
+[[permissions]]
+capability = "clipboard.write"
+reason = "仅当选择复制并确认时写入问候语。"

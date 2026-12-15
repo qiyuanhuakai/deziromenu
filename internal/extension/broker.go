@@ -59,7 +59,7 @@ func (m *Manager) Run(ctx context.Context, inv Invocation, host Host) (command.O
 	has := func(group []Command) bool {
 		return slices.ContainsFunc(group, func(v Command) bool { return v.ID == c.ID })
 	}
-	if has(i.Manifest.Previewers) != inv.Preview || has(i.Manifest.ResultActions) && inv.Selected == nil || inv.Selected != nil && inv.Caller != command.UI {
+	if inv.Preview && inv.Selected == nil || has(i.Manifest.Previewers) != inv.Preview || has(i.Manifest.ResultActions) && inv.Selected == nil || inv.Selected != nil && inv.Caller != command.UI {
 		return zero, command.ErrDenied
 	}
 	method := "execute"
@@ -112,6 +112,22 @@ func (m *Manager) Run(ctx context.Context, inv Invocation, host Host) (command.O
 		return zero, e
 	}
 	broker := l.broker(host, writable, inv.Preview)
+	if inv.Preview {
+		selected, ok := inv.Selected["path"].(string)
+		if !ok || !filepath.IsAbs(selected) {
+			return zero, command.ErrDenied
+		}
+		call := broker
+		broker = func(ctx context.Context, c worker.Call) (any, error) {
+			if c.Capability != "config.get" && c.Capability != "storage.get" {
+				path, valid := stringAt(c.Args, 0, 32768)
+				if c.Capability != "fs.read" || !valid || path != selected {
+					return nil, command.ErrDenied
+				}
+			}
+			return call(ctx, c)
+		}
+	}
 	if a.Kind != "" && a.Kind != "submit" && a.Kind != "callback" {
 		call := worker.Call{Capability: a.Kind, Args: []any{a.Target}}
 		if a.Kind == "clipboard.write_text" {
@@ -134,7 +150,7 @@ func (m *Manager) Run(ctx context.Context, inv Invocation, host Host) (command.O
 	}
 	scopes := map[string]any{}
 	for k, g := range l.grants {
-		if g.Scope.Root != "" && k != "process.run" {
+		if !inv.Preview && g.Scope.Root != "" && k != "process.run" {
 			scopes[k] = g.Scope.Root
 		}
 	}

@@ -163,7 +163,7 @@ type internalEvent struct {
 
 type subscriber struct {
 	id     uint64
-	ch     chan ViewModel
+	wake   chan struct{}
 	stopCh chan struct{}
 	doneCh chan struct{}
 }
@@ -463,12 +463,12 @@ func (c *Core) Close() {
 		c.subMu.Lock()
 		subs := make([]*subscriber, 0, len(c.subscribers))
 		for _, s := range c.subscribers {
+			close(s.stopCh)
 			subs = append(subs, s)
 		}
-		c.subscribers = make(map[uint64]*subscriber)
+		clear(c.subscribers)
 		c.subMu.Unlock()
 		for _, s := range subs {
-			close(s.stopCh)
 			<-s.doneCh
 		}
 		if c.desktop != nil {
@@ -537,12 +537,21 @@ func (c *Core) Subscribe(fn func(ViewModel)) (unsubscribe func()) {
 		return func() {}
 	}
 	s := &subscriber{
-		ch:     make(chan ViewModel, 1),
+		wake:   make(chan struct{}, 1),
 		stopCh: make(chan struct{}),
 		doneCh: make(chan struct{}),
 	}
+	// Queue the initial read before exposing the listener to publishers.
+	// Render may hold the very lock its callback needs until we return.
+	s.wake <- struct{}{}
 
 	c.subMu.Lock()
+	select {
+	case <-c.stopCh:
+		c.subMu.Unlock()
+		return func() {}
+	default:
+	}
 	c.nextSubID++
 	s.id = c.nextSubID
 	c.subscribers[s.id] = s
@@ -555,28 +564,32 @@ func (c *Core) Subscribe(fn func(ViewModel)) (unsubscribe func()) {
 			select {
 			case <-s.stopCh:
 				return
-			case vm := <-s.ch:
-				if vm.Revision <= lastRev {
+			case <-s.wake:
+				select {
+				case <-s.stopCh:
+					return
+				default:
+				}
+				vm := c.latestSnap.Load()
+				if vm == nil || vm.Revision <= lastRev {
 					continue
 				}
 				lastRev = vm.Revision
-				fn(vm)
+				fn(vm.Clone())
 			}
 		}
 	}()
 
-	// Deliver current snapshot immediately (non-blocking).
-	s.ch <- c.Snapshot()
-
-	var once sync.Once
 	return func() {
-		once.Do(func() {
-			c.subMu.Lock()
+		// Removal and Close own the same lock. Only the one removing
+		// this entry signals it, and neither waits under the lock.
+		c.subMu.Lock()
+		if _, ok := c.subscribers[s.id]; ok {
 			delete(c.subscribers, s.id)
-			c.subMu.Unlock()
 			close(s.stopCh)
-			<-s.doneCh
-		})
+		}
+		c.subMu.Unlock()
+		<-s.doneCh
 	}
 }
 
@@ -736,24 +749,16 @@ func (c *Core) publishLocked(structural bool) {
 	snap := c.vm.Clone()
 	c.latestSnap.Store(&snap)
 
+	// A pending wake already covers the latest snapshot. Clone only
+	// revisions that a subscriber actually consumes.
 	c.subMu.RLock()
-	subs := make([]*subscriber, 0, len(c.subscribers))
 	for _, s := range c.subscribers {
-		subs = append(subs, s)
+		select {
+		case s.wake <- struct{}{}:
+		default:
+		}
 	}
 	c.subMu.RUnlock()
-
-	for _, s := range subs {
-		// Coalesce: drop any unread older snapshot so slow UI always gets the newest Revision.
-		select {
-		case <-s.ch:
-		default:
-		}
-		select {
-		case s.ch <- snap.Clone():
-		default:
-		}
-	}
 }
 
 func (c *Core) handleActionLocked(a Action) error {

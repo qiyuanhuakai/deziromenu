@@ -32,7 +32,9 @@ packages=(./internal/... ./cmd/... ./tests/integration/... ./tests/desktop/...)
 go vet -tags mygo_nowebview "${packages[@]}"
 args=()
 if [[ $TEST_PROFILE == quick ]]; then args+=(-short); fi
-xvfb-run -a go test -count=1 -race -tags mygo_nowebview "${args[@]}" "${packages[@]}" 2>&1 | tee "$ARTIFACTS/tests.log"
+# Avoid running UI latency checks alongside other packages' builds on
+# CPU-limited runners. Keep the race detector and in-package concurrency.
+xvfb-run -a go test -p 1 -count=1 -race -tags mygo_nowebview "${args[@]}" "${packages[@]}" 2>&1 | tee "$ARTIFACTS/tests.log"
 echo "[2] non-root process isolation"
 BIN_DIR=/tmp/deziro-bins
 mkdir -p "$BIN_DIR"

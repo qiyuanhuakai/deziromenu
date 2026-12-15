@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"sync/atomic"
 	"testing"
@@ -265,18 +264,39 @@ func TestStandbyUnloadRequiresCurrentWorker(t *testing.T) {
 		t.Fatal("did not park the acknowledged worker")
 	}
 	// A controller may have replaced the process while the bridge waited.
+	// Exercise the real buffered pipe. With a four-digit PID the JSON object
+	// fits in the decoder's first 64 bytes, leaving the encoder's newline
+	// blocked on an unbuffered net.Pipe while the controller writes its reply.
 	session := &volumeSession{p: &serviceProcess{endpoint: worker.endpoint}}
-	a, b := net.Pipe()
-	defer b.Close()
-	done := make(chan bool, 1)
-	go func() { done <- serveControl(a, session) }()
-	var reply sessionReply
-	if err := exchangeJSON(t.Context(), b, sessionRequest{Action: "park", WorkerPID: worker.pid + 1}, &reply); err != nil {
+	name := `\\.\pipe\dz-park-` + uuid.NewString()
+	ln, err := platform.ListenIPC(name)
+	if err != nil {
 		t.Fatal(err)
 	}
-	b.Close()
-	if <-done || reply.Error == "" || reply.Parked || session.p == nil || session.p.pid != worker.pid {
-		t.Fatalf("parked a replacement worker: %+v", reply)
+	defer ln.Close()
+	for _, stale := range []int{123, 1234, 12345} {
+		if stale == worker.pid {
+			stale++
+		}
+		done := make(chan bool, 1)
+		go func() {
+			conn, err := ln.Accept()
+			if err != nil {
+				done <- true
+				return
+			}
+			done <- serveControl(conn, session)
+		}()
+		var reply sessionReply
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		err := exchange(ctx, name, os.Getpid(), sessionRequest{Action: "park", WorkerPID: stale}, &reply)
+		cancel()
+		if err != nil {
+			t.Fatalf("park stale PID %d: %v", stale, err)
+		}
+		if <-done || reply.Error == "" || reply.Parked || reply.PID != worker.pid || session.p == nil || session.p.pid != worker.pid {
+			t.Fatalf("parked a replacement worker for stale PID %d: %+v", stale, reply)
+		}
 	}
 }
 

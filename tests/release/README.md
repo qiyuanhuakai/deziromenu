@@ -30,6 +30,25 @@ docker run --rm --network=none --user root \
 - DEB 和 RPM 按两种架构检查元数据、ELF、构建标记、许可、文档和示例。仅 AMD64 会实际启动。Arch 使用 makepkg 校验签名清单涵盖的配方、源码摘要与 SRCINFO，在 Ubuntu 中跳过发行版依赖解析，离线构建后用 pacman 检查 x86_64 包。此流程不覆盖 RPM/Arch 桌面安装。
 - Windows 的 `windows-upgrade.ps1` 仅在一次性 GitHub Windows runner 上运行。`previous` 填入上个公开版本。先验证来源包，再分别从 v0.1.10 和上个预览升级，验证设置、CLI、菜单、选择器、降级拒绝、重装期间的 MCP 退出和卸载。安装测试使用临时目录，不需要修改开发者的系统。
 
+## 预览版收藏、插件和权限
+
+从 Alpha.11 起可额外检查同一存储格式的两个预览版。用上面的流程分别对两个版本验签、核对清单并构建镜像，再在新的离线容器内执行。下面以 Alpha.11 升级到 Beta.3 为例。
+
+```sh
+set -eu
+prev=0.2.0-alpha.11
+cur=0.2.0-beta.3
+repo=qiyuanhuakai/deziromenu
+curl -fsSL --retry 3 "https://github.com/$repo/archive/refs/tags/v$prev.tar.gz" -o "bundles/$prev.tar.gz"
+docker run --rm --network=none --user root \
+  -e DEZIROMENU_DISTRIBUTION_TEST=1 -e PREV="$prev" -e CUR="$cur" \
+  -e PREVIOUS_ARCHIVE=/previous.tar.gz -v "$PWD/bundles/$prev.tar.gz:/previous.tar.gz:ro" \
+  -v "$PWD/bundles/$prev:/old:ro" -v "$PWD/bundles/$cur:/new:ro" \
+  -v "$PWD:/workspace:ro" deziro-check bash /workspace/tests/release/preview-data.sh
+```
+
+脚本按来源包的 PKGBUILD 核对源码摘要，用旧版代码生成置顶链接、两条中文片段、未授予额外权限的已启用示例插件和单项只读 MCP 授权。分别启动升级前后的菜单，对比默认列表，检查私密标题、片段正文、链接地址及仅限界面的命令未被公开。退出后再次用旧版读取数据，比较原始文件摘要，卸载后再次确认数据保留。仅在开发格式冻结的预览版之间要求逐字节一致。
+
 ## 安装目录中的 MCP 与索引联动
 
 Windows 完成 StageOnly 后，在普通权限 PowerShell 中运行以下测试。它使用临时便携目录、独立的用户管道、打包的命令行程序和普通模式 SeekFS。测试期间不会连接现有特权会话。Linux 容器默认编译独立 CLI 并用 DZN2 执行同一流程。

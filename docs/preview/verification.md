@@ -35,7 +35,7 @@
 | AC2-FILE-03 | appcore 在交接前核对路径、对象和可读性，无效项提示并跳过 | `TestTransferInvalidation`、`TestSelectionBoundedAndStable` | 两端通过 |
 | AC2-DIR-01 | cmd/deziromenuctl 与 appcore 结构化传入路径，目录范围和查询分别处理 | `TestDirectoryIsData`、`TestDirectoryDispatch`、`TestParseFlags`、workflow | 两端通过，Explorer 和 Linux 文件管理器菜单实点未测 |
 | AC2-DIR-02 | appcore 标注未覆盖或失效位置，只经用户操作浏览本层 | `TestBrowseExplicitNonrecursiveAndStale`、`TestDirectoryDispatch` | 两端通过 |
-| AC2-FAV-01 | library 保存稳定引用，手动修复路径，重算日期并保留搜索设置 | `TestLibraryFavoriteAndRelocation`、`TestSavedSearchScopeAndOptions`、`TestPresetReevaluatesDates`、`TestCatalogAtomicRevisionsAndCorruption` | 两端通过 |
+| AC2-FAV-01 | library 保存稳定引用，手动修复路径，重算日期并保留搜索设置 | `TestLibraryFavoriteAndRelocation`、`TestLibrarySaveFailureKeepsDraft`、`TestSavedSearchScopeAndOptions`、`TestPresetReevaluatesDates`、`TestCatalogAtomicRevisionsAndCorruption` | 两端通过 |
 
 ## 链接、片段和预览
 
@@ -85,7 +85,7 @@
 | AC2-DLG-01 | appcore 提供「跳转到目录」，核对当前文件及目录，展示降级原因 | `TestJumpFallbackFileAndDirectory`、workflow | 两端手动降级通过，可复制路径或打开目录。无通用第三方对话框控制 |
 | AC2-EXT-01 | gittool 校验用户选择的可执行文件、摘要和固定参数。appcore 临时浏览仅查看本层 | `TestGitProbeMissingAndBounded`、`TestGitVersionExplicitGrant`、`TestBrowseExplicitNonrecursiveAndStale` | 两端通过，Git 示例只执行 `git --version` |
 | AC2-RES-01 | worker、ui/mygo 取消旧任务，隐藏后释放画面和表单，诊断按需刷新 | `TestHiddenPanelReleasesTransientContent`、`TestTaskDiagnosticsManualFreshness`、`TestLowPresetReleasesWorkersAndKeepsLauncher`、workflow | 两端通过，无新增空闲常驻进程 |
-| AC2-REL-01 | persistence 兼容旧状态，安装、拒绝降级和保留数据 | `TestAC_REL_01_ConfigMigrationAndCrossOSExport`、`profile.py`、`windows-upgrade.ps1`、`linux-packages.sh` | 两端迁移测试通过，真实升级按发布批次记录 |
+| AC2-REL-01 | persistence 兼容旧状态，安装、拒绝降级和保留数据 | `TestAC_REL_01_ConfigMigrationAndCrossOSExport`、`profile.py`、`windows-upgrade.ps1`、`linux-packages.sh`、`preview-data.sh` | 两端迁移测试通过，真实升级按发布批次记录 |
 | AC2-REL-02 | packaging 检查应用、无界面 CLI、索引服务、worker、许可、文档及示例 | `check-linux-assets.sh`、`windows-upgrade.ps1`、`TestAC_REL_03_HeadlessCLI` | 两架构打包，amd64 运行，ARM64 仅交叉构建与静态检查 |
 | AC2-REL-03 | desktop 热键、传输、驻留按钮和输入事件 | `TestX11Gestures`、`TestX11Taskbar`、`TestSecondaryBarVisibility`、`TestDesktopButton`、`desktop.sh` | X11 容器通过。Windows 主屏已测四种位置和两种点击，副屏仅几何测试。Wayland 权限、系统托盘、桌面定位和输入法未在实体 Linux 桌面验证 |
 | AC2-REL-04 | 退出时停止插件、预览、已排队任务和相应安装目录中的进程 | `TestUpgradeClosesActiveAndQueuedWorker`、`TestInstallationLifetime`、`TestInstallerSignalScope`、`TestUpgradeRetiresOnlyProbedSession` | 两端通过，特权服务交接另按进程归属判断 |
@@ -117,3 +117,9 @@
 - 冻结后追加复测发现，运行期间外部替换配置时切换通道可能覆盖高版本或损坏的配置。预览与稳定通道来回切换时，旧请求也可能影响新的结果。Beta.1 只保留标签与构建记录，跳过公开发布。
 - Beta.2 修复上述失败。用临时文件模拟更高版本、损坏配置、不可读路径和正常切回，两端重复运行时均保留原有数据。Windows 和 Linux 分别复测取消、拒收迟到结果、错误翻译和限流恢复。没有新增配置格式或后台任务。
 - Windows 测试客户端模拟已安装 `0.1.10-rc.1`，通过两个更新通道回放 v0.1.10 官方稳定版的发布元数据、安装包及构建证明，均完成验签和锁定交接。相同文件换用其他标签的证明被拒绝。v0.2.0 的 RC 与正式版顺序另用版本测试和各分发工具确认。没有发布或验证 v0.2.0 正式版安装包。
+
+### [Beta.2 构建与收藏复验](https://github.com/qiyuanhuakai/deziromenu/actions/runs/49516859640)
+
+- Beta.2 的 Linux 测试通过，Windows 托管机的收藏保存测试在 1 秒轮询期限内未读到条目，未公开发布。原测试在本地 Windows 连续运行 40 次均通过，未复现该次超时，无法从原错误判断写盘原因。
+- Beta.3 按应用的异步保存和命令完成通知检查结果，从磁盘重新加载目标、标识和修订版，同时核对移动前后文件身份。模拟写入路径被占用，确认报错、保留原文件并能重试。Windows 与 Linux 的三项相关竞态测试分别重复 20 次通过。
+- 采用 Alpha.11 旧版源码准备数据，在离线容器从 Alpha.11 升级到 Beta.1 构建，验证两次菜单启动、私密片段隐藏、无额外授权、旧版读取以及卸载保留。见[同格式预览数据测试](../../tests/release/README.md)。

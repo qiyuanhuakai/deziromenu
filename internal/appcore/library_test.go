@@ -15,6 +15,84 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/protocol"
 )
 
+// DispatchSync returns once the request is accepted. File verification,
+// fsync and command execution finish asynchronously. Wait for their result,
+// including a failed save, instead of polling the desired entry for one second.
+func libraryResult(t *testing.T, c *Core) ViewModel {
+	t.Helper()
+	done := make(chan ViewModel, 1)
+	unsubscribe := c.Subscribe(func(vm ViewModel) {
+		if !vm.LibraryBusy && !vm.CommandBusy {
+			select {
+			case done <- vm:
+			default:
+			}
+		}
+	})
+	defer unsubscribe()
+	select {
+	case vm := <-done:
+		return vm
+	case <-time.After(8 * time.Second): // includes the 5s save or 6s command deadline
+		vm := c.Snapshot()
+		t.Fatalf("library action did not finish (saving=%t, command=%t, modal=%q)", vm.LibraryBusy, vm.CommandBusy, vm.Modal)
+		return ViewModel{}
+	}
+}
+
+func committedEntry(t *testing.T, c *Core) library.Entry {
+	t.Helper()
+	vm := libraryResult(t, c)
+	if vm.LibrarySheet == nil || vm.LibrarySheet.Page != "list" || vm.LibrarySheet.Error != "" || len(vm.Library.Entries) != 1 {
+		var key string
+		if vm.LibrarySheet != nil {
+			key = vm.LibrarySheet.Error
+		}
+		t.Fatalf("save failed (error=%q, entries=%d, modal=%q)", key, len(vm.Library.Entries), vm.Modal)
+	}
+	entry := vm.Library.Entries[0]
+	disk, err := library.Load(c.opts.Paths.StateDir)
+	if err != nil || disk.ReadOnly || len(disk.Entries) != 1 || disk.Entries[0].ID != entry.ID || disk.Entries[0].Revision != entry.Revision || disk.Entries[0].Target != entry.Target {
+		t.Fatalf("in-memory entry does not match committed library (error=%v, id=%q, revision=%q)", err, entry.ID, entry.Revision)
+	}
+	return entry
+}
+
+func TestLibrarySaveFailureKeepsDraft(t *testing.T) {
+	c := newTestCore(t, newMockDesktop(), newMockEngine())
+	if err := c.DispatchSync(Action{Type: ActionLibrary, LibraryOp: "new_link"}); err != nil {
+		t.Fatal(err)
+	}
+	draft := c.Snapshot().LibrarySheet.Entry
+	draft.Title = "Demo"
+	draft.Template = "https://example.invalid/"
+	// A file in place of a directory fails even when the test runner is elevated.
+	obstruction := filepath.Join(c.opts.Paths.StateDir, "workspace")
+	if err := os.WriteFile(obstruction, []byte("untouched"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	save := Action{Type: ActionLibrary, LibraryOp: "save", Entry: draft}
+	if err := c.DispatchSync(save); err != nil {
+		t.Fatal(err)
+	}
+	vm := libraryResult(t, c)
+	if vm.LibrarySheet == nil || vm.LibrarySheet.Page != "edit" || vm.LibrarySheet.Error != "lib.readonly" || len(vm.Library.Entries) != 0 {
+		t.Fatal("failed write was not reported to the current editor")
+	}
+	if b, err := os.ReadFile(obstruction); err != nil || string(b) != "untouched" {
+		t.Fatal("obstruction overwritten", err)
+	}
+	if err := os.Remove(obstruction); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.DispatchSync(save); err != nil {
+		t.Fatal(err)
+	}
+	if got := committedEntry(t, c); got.Template != draft.Template || got.Title != draft.Title {
+		t.Fatal("retry lost draft")
+	}
+}
+
 func TestLibraryFavoriteAndRelocation(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "我的报告.txt")
@@ -43,8 +121,7 @@ func TestLibraryFavoriteAndRelocation(t *testing.T) {
 	draft.Aliases = []string{"baogao"}
 	draft.Pinned = true
 	do(Action{Type: ActionLibrary, LibraryOp: "save", Entry: draft})
-	waitUntil(t, time.Second, func() bool { return len(c.Snapshot().Library.Entries) == 1 })
-	saved := c.Snapshot().Library.Entries[0]
+	saved := committedEntry(t, c)
 	if !saved.Pinned || saved.Target != path || saved.Identity == "" {
 		t.Fatal(saved)
 	}
@@ -55,15 +132,16 @@ func TestLibraryFavoriteAndRelocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	do(Action{Type: ActionLibrary, LibraryOp: "run", Entry: saved})
-	waitUntil(t, time.Second, func() bool { s := c.Snapshot().LibrarySheet; return s != nil && s.Error == "lib.relocate" })
+	if sheet := libraryResult(t, c).LibrarySheet; sheet == nil || sheet.Error != "lib.relocate" {
+		t.Fatal("replacement did not require relocation")
+	}
 	do(Action{Type: ActionLibrary, LibraryOp: "save", Entry: saved, NativeRoot: path + ".old"})
-	waitUntil(t, time.Second, func() bool { return c.Snapshot().Library.Entries[0].Target == path+".old" })
-	next := c.Snapshot().Library.Entries[0]
-	if next.ID != saved.ID || next.Revision == saved.Revision {
+	next := committedEntry(t, c)
+	if next.ID != saved.ID || next.Revision == saved.Revision || next.Target != path+".old" || next.Identity != saved.Identity {
 		t.Fatal(next)
 	}
 	do(Action{Type: ActionLibrary, LibraryOp: "run", Entry: next})
-	waitUntil(t, time.Second, func() bool { return !c.Snapshot().CommandBusy })
+	libraryResult(t, c)
 	desk.mu.Lock()
 	defer desk.mu.Unlock()
 	if len(desk.openedPaths) != 1 || desk.openedPaths[0] != path+".old" {
@@ -89,8 +167,7 @@ func TestSavedSearchScopeAndOptions(t *testing.T) {
 	dispatch(Action{Type: ActionLibrary, LibraryOp: "save_query"})
 	draft := c.Snapshot().LibrarySheet.Entry
 	dispatch(Action{Type: ActionLibrary, LibraryOp: "save", Entry: draft})
-	waitUntil(t, time.Second, func() bool { return len(c.Snapshot().Library.Entries) == 1 })
-	entry := c.Snapshot().Library.Entries[0]
+	entry := committedEntry(t, c)
 	dispatch(Action{Type: ActionCloseModal})
 	dispatch(Action{Type: ActionSetQuery, Query: "other"})
 	dispatch(Action{Type: ActionLibrary, LibraryOp: "run", Entry: entry})

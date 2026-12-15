@@ -56,6 +56,33 @@ UninstallIcon "${ICON_PATH}"
 !insertmacro MUI_LANGUAGE "English"
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
+; A quit message is asynchronous. Probe existing files without truncating
+; them. Windows rejects GENERIC_WRITE while an executable is still mapped.
+; Never start deleting files, removing shortcuts or replacing the launcher
+; while an old GUI, CLI or helper is still using this installation.
+!macro WaitForMenuImage image
+  ${If} ${FileExists} "$INSTDIR\${image}"
+    StrCpy $2 120
+    ${Do}
+      System::Call 'kernel32::CreateFileW(w "$INSTDIR\${image}", i 0x40000000, i 7, p 0, i 3, i 0, p 0) p.r1'
+      ${If} $1 P<> -1
+        System::Call 'kernel32::CloseHandle(p r1)'
+        ${ExitDo}
+      ${EndIf}
+      ${IfNot} ${FileExists} "$INSTDIR\${image}"
+        ${ExitDo}
+      ${EndIf}
+      IntOp $2 $2 - 1
+      ${If} $2 == 0
+        MessageBox MB_OK|MB_ICONSTOP "Cannot replace ${image}. Close DeziroMenu and check file permissions before trying again." /SD IDOK
+        SetErrorLevel 3
+        Abort
+      ${EndIf}
+      Sleep 100
+    ${Loop}
+  ${EndIf}
+!macroend
+
 ; Do this only when the user actually installs into the registered
 ; directory or uninstalls. Cancelling the wizard must not stop anything.
 !macro CloseLauncher
@@ -65,8 +92,10 @@ UninstallIcon "${ICON_PATH}"
     nsExec::ExecToStack /TIMEOUT=4000 '"$INSTDIR\deziromenu.exe" --quit-installation "$INSTDIR\deziromenu.exe"'
     Pop $0
     Pop $1
-    Sleep 450
   ${EndIf}
+  !insertmacro WaitForMenuImage "deziromenu.exe"
+  !insertmacro WaitForMenuImage "deziromenuctl.exe"
+  !insertmacro WaitForMenuImage "deziromenu-worker.exe"
 !macroend
 
 ; The installer may be upgrading an older, still-running controller. Windows allows an image to
@@ -179,9 +208,9 @@ Section -ExplorerCleanup
 SectionEnd
 
 Section "Uninstall"
+  !insertmacro CloseLauncher
   DeleteRegKey HKCU "Software\Classes\Directory\shell\DeziroMenu.Search"
   DeleteRegKey HKCU "Software\Classes\Directory\Background\shell\DeziroMenu.Search"
-  !insertmacro CloseLauncher
   ; Remove binaries, shortcuts, and autostart ONLY.
   ; Preserves %LOCALAPPDATA%\DeziroMenu user data by default and NEVER touches indexed user files (Spec §14.3).
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "DeziroMenu"

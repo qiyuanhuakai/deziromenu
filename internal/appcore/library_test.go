@@ -189,3 +189,34 @@ func TestBookmarksRequireLivePreview(t *testing.T) {
 		t.Fatal("did not publish reviewed private entry")
 	}
 }
+
+func TestPreviewTracksRevisionAndRejectsReplacedObject(t *testing.T) {
+	item := transferItem(filepath.Join(t.TempDir(), "preview.txt"), false)
+	item.TargetRef.FileRef.OpaqueObjectID = "object-A"
+	c := &Core{loopCtx: t.Context(), vm: ViewModel{ActiveView: ViewLauncher, Surface: model.SurfaceSearch, Preview: &PreviewPanel{}, SelectedResultID: item.ResultID, FlatResults: []model.SearchItem{item}}}
+	defer c.cancelPreviewLocked()
+	c.syncPreviewLocked()
+	before := c.preview.seq
+	c.preview.timer.Stop()
+	c.syncPreviewLocked()
+	if c.preview.seq != before {
+		t.Fatal("unchanged metadata restarted preview")
+	}
+	item.TargetRef.FileRef.FileVersion.ModTimeUnixNano = 99
+	c.syncPreviewLocked()
+	c.preview.timer.Stop()
+	if c.preview.seq == before || c.finishPreviewLocked(internalEvent{previewSeq: before}) {
+		t.Fatal("previous revision accepted")
+	}
+	c.vm.FlatResults[0].Offline = true
+	c.syncPreviewLocked()
+	if c.vm.Preview == nil || c.vm.Preview.Error == "" || c.preview.timer != nil {
+		t.Fatal("retained offline contents")
+	}
+	c.vm.FlatResults[0].Offline = false
+	item.TargetRef.FileRef.OpaqueObjectID = "object-B"
+	c.syncPreviewLocked()
+	if c.vm.Preview != nil || c.preview.timer != nil {
+		t.Fatal("opened new object without explicit selection")
+	}
+}

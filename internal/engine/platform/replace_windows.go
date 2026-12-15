@@ -13,12 +13,16 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func replacementEvent(exe string) *uint16 {
+func installationDir(exe string) string {
 	dir := filepath.Dir(exe)
 	if full, e := filepath.EvalSymlinks(dir); e == nil {
 		dir = full
 	}
-	key := sha256.Sum256([]byte(strings.ToLower(dir)))
+	return strings.ToLower(dir)
+}
+
+func replacementEvent(exe string) *uint16 {
+	key := sha256.Sum256([]byte(installationDir(exe)))
 	p, _ := windows.UTF16PtrFromString(fmt.Sprintf("Local\\DeziroMenu-Replace-%x", key[:16]))
 	return p
 }
@@ -58,11 +62,16 @@ func watchInstallation(exe string) (context.Context, context.CancelFunc) {
 // directory, including when there is no running primary menu instance.
 func NotifyReplacement(target string) {
 	exe, e := os.Executable()
-	if e != nil || !strings.EqualFold(filepath.Clean(target), filepath.Clean(exe)) {
+	if e != nil || !sameInstallationImage(target, exe) {
 		return
 	}
 	signalReplacement(exe)
 }
+func sameInstallationImage(target, exe string) bool {
+	return filepath.IsAbs(target) && strings.EqualFold(filepath.Base(target), filepath.Base(exe)) &&
+		installationDir(target) == installationDir(exe)
+}
+
 func signalReplacement(exe string) {
 	h, e := windows.OpenEvent(windows.EVENT_MODIFY_STATE, false, replacementEvent(exe))
 	if e == nil {

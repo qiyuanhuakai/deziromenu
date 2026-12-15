@@ -25,18 +25,25 @@ function Test-MenuProfile([string]$Operation) {
     if ($LASTEXITCODE) { throw "Legacy profile $Operation failed" }
 }
 
+function Get-MenuProcessNames {
+    Get-Process -Name deziromenu,deziromenud,deziromenuctl,deziromenu-worker,seekfs -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -and (Split-Path -Parent $_.Path) -eq $target } |
+        ForEach-Object { "$($_.Name) pid $($_.Id)" }
+}
+
 function Uninstall-MenuTestPackage {
     $uninstall = Start-Process -WindowStyle Hidden -FilePath "$target\Uninstall.exe" -ArgumentList "/S _?=$target" -PassThru
-    if (!$uninstall.WaitForExit(60000) -or $uninstall.ExitCode) { throw 'Silent uninstall failed' }
-    foreach ($file in 'deziromenu-worker.exe','docs\plugin-sdk\README.md','deziromenu.exe','deziromenuctl.exe') {
-        if (Test-Path -LiteralPath "$target\$file") { throw "Installed file still present $file" }
+    if (!$uninstall.WaitForExit(60000) -or $uninstall.ExitCode) { throw "Silent uninstall failed code $($uninstall.ExitCode), processes $(Get-MenuProcessNames)" }
+    foreach ($file in 'deziromenu-worker.exe','docs\plugin-sdk\README.md','deziromenud.exe','seekfs.exe','deziromenu.exe','deziromenuctl.exe') {
+        if (Test-Path -LiteralPath "$target\$file") { throw "Installed file still present $file, processes $(Get-MenuProcessNames)" }
     }
+    if (Get-MenuProcessNames) { throw 'Uninstall left processes running' }
     Test-MenuProfile verify
 }
 
 function Install-MenuTestPackage([string]$Path,[string]$ExpectedVersion) {
     $process = Start-Process -WindowStyle Hidden -FilePath $Path -ArgumentList "/S /D=$target" -PassThru
-    if (!$process.WaitForExit(60000) -or $process.ExitCode -ne 0) { throw "Installer failed for $ExpectedVersion" }
+    if (!$process.WaitForExit(60000) -or $process.ExitCode -ne 0) { throw "Installer failed for $ExpectedVersion code $($process.ExitCode), processes $(Get-MenuProcessNames)" }
     if ((Get-Item "$target\deziromenu.exe").VersionInfo.ProductVersion -cne $ExpectedVersion) { throw 'Installed product version mismatch' }
     $v = (& "$target\deziromenuctl.exe" --version --json | ConvertFrom-Json)
     if ($LASTEXITCODE -or $v.app_version -cne $ExpectedVersion) { throw "CLI mismatch $($v | ConvertTo-Json)" }
@@ -113,6 +120,18 @@ try {
 } finally {
     if (!$stdio.HasExited) { $stdio.Kill($true) }
     $stdio.Dispose()
+}
+Test-MenuProfile verify
+# A locked image must fail the upgrade before it replaces the other
+# binaries or deletes any settings. Hold a read-only handle like a scanner.
+$busy = [IO.File]::OpenRead("$target\deziromenu-worker.exe")
+try {
+    $oldTime = (Get-Item -LiteralPath "$target\deziromenu.exe").LastWriteTimeUtc
+    $attempt = Start-Process -WindowStyle Hidden -FilePath $setup.FullName -ArgumentList "/S /D=$target" -PassThru
+    if (!$attempt.WaitForExit(60000) -or $attempt.ExitCode -ne 3) { throw "Busy installation was not refused $($attempt.ExitCode)" }
+    if ((Get-Item -LiteralPath "$target\deziromenu.exe").LastWriteTimeUtc -ne $oldTime) { throw 'Launcher replaced during blocked update' }
+} finally {
+    $busy.Dispose()
 }
 Test-MenuProfile verify
 Uninstall-MenuTestPackage

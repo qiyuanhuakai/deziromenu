@@ -240,6 +240,10 @@ func main() {
 	}
 	if flags.quitInstallation != "" {
 		platform.NotifyReplacement(flags.quitInstallation)
+		if runtime.GOOS == "windows" && !flags.showVersion {
+			// No profile access, lock handoff or UAC on installer requests.
+			return
+		}
 	}
 	if flags.showVersion {
 		v := model.CurrentVersionInfo()
@@ -1150,9 +1154,10 @@ func main() {
 		}
 	})
 
-	// Linux package tools replace the executable without forwarding a
-	// second-instance message. Reuse the normal orderly desktop shutdown.
-	if runtime.GOOS == "linux" {
+	// Watch our own installation even with a hidden window, portable
+	// profile, or no single-instance socket. On Windows the installer
+	// signals the directory, on Linux the package manager replaces our inode.
+	if flags.smokeCapture == "" {
 		installation, stop := platform.InstallationContext()
 		defer stop()
 		detach := context.AfterFunc(installation, func() {

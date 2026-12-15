@@ -1,10 +1,12 @@
 package mygoui
 
 import (
+	"testing"
+
 	"github.com/egoist/mygo/ui"
 	"github.com/qiyuanhuakai/deziromenu/internal/appcore"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
-	"testing"
+	"github.com/qiyuanhuakai/deziromenu/internal/worker"
 )
 
 func TestActionSheetKeyboardAndCompact(t *testing.T) {
@@ -48,4 +50,43 @@ func TestActionSheetKeyboardAndCompact(t *testing.T) {
 	if lui.HasOpenContextMenu() || core.Snapshot().RawQuery != "> core.version" {
 		t.Fatal("escape order")
 	}
+}
+
+func TestHiddenPanelReleasesTransientContent(t *testing.T) {
+	core := newTestCore(t)
+	l := NewLauncherUI(core, HostHooks{})
+	t.Cleanup(l.Close)
+	tt := ui.NewTester(l.Render, 920, 640)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+	old := core.Snapshot()
+	old.Preview = &appcore.PreviewPanel{Data: &worker.Preview{Kind: "image", Image: make([]byte, 384*384*4)}}
+	old.LibrarySheet = &appcore.LibrarySheet{Preview: "confidential"}
+	old.ExtensionSheet = &appcore.ExtensionSheet{}
+	old.Modal = appcore.ModalLibrary
+	old.CommandMode = true
+	old.RawQuery = "> private argument"
+	l.vm.Set(&old)
+	l.previewSig.Set(old.Preview)
+	l.libraryDraft = &libraryDraft{}
+	l.extensionDraft = &extensionDraft{}
+	late := old
+	late.Revision += 100
+	late.StructuralRevision += 100
+	l.queueView(late)
+	l.NotifyHidden()
+	l.applySnapshotOnUI(late)
+	tt.Frame()
+	vm := l.vm.Peek()
+	if vm.Modal != appcore.ModalNone || vm.CommandMode || vm.RawQuery != "" || vm.Preview != nil || vm.ExtensionSheet != nil || vm.LibrarySheet != nil || l.libraryDraft != nil || l.extensionDraft != nil || l.previewSig.Peek() != nil || l.pendingView.Load() != nil {
+		t.Fatal("hidden window retained transient data")
+	}
+	if old.Preview == nil || old.LibrarySheet == nil {
+		t.Fatal("mutated a shared snapshot")
+	}
+	l.NotifyShown()
+	if e := core.DispatchSync(appcore.Action{Type: appcore.ActionSetQuery, Query: "> core.version"}); e != nil {
+		t.Fatal(e)
+	}
+	waitForCond(t, tt, "resume", func() bool { return l.vm.Peek().RawQuery == "> core.version" })
 }

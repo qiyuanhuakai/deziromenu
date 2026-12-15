@@ -89,6 +89,7 @@ type LauncherUI struct {
 	// MyGo reactive signals (written ONLY on the UI thread)
 	vm           *ui.Signal[*appcore.ViewModel]
 	previewSig   *ui.Signal[*appcore.PreviewPanel]
+	pendingView  atomic.Pointer[appcore.ViewModel]
 	shellKey     *ui.Signal[string] // structural key: ONLY changes on view/theme/locale/material changes (prevents Settings ScrollView reset!)
 	queryText    *ui.Signal[string]
 	lpFilterText *ui.Signal[string]
@@ -422,6 +423,7 @@ func NewLauncherUI(core *appcore.Core, hooks HostHooks) *LauncherUI {
 // unsubscribes AppCore snapshots and blocks off-thread signal writes until Render() mounts the new window!
 func (l *LauncherUI) ResetWindowBinding() {
 	l.destroyedWindow.Store(true)
+	l.pendingView.Store(nil)
 	l.mu.Lock()
 	unsub := l.unsub
 	l.unsub = nil
@@ -557,6 +559,35 @@ func (l *LauncherUI) NotifyShown() {
 func (l *LauncherUI) ReleaseHiddenResources() {
 	l.CloseAllContextMenus()
 	l.textures.ReleaseAll()
+	// NotifyHidden runs on the window thread, before a possible destroy.
+	// The hidden subscriber intentionally skips subsequent snapshots, so
+	// it cannot release an old preview, form or command argument for us.
+	l.pendingView.Store(nil)
+	l.previewSig.Set(nil)
+	l.extensionDraft = nil
+	l.libraryDraft = nil
+	old := l.vm.Peek()
+	if old == nil || old.Preview == nil && old.ExtensionSheet == nil && old.LibrarySheet == nil && old.FolderSheet == nil && !old.CommandMode && !old.FileSelectMode {
+		return
+	}
+	cp := *old
+	cp.Preview, cp.ExtensionSheet, cp.LibrarySheet, cp.FolderSheet = nil, nil, nil, nil
+	cp.SelectedFiles, cp.FileSelectMode = nil, false
+	switch cp.Modal {
+	case appcore.ModalLibrary, appcore.ModalExtensions, appcore.ModalFolderTools, appcore.ModalOpenFiles:
+		cp.Modal = appcore.ModalNone
+	}
+	if cp.CommandMode {
+		cp.CommandMode, cp.CommandBusy, cp.IsEmptyInput = false, false, true
+		cp.RawQuery, cp.SelectedResultID = "", ""
+		cp.ParsedQuery = model.QueryAST{}
+		cp.CommandResults, cp.FlatResults = nil, nil
+		l.syncingQuery = true
+		l.queryText.Set("")
+		l.syncingQuery = false
+	}
+	l.vmInitialized = false
+	l.vm.Set(&cp)
 }
 
 // NotifyHidden updates local visibility, stops transient work, and releases GPU icon textures (Spec §9.3, REG-042).
@@ -636,6 +667,7 @@ func (l *LauncherUI) GPUTextureBytes() int64 {
 // Close unsubscribes from AppCore, cancels pending slider timers, and releases cached GPU textures.
 func (l *LauncherUI) Close() {
 	l.visible.Store(false)
+	l.pendingView.Store(nil)
 	l.cancelIconLoads()
 	l.sliderTimersMu.Lock()
 	for k, tm := range l.sliderTimers {
@@ -706,15 +738,7 @@ func (l *LauncherUI) Render() {
 	l.mu.Lock()
 	l.uiCtx = c
 	if l.unsub == nil {
-		l.unsub = l.core.Subscribe(func(snap appcore.ViewModel) {
-			if !l.visible.Load() {
-				return
-			}
-			cp := snap
-			l.postUI(func() {
-				l.applySnapshotOnUI(cp)
-			})
-		})
+		l.unsub = l.core.Subscribe(l.queueView)
 	}
 	l.mu.Unlock()
 
@@ -950,8 +974,28 @@ func (l *LauncherUI) postUI(fn func()) {
 	fn()
 }
 
+// Only one view update needs to wait for the window thread. Keep the
+// latest one, so an input burst cannot queue closures holding old pixels.
+func (l *LauncherUI) queueView(snap appcore.ViewModel) {
+	if !l.visible.Load() || l.destroyedWindow.Load() {
+		return
+	}
+	if l.pendingView.Swap(&snap) != nil {
+		return
+	}
+	if !l.visible.Load() || l.destroyedWindow.Load() {
+		l.pendingView.Store(nil)
+		return
+	}
+	l.postUI(func() {
+		if latest := l.pendingView.Swap(nil); latest != nil {
+			l.applySnapshotOnUI(*latest)
+		}
+	})
+}
+
 func (l *LauncherUI) applySnapshotOnUI(snap appcore.ViewModel) {
-	if snap.Revision < l.lastRev {
+	if !l.visible.Load() || snap.Revision < l.lastRev {
 		return
 	}
 	l.textures.setBudget(textureBudget(snap))
@@ -988,6 +1032,9 @@ func (l *LauncherUI) applySnapshotOnUI(snap appcore.ViewModel) {
 		l.lastHideSeq = snap.PanelHideSeq
 		if l.hooks.OnHidePanel != nil {
 			l.hooks.OnHidePanel()
+			if !l.visible.Load() {
+				return
+			}
 		}
 	}
 

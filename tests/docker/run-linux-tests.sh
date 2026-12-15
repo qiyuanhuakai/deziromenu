@@ -28,7 +28,7 @@ cd "$WORK"
 export GOTOOLCHAIN=local
 bash tests/docker/check-versions.sh
 echo "[1] vet and race, profile=$TEST_PROFILE display=$TEST_DISPLAY"
-packages=(./internal/... ./cmd/... ./tests/integration/...)
+packages=(./internal/... ./cmd/... ./tests/integration/... ./tests/desktop/...)
 go vet -tags mygo_nowebview "${packages[@]}"
 args=()
 if [[ $TEST_PROFILE == quick ]]; then args+=(-short); fi
@@ -120,6 +120,7 @@ fi
 export BIN_DIR
 timeout 15s python3 tests/docker/cli-replace.py
 go build -tags mygo_nowebview -o "$BIN_DIR/transfer" ./tests/desktop/transfer
+go build -tags mygo_nowebview -o "$BIN_DIR/workflow" ./tests/desktop/workflow
 export GSK_RENDERER=cairo LIBGL_ALWAYS_SOFTWARE=1 GTK_A11Y=none
 if [[ $TEST_DISPLAY != wayland ]]; then
   for pkg in linux taskbar; do

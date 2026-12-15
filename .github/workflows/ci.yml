@@ -55,10 +55,10 @@ jobs:
           if ($LASTEXITCODE) { throw 'Stale PKGBUILD. Run go run ./scripts/version.go -sync' }
 
       - name: Run go vet (Windows)
-        run: go vet -tags mygo_nowebview ./internal/... ./cmd/... ./tests/integration/...
+        run: go vet -tags mygo_nowebview ./internal/... ./cmd/... ./tests/integration/... ./tests/desktop/...
 
       - name: Run full -race test suite + i18n AST audit + historical REG regressions
-        run: go test -race -count=1 -tags mygo_nowebview ./internal/... ./cmd/... ./tests/integration/...
+        run: go test -race -count=1 -tags mygo_nowebview ./internal/... ./cmd/... ./tests/integration/... ./tests/desktop/...
 
       - name: Verify file references across two independent native Windows processes
         env:
@@ -67,6 +67,11 @@ jobs:
 
       - name: Stage Windows amd64 and arm64 applications and check architecture and PE resources with verify_winres.go
         run: .\packaging\windows\build-installer.ps1 -StageOnly
+
+      - name: Exercise scoped search, selection, preview and reopen with staged binaries
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: .\tests\release\windows-workflow.ps1
 
       - name: Upload staging files for packaging
         if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')

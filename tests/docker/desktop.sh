@@ -35,4 +35,8 @@ if not (50<=size('11-compact.png')[1]<150 and size('12-commands.png')[1]>=500):
 PY
 timeout 15s python3 tests/docker/cli-replace.py desktop
 timeout 35s bash tests/docker/menu.sh
+DEZIROMENU_SMOKE_DRAG=1 ARTIFACTS="$out" timeout -k 3s 55s "$BIN_DIR/workflow"
+for file in 24-preview-text.png 25-preview-image.png 26-jump.png 27-reopen.png 28-quicklink.png 29-snippet.png 30-bookmarks.png 31-script.png; do
+  test "$(stat -c %s "$out/$file")" -gt 1024
+done
 if [[ $GDK_BACKEND == x11 ]];then bash tests/docker/transfer.sh;fi

@@ -39,9 +39,35 @@ func (n nativePreview) Preview(ctx context.Context, job worker.Job) (*worker.Pre
 }
 func (c *Core) previewProvider(meta FileMetadata) PreviewProvider { return nativePreview{c.workers} }
 
+// A file can change without changing its result ID (a path-based key).
+// Compare the indexed revision without doing any filesystem I/O on ticks.
+type previewKey struct {
+	id, path, object string
+	kind             model.SearchItemKind
+	version          model.FileVersion
+	unavailable      bool
+}
+
+func previewTarget(it model.SearchItem, path string) previewKey {
+	k := previewKey{id: it.ResultID, path: path, kind: it.Kind, unavailable: it.Stale || it.Offline || it.Unavailable}
+	if ref := it.TargetRef.FileRef; ref != nil {
+		k.object = ref.OpaqueObjectID
+		k.version = ref.FileVersion
+		k.unavailable = k.unavailable || ref.IsOffline || ref.IsSymlink
+	}
+	if !k.version.SizeKnown && it.SizeBytes != nil {
+		k.version.SizeKnown = true
+		k.version.SizeBytes = *it.SizeBytes
+	}
+	if k.version.ModTimeUnixNano == 0 && it.ModTime != nil {
+		k.version.ModTimeUnixNano = it.ModTime.UnixNano()
+	}
+	return k
+}
+
 type previewState struct {
 	provider PreviewProvider
-	key      string
+	key      previewKey
 	seq      uint64
 	stop     context.CancelFunc
 	timer    *time.Timer
@@ -114,16 +140,25 @@ func (c *Core) syncPreviewLocked() {
 		return
 	}
 	s := &c.preview
-	key := it.ResultID + "\x00" + path
+	key := previewTarget(it, path)
 	if s.key == key {
 		return
 	}
-	if s.key != "" {
+	if s.key.id != "" {
+		replaced := s.key.id == key.id && (s.key.path != key.path || s.key.object != "" && s.key.object != key.object)
 		c.cancelPreviewLocked()
+		if replaced {
+			// A new object at the old path needs a fresh explicit action.
+			return
+		}
 	}
 	s.key = key
 	seq, list, provider := s.seq, s.folder, s.provider
 	c.vm.Preview = &PreviewPanel{Target: it.ResultID, Path: path, Folder: it.Kind == model.ItemKindFolder}
+	if key.unavailable {
+		c.vm.Preview.Error = "unavailable"
+		return
+	}
 	if provider != nil {
 		c.vm.Preview.Plugin = provider.Describe().ID
 	}

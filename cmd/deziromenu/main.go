@@ -1318,6 +1318,39 @@ func runSmokeCapture(outDir string, win *mygo.Window, core *appcore.Core, uiCtrl
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionExtension, Extension: appcore.ExtensionAction{Op: "new"}})
 	capture("19-script.png")
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionCloseModal})
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionExtension, Extension: appcore.ExtensionAction{Op: "access"}})
+	capture("20-access.png")
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionCloseModal})
+	if dir, err := os.MkdirTemp("", "deziromenu-smoke-"); err == nil {
+		defer os.RemoveAll(dir)
+		export := filepath.Join(dir, "bookmarks.html")
+		data := `<!DOCTYPE NETSCAPE-Bookmark-file-1><DL><DT><H3>工作</H3><DL>
+			<DT><A HREF="https://example.org/docs">项目文档</A>
+			<DT><A HREF="https://example.org/docs">重复项</A>
+			<DT><A HREF="https://example.net/?q=private">私密查询</A>
+			<DT><A HREF="file:///invalid">忽略</A></DL></DL>`
+		_ = os.WriteFile(export, []byte(data), 0600)
+		_ = os.Mkdir(filepath.Join(dir, "近期项目"), 0700)
+		_ = core.DispatchSync(appcore.Action{Type: appcore.ActionLibrary, LibraryOp: "list"})
+		_ = core.DispatchSync(appcore.Action{Type: appcore.ActionLibrary, LibraryOp: "review_bookmarks", ImportPath: export, LibraryFrom: core.Snapshot().LibrarySheet})
+		capture("21-bookmarks.png")
+		if sheet := core.Snapshot().LibrarySheet; sheet == nil || sheet.Bookmarks == nil || sheet.Bookmarks.Added != 2 {
+			log.Print("smoke-capture bookmarks failed")
+		}
+		_ = core.DispatchSync(appcore.Action{Type: appcore.ActionCloseModal})
+		_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSearchDirectory, NativeRoot: dir, Query: "a"})
+		for until := time.Now().Add(3 * time.Second); core.Snapshot().DirectoryState == appcore.LocationPending && time.Now().Before(until); {
+			time.Sleep(20 * time.Millisecond)
+		}
+		_ = core.DispatchSync(appcore.Action{Type: appcore.ActionFolderTools, FolderOp: "browse", NativeRoot: dir})
+		capture("22-folder.png")
+		if sheet := core.Snapshot().FolderSheet; sheet == nil || len(sheet.Entries) != 2 {
+			log.Print("smoke-capture folder failed")
+		}
+		_ = core.DispatchSync(appcore.Action{Type: appcore.ActionCloseModal})
+		_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSearchDirectory, Query: "a"})
+		_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetScope, Scope: model.ScopeAll})
+	}
 	prevOpacity := core.Snapshot().Opacity
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetOpacity, Opacity: 0})
 	capture("01b-glass-transparent.png")

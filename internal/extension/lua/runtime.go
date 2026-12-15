@@ -74,7 +74,7 @@ func Run(ctx context.Context, method string, j worker.Job, host worker.Broker) (
 	default:
 		return out, command.ErrUnsupported
 	}
-	vm := lua.New(lua.WithLibs(lua.LibBase|lua.LibString|lua.LibUTF8|lua.LibTable|lua.LibMath), lua.WithNoEnv(), lua.WithContext(ctx), lua.WithMemoryLimit(16<<20), lua.WithInstructionLimit(500_000), lua.WithOutput(io.Discard), lua.WithErrorOutput(io.Discard))
+	vm := lua.New(lua.WithLibs(lua.LibBase|lua.LibString|lua.LibUTF8|lua.LibTable|lua.LibMath), lua.WithNoEnv(), lua.WithContext(ctx), lua.WithMemoryLimit(worker.LuaBudgetBytes), lua.WithInstructionLimit(worker.LuaInstructions), lua.WithOutput(io.Discard), lua.WithErrorOutput(io.Discard))
 	defer vm.Close()
 	for _, k := range []string{"load", "loadfile", "dofile", "print", "warn", "collectgarbage", "getmetatable", "setmetatable"} {
 		vm.SetGlobal(k, lua.Nil())
@@ -211,6 +211,9 @@ func Run(ctx context.Context, method string, j worker.Job, host worker.Broker) (
 }
 
 func runtimeError(e error) error {
+	if strings.Contains(e.Error(), "TOOL_UNAVAILABLE") {
+		return errors.New("TOOL_UNAVAILABLE")
+	}
 	if errors.Is(e, lua.ErrInstructionLimit) || strings.Contains(e.Error(), "memory") || strings.Contains(e.Error(), "instruction limit") {
 		return command.ErrLimit
 	}

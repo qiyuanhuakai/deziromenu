@@ -33,7 +33,7 @@
 | `ui.render`、`storage.private` | 基础能力，省略或 `invocation` |
 | `open.url`、`open.app`、`search.apps`、`clipboard.read`、`clipboard.write`、`mcp.expose` | 省略或 `invocation`。各能力单独授权 |
 | `fs.read`、`open.file`、`search.files`、`search.content` | `selected_directory` 或 `selected_file`。索引查询需要目录授权 |
-| `process.run` | `configured_tool`。须在宿主配置工具，不能直接传入可执行文件 |
+| `process.run` | `configured_tool`。仅限菜单中用户明确选择并授权的 `git --version`，须核验执行文件身份与 SHA-256 |
 
 ## 归档规则
 

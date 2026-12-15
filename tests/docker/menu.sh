@@ -3,7 +3,7 @@
 set -euo pipefail
 root=$(mktemp -d)
 ctl=("$BIN_DIR/deziromenuctl" --json --portable "$root")
-for example in local-text greetings projects text-preview; do
+for example in local-text greetings projects text-preview git-version; do
   "${ctl[@]}" plugins validate "docs/plugin-sdk/examples/$example" | grep -Fq "example.$example"
 done
 if "${ctl[@]}" commands list >"$root/out" 2>"$root/error"; then

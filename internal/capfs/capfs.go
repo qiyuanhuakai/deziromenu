@@ -72,6 +72,29 @@ func below(name, root string) bool {
 }
 
 func Capture(path string, protected []string) (Scope, error) {
+	return capture(path, protected, false)
+}
+
+// OpenGit is only for the host's fixed git --version adapter. Git for
+// Windows installs multiple hard links to the same executable. The
+// caller pins its SHA-256 separately. Never use this exception for reads.
+func OpenGit(name string, protected []string) (Scope, *os.File, error) {
+	expected := "git"
+	if runtime.GOOS == "windows" {
+		expected = "git.exe"
+	}
+	if filepath.Base(name) != expected {
+		return Scope{}, nil, denied
+	}
+	scope, e := capture(name, protected, true)
+	if e != nil || scope.Directory {
+		return Scope{}, nil, denied
+	}
+	f, _, e := scope.openChecked(name, protected, true)
+	return scope, f, e
+}
+
+func capture(path string, protected []string, tool bool) (Scope, error) {
 	if !local(path) || platform.IsVirtualOrExcludedMount(path) {
 		return Scope{}, denied
 	}
@@ -96,6 +119,9 @@ func Capture(path string, protected []string) (Scope, error) {
 		p = up
 	}
 	s := Scope{Root: path, Directory: id.IsDir, Identity: identity(id)}
+	if tool {
+		return s, nil
+	}
 	if _, err := s.Check(path, protected); err != nil {
 		return Scope{}, err
 	}
@@ -103,6 +129,9 @@ func Capture(path string, protected []string) (Scope, error) {
 }
 
 func (s Scope) open(name string, protected []string) (*os.File, Info, error) {
+	return s.openChecked(name, protected, false)
+}
+func (s Scope) openChecked(name string, protected []string, tool bool) (*os.File, Info, error) {
 	var zero Info
 	if !local(s.Root) || s.Identity == "" || !local(name) || s.Directory && !below(name, s.Root) || !s.Directory && name != s.Root {
 		return nil, zero, denied
@@ -164,7 +193,7 @@ func (s Scope) open(name string, protected []string) (*os.File, Info, error) {
 	}
 	opened, e := f.Stat()
 	check, er := os.Lstat(name)
-	if e != nil || er != nil || !os.SameFile(opened, check) || !opened.IsDir() && !opened.Mode().IsRegular() || !opened.IsDir() && !singleLink(f) {
+	if e != nil || er != nil || !os.SameFile(opened, check) || !opened.IsDir() && !opened.Mode().IsRegular() || !opened.IsDir() && !tool && !singleLink(f) {
 		_ = f.Close()
 		return nil, zero, denied
 	}
@@ -187,6 +216,31 @@ func (s Scope) Read(ctx context.Context, name string, limit int64, protected []s
 	if limit <= 0 || limit > 64<<10 {
 		return "", false, command.ErrLimit
 	}
+	return s.read(ctx, name, limit, protected)
+}
+
+// ReadBookmarks opens exactly the one HTML export selected in the menu.
+// This higher cap is unavailable to plugin and MCP scope reads.
+func ReadBookmarks(ctx context.Context, name string, protected []string) (string, error) {
+	ext := strings.ToLower(filepath.Ext(name))
+	if ext != ".html" && ext != ".htm" {
+		return "", command.ErrUnsupported
+	}
+	scope, err := Capture(name, protected)
+	if err != nil || scope.Directory {
+		return "", denied
+	}
+	data, truncated, err := scope.read(ctx, scope.Root, 8<<20, protected)
+	if err != nil {
+		return "", err
+	}
+	if truncated {
+		return "", command.ErrLimit
+	}
+	return data, nil
+}
+
+func (s Scope) read(ctx context.Context, name string, limit int64, protected []string) (string, bool, error) {
 	if ctx.Err() != nil {
 		return "", false, ctx.Err()
 	}

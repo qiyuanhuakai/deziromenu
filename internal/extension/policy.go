@@ -13,6 +13,7 @@ import (
 
 	"github.com/qiyuanhuakai/deziromenu/internal/capfs"
 	"github.com/qiyuanhuakai/deziromenu/internal/command"
+	"github.com/qiyuanhuakai/deziromenu/internal/gittool"
 	"github.com/qiyuanhuakai/deziromenu/internal/persistence"
 )
 
@@ -68,7 +69,16 @@ func (m *Manager) Change(ctx context.Context, r Change) error {
 		i.Grants = slices.DeleteFunc(i.Grants, func(g Grant) bool { return g.Capability == r.Capability && g.Caller == r.Caller })
 		if r.Duration != Deny {
 			g := Grant{Capability: r.Capability, Caller: r.Caller, Duration: r.Duration}
-			if r.Path != "" {
+			if g.Capability == "process.run" {
+				if g.Caller != command.UI {
+					return command.ErrDenied
+				}
+				var e error
+				g.Scope, g.ToolDigest, e = gittool.Probe(ctx, r.Path, m.protected)
+				if e != nil {
+					return e
+				}
+			} else if r.Path != "" {
 				var e error
 				g.Scope, e = capfs.Capture(r.Path, m.protected)
 				if e != nil {

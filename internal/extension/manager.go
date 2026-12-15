@@ -42,6 +42,7 @@ type Version struct {
 	User     bool     `json:"user_script,omitempty"`
 }
 type Grant struct {
+	ToolDigest string      `json:"tool_sha256,omitempty"`
 	Capability string      `json:"capability"`
 	Caller     string      `json:"caller"`
 	Duration   string      `json:"duration"`
@@ -204,6 +205,14 @@ func validCatalog(c *Catalog, disk bool) bool {
 	return c.validShortcuts()
 }
 func validGrant(man Manifest, g Grant) bool {
+	// An older, inert process grant must never acquire executable
+	// authority as a side effect of upgrading the app.
+	if g.Capability == "process.run" && g.ToolDigest != "" && (g.Caller != command.UI || len(g.ToolDigest) != 64) {
+		return false
+	}
+	if g.Capability != "process.run" && g.ToolDigest != "" {
+		return false
+	}
 	if g.Caller != command.UI && g.Caller != command.CLI && g.Caller != command.MCP {
 		return false
 	}

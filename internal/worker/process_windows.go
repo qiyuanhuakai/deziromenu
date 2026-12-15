@@ -23,6 +23,12 @@ func contain(cmd *exec.Cmd) (func(), func(), error) {
 	var limits windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
 	limits.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | windows.JOB_OBJECT_LIMIT_ACTIVE_PROCESS | windows.JOB_OBJECT_LIMIT_PROCESS_MEMORY
 	limits.BasicLimitInformation.ActiveProcessLimit = 1
+	// The Git-only helper may spawn the selected binary and the Windows
+	// Git launcher may start its native executable. The Lua and preview
+	// workers still cannot create children.
+	if len(cmd.Args) == 2 && cmd.Args[1] == GitVersionMethod {
+		limits.BasicLimitInformation.ActiveProcessLimit = 3
+	}
 	limits.ProcessMemoryLimit = 384 << 20
 	if _, err = windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&limits)), uint32(unsafe.Sizeof(limits))); err != nil {
 		closeJob()

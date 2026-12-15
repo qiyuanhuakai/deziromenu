@@ -89,6 +89,7 @@ type ViewModel struct {
 	ExtensionBusy      bool               `json:"-"`
 	TemplateBusy       bool               `json:"-"`
 	Library            *library.Catalog   `json:"-"`
+	FolderSheet        *FolderSheet       `json:"-"`
 	LibrarySheet       *LibrarySheet      `json:"-"`
 	LibraryBusy        bool               `json:"-"`
 	Preview            *PreviewPanel      `json:"-"`
@@ -382,10 +383,13 @@ type OnboardingInput struct {
 
 // Action is a UI or external command dispatched into AppCore's single-writer event loop.
 type Action struct {
+	FolderOp        string
+	FolderFrom      *FolderSheet    `json:"-"`
 	Extension       ExtensionAction `json:"-"`
 	Body            string          `json:"-"`
 	Input           map[string]any  `json:"-"`
 	LibraryOp       string
+	LibraryFrom     *LibrarySheet `json:"-"`
 	Entry           library.Entry
 	Range, Additive bool
 	Type            ActionType

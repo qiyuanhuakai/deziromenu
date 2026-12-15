@@ -16,6 +16,13 @@ Windows 在安装目录的 `docs\plugin-sdk` 查看这些文件，Linux 在 `/us
 | [greetings](examples/greetings/plugin.toml) | `hello` | 用上下键选择语言，Enter 打开表单，生成问候语。复制需为 UI 单独授权 `clipboard.write` 并确认目标。设置可更改句尾符号 |
 | [projects](examples/projects/plugin.toml) | `proj` | 授予 UI 当前会话的 `fs.read` 目录，进入命令页后输入关键词。只浏览第一层，最多 50 项。连续输入以最后一次结果为准 |
 | [text-preview](examples/text-preview/plugin.toml) | 搜索结果动作 | 对包含测试文件的目录授予 `fs.read`。在 `.txt` 或 `.md` 结果上按 Ctrl+K，选「文本开头」读取至多 4096 字节，选「查看文件名」只显示选中项名称 |
+| [git-version](examples/git-version/plugin.toml) | `gitver` | 选择本机 Git 程序，查询版本，验证独立授权和进程退出 |
+
+## 外部命令示例
+
+安装 `examples/git-version`，启用后进入「权限」，选择 `process.run`。指定信任的本机 Git 可执行文件，例如 Windows 的 `C:\\Program Files\\Git\\cmd\\git.exe` 或 Linux 的 `/usr/bin/git`。选“一次”并授权。此时只检查程序是否可用并记录文件身份和 SHA-256。主动运行 `> gitver` 才会启动 Git。成功时会看到版本文本。未安装或程序已更换时显示 `TOOL_UNAVAILABLE`，重新选择后再授权即可。取消或撤销会停止在途任务。
+
+本版只接受 `menu.process.run {tool="git", args={"--version"}}`，只在菜单交互动作中调用，每次动作至多调用一次。返回 `stdout`、`exit_code` 和 `truncated`。成功输出为单行，限 4 KiB，超限则拒绝。二进制文件限 64 MiB，Git 限时 2 秒，独立助手限时 3 秒。没有脚本解释器、任意参数、继承的用户环境或提权选项。不会通过查询、预览、CLI 或 MCP 调用。外部程序仍有当前用户的操作系统权限，请确认所选程序及其安装目录可信。
 
 ## 全局快捷键
 

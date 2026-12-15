@@ -7,10 +7,15 @@ using System;
 using System.Runtime.InteropServices;
 public static class MenuSelectorTest {
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)] static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string name, string title);
     [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr h, uint msg, UIntPtr key, IntPtr data);
     public static void Press(IntPtr h, int expected, int key) {
         uint pid;
         if (GetWindowThreadProcessId(h, out pid) == 0 || pid != expected) throw new Exception("Selector changed");
+        // The outer window owns the title. MyGo dispatches input only from
+        // its visible native surface, which must still belong to this child.
+        h = FindWindowExW(h, IntPtr.Zero, "MyGoSurface", null);
+        if (h == IntPtr.Zero || GetWindowThreadProcessId(h, out pid) == 0 || pid != expected) throw new Exception("Selector input surface missing");
         if (!PostMessageW(h, 0x100, (UIntPtr)key, (IntPtr)1) ||
             !PostMessageW(h, 0x101, (UIntPtr)key, (IntPtr)unchecked((int)0xc0000001))) throw new Exception("Cannot deliver key");
     }
@@ -49,7 +54,7 @@ function Test-InstalledSelector([string]$Initial, [int[]]$Keys, [int]$ExpectedIn
             [MenuSelectorTest]::Press($window.MainWindowHandle, $window.Id, $key)
             Start-Sleep -Milliseconds 90
         }
-        if (!$cli.WaitForExit(10000)) { throw 'Selector did not exit' }
+        if (!$cli.WaitForExit(10000)) { throw "Selector did not exit for row $ExpectedIndex" }
         $result = $cli.StandardOutput.ReadToEnd()
         if ($ExpectedIndex -lt 0) {
             if ($cli.ExitCode -ne 1 -or $result) { throw 'Cancellation failed' }

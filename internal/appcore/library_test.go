@@ -148,3 +148,44 @@ func TestRapidPreviewCancellationAndClose(t *testing.T) {
 		t.Fatal("stale preview")
 	}
 }
+
+func TestBookmarksRequireLivePreview(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "网站.html")
+	if err := os.WriteFile(path, []byte(`<DL><DT><A HREF="https://example.org/?token=secret">Site</A><DT><A HREF="javascript:alert()">Ignore</A></DL>`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c := newTestCore(t, newMockDesktop(), newMockEngine())
+	do := func(a Action) {
+		t.Helper()
+		if err := c.DispatchSync(a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	do(Action{Type: ActionOpenSearch})
+	review := func() *LibrarySheet {
+		t.Helper()
+		do(Action{Type: ActionLibrary, LibraryOp: "list"})
+		do(Action{Type: ActionLibrary, LibraryOp: "review_bookmarks", LibraryFrom: c.Snapshot().LibrarySheet, ImportPath: path})
+		waitUntil(t, 2*time.Second, func() bool { return !c.Snapshot().LibraryBusy })
+		s := c.Snapshot().LibrarySheet
+		if s == nil || s.Page != "bookmarks" || s.Bookmarks == nil || s.Bookmarks.Added != 1 || s.Bookmarks.Rejected != 1 || len(c.Snapshot().Library.Entries) != 0 {
+			t.Fatalf("review %+v", s)
+		}
+		return s
+	}
+	stale := review()
+	valid := review()
+	if c.DispatchSync(Action{Type: ActionLibrary, LibraryOp: "import_bookmarks", LibraryFrom: stale}) == nil {
+		t.Fatal("stale confirmation accepted")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	do(Action{Type: ActionLibrary, LibraryOp: "import_bookmarks", LibraryFrom: valid})
+	waitUntil(t, 2*time.Second, func() bool { return !c.Snapshot().LibraryBusy })
+	s := c.Snapshot()
+	if len(s.Library.Entries) != 1 || !s.Library.Entries[0].Private() || s.LibrarySheet.Page != "list" {
+		t.Fatal("did not publish reviewed private entry")
+	}
+}

@@ -48,6 +48,8 @@ func (l *LauncherUI) renderModals(c *ui.Context, uk uikit.Kit, kit controls.Kit,
 		modalUK.Confirmation(c, openSig, uikit.ConfirmationOptions{DialogViewOptions: uikit.DialogViewOptions{Title: loc.T("files.open"), CloseLabel: loc.T("nav.close"), Layout: uikit.ConfirmationDialog},
 			Message: loc.Tf("files.confirm", len(vm.SelectedFiles)), CancelLabel: loc.T("modal.cancel"), ConfirmLabel: loc.T("action.open"),
 			Confirm: func() { l.core.Dispatch(appcore.Action{Type: appcore.ActionConfirmOpenFiles}) }})
+	case appcore.ModalFolderTools:
+		l.folderDialog(c, modalUK, loc, openSig, vm)
 	case appcore.ModalAddSource:
 		l.sourceDialog(c, modalUK, loc, openSig, vm)
 	case appcore.ModalRemoveApp:

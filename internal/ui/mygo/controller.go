@@ -2070,6 +2070,9 @@ func (l *LauncherUI) buildItemContextActions(loc i18n.Localizer, item model.Sear
 			label = loc.T("dir.inside")
 		}
 		actions = append(actions, uikit.MenuAction{Label: label, Run: func() { l.dispatchItemAction(item, model.ActionSearchInside, false) }})
+		actions = append(actions, uikit.MenuAction{Label: loc.T("folder.jump"), Run: func() {
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionFolderTools, FolderOp: "jump", ResultID: item.ResultID})
+		}})
 	}
 	if fileResult(item.Kind) || item.Kind == model.ItemKindCommand {
 		actions = append(actions, uikit.MenuAction{Label: loc.T("lib.add"), Run: func() {

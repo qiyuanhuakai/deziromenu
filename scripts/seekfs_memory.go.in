@@ -3,6 +3,7 @@
 package main
 
 import (
+	"os"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -20,7 +21,48 @@ var menuPrivate = envBool("DEZIROMENU_SEEKFS_PRIVATE")
 // document workers without reopening their index or losing queued work.
 var menuReplay struct {
 	sync.Mutex
-	wake chan struct{}
+	wake  chan struct{}
+	lease *time.Timer
+}
+
+// The UI normally pauses replay as soon as it hides. A controller can
+// outlive that UI, or be woken by a one-shot CLI query which has no hide
+// event. Bound the lifetime of live USN work independently of cache
+// release. Never evict pages, stop the process, or defer an initial scan.
+const menuReplayLease = 15 * time.Second
+
+func menuRenewReplayLocked(delay time.Duration) {
+	if menuReplay.lease != nil {
+		menuReplay.lease.Stop()
+		menuReplay.lease = nil
+	}
+	if delay <= 0 || menuReplay.wake != nil {
+		return
+	}
+	var ticket *time.Timer
+	ticket = time.AfterFunc(delay, func() {
+		menuReplay.Lock()
+		defer menuReplay.Unlock()
+		if menuReplay.lease != ticket {
+			return
+		}
+		menuReplay.lease = nil
+		if menuReplay.wake == nil {
+			menuReplay.wake = make(chan struct{})
+		}
+	})
+	menuReplay.lease = ticket
+}
+
+func menuArmJournal(delay time.Duration) {
+	if !menuPrivate || os.Getenv("DEZIROMENU_SEEKFS_VOLUMES") == "" {
+		return
+	}
+	menuReplay.Lock()
+	defer menuReplay.Unlock()
+	if menuReplay.lease == nil {
+		menuRenewReplayLocked(delay)
+	}
 }
 
 func menuSetStandby(on bool) {
@@ -29,6 +71,9 @@ func menuSetStandby(on bool) {
 	}
 	menuReplay.Lock()
 	defer menuReplay.Unlock()
+	if on {
+		menuRenewReplayLocked(0)
+	}
 	if on && menuReplay.wake == nil {
 		menuReplay.wake = make(chan struct{})
 	}
@@ -36,6 +81,11 @@ func menuSetStandby(on bool) {
 		menuCancelRelease()
 		close(menuReplay.wake)
 		menuReplay.wake = nil
+	}
+	if !on && os.Getenv("DEZIROMENU_SEEKFS_VOLUMES") != "" {
+		menuRenewReplayLocked(menuReplayLease)
+	} else if !on {
+		menuRenewReplayLocked(0)
 	}
 }
 func menuWakeChannel() <-chan struct{} {

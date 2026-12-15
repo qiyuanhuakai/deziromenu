@@ -43,6 +43,9 @@ var memoryIntegration []byte
 //go:embed seekfs_volumes.go.in
 var volumeIntegration []byte
 
+//go:embed seekfs_replay.go.in
+var replayIntegration []byte
+
 //go:embed seekfs_service_test.go.in
 var serviceTest []byte
 
@@ -101,6 +104,7 @@ func prepareSource(dest, source string) error {
 		"deziromenu_peak.go":         peakIntegration,
 		"deziromenu_memory.go":       memoryIntegration,
 		"deziromenu_volumes.go":      volumeIntegration,
+		"deziromenu_replay.go":       replayIntegration,
 		"deziromenu_service_test.go": serviceTest,
 	} {
 		compiled, err := format.Source(hook)
@@ -240,6 +244,7 @@ func prepareSource(dest, source string) error {
 			{"if idle > 0 {\n\t\t\tgo serviceIdleMemoryReleaseLoop(s, idle)", "if !menuPrivate && idle > 0 {\n go serviceIdleMemoryReleaseLoop(s, idle)"},
 		},
 		"service_protocol.go": {
+			{"type serviceVolumeIndex struct {", "type serviceVolumeIndex struct {\n menuCascades *menuCascadeBatch"},
 			{"type overlayBaseIDSet struct {", "type overlayBaseIDSet struct {\n menuSorted []int32"},
 			{"type serviceResponse struct {", "type serviceResponse struct {\n MenuStandby bool `json:\"menu_standby,omitempty\"`\n MenuWriting bool `json:\"menu_writing,omitempty\"`\n MenuBusy bool `json:\"menu_busy,omitempty\"`\n MenuTrimCount uint64 `json:\"menu_trim_count,omitempty\"`\n MenuScanned map[string]int64 `json:\"menu_scanned,omitempty\"`"},
 			{"resp.ExecutableHash = executableContentHash(exe)", "if menuPrivate {resp.ExecutableHash=menuImageHash();resp.MenuScanned=menuProgress();resp.MenuStandby=menuWakeChannel()!=nil;resp.MenuTrimCount=menuTrimCount.Load();resp.MenuWriting=menuReaders.Load()>0;resp.MenuBusy=menuMaintaining.Load()>0||serviceActiveQueries.Load()>0}else{resp.ExecutableHash = executableContentHash(exe)}"},
@@ -292,9 +297,16 @@ func prepareSource(dest, source string) error {
                 }`},
 		},
 		"service_runtime.go": {
+			// Grow gradually changed base-ID sets geometrically. Reallocating
+			// every 64 records is quadratic for a large deleted directory.
+			{"grown := make([]uint64, word+1)\n\t\tcopy(grown, set.bits)\n\t\tset.bits = grown", `if menuPrivate {
+				set.bits=append(set.bits,make([]uint64,word+1-len(set.bits))...)
+			} else {
+				grown:=make([]uint64,word+1);copy(grown,set.bits);set.bits=grown
+			}`},
 			{"sortedInt32Snapshot(vol.overlay.tombstone.ids)", "vol.overlay.tombstone.menuSnapshot()"},
 			{"sortedInt32Snapshot(vol.overlay.shadowed.ids)", "vol.overlay.shadowed.menuSnapshot()"},
-			{"func (s *goSearchService) replayVolumeLoop(vol *serviceVolumeIndex) {\n\tbuffer := make([]byte, 4*1024*1024)", "func (s *goSearchService) replayVolumeLoop(vol *serviceVolumeIndex) {\n buffer := make([]byte, menuReplayBufferBytes())"},
+			{"func (s *goSearchService) replayVolumeLoop(vol *serviceVolumeIndex) {\n\tbuffer := make([]byte, 4*1024*1024)", "func (s *goSearchService) replayVolumeLoop(vol *serviceVolumeIndex) {\n menuArmJournal(menuReplayLease)\n buffer := make([]byte, menuReplayBufferBytes())"},
 			// Owned files can advance the journal without changing the search
 			// view. Avoid a dirty fold, a directory delta and a new snapshot.
 			{"vol.applyUSNChanges(changes)\n\t\tvol.checkpoint = appliedCheckpoint", "if !menuPrivate || len(changes) != 0 {vol.applyUSNChanges(changes)}\n vol.checkpoint = appliedCheckpoint"},
@@ -325,6 +337,10 @@ func prepareSource(dest, source string) error {
 			{"indexes, volumes, total, err := loadConfiguredVolumes(s.dbs)", "indexes, volumes, total, err := s.menuLoadVolumes()"},
 		},
 		"service_replay.go": {
+			{"func (vol *serviceVolumeIndex) applyUSNChanges(changes []usnChange) {", `func (vol *serviceVolumeIndex) applyUSNChanges(changes []usnChange) {
+				if menuPrivate && len(changes)>1 {vol.menuCascades=&menuCascadeBatch{}; defer func(){vol.menuCascades=nil}()}`},
+			{"latest := latestOverlaySlotsByFRN(overlay.records)", "latest, candidates := vol.menuCascadeCandidates(deletedFRN)"},
+			{"for frn, slot := range latest {\n\t\tif frn == 0 || frn == deletedFRN {", "for frn, slot := range candidates {\n if frn == 0 || frn == deletedFRN {"},
 			// Use seekfs's existing service test seam for the startup builder too.
 			{`return nil, errors.New("stale index rebuild requires a volume and db path")
 	}

@@ -130,7 +130,7 @@ func (x *Selector) Render() {
 				n := len(x.page.Get().indices)
 				ui.Text(fmt.Sprintf("%d / %d", min(x.current.Get()+1, n), n)).Style(style.TextColor(p.TextMuted), style.FontSize(12))
 			})
-			uk.IconButton(c, "close", x.loc.T("nav.close"), false, false).Key("cancel").OnClick(func() { x.selectIndex(-1) })
+			uk.IconButton(c, "hide", x.loc.T("nav.close"), false, false).Key("cancel").OnClick(func() { x.selectIndex(-1) })
 		})
 		uk.ClipboardSearch(c, uikit.HeaderOptions{Query: x.input, FocusQuery: x.focus, Placeholder: x.loc.T("sel.filter"), OnQueryKey: x.key, OnQueryEdit: func(composing bool) {
 			x.composing = composing

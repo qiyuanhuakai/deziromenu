@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/qiyuanhuakai/deziromenu/internal/capfs"
 	"github.com/qiyuanhuakai/deziromenu/internal/command"
 	"github.com/qiyuanhuakai/deziromenu/internal/engine/platform"
 	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
@@ -24,7 +25,8 @@ const (
 )
 
 type LibrarySheet struct {
-	Preview, Body string `json:"-"`
+	Bookmarks     *library.BookmarkPlan `json:"-"`
+	Preview, Body string                `json:"-"`
 	BodyLoaded    bool
 	Input         map[string]any `json:"-"`
 	Page          string
@@ -33,9 +35,11 @@ type LibrarySheet struct {
 	Error         string
 }
 type libraryReply struct {
-	catalog *library.Catalog
-	entry   library.Entry
-	sheet   *LibrarySheet
+	bookmarks *library.BookmarkPlan
+	review    bool
+	catalog   *library.Catalog
+	entry     library.Entry
+	sheet     *LibrarySheet
 }
 
 func (c *Core) loadLibraryLocked() {
@@ -148,6 +152,8 @@ func (c *Core) libraryActionLocked(a Action) (err error) {
 	case "list", "":
 		c.showLibraryLocked("list", library.Entry{}, "")
 		return nil
+	case "review_bookmarks", "import_bookmarks":
+		return c.bookmarksLocked(a)
 	case "new_link", "new_snippet":
 		kind := library.Quicklink
 		if a.LibraryOp == "new_snippet" {
@@ -315,11 +321,64 @@ func (c *Core) saveLibraryLocked(sheet *LibrarySheet, m library.Mutation) {
 		c.emitInternal(internalEvent{kind: evLibrary, library: r, err: err})
 	}()
 }
+func (c *Core) bookmarksLocked(a Action) error {
+	vm := &c.vm
+	sheet := vm.LibrarySheet
+	if vm.Modal != ModalLibrary || sheet == nil || a.LibraryFrom != sheet {
+		return command.ErrStale
+	}
+	if vm.LibraryBusy {
+		return command.ErrLimit
+	}
+	if vm.Library == nil || vm.Library.ReadOnly {
+		return library.ErrUnavailable
+	}
+	review := a.LibraryOp == "review_bookmarks"
+	if review && (sheet.Page != "list" || !filepath.IsAbs(a.ImportPath)) || !review && (sheet.Page != "bookmarks" || sheet.Bookmarks == nil) {
+		return command.ErrInvalid
+	}
+	current := vm.Library
+	vm.LibraryBusy = true
+	go func() {
+		ctx, cancel := context.WithTimeout(c.loopCtx, 5*time.Second)
+		defer cancel()
+		r := &libraryReply{sheet: sheet, review: review}
+		var err error
+		if review {
+			var data string
+			data, err = capfs.ReadBookmarks(ctx, a.ImportPath, capfs.PrivatePaths(c.opts.Paths))
+			if err == nil {
+				r.bookmarks, err = current.ReviewBookmarks(ctx, data)
+			}
+		} else {
+			r.catalog, err = current.ImportBookmarks(ctx, c.opts.Paths.StateDir, sheet.Bookmarks, a.Enabled)
+		}
+		c.emitInternal(internalEvent{kind: evLibrary, library: r, err: err})
+	}()
+	return nil
+}
+
 func (c *Core) finishLibraryLocked(ev internalEvent) {
 	c.vm.LibraryBusy = false
 	r := ev.library
+	if r.review {
+		// A dismissed or replaced file picker must not open a new modal.
+		if c.vm.Modal != ModalLibrary || c.vm.LibrarySheet != r.sheet {
+			return
+		}
+		if ev.err == nil {
+			c.vm.LibrarySheet = &LibrarySheet{Page: "bookmarks", Bookmarks: r.bookmarks}
+			return
+		}
+	}
 	if ev.err != nil {
 		key := "lib.invalid"
+		if r.review {
+			key = "web.invalid"
+		}
+		if (r.review || r.sheet.Bookmarks != nil) && errors.Is(ev.err, command.ErrLimit) {
+			key = "web.limit"
+		}
 		if errors.Is(ev.err, library.ErrUnavailable) {
 			key = "lib.readonly"
 		}

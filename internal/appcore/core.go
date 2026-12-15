@@ -62,6 +62,7 @@ const (
 	evAppsDiscovered internalEventKind = iota + 1
 	evCommand
 	evDirectory
+	evFolder
 	evPreview
 	evLibrary
 	evExtension
@@ -91,6 +92,7 @@ const (
 )
 
 type internalEvent struct {
+	folder         *folderReply
 	template       *templateReply
 	extension      *extensionReply
 	library        *libraryReply
@@ -183,6 +185,7 @@ type Core struct {
 	selectionAnchor string
 	pendingOpen     []model.SearchItem
 	transferCancel  context.CancelFunc
+	folderCancel    context.CancelFunc
 	directorySeq    uint64
 	directoryStop   context.CancelFunc
 	directoryValid  bool
@@ -695,6 +698,13 @@ func (c *Core) emitInternal(ev internalEvent) {
 }
 
 func (c *Core) publishLocked(structural bool) {
+	if c.vm.Modal != ModalFolderTools && c.vm.FolderSheet != nil {
+		if c.folderCancel != nil {
+			c.folderCancel()
+			c.folderCancel = nil
+		}
+		c.vm.FolderSheet = nil
+	}
 	if c.vm.Modal != ModalExtensions && c.vm.ExtensionSheet != nil {
 		c.closeExtensionsLocked()
 	}
@@ -781,6 +791,9 @@ func (c *Core) handleActionLocked(a Action) error {
 		return nil
 
 	case ActionPanelHidden:
+		if c.vm.Modal == ModalFolderTools {
+			c.vm.Modal = ModalNone
+		}
 		c.deliverPasteLocked()
 		if c.vm.CommandMode {
 			c.vm.RawQuery = ""
@@ -1132,6 +1145,8 @@ func (c *Core) handleActionLocked(a Action) error {
 		c.clearFileSelectionLocked()
 		c.vm.FileSelectMode = a.Enabled
 		return nil
+	case ActionFolderTools:
+		return c.folderToolsLocked(a)
 	case ActionSearchDirectory:
 		return c.searchDirectoryLocked(a.NativeRoot, a.Query, a.Scope)
 	case ActionCommandMode:
@@ -1655,6 +1670,8 @@ func (c *Core) handleInternalEventLocked(ev internalEvent) bool {
 		return true
 	case evPreview:
 		return c.finishPreviewLocked(ev)
+	case evFolder:
+		return c.finishFolderLocked(ev.folder)
 	case evDirectory:
 		if ev.directorySeq != c.directorySeq {
 			return false

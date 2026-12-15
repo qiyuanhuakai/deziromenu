@@ -3,10 +3,11 @@ package appcore
 import (
 	"context"
 	"fmt"
-	"github.com/qiyuanhuakai/deziromenu/internal/command"
 	"strings"
 	"time"
 
+	"github.com/qiyuanhuakai/deziromenu/internal/command"
+	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 	"github.com/qiyuanhuakai/deziromenu/internal/protocol"
 	"github.com/qiyuanhuakai/deziromenu/internal/query"
@@ -310,20 +311,20 @@ func (c *Core) recomputeQueryLocked() {
 		c.vm.Coverage = model.Coverage{
 			Complete: false,
 			State:    model.CoverageUnconfigured,
-			Hint:     "尚未启用内容索引目录，请在设置中选择要索引正文的文件夹",
+			Hint:     i18n.T(c.vm.ActiveLocale, "search.content.unconfigured.desc"),
 		}
-		c.vm.ResultError = model.NewError(model.ErrContentNotConfigured, "尚未配置内容索引目录")
+		c.vm.ResultError = model.NewError(model.ErrContentNotConfigured, i18n.T(c.vm.ActiveLocale, "search.content.unconfigured.title"))
 		c.rebuildFlatResultsLocked()
 		return
 	}
 
 	// 3. Backend availability check: app results in ScopeAll remain usable even if file engine is down (Spec §13.4).
 	if c.engine == nil || !c.vm.BackendConnected {
-		c.vm.ResultError = model.NewError(model.ErrBackendUnavailable, "索引引擎未连接，当前仅应用启动可用")
+		c.vm.ResultError = model.NewError(model.ErrBackendUnavailable, i18n.T(c.vm.ActiveLocale, "error.backend_unavailable"))
 		c.vm.Coverage = model.Coverage{
 			Complete: false,
 			State:    model.CoveragePartialSourceError,
-			Hint:     "正在尝试重新连接索引引擎",
+			Hint:     i18n.T(c.vm.ActiveLocale, "error.backend_unavailable"),
 		}
 		c.rebuildFlatResultsLocked()
 		return

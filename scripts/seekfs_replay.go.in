@@ -1,0 +1,120 @@
+// Per-USN-batch acceleration for the pinned seekfs cascade algorithm.
+package main
+
+// After a complete cascade, only records whose chain crosses a changed
+// FRN can become newly doomed. Track edges backwards through both the
+// overlay and any base parents it touches. Old edges are harmless: this
+// narrows the candidates, the original resolver still checks each one.
+// The writer owns the volume lock and discards the graph before release.
+type menuCascadeBatch struct {
+	latest            map[uint64]int32
+	children          map[uint64][]uint64
+	base              map[uint64]bool
+	lastDeleted       uint64
+	slots, tombstones int
+}
+
+// Keep the auxiliary graph bounded, including for malformed ancestry.
+// Large inputs retain the upstream full scan and exact deletion order.
+const menuGraphLimit = 1 << 17
+
+func (b *menuCascadeBatch) link(v *serviceVolumeIndex, rec CompactRecord) bool {
+	if rec.Deleted || rec.FRN == 0 {
+		return true
+	}
+	child, parent := rec.FRN, rec.ParentFRN
+	for parent != 0 && parent != child {
+		b.children[parent] = append(b.children[parent], child)
+		if _, ok := b.latest[parent]; ok || b.base[parent] {
+			break
+		}
+		if len(b.base) >= menuGraphLimit {
+			return false
+		}
+		b.base[parent] = true
+		id, ok := v.idForFRN(parent)
+		if !ok || id < 0 || id >= v.index.compactRecordCount() {
+			break
+		}
+		child, parent = parent, v.index.compactRecord(id).ParentFRN
+	}
+	return true
+}
+
+func (v *serviceVolumeIndex) menuCascadeCandidates(deleted uint64) (map[uint64]int32, map[uint64]int32) {
+	o, b := v.overlay, v.menuCascades
+	full := func() (map[uint64]int32, map[uint64]int32) {
+		v.menuCascades = nil
+		all := latestOverlaySlotsByFRN(o.records)
+		return all, all
+	}
+	if b == nil || len(o.records) > menuGraphLimit || len(o.records) < b.slots || len(o.tombstone.ids) < b.tombstones {
+		return full()
+	}
+	previous, from, tombs := b.lastDeleted, b.slots, b.tombstones
+	b.lastDeleted, b.slots, b.tombstones = deleted, len(o.records), len(o.tombstone.ids)
+	if b.latest == nil {
+		b.latest = latestOverlaySlotsByFRN(o.records)
+		return b.latest, b.latest
+	}
+	if b.slots == from && b.tombstones == tombs && deleted == previous {
+		return b.latest, nil
+	}
+	for i := from; i < len(o.records); i++ {
+		if frn := o.records[i].FRN; frn != 0 {
+			b.latest[frn] = int32(i)
+		}
+	}
+	if b.children == nil {
+		b.children = make(map[uint64][]uint64)
+		b.base = make(map[uint64]bool)
+		for _, slot := range b.latest {
+			if !b.link(v, o.records[slot]) {
+				return full()
+			}
+		}
+	} else {
+		for _, rec := range o.records[from:] {
+			if !b.link(v, rec) {
+				return full()
+			}
+		}
+	}
+	// The resolver treats the current root specially even when it is
+	// being replaced, so recheck the previous root as well. Include new
+	// base tombstones independently: renames can separate a base subtree
+	// from its apparent parent in the overlay.
+	var queue []uint64
+	seen := make(map[uint64]bool)
+	push := func(id uint64) {
+		if id != 0 && !seen[id] {
+			seen[id] = true
+			queue = append(queue, id)
+		}
+	}
+	push(previous)
+	push(deleted)
+	for _, rec := range o.records[from:] {
+		push(rec.FRN)
+	}
+	if len(o.tombstone.ids)-tombs > menuGraphLimit {
+		return b.latest, b.latest
+	}
+	for _, id := range o.tombstone.ids[tombs:] {
+		if id < 0 || int(id) >= v.index.compactRecordCount() {
+			return full()
+		}
+		push(v.index.compactRecord(int(id)).FRN)
+	}
+	candidates := make(map[uint64]int32)
+	for i := 0; i < len(queue); i++ {
+		node := queue[i]
+		if slot, ok := b.latest[node]; ok {
+			candidates[node] = slot
+		}
+		for _, child := range b.children[node] {
+			push(child)
+		}
+	}
+	return b.latest, candidates
+}

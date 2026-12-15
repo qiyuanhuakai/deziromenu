@@ -255,3 +255,43 @@ func TestPluginLifecycle(t *testing.T) {
 		t.Fatal("future format overwritten")
 	}
 }
+
+func TestGitBrokerNarrowExecution(t *testing.T) {
+	i := Installed{Version: Version{Manifest: manifest("script.example")}, Enabled: true, Revision: "1"}
+	m := new(Manager)
+	m.current.Store(&Catalog{Schema: 1, Items: []Installed{i}})
+	calls := 0
+	host := func(_ context.Context, g Grant, c worker.Call) (any, error) {
+		calls++
+		if c.Capability != "process.run" || g.Caller != command.UI || len(c.Args) != 0 {
+			t.Fatal("host received unchecked arguments")
+		}
+		return true, nil
+	}
+	ctx := t.Context()
+	lease := func(caller string, write, preview bool, sha string) worker.Broker {
+		g := Grant{Capability: "process.run", Caller: caller, ToolDigest: sha}
+		l := &Lease{m: m, ctx: ctx, inst: i, caller: caller, grants: map[string]Grant{"process.run": g}}
+		return l.broker(host, write, preview)
+	}
+	sha := strings.Repeat("a", 64)
+	call := func(spec any) worker.Call { return worker.Call{Capability: "process.run", Args: []any{spec}} }
+	good := call(map[string]any{"tool": "git", "args": []any{"--version"}})
+	for _, b := range []worker.Broker{lease(command.CLI, true, false, sha), lease(command.MCP, true, false, sha), lease(command.UI, false, false, sha), lease(command.UI, true, true, sha), lease(command.UI, true, false, "")} {
+		if _, e := b(ctx, good); !errors.Is(e, command.ErrDenied) {
+			t.Fatalf("missing authority: %v", e)
+		}
+	}
+	b := lease(command.UI, true, false, sha)
+	for _, spec := range []any{"git --version", map[string]any{"tool": "git", "args": []any{"--version", "extra"}}, map[string]any{"tool": "git", "args": []any{"status"}}, map[string]any{"tool": "git", "args": []any{"--version"}, "cwd": "other"}, map[string]any{"tool": "unknown", "args": []any{"--version"}}} {
+		if _, e := b(ctx, call(spec)); !errors.Is(e, command.ErrUnsupported) {
+			t.Fatalf("extra command accepted %v", e)
+		}
+	}
+	if _, e := b(ctx, good); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := b(ctx, good); !errors.Is(e, command.ErrLimit) || calls != 1 {
+		t.Fatal("duplicate invocation")
+	}
+}

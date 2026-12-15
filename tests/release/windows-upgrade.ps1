@@ -41,7 +41,7 @@ $ctl = "$target\deziromenuctl.exe"
 foreach ($file in (Get-Content -LiteralPath 'packaging\guides.list')) {
     if (!(Test-Path -LiteralPath "$target\docs\$file" -PathType Leaf)) { throw "Guide missing from installer $file" }
 }
-foreach ($sample in 'local-text','greetings','projects','text-preview') {
+foreach ($sample in 'local-text','greetings','projects','text-preview','git-version') {
     $reply = & $ctl --portable $portable plugins validate "$target\docs\plugin-sdk\examples\$sample" --json | ConvertFrom-Json
     if ($LASTEXITCODE -or !$reply.valid -or $reply.id -cne "example.$sample") { throw "Installed SDK example invalid $sample" }
 }

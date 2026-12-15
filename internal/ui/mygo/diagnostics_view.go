@@ -64,6 +64,40 @@ func (l *LauncherUI) renderDiagnosticsView(c *ui.Context, uk uikit.Kit, kit cont
 						}
 					})
 				}
+				if vm.Diagnostics != nil && vm.Diagnostics.Tasks != nil {
+					d := vm.Diagnostics.Tasks
+					uk.SettingsSectionCard(c, loc.T("diag.tasks"), nil, func() {
+						show := func(key string, n, pid int) {
+							s := loc.Tf("diag.active", n)
+							if pid > 0 {
+								s += fmt.Sprintf(" · PID %d", pid)
+							}
+							l.diagKV(c, uk, loc.T(key), s, false)
+						}
+						show("diag.lua", d.LuaActive, d.LuaPID)
+						show("diag.preview", d.PreviewActive, d.PreviewPID)
+						show("diag.tools", d.ToolActive, d.ToolPID)
+						m := loc.Tf("diag.active", d.MCPActive)
+						if len(d.MCPPIDs) > 0 {
+							m += fmt.Sprintf(" · PID %v", d.MCPPIDs)
+						}
+						if d.Partial {
+							m += " …"
+						}
+						l.diagKV(c, uk, "MCP · stdio", m, false)
+						l.diagKV(c, uk, loc.T("diag.vm"), fmt.Sprintf("%s · %d", FormatBytesValue(int64(d.LuaBudgetBytes)), d.LuaInstructions), false)
+						l.diagKV(c, uk, loc.T("diag.queue"), fmt.Sprintf("%d / %d · %s", d.Admitted, d.QueueLimit, FormatBytesValue(int64(d.FrameBytes))), false)
+						l.diagKV(c, uk, loc.T("diag.deadlines"), fmt.Sprintf("%d / %d / %d ms", d.QueryMS, d.ActionMS, d.ToolMS), false)
+						stats := func(key string, tc, cc int, err string, last bool) {
+							if err == "" {
+								err = "—"
+							}
+							l.diagKV(c, uk, loc.T(key), fmt.Sprintf("%d / %d · %s", tc, cc, err), last)
+						}
+						stats("diag.failures", d.Timeouts, d.Cancelled, d.LastError, false)
+						stats("diag.mcpFailures", d.MCPTimeouts, d.MCPCancelled, d.MCPLastError, true)
+					})
+				}
 				// Versions & Protocol
 				uk.SettingsSectionCard(c, loc.T("diag.versions"), nil, func() {
 					l.diagKV(c, uk, loc.T("diag.app"), fmt.Sprintf("%s %s (%s)", ver.AppName, ver.AppVersion, ver.AppID), false)
@@ -100,7 +134,7 @@ func (l *LauncherUI) diagKV(c *ui.Context, uk uikit.Kit, k, v string, last bool)
 	palette := c.Theme()
 	uk.SettingsField(c, uikit.SettingsFieldOptions{Last: last}).Children(func() {
 		ui.Text(k).Style(style.TextColor(palette.TextMuted), style.FontSize(12), style.Shrink(0))
-		ui.Text(v).Style(style.TextColor(palette.Text), style.FontSize(12), style.MaxLines(1), style.Ellipsis("…"))
+		ui.Text(v).Tooltip(v).Style(style.TextColor(palette.Text), style.FontSize(12), style.MaxLines(1), style.Ellipsis("…"), style.MinWidth(0))
 	})
 }
 

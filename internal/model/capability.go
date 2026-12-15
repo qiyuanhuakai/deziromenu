@@ -224,8 +224,37 @@ type ResourceUsage struct {
 	WatchCount         int    `json:"watch_count,omitempty"`
 }
 
+// TaskDiagnostics contains counts, process IDs and closed-set codes only.
+// The UI captures it manually, outside the daemon's index protocol.
+type TaskDiagnostics struct {
+	LuaActive       int    `json:"plugin_active"`
+	PreviewActive   int    `json:"preview_active"`
+	ToolActive      int    `json:"tool_active"`
+	MCPActive       int    `json:"mcp_active"`
+	LuaPID          int    `json:"lua_pid,omitempty"`
+	PreviewPID      int    `json:"preview_pid,omitempty"`
+	ToolPID         int    `json:"tool_pid,omitempty"`
+	MCPPIDs         []int  `json:"mcp_pids,omitempty"`
+	Partial         bool   `json:"mcp_partial,omitempty"`
+	Admitted        int    `json:"admitted"`
+	QueueLimit      int    `json:"max_admitted"`
+	Cancelled       int    `json:"cancelled"`
+	Timeouts        int    `json:"timeouts"`
+	LastError       string `json:"last_error,omitempty"`
+	MCPCancelled    int    `json:"mcp_cancelled"`
+	MCPTimeouts     int    `json:"mcp_timeouts"`
+	MCPLastError    string `json:"mcp_last_error,omitempty"`
+	LuaBudgetBytes  int    `json:"lua_vm_bytes"`
+	LuaInstructions int    `json:"lua_instructions"`
+	FrameBytes      int    `json:"frame_bytes"`
+	QueryMS         int64  `json:"query_ms"`
+	ActionMS        int64  `json:"action_ms"`
+	ToolMS          int64  `json:"tool_worker_ms"`
+}
+
 // DiagnosticsSummary is the sanitized diagnostic payload returned by diagnostics.summary (Spec §17.3).
 type DiagnosticsSummary struct {
+	Tasks             *TaskDiagnostics  `json:"tasks,omitempty"`
 	Processes         []ProcessUsage    `json:"processes,omitempty"`
 	Version           VersionInfo       `json:"version"`
 	InstanceID        string            `json:"instance_id"`

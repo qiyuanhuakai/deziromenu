@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -15,18 +16,31 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/command"
 )
 
+const (
+	GitVersionMethod = "git_version"
+	LuaBudgetBytes   = 16 << 20
+	LuaInstructions  = 500_000
+	MaxQueue         = 8
+	QueryDeadline    = time.Second
+	ActionDeadline   = 5 * time.Second
+	ToolDeadline     = 3 * time.Second
+)
+
 type Stats struct {
-	LuaPID     int    `json:"lua_pid"`
-	PreviewPID int    `json:"preview_pid"`
-	Cancelled  int    `json:"cancelled"`
-	Timeouts   int    `json:"timeouts"`
-	LastError  string `json:"last_error"`
+	Admitted      int    `json:"admitted"`
+	PluginPreview bool   `json:"plugin_preview"`
+	ToolPID       int    `json:"tool_pid"`
+	LuaPID        int    `json:"lua_pid"`
+	PreviewPID    int    `json:"preview_pid"`
+	Cancelled     int    `json:"cancelled"`
+	Timeouts      int    `json:"timeouts"`
+	LastError     string `json:"last_error"`
 }
 type Supervisor struct {
 	Path      string
 	mu        sync.Mutex
 	stats     Stats
-	slots     [2]chan struct{}
+	slots     [3]chan struct{}
 	queue     chan struct{}
 	callbacks chan struct{}
 	wg        sync.WaitGroup
@@ -44,9 +58,15 @@ func New(path string) *Supervisor {
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Supervisor{Path: path, slots: [2]chan struct{}{make(chan struct{}, 1), make(chan struct{}, 1)}, queue: make(chan struct{}, 8), callbacks: make(chan struct{}, 2), ctx: ctx, stop: cancel}
+	return &Supervisor{Path: path, slots: [3]chan struct{}{make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{}, 1)}, queue: make(chan struct{}, MaxQueue), callbacks: make(chan struct{}, 2), ctx: ctx, stop: cancel}
 }
-func (s *Supervisor) Stats() Stats { s.mu.Lock(); defer s.mu.Unlock(); return s.stats }
+func (s *Supervisor) Stats() Stats {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	result := s.stats
+	result.Admitted = len(s.queue)
+	return result
+}
 func (s *Supervisor) Close() {
 	s.mu.Lock()
 	s.stop()
@@ -60,10 +80,12 @@ func (s *Supervisor) Run(parent context.Context, method string, j Job, broker Br
 	if err = parent.Err(); err != nil {
 		return
 	}
-	mode, idx, timeout := "lua", 0, 5*time.Second
+	mode, idx, timeout := "lua", 0, ActionDeadline
 	switch method {
+	case GitVersionMethod:
+		mode, idx, timeout = GitVersionMethod, 2, ToolDeadline
 	case "query":
-		timeout = time.Second
+		timeout = QueryDeadline
 	case "preview":
 		mode = "preview"
 		idx = 1
@@ -125,8 +147,11 @@ func (s *Supervisor) Run(parent context.Context, method string, j Job, broker Br
 	defer closeJob()
 	pid := cmd.Process.Pid
 	s.mu.Lock()
-	if idx == 0 {
+	if idx == 2 {
+		s.stats.ToolPID = pid
+	} else if idx == 0 {
 		s.stats.LuaPID = pid
+		s.stats.PluginPreview = method == "preview_plugin"
 	} else {
 		s.stats.PreviewPID = pid
 	}
@@ -165,8 +190,11 @@ func (s *Supervisor) Run(parent context.Context, method string, j Job, broker Br
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if idx == 0 {
+		if idx == 2 {
+			s.stats.ToolPID = 0
+		} else if idx == 0 {
 			s.stats.LuaPID = 0
+			s.stats.PluginPreview = false
 		} else {
 			s.stats.PreviewPID = 0
 		}
@@ -181,6 +209,12 @@ func (s *Supervisor) Run(parent context.Context, method string, j Job, broker Br
 				s.stats.LastError = "CANCELLED"
 			default:
 				s.stats.LastError = "WORKER_ERROR"
+				for _, code := range []string{"BUDGET_EXCEEDED", "TARGET_CHANGED", "PERMISSION_REQUIRED", "UNSUPPORTED", "INVALID_ARGUMENT", "LUA_SYNTAX", "LUA_ERROR", "LUA_HANDLER_MISSING", "LUA_RUNTIME", "WORKER_EXIT", "TOOL_UNAVAILABLE", "WORKER_HANDSHAKE", "INDEX_UNAVAILABLE"} {
+					if err.Error() == code || strings.HasPrefix(err.Error(), code+":") {
+						s.stats.LastError = code
+						break
+					}
+				}
 			}
 		}
 	}()

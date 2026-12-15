@@ -1115,7 +1115,11 @@ func (l *LauncherUI) renderSettingsHistory(c *ui.Context, uk uikit.Kit, sem Sema
 			})
 		})
 
-		// Config Import/Export + Export Sanitized Diagnostics JSON (replaces removed Diagnostics topbar button!)
+		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
+			renderSecondaryButton(c, uk, loc.T("diag.title"), 32, false).Key("settings-diagnostics").OnClick(func() {
+				l.core.Dispatch(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewDiagnostics})
+			})
+		})
 		uk.SettingsField(c, uikit.SettingsFieldOptions{Last: true, Stacked: true}).Children(func() {
 			uk.SettingsDataActions(c, func() {
 				uk.SettingsDataAction(c, loc.T("settings.data.export_diagnostics"), "export", false).OnClick(func() {

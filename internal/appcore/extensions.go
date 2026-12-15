@@ -121,7 +121,7 @@ func extensionError(e error) string {
 	if errors.Is(e, context.Canceled) {
 		return "CANCELLED"
 	}
-	for _, s := range []string{"MCP_POLICY_UNAVAILABLE", "PERMISSION_REQUIRED", "BUDGET_EXCEEDED", "INVALID_PACKAGE", "INVALID_MANIFEST", "EXTENSIONS_READ_ONLY", "UNSUPPORTED", "INVALID_ARGUMENT", "REQUIRES_INTERACTION", "TARGET_CHANGED", "LUA_SYNTAX", "LUA_ERROR", "LUA_HANDLER_MISSING", "WORKER_UNAVAILABLE", "INDEX_UNAVAILABLE", "LUA_RUNTIME", "PLUGIN_API_MISMATCH"} {
+	for _, s := range []string{"TOOL_UNAVAILABLE", "MCP_POLICY_UNAVAILABLE", "PERMISSION_REQUIRED", "BUDGET_EXCEEDED", "INVALID_PACKAGE", "INVALID_MANIFEST", "EXTENSIONS_READ_ONLY", "UNSUPPORTED", "INVALID_ARGUMENT", "REQUIRES_INTERACTION", "TARGET_CHANGED", "LUA_SYNTAX", "LUA_ERROR", "LUA_HANDLER_MISSING", "WORKER_UNAVAILABLE", "INDEX_UNAVAILABLE", "LUA_RUNTIME", "PLUGIN_API_MISMATCH"} {
 		if strings.HasPrefix(e.Error(), s) {
 			if s == "LUA_SYNTAX" || s == "LUA_ERROR" || s == "INVALID_ARGUMENT" || s == "REQUIRES_INTERACTION" {
 				return string([]rune(e.Error())[:min(len([]rune(e.Error())), 512)])
@@ -158,7 +158,10 @@ func (c *Core) finishExtensionLocked(r *extensionReply, err error) bool {
 	if err != nil {
 		s := *c.vm.ExtensionSheet
 		s.Error = extensionError(err)
-		s.Note = ""
+		// The approval page uses Note as the bound capability for retry.
+		if s.Page != "approve" {
+			s.Note = ""
+		}
 		if changed && s.Plugin.Manifest.ID != "" {
 			if i, ok := fresh.Find(s.Plugin.Manifest.ID); ok {
 				s = ExtensionSheet{Page: "manage", Plugin: i, Error: s.Error}

@@ -204,7 +204,7 @@ func (l *LauncherUI) extensionDialog(c *ui.Context, uk uikit.Kit, loc i18n.Local
 				if s.Page != "list" {
 					v.row(func() {
 						renderSecondaryButton(c, uk, "‹ "+v.t("nav.back"), 28, false).Key("ext-back").OnClick(func() { v.op("back") })
-						if s.Page != "edit" {
+						if s.Page != "edit" && s.Page != "access" && s.Plugin.Manifest.ID != "" {
 							label := s.Plugin.Manifest.Name + "  ·  " + s.Plugin.Manifest.Version
 							if s.Page == "invoke" || s.Page == "result" || s.Page == "query" {
 								label = s.Descriptor.Title + "  ·  " + s.Plugin.Manifest.ID
@@ -218,6 +218,9 @@ func (l *LauncherUI) extensionDialog(c *ui.Context, uk uikit.Kit, loc i18n.Local
 				}
 				if s.Error != "" {
 					text := s.Error
+					if text == "TOOL_UNAVAILABLE" {
+						text = v.t("ext.toolMissing")
+					}
 					if text == command.ErrDenied.Error() {
 						text += " · " + v.t("ext.permissions")
 					}
@@ -429,6 +432,9 @@ func (v extView) approval() {
 	v.note(v.s.Plugin.Manifest.ID + " · SHA-256 " + v.s.Plugin.Digest[:16])
 	ui.Text(p.Capability).Style(style.FontWeight(style.Weight(700)), style.TextColor(v.palette.Accent))
 	v.note(v.t("ext.scopeWarning"))
+	if p.Capability == "process.run" {
+		v.note(v.t("ext.gitOnly"))
+	}
 	v.note("“" + p.Reason + "”")
 	if p.Scope == "selected_directory" || p.Scope == "selected_file" || p.Scope == "configured_tool" {
 		v.picker(d.path, p.Scope == "selected_directory")
@@ -443,6 +449,10 @@ func (v extView) approval() {
 					labels = append(labels, strings.ToUpper(caller))
 				}
 			}
+		}
+		if p.Capability == "process.run" {
+			callers = []string{command.UI}
+			labels = []string{v.t("ext.ui")}
 		}
 		if p.Capability == "mcp.expose" {
 			callers = []string{command.MCP}

@@ -13,9 +13,11 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/desktop"
 	"github.com/qiyuanhuakai/deziromenu/internal/engine/platform"
 	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
+	"github.com/qiyuanhuakai/deziromenu/internal/mcpactivity"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 	"github.com/qiyuanhuakai/deziromenu/internal/persistence"
 	"github.com/qiyuanhuakai/deziromenu/internal/protocol"
+	"github.com/qiyuanhuakai/deziromenu/internal/worker"
 )
 
 func (c *Core) spawnBackendHandshake() {
@@ -1326,30 +1328,7 @@ func (c *Core) handleExportDiagnosticsJSONLocked(exportPath string) error {
 		}
 	}
 
-	deskCap := c.desktop.Capabilities(c.loopCtx)
-	summary := model.DiagnosticsSummary{
-		Version:   model.CurrentVersionInfo(),
-		OwnerMode: c.vm.BackendOwnerMode,
-		UptimeSec: int64(c.opts.Now().Sub(c.startedAt).Seconds()),
-		Capabilities: model.Capability{
-			Desktop: &deskCap,
-			Engine:  c.vm.Capabilities.Engine,
-		},
-		Sources:           append([]model.IndexStatus(nil), c.vm.IndexStatuses...),
-		RecentErrorCounts: c.recentErrors,
-		Sanitized:         true,
-	}
-	if c.vm.Diagnostics != nil {
-		summary = *c.vm.Diagnostics
-		summary.Capabilities.Desktop = &deskCap
-	}
-	summary.Memory.IconCacheBytes = c.desktop.IconCacheStats().UsedBytes
-	home, _ := os.UserHomeDir()
-	user := os.Getenv("USERNAME")
-	if user == "" {
-		user = os.Getenv("USER")
-	}
-	summary = persistence.SanitizeDiagnostics(summary, home, user)
+	summary := c.manualSummaryLocked()
 	raw, err := json.MarshalIndent(summary, "", "  ")
 	if err != nil {
 		c.setErrorToastLocked(err)
@@ -1570,6 +1549,7 @@ func (c *Core) handleImportConfigLocked(importPath string, raw []byte) error {
 }
 
 func (c *Core) spawnDiagnosticsRefresh(includeUnsanitized bool) {
+	manual := c.vm.ActiveView == ViewDiagnostics
 	ctx := c.loopCtx
 	iconStats := c.desktop.IconCacheStats()
 	deskCap := c.desktop.Capabilities(ctx)
@@ -1581,6 +1561,10 @@ func (c *Core) spawnDiagnosticsRefresh(includeUnsanitized bool) {
 
 	go func() {
 		var summary model.DiagnosticsSummary
+		var tasks *model.TaskDiagnostics
+		if manual {
+			tasks = c.taskSnapshot()
+		}
 		if c.engine != nil {
 			dCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
@@ -1592,6 +1576,7 @@ func (c *Core) spawnDiagnosticsRefresh(includeUnsanitized bool) {
 			summary.Version = model.CurrentVersionInfo()
 			summary.UptimeSec = uptime
 		}
+		summary.Tasks = tasks
 		summary.Capabilities.Desktop = &deskCap
 		summary.Memory.IconCacheBytes = iconStats.UsedBytes
 		summary.Processes = append(summary.Processes, platform.ProcessMemoryStats().Usage("deziromenu", os.Getpid()))
@@ -1641,42 +1626,79 @@ func (c *Core) handleDiagnosticsLoadedLocked(ev internalEvent) {
 	}
 }
 
-func (c *Core) handleCopyDiagnosticsLocked() error {
-	text := c.vm.SanitizedDiagnosticsText
-	if text == "" {
-		// Build an immediate sanitized diagnostics summary on demand.
-		deskCap := c.desktop.Capabilities(c.loopCtx)
-		summary := model.DiagnosticsSummary{
-			Version:   model.CurrentVersionInfo(),
-			OwnerMode: c.vm.BackendOwnerMode,
-			UptimeSec: int64(c.opts.Now().Sub(c.startedAt).Seconds()),
-			Capabilities: model.Capability{
-				Desktop: &deskCap,
-				Engine:  c.vm.Capabilities.Engine,
-			},
-			Sources:           append([]model.IndexStatus(nil), c.vm.IndexStatuses...),
-			RecentErrorCounts: c.recentErrors,
-			Sanitized:         true,
-		}
-		summary.Memory.IconCacheBytes = c.desktop.IconCacheStats().UsedBytes
-		home, _ := os.UserHomeDir()
-		user := os.Getenv("USERNAME")
-		if user == "" {
-			user = os.Getenv("USER")
-		}
-		summary = persistence.SanitizeDiagnostics(summary, home, user)
-		raw, err := json.MarshalIndent(summary, "", "  ")
-		if err != nil {
-			return err
-		}
-		text = string(raw)
-		c.vm.SanitizedDiagnosticsText = text
+func (c *Core) taskSnapshot() *model.TaskDiagnostics {
+	if c.workers == nil {
+		return nil
 	}
+	w := c.workers.Stats()
+	m := mcpactivity.Read(c.opts.Paths.RuntimeDir)
+	d := &model.TaskDiagnostics{
+		LuaPID: w.LuaPID, PreviewPID: w.PreviewPID, ToolPID: w.ToolPID,
+		MCPActive: m.Active, MCPPIDs: m.PIDs, Partial: m.Partial, MCPCancelled: m.Cancelled, MCPTimeouts: m.Timeouts, MCPLastError: m.LastError,
+		Admitted: w.Admitted, QueueLimit: worker.MaxQueue, Cancelled: w.Cancelled, Timeouts: w.Timeouts, LastError: w.LastError,
+		LuaBudgetBytes: worker.LuaBudgetBytes, LuaInstructions: worker.LuaInstructions, FrameBytes: worker.MaxFrame,
+		QueryMS: worker.QueryDeadline.Milliseconds(), ActionMS: worker.ActionDeadline.Milliseconds(), ToolMS: worker.ToolDeadline.Milliseconds(),
+	}
+	if w.LuaPID != 0 {
+		d.LuaActive = 1
+	}
+	if w.ToolPID != 0 {
+		d.ToolActive = 1
+	}
+	if w.PreviewPID != 0 {
+		d.PreviewActive = 1
+	}
+	if w.PluginPreview {
+		d.PreviewActive++
+		if d.PreviewPID == 0 {
+			d.PreviewPID = w.LuaPID
+		}
+	}
+	return d
+}
+
+func (c *Core) manualSummaryLocked() model.DiagnosticsSummary {
+	deskCap := c.desktop.Capabilities(c.loopCtx)
+	summary := model.DiagnosticsSummary{
+		Version:   model.CurrentVersionInfo(),
+		OwnerMode: c.vm.BackendOwnerMode,
+		UptimeSec: int64(c.opts.Now().Sub(c.startedAt).Seconds()),
+		Capabilities: model.Capability{
+			Desktop: &deskCap,
+			Engine:  c.vm.Capabilities.Engine,
+		},
+		Sources:           append([]model.IndexStatus(nil), c.vm.IndexStatuses...),
+		RecentErrorCounts: c.recentErrors,
+		Sanitized:         true,
+	}
+	if c.vm.Diagnostics != nil {
+		summary = *c.vm.Diagnostics
+		summary.Capabilities.Desktop = &deskCap
+	}
+	summary.Memory.IconCacheBytes = c.desktop.IconCacheStats().UsedBytes
+	home, _ := os.UserHomeDir()
+	user := os.Getenv("USERNAME")
+	if user == "" {
+		user = os.Getenv("USER")
+	}
+	summary = persistence.SanitizeDiagnostics(summary, home, user)
+	summary.Tasks = c.taskSnapshot()
+	return summary
+}
+
+func (c *Core) handleCopyDiagnosticsLocked() error {
+	// Never reuse an older, potentially unsanitized diagnostics string.
+	raw, err := json.MarshalIndent(c.manualSummaryLocked(), "", "  ")
+	if err != nil {
+		return err
+	}
+	text := string(raw)
+	c.vm.SanitizedDiagnosticsText = text
 	if err := c.desktop.CopyText(c.loopCtx, text); err != nil {
 		c.setErrorToastLocked(err)
 		return err
 	}
-	c.setToastLocked("success", "已复制脱敏诊断摘要")
+	c.setToastLocked("success", i18n.T(c.vm.ActiveLocale, "diag.copied"))
 	return nil
 }
 

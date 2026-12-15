@@ -16,7 +16,7 @@ type libraryDraft struct {
 	template                     *templateDraft
 	page, revision, kind         string
 	title, aliases, path, filter *ui.Signal[string]
-	pin                          *ui.Signal[bool]
+	pin, update                  *ui.Signal[bool]
 	offset                       *ui.Signal[int]
 }
 
@@ -40,7 +40,7 @@ func (l *LauncherUI) libraryDialog(c *ui.Context, uk uikit.Kit, loc i18n.Localiz
 	e := sheet.Entry
 	f := l.libraryDraft
 	if f == nil || f.page != sheet.Page || f.revision != e.Revision || f.kind != e.Kind {
-		f = &libraryDraft{template: newTemplateDraft(sheet), page: sheet.Page, revision: e.Revision, kind: e.Kind, title: ui.NewSignal(e.Title), aliases: ui.NewSignal(strings.Join(e.Aliases, ", ")), path: ui.NewSignal(""), pin: ui.NewSignal(e.Pinned), filter: ui.NewSignal(""), offset: ui.NewSignal(0)}
+		f = &libraryDraft{template: newTemplateDraft(sheet), page: sheet.Page, revision: e.Revision, kind: e.Kind, title: ui.NewSignal(e.Title), aliases: ui.NewSignal(strings.Join(e.Aliases, ", ")), path: ui.NewSignal(""), pin: ui.NewSignal(e.Pinned), update: ui.NewSignal(false), filter: ui.NewSignal(""), offset: ui.NewSignal(0)}
 		l.libraryDraft = f
 	}
 	if sheet.BodyLoaded && !f.template.loaded {
@@ -49,6 +49,9 @@ func (l *LauncherUI) libraryDialog(c *ui.Context, uk uikit.Kit, loc i18n.Localiz
 	}
 	palette := c.Theme()
 	label := loc.T("lib.title")
+	if sheet.Page == "bookmarks" {
+		label = loc.T("web.import")
+	}
 	if e.Kind != "" {
 		label = loc.T("lib." + e.Kind)
 	}
@@ -67,10 +70,17 @@ func (l *LauncherUI) libraryDialog(c *ui.Context, uk uikit.Kit, loc i18n.Localiz
 			switch sheet.Page {
 			case "invoke", "resolved":
 				l.templateInvoke(c, uk, loc, vm, f.template, note)
+			case "bookmarks":
+				l.bookmarkDialog(c, uk, loc, vm, f, note, palette)
 			case "list":
 				ui.Row().Style(style.Gap(6), style.Wrap(true), style.Width(style.Percent(100))).Children(func() {
 					renderSecondaryButton(c, uk, loc.T("tpl.newLink"), 31, false).Key("library-new-link").OnClick(func() { l.libraryOp("new_link", library.Entry{}) })
 					renderSecondaryButton(c, uk, loc.T("tpl.newSnippet"), 31, false).Key("library-new-snippet").OnClick(func() { l.libraryOp("new_snippet", library.Entry{}) })
+					renderSecondaryButton(c, uk, loc.T("web.import"), 31, vm.LibraryBusy).Key("library-import").OnClick(func() {
+						l.pickFile(loc.T("web.choose"), func(p string) {
+							l.core.Dispatch(appcore.Action{Type: appcore.ActionLibrary, LibraryOp: "review_bookmarks", LibraryFrom: sheet, ImportPath: p})
+						})
+					})
 					renderSecondaryButton(c, uk, loc.T("ext.title"), 31, false).Key("library-extensions").OnClick(func() { l.core.Dispatch(appcore.Action{Type: appcore.ActionExtension}) })
 					if !vm.CommandMode && (!vm.IsEmptyInput || !vm.FilterChips.IsEmpty()) && vm.QueryError == nil {
 						renderSecondaryButton(c, uk, loc.T("lib.saveQuery"), 31, false).Key("library-save-query").OnClick(func() { l.libraryOp("save_query", library.Entry{}) })
@@ -235,5 +245,68 @@ func (l *LauncherUI) launchpadShortcuts(c *ui.Context, uk uikit.Kit, loc i18n.Lo
 			}
 			ui.Text("↗ "+title).Key("shortcut-"+e.ID).Role(ui.RoleButton).Label(e.Title).Tooltip(e.Title).Style(style.TextColor(p.Accent), style.FontSize(13), style.MinWidth(0), style.MaxLines(1), style.Ellipsis("…"), style.Padding(6, 8)).OnClick(func() { l.libraryOp("run", e) })
 		}
+	})
+}
+
+func (l *LauncherUI) bookmarkDialog(c *ui.Context, uk uikit.Kit, loc i18n.Localizer, vm appcore.ViewModel, f *libraryDraft, note func(string), theme *ui.Theme) {
+	sheet := vm.LibrarySheet
+	plan := sheet.Bookmarks
+	if plan == nil {
+		return
+	}
+	note(loc.Tf("web.count", plan.Added, plan.Existing, plan.Repeated, plan.Rejected))
+	note(loc.T("web.explain"))
+	if plan.Existing > 0 {
+		renderThemedCheckbox(c, f.update, loc.T("web.update"))
+	}
+	ui.Dynamic(func() {
+		const size = 20
+		items := plan.Rows
+		page := max(0, min((len(items)-1)/size, f.offset.Get()))
+		if len(items) > size {
+			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+				renderSecondaryButton(c, uk, "‹", 25, page == 0).Key("bookmark-previous").OnClick(func() { f.offset.Set(page - 1) })
+				ui.Text(fmt.Sprintf("%d / %d", page+1, (len(items)+size-1)/size)).Style(style.TextColor(theme.TextMuted))
+				renderSecondaryButton(c, uk, "›", 25, (page+1)*size >= len(items)).Key("bookmark-next").OnClick(func() { f.offset.Set(page + 1) })
+			})
+		}
+		if len(items) == 0 {
+			return
+		}
+		ui.ScrollView().Key(fmt.Sprintf("bookmark-page-%d", page)).Style(style.Height(float32(min(220, len(items)*46))), style.Width(style.Percent(100))).Children(func() {
+			ui.Column().Style(style.Width(style.Percent(100))).Children(func() {
+				for i, row := range items[page*size : min((page+1)*size, len(items))] {
+					ui.Column().Key(fmt.Sprintf("bookmark-row-%d", i+page*size)).Style(style.Height(46), style.Width(style.Percent(100))).Children(func() {
+						label := loc.T("web.new")
+						if row.Existing {
+							label = loc.T("web.old")
+						}
+						if row.Private {
+							label += " ◉"
+						}
+						line := label + " · " + row.Origin
+						if row.Group != "" {
+							line += " · " + row.Group
+						}
+						ui.Text(row.Title).Tooltip(row.Title).Style(style.MaxLines(1), style.Ellipsis("…"), style.TextColor(theme.Text), style.FontSize(14))
+						ui.Text(line).Tooltip(line).Style(style.MaxLines(1), style.Ellipsis("…"), style.TextColor(theme.TextMuted), style.FontSize(12))
+					})
+				}
+			})
+		})
+	})
+	ui.Row().Style(style.Width(style.Percent(100)), style.Gap(8)).Children(func() {
+		renderSecondaryButton(c, uk, loc.T("modal.cancel"), 30, vm.LibraryBusy).Key("bookmark-cancel").OnClick(func() { l.libraryOp("list", library.Entry{}) })
+		ui.Box().Style(style.Grow(1))
+		ui.Dynamic(func() {
+			disabled := vm.LibraryBusy || plan.Added == 0 && !(plan.Existing > 0 && f.update.Get())
+			if disabled {
+				renderSecondaryButton(c, uk, loc.T("web.confirm"), 30, true)
+				return
+			}
+			uk.Button(c, uikit.ButtonOptions{Label: loc.T("web.confirm"), Primary: true}).Key("bookmark-confirm").OnClick(func() {
+				l.core.Dispatch(appcore.Action{Type: appcore.ActionLibrary, LibraryOp: "import_bookmarks", LibraryFrom: sheet, Enabled: f.update.Peek()})
+			})
+		})
 	})
 }

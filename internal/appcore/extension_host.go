@@ -10,6 +10,7 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/command"
 	"github.com/qiyuanhuakai/deziromenu/internal/desktop"
 	"github.com/qiyuanhuakai/deziromenu/internal/extension"
+	"github.com/qiyuanhuakai/deziromenu/internal/gittool"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 	"github.com/qiyuanhuakai/deziromenu/internal/query"
 	"github.com/qiyuanhuakai/deziromenu/internal/worker"
@@ -36,7 +37,7 @@ func (c *Core) runPlugin(ctx context.Context, r extension.Invocation) (command.O
 		}
 		result, err := c.extensionHost(ctx, g, call)
 		if err != nil {
-			for _, safe := range []error{context.Canceled, context.DeadlineExceeded, command.ErrStale, command.ErrDenied, command.ErrUnsupported, command.ErrLimit, capfs.ErrBackend, command.ErrInvalid} {
+			for _, safe := range []error{context.Canceled, context.DeadlineExceeded, command.ErrStale, command.ErrDenied, command.ErrUnsupported, command.ErrLimit, capfs.ErrBackend, gittool.ErrUnavailable, command.ErrInvalid} {
 				if errors.Is(err, safe) {
 					return nil, safe
 				}
@@ -47,7 +48,7 @@ func (c *Core) runPlugin(ctx context.Context, r extension.Invocation) (command.O
 		return result, nil
 	})
 	if e != nil {
-		for _, safe := range []error{command.ErrUnsupported, command.ErrDenied, command.ErrInvalid, command.ErrLimit, command.ErrStale, capfs.ErrBackend} {
+		for _, safe := range []error{command.ErrUnsupported, command.ErrDenied, command.ErrInvalid, command.ErrLimit, command.ErrStale, capfs.ErrBackend, gittool.ErrUnavailable} {
 			if strings.HasPrefix(e.Error(), safe.Error()) {
 				return command.Outcome{}, safe
 			}
@@ -74,6 +75,25 @@ func (c *Core) extensionHost(ctx context.Context, g extension.Grant, call worker
 		arg, _ = call.Args[0].(string)
 	}
 	switch call.Capability {
+	case "process.run":
+		if g.Caller != command.UI || g.Capability != "process.run" || len(call.Args) != 0 || len(g.ToolDigest) != 64 || worker.ElevatedHost() {
+			return nil, command.ErrDenied
+		}
+		scope, digest, err := gittool.Probe(ctx, g.Scope.Root, capfs.PrivatePaths(c.opts.Paths))
+		if err != nil {
+			return nil, err
+		}
+		if scope != g.Scope || digest != g.ToolDigest {
+			return nil, gittool.ErrUnavailable
+		}
+		out, err := c.workers.Run(ctx, worker.GitVersionMethod, worker.Job{File: scope.Root, Plugin: scope.Identity, Revision: digest}, nil)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, gittool.ErrUnavailable
+		}
+		return map[string]any{"stdout": out.Outcome.Text, "truncated": false, "exit_code": 0}, nil
 	case "clipboard.read":
 		if port != nil {
 			return port.ReadPlainText(ctx, 64<<10)

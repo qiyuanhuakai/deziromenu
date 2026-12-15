@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/google/uuid"
 	"github.com/qiyuanhuakai/deziromenu/internal/command"
@@ -209,6 +210,7 @@ func count(args []any, maximum int) (int, error) {
 	return int(n), nil
 }
 func (l *Lease) broker(h Host, write, preview bool) worker.Broker {
+	var toolUsed atomic.Bool
 	return func(ctx context.Context, c worker.Call) (any, error) {
 		if e := l.verify(ctx); e != nil {
 			return nil, e
@@ -347,9 +349,19 @@ func (l *Lease) broker(h Host, write, preview bool) worker.Broker {
 				}
 			}
 		case "process.run":
-			if l.caller != command.UI || len(c.Args) != 1 {
+			if l.caller != command.UI || !write || preview || len(g.ToolDigest) != 64 || g.Scope.Directory || len(c.Args) != 1 {
 				return nil, command.ErrDenied
 			}
+			spec, ok := c.Args[0].(map[string]any)
+			args, valid := spec["args"].([]any)
+			if !ok || len(spec) != 2 || spec["tool"] != "git" || !valid || len(args) != 1 || args[0] != "--version" {
+				return nil, command.ErrUnsupported
+			}
+			if !toolUsed.CompareAndSwap(false, true) {
+				return nil, command.ErrLimit
+			}
+			// Do not forward any plugin-provided strings as process input.
+			c.Args = nil
 		default:
 			return nil, command.ErrUnsupported
 		}

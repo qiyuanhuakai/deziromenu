@@ -46,6 +46,7 @@ end
 | `menu.config.get(key)` | 本插件清单定义的非敏感配置 |
 | `menu.clipboard.read_text()`、`menu.clipboard.write_text(text)` | 分别需要 `clipboard.read`、`clipboard.write`。仅执行阶段，不监听历史 |
 | `menu.open.url(url)`、`menu.open.file(path)`、`menu.open.app(id)` | 分别授权，仅执行阶段。限 HTTP(S)、授权范围内的常用文档与媒体文件、已验证的可见应用 |
+| `menu.process.run {tool="git", args={"--version"}}` | 仅支持 [Git 版本示例](README.md#外部命令示例)，需 `process.run` 独立授权，其他参数拒绝 |
 | `menu.fs.write`、`menu.http.request` | 暂不提供，返回 UNSUPPORTED |
 
 参数可用 text、string、number、boolean、file、directory、choice 或 select，选择类还需 `options` 字符串数组。可声明 `title`、`required`、`default` 和 `sensitive`。敏感字段不能有默认值。选择一个路径只提供本次参数，文件读取仍需单独授权。

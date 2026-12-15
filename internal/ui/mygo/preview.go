@@ -28,7 +28,7 @@ func (l *LauncherUI) previewPane(c *ui.Context, uk uikit.Kit, loc i18n.Localizer
 				renderSecondaryButton(c, uk, loc.T("action.open"), 28, false).OnClick(func() {
 					l.core.Dispatch(appcore.Action{Type: appcore.ActionInvokeItem, ResultID: v.Target, ItemAction: model.ActionOpen})
 				})
-				uk.IconButton(c, "close", loc.T("nav.close"), false, false).Key("preview-close").OnClick(func() { l.core.Dispatch(appcore.Action{Type: appcore.ActionPreview}) })
+				uk.IconButton(c, "hide", loc.T("nav.close"), false, false).Key("preview-close").OnClick(func() { l.core.Dispatch(appcore.Action{Type: appcore.ActionPreview}) })
 			})
 			meta := func(s string) {
 				ui.Text(s).Tooltip(s).Style(style.Width(style.Percent(100)), style.TextColor(p.TextMuted), style.FontSize(12), style.MaxLines(2), style.Ellipsis("…"))

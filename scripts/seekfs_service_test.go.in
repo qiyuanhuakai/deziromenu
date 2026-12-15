@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"golang.org/x/sys/windows"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"runtime/debug"
 	"slices"
@@ -579,5 +581,130 @@ func TestDeziroMenuOwnsResultsAfterIndexSwap(t *testing.T) {
 		if s != view || unsafe.StringData(s) == unsafe.StringData(view) {
 			t.Fatalf("stale mapping reference: %q", s)
 		}
+	}
+}
+
+func TestDeziroMenuJournalLease(t *testing.T) {
+	t.Setenv("DEZIROMENU_SEEKFS_VOLUMES", "")
+	menuSetStandby(false)
+	defer func() { os.Setenv("DEZIROMENU_SEEKFS_VOLUMES", ""); menuSetStandby(true); menuSetStandby(false) }()
+	menuArmJournal(time.Millisecond)
+	menuReplay.Lock()
+	active := menuReplay.lease != nil
+	menuReplay.Unlock()
+	if active || menuWakeChannel() != nil {
+		t.Fatal("ordinary scan auto-paused")
+	}
+	t.Setenv("DEZIROMENU_SEEKFS_VOLUMES", "F:")
+	trims := menuTrimCount.Load()
+	menuArmJournal(10 * time.Millisecond)
+	menuSetStandby(false)
+	time.Sleep(30 * time.Millisecond)
+	if menuWakeChannel() != nil {
+		t.Fatal("stale lease interrupted an active query")
+	}
+	menuSetStandby(true)
+	wake := menuWakeChannel()
+	menuArmJournal(time.Second)
+	if wake == nil || menuWakeChannel() != wake {
+		t.Fatal("lost explicit standby")
+	}
+	menuSetStandby(false)
+	select {
+	case <-wake:
+	default:
+		t.Fatal("query did not wake waiter")
+	}
+	menuReplay.Lock()
+	menuRenewReplayLocked(10 * time.Millisecond)
+	menuReplay.Unlock()
+	s := &goSearchService{stop: make(chan struct{})}
+	for end := time.Now().Add(time.Second); menuWakeChannel() == nil && time.Now().Before(end); {
+		time.Sleep(time.Millisecond)
+	}
+	if menuWakeChannel() == nil || menuTrimCount.Load() != trims {
+		t.Fatal("missing quiet pause or unrequested trim")
+	}
+	s.menuInfo(&serviceRequest{})
+	if menuWakeChannel() == nil {
+		t.Fatal("health check woke journal")
+	}
+	close(s.stop)
+	if s.menuAwaitReplay() {
+		t.Fatal("standby ignored shutdown")
+	}
+}
+
+func menuTestVolume(t *testing.T) *serviceVolumeIndex {
+	t.Helper()
+	d := uint32(os.ModeDir)
+	v := newIdentityFixture(t, []CompactRecord{
+		{FRN: 5, ParentFRN: 5, Name: ".", Parent: -1, Mode: d, Seq: 1},
+		{FRN: 6, ParentFRN: 5, Name: "base", Parent: 0, Mode: d, Seq: 1},
+		{FRN: 7, ParentFRN: 6, Name: "child", Parent: 1, Mode: d, Seq: 2},
+		{FRN: 8, ParentFRN: 7, Name: "doc", Parent: 2, Seq: 2},
+		{FRN: 9, ParentFRN: 5, Name: "move", Parent: 0, Mode: d, Seq: 2},
+	}, 1).vol
+	v.volume = "" // no metadata lookups on the host
+	return v
+}
+
+func TestDeziroMenuJournalDifferential(t *testing.T) {
+	// One event per apply uses the pinned upstream full-cascade path.
+	// Require identical append order, including deleted and stale identities.
+	for seed := uint64(0); seed < 16; seed++ {
+		r := rand.New(rand.NewPCG(seed, 17))
+		ref, got := menuTestVolume(t), menuTestVolume(t)
+		for batch := range 6 {
+			var changes []usnChange
+			for i := range 64 {
+				change := usnChange{FRN: uint64(6 + r.IntN(80)), ParentFRN: uint64(5 + r.IntN(34)), USN: int64(2 + batch*64 + i), Name: fmt.Sprintf("item%d", i), Seq: uint16(r.IntN(4))}
+				change.Reason = []uint32{usnReasonFileCreate, usnReasonFileDelete, usnReasonRenameNew, usnReasonFileDelete}[r.IntN(4)]
+				if r.IntN(2) == 0 {
+					change.Attr = 16
+				}
+				changes = append(changes, change)
+			}
+			for _, change := range changes {
+				ref.applyUSNChanges([]usnChange{change})
+			}
+			got.applyUSNChanges(changes)
+			if got.menuCascades != nil || got.checkpoint != ref.checkpoint || !reflect.DeepEqual(got.overlay.records, ref.overlay.records) || !reflect.DeepEqual(got.overlay.byFRN, ref.overlay.byFRN) || !slices.Equal(got.overlay.tombstone.ids, ref.overlay.tombstone.ids) || !slices.Equal(got.overlay.shadowed.ids, ref.overlay.shadowed.ids) {
+				t.Fatalf("batch differs seed=%d batch=%d overlay=%d want %d", seed, batch, len(got.overlay.records), len(ref.overlay.records))
+			}
+		}
+	}
+}
+
+func TestDeziroMenuJournalCascadeCost(t *testing.T) {
+	const folders = 128
+	var oracle []CompactRecord
+	for _, fast := range []bool{false, true} {
+		v := menuTestVolume(t)
+		for i := range folders {
+			frn := uint64(100 + i)
+			v.recordOverlayChange(usnChange{FRN: frn, ParentFRN: 7, Attr: 16, Name: "folder", Reason: usnReasonFileCreate}, false, false)
+			for j := range 24 {
+				v.recordOverlayChange(usnChange{FRN: uint64(1000 + i*24 + j), ParentFRN: frn, Name: "doc", Reason: usnReasonFileCreate}, false, false)
+			}
+		}
+		if fast {
+			v.menuCascades = &menuCascadeBatch{}
+		}
+		runtime.GC()
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		start := time.Now()
+		for i := range folders {
+			v.recordOverlayChange(usnChange{FRN: uint64(100 + i), ParentFRN: 7, Name: "folder", Reason: usnReasonFileDelete}, false, false)
+		}
+		elapsed := time.Since(start)
+		runtime.ReadMemStats(&after)
+		if !fast {
+			oracle = v.overlay.records
+		} else if !reflect.DeepEqual(oracle, v.overlay.records) || len(oracle) != 2*folders*25 {
+			t.Fatal("cascade lost descendants")
+		}
+		t.Logf("128 folders x24 files graph=%t elapsed=%v allocated=%d B", fast, elapsed, after.TotalAlloc-before.TotalAlloc)
 	}
 }

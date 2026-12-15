@@ -133,7 +133,7 @@ type LauncherUI struct {
 
 	// Debounced slider persistence timers (prevents UI freeze & disk SaveConfig spam during continuous drag!)
 	sliderTimersMu   sync.Mutex
-	sliderTimers     map[string]*time.Timer
+	sliderTimers     map[string]*sliderDelay
 	sliderGuardUntil map[string]time.Time
 	contentGuardEnd  time.Time
 
@@ -354,7 +354,7 @@ func NewLauncherUI(core *appcore.Core, hooks HostHooks) *LauncherUI {
 		hoveredResultID:     ui.NewSignal(""),
 		filtersExpanded:     ui.NewSignal(false),
 		shortcutsKey:        ui.NewSignal(actionShortcutsKey(initial.ActionShortcuts)),
-		sliderTimers:        make(map[string]*time.Timer),
+		sliderTimers:        make(map[string]*sliderDelay),
 		sliderGuardUntil:    make(map[string]time.Time),
 		hiddenFilterText:    ui.NewSignal(""),
 		hiddenOriginFilt:    ui.NewSignal(""),
@@ -678,8 +678,8 @@ func (l *LauncherUI) Close() {
 	l.pendingView.Store(nil)
 	l.cancelIconLoads()
 	l.sliderTimersMu.Lock()
-	for k, tm := range l.sliderTimers {
-		tm.Stop()
+	for k, job := range l.sliderTimers {
+		job.timer.Stop()
 		delete(l.sliderTimers, k)
 	}
 	l.sliderTimersMu.Unlock()
@@ -693,16 +693,41 @@ func (l *LauncherUI) Close() {
 	l.textures.ReleaseAll()
 }
 
-// debounceSlider updates local UI signals immediately at 60fps and debounces non-blocking AppCore persistence
-// so continuous slider drags NEVER freeze or spam disk SaveConfig!
+type sliderDelay struct {
+	timer  *time.Timer
+	due    time.Time
+	commit func()
+}
+
+// A single timer tracks each gesture. While the pointer moves, update the
+// deadline and the final value without allocating a new timer per event.
 func (l *LauncherUI) debounceSlider(key string, delay time.Duration, fn func()) {
 	l.sliderTimersMu.Lock()
 	defer l.sliderTimersMu.Unlock()
-	l.sliderGuardUntil[key] = time.Now().Add(delay + 350*time.Millisecond)
-	if prev, ok := l.sliderTimers[key]; ok {
-		prev.Stop()
+	due := time.Now().Add(delay)
+	l.sliderGuardUntil[key] = due.Add(350 * time.Millisecond)
+	if job := l.sliderTimers[key]; job != nil {
+		job.due, job.commit = due, fn
+		return
 	}
-	l.sliderTimers[key] = time.AfterFunc(delay, fn)
+	job := &sliderDelay{due: due, commit: fn}
+	l.sliderTimers[key] = job
+	job.timer = time.AfterFunc(delay, func() {
+		l.sliderTimersMu.Lock()
+		if l.sliderTimers[key] != job {
+			l.sliderTimersMu.Unlock()
+			return
+		}
+		if left := time.Until(job.due); left > 0 {
+			job.timer.Reset(left)
+			l.sliderTimersMu.Unlock()
+			return
+		}
+		delete(l.sliderTimers, key)
+		commit := job.commit
+		l.sliderTimersMu.Unlock()
+		commit()
+	})
 }
 
 func (l *LauncherUI) sliderGuarded(key string) bool {

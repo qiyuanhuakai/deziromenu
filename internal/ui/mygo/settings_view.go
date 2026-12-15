@@ -453,9 +453,19 @@ func (l *LauncherUI) settingsField(c *ui.Context, uk uikit.Kit) ui.Element {
 	return row
 }
 
-func renderSettingsSlider(uk uikit.Kit, value *ui.Signal[float64], low, high, step float64, label string) {
-	ui.Box().Style(style.Width(200), style.Shrink(0)).Children(func() {
-		ui.Dynamic(func() {
+// Keep both controls mounted for the whole gesture. The slider tracks its
+// own signal. Only the value text and optional font sample change on drag.
+func (l *LauncherUI) settingsSlider(c *ui.Context, uk uikit.Kit, label, unit string, value *ui.Signal[float64], low, high, step float64) {
+	l.settingsField(c, uk).Children(func() {
+		size := style.FontSize(c.Theme().FontSize)
+		if value == l.setFontSizeSig {
+			size = style.FontSize(func() float32 { return float32(math.Round(value.Get())) })
+		}
+		ui.Row().Style(style.MinWidth(0), style.Wrap(true), style.Align(style.Center), style.GapX(5)).Children(func() {
+			uk.SettingsFieldLabel(c, label, "", "").Style(size)
+			ui.Text(func() string { return "(" + strconv.Itoa(int(math.Round(value.Get()))) + unit + ")" }).Style(size, style.TextColor(c.Theme().Text), style.FontWeight(style.Weight(600)))
+		})
+		ui.Box().Style(style.Width(200), style.Shrink(0)).Children(func() {
 			uk.Slider(value, low, high, step, label)
 		})
 	})
@@ -484,13 +494,7 @@ func (l *LauncherUI) renderSettingsAppearance(c *ui.Context, uk uikit.Kit, mat M
 
 		// True 0%..100% Continuous Opacity Slider (step=1, live repaint with ZERO remount/freeze!)
 		if isTranslucent {
-			l.settingsField(c, uk).Children(func() {
-				ui.Dynamic(func() {
-					pct := int(math.Round(l.setOpacityPctSig.Get()))
-					l.settingsLabel(c, uk, fmt.Sprintf("%s (%d%%)", loc.T("settings.appearance.opacity"), pct))
-				})
-				renderSettingsSlider(uk, l.setOpacityPctSig, 0, 100, 1, loc.T("settings.appearance.opacity"))
-			})
+			l.settingsSlider(c, uk, loc.T("settings.appearance.opacity"), "%", l.setOpacityPctSig, 0, 100, 1)
 		}
 
 		// Color Scheme dropdown (Follow System / Light / Dark)
@@ -539,22 +543,10 @@ func (l *LauncherUI) renderSettingsAppearance(c *ui.Context, uk uikit.Kit, mat M
 		})
 
 		// Continuous Launchpad Icon Size Slider (28px .. 64px, step=1, 220ms trailing debounce -> ZERO freeze!)
-		l.settingsField(c, uk).Children(func() {
-			ui.Dynamic(func() {
-				px := int(math.Round(l.setIconSizeSig.Get()))
-				l.settingsLabel(c, uk, fmt.Sprintf("%s (%dpx)", loc.T("settings.appearance.icon_size"), px))
-			})
-			renderSettingsSlider(uk, l.setIconSizeSig, 28, 64, 1, loc.T("settings.appearance.icon_size"))
-		})
+		l.settingsSlider(c, uk, loc.T("settings.appearance.icon_size"), "px", l.setIconSizeSig, 28, 64, 1)
 
 		// Launchpad Icon Label Max Length Slider (Fix #2: default 12 chars, adjustable 6..28!)
-		l.settingsField(c, uk).Children(func() {
-			ui.Dynamic(func() {
-				n := int(math.Round(l.setLabelMaxCharsSig.Get()))
-				l.settingsLabel(c, uk, fmt.Sprintf("%s (%d)", loc.T("settings.appearance.label_length"), n))
-			})
-			renderSettingsSlider(uk, l.setLabelMaxCharsSig, 6, 28, 1, loc.T("settings.appearance.label_length"))
-		})
+		l.settingsSlider(c, uk, loc.T("settings.appearance.label_length"), "", l.setLabelMaxCharsSig, 6, 28, 1)
 
 		// Density segmented control
 		densityOpts := []uikit.SelectOption{
@@ -572,13 +564,7 @@ func (l *LauncherUI) renderSettingsAppearance(c *ui.Context, uk uikit.Kit, mat M
 			})
 		})
 
-		l.settingsField(c, uk).Children(func() {
-			ui.Dynamic(func() {
-				size := int(math.Round(l.setFontSizeSig.Get()))
-				uk.SettingsFieldLabel(c, fmt.Sprintf("%s (%d px)", loc.T("settings.appearance.font_size"), size), "", "").Style(style.FontSize(float32(size)))
-			})
-			renderSettingsSlider(uk, l.setFontSizeSig, 11, 22, 1, loc.T("settings.appearance.font_size"))
-		})
+		l.settingsSlider(c, uk, loc.T("settings.appearance.font_size"), " px", l.setFontSizeSig, 11, 22, 1)
 	})
 	_ = sem
 }
@@ -760,13 +746,7 @@ func (l *LauncherUI) renderSurfaceHotkeySection(c *ui.Context, uk uikit.Kit, mat
 
 		// Row 3: Continuous Threshold Slider (150..1000ms, step=10, debounced!)
 		ui.Show(func() bool { return trigSig.Get() != string(model.HotkeyTriggerCombo) }, func() {
-			l.settingsField(c, uk).Children(func() {
-				ui.Dynamic(func() {
-					ms := int(math.Round(msSig.Get()))
-					l.settingsLabel(c, uk, fmt.Sprintf("%s (%d ms)", loc.T("settings.hotkey.threshold"), ms))
-				})
-				renderSettingsSlider(uk, msSig, 150, 1000, 10, loc.T("settings.hotkey.threshold"))
-			})
+			l.settingsSlider(c, uk, loc.T("settings.hotkey.threshold"), " ms", msSig, 150, 1000, 10)
 		})
 
 		// Last Row: Copyable Custom Desktop Shortcut Command with sleek copy icon button

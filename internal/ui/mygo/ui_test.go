@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -723,6 +724,50 @@ func TestLaunchpadDropdownNoPingPong(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestSliderSavesFinalValueAndStopsOnClose(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := &LauncherUI{
+			textures: NewTextureCache(1024), iconCancel: func() {},
+			sliderTimers: make(map[string]*sliderDelay), sliderGuardUntil: make(map[string]time.Time),
+		}
+		calls := make(chan int, 4)
+		slide := func(key string, n int) { l.debounceSlider(key, 200*time.Millisecond, func() { calls <- n }) }
+		iconTimer := func() *time.Timer {
+			l.sliderTimersMu.Lock()
+			defer l.sliderTimersMu.Unlock()
+			if job := l.sliderTimers["icon"]; job != nil {
+				return job.timer
+			}
+			return nil
+		}
+		slide("icon", 1)
+		slide("font", 2)
+		first := iconTimer()
+		time.Sleep(170 * time.Millisecond)
+		slide("icon", 3)
+		if first == nil || iconTimer() != first {
+			t.Fatal("timer recreated during gesture")
+		}
+		time.Sleep(35 * time.Millisecond)
+		synctest.Wait()
+		if len(calls) != 1 || <-calls != 2 {
+			t.Fatal("independent slider or stale commit")
+		}
+		time.Sleep(170 * time.Millisecond)
+		synctest.Wait()
+		if len(calls) != 1 || <-calls != 3 || len(l.sliderTimers) != 0 {
+			t.Fatal("missing final commit or retained timer")
+		}
+		slide("icon", 4)
+		l.Close()
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if len(calls) != 0 || len(l.sliderTimers) != 0 {
+			t.Fatal("commit after close")
+		}
+	})
 }
 
 func TestSlidersRapidDragNoFreeze(t *testing.T) {

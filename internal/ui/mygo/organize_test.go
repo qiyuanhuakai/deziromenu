@@ -134,7 +134,11 @@ func TestLaunchpadDragGroupAndRemove(t *testing.T) {
 	drag(start, end, 0.1)
 	waitForCond(t, tt, "edge drop", func() bool {
 		lp := core.Snapshot().Launchpad
-		return len(lp.GridItems) == 2 && lp.GridItems[0].App.Entry.DisplayName == start
+		// The core can publish the new order before its frame arrives. Start
+		// the second gesture on the tiles actually drawn in the new positions.
+		a, ok := tt.Find(start)
+		b, ok2 := tt.Find(end)
+		return ok && ok2 && a.X < b.X && len(lp.GridItems) == 2 && lp.GridItems[0].App.Entry.DisplayName == start
 	})
 	drag(start, end, 0.5)
 	waitForText(t, tt, "拖到此处移出文件夹")

@@ -113,11 +113,27 @@ func TestBlockedHostCallbackDoesNotBlockShutdown(t *testing.T) {
 	defer sup.Close()
 	release := make(chan struct{})
 	defer close(release)
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	start := time.Now()
-	_, e := sup.Run(ctx, "execute", worker.Job{Code: []byte(`return require("deziromenu").storage.get("slow")`)}, func(context.Context, worker.Call) (any, error) { cancel(); <-release; return nil, nil })
-	if !errors.Is(e, context.Canceled) || time.Since(start) > 2500*time.Millisecond || sup.Stats().LuaPID != 0 {
+	// Exercise cancellation of a blocked callback, independently of how
+	// long the runner needs to launch a new worker under the race detector.
+	// Run still enforces ActionDeadline on the entire invocation.
+	blocked := make(chan time.Time, 1)
+	_, e := sup.Run(ctx, "execute", worker.Job{Code: []byte(`return require("deziromenu").storage.get("slow")`)}, func(context.Context, worker.Call) (any, error) {
+		blocked <- time.Now()
+		cancel()
+		<-release
+		return nil, nil
+	})
+	select {
+	case start := <-blocked:
+		if elapsed := time.Since(start); elapsed > 2500*time.Millisecond {
+			t.Fatalf("shutdown took %v after callback cancellation", elapsed)
+		}
+	default:
+		t.Fatalf("worker never reached the host callback: %v", e)
+	}
+	if !errors.Is(e, context.Canceled) || sup.Stats().LuaPID != 0 {
 		t.Fatal(e, sup.Stats())
 	}
 }

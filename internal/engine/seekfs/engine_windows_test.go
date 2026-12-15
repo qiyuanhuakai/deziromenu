@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/qiyuanhuakai/deziromenu/internal/capfs"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 	"github.com/qiyuanhuakai/deziromenu/internal/persistence"
 	"github.com/qiyuanhuakai/deziromenu/internal/protocol"
@@ -154,6 +155,27 @@ func TestRealSeekFSWalkService(t *testing.T) {
 		t.Errorf("extensions: %+v", b)
 	}
 	eventually(t, "content search", func() bool { return len(search("seekneedle", model.ScopeContent, 5, "").Items) == 5 })
+	t.Run("revalidate real filename and content for delegated searches", func(t *testing.T) {
+		protected := capfs.PrivatePaths(paths)
+		scope, err := capfs.Capture(documents, protected)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			scope model.SearchScope
+			q     string
+		}{{model.ScopeFiles, "report_059"}, {model.ScopeContent, "seekneedle"}} {
+			page, err := scope.Search(t.Context(), projectSearch{e}, protected, tc.q, tc.scope, 5, "")
+			if err != nil || len(page.Items) == 0 {
+				t.Errorf("%s projection returned no matches: %+v err=%v", tc.scope, page, err)
+			}
+			for _, it := range page.Items {
+				if !strings.HasPrefix(it.Name, "report_") || tc.scope == model.ScopeContent && !strings.Contains(it.Snippet, "seekneedle") {
+					t.Errorf("unexpected projection: %+v", it)
+				}
+			}
+		}
+	})
 	for _, q := range []string{"outsidecontent", "privatecontent"} {
 		if b := search(q, model.ScopeContent, 1, ""); len(b.Items) != 0 {
 			t.Errorf("scope leak: %+v", b.Items)
@@ -855,4 +877,11 @@ func TestUpgradeRetiresOnlyProbedSession(t *testing.T) {
 			}
 		})
 	}
+}
+
+type projectSearch struct{ engine *Engine }
+
+func (c projectSearch) Search(ctx context.Context, p protocol.SearchParams) (*model.SearchBatch, error) {
+	b := c.engine.Search(ctx, p.ToSearchRequest("projected"))
+	return &b, nil
 }

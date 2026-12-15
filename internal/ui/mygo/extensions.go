@@ -16,6 +16,7 @@ import (
 )
 
 type extensionDraft struct {
+	access                          *accessDraft
 	rows                            []command.Row
 	id                              string
 	tab, offset                     *ui.Signal[int]
@@ -31,6 +32,10 @@ func newExtensionDraft(s *appcore.ExtensionSheet) *extensionDraft {
 	d := &extensionDraft{id: s.ID, tab: ui.NewSignal(0), offset: ui.NewSignal(0), warning: ui.NewSignal(""), caller: ui.NewSignal(command.UI), duration: ui.NewSignal(extension.Once), path: ui.NewSignal(""), keep: ui.NewSignal(false), values: map[string]*ui.Signal[string]{}, flags: map[string]*ui.Signal[bool]{}}
 	args := s.Args
 	switch s.Page {
+	case "approve":
+		if s.Note == "mcp.expose" {
+			d.caller.Set(command.MCP)
+		}
 	case "shortcut":
 		d.path.Set(s.Plugin.Combo(s.Descriptor.ID))
 	case "edit":
@@ -157,6 +162,8 @@ func (l *LauncherUI) extensionDialog(c *ui.Context, uk uikit.Kit, loc i18n.Local
 		if s.Plugin.Revision != "" {
 			title = loc.T("action.edit") + " · Lua"
 		}
+	case "access":
+		title = loc.T("mcp.title")
 	case "shortcut":
 		title = loc.T("ext.shortcut")
 	case "review":
@@ -190,7 +197,7 @@ func (l *LauncherUI) extensionDialog(c *ui.Context, uk uikit.Kit, loc i18n.Local
 					v.note(v.t("ext.elevated"))
 					return
 				}
-				if vm.Extensions == nil || vm.Extensions.ReadOnly {
+				if s.Page != "access" && (vm.Extensions == nil || vm.Extensions.ReadOnly) {
 					v.note(v.t("ext.readonly"))
 					return
 				}
@@ -227,6 +234,8 @@ func (l *LauncherUI) extensionDialog(c *ui.Context, uk uikit.Kit, loc i18n.Local
 				switch s.Page {
 				case "list":
 					v.list(vm.Extensions)
+				case "access":
+					v.access(vm)
 				case "shortcut":
 					v.note(s.Descriptor.Title + "  ·  " + s.Descriptor.ID)
 					v.note(v.t("ext.shortcutHint"))
@@ -429,11 +438,15 @@ func (v extView) approval() {
 		labels := []string{v.t("ext.ui")}
 		for _, cmd := range v.s.Plugin.Manifest.All() {
 			for _, caller := range cmd.Expose {
-				if !slices.Contains(callers, caller) {
+				if caller != command.MCP && !slices.Contains(callers, caller) {
 					callers = append(callers, caller)
 					labels = append(labels, strings.ToUpper(caller))
 				}
 			}
+		}
+		if p.Capability == "mcp.expose" {
+			callers = []string{command.MCP}
+			labels = []string{"MCP"}
 		}
 		v.selectValue(d.caller, v.t("ext.caller"), callers, labels)
 		durations := []string{extension.Once, extension.Session, extension.Always}

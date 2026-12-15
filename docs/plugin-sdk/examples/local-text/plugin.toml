@@ -14,9 +14,13 @@ kind = "action"
 aliases = ["trim"]
 keywords = ["text", "clean"]
 icon_ref = "symbol:text"
-expose = ["ui", "cli"]
+expose = ["ui", "cli", "mcp"]
 
 [[commands.args]]
 name = "text"
 type = "text"
 required = true
+
+[[permissions]]
+capability = "mcp.expose"
+reason = "允许经单独授权的本地 MCP 客户端调用 trim，仅处理调用者提交的文字。"

@@ -1086,6 +1086,9 @@ func (l *LauncherUI) renderSettingsHistory(c *ui.Context, uk uikit.Kit, sem Sema
 			uk.SettingsToggleField(c, l.setIncogSig, loc.T("settings.history.incognito"), "", "", nil)
 		})
 		l.settingsField(c, uk).Children(func() {
+			uk.SettingsDataAction(c, loc.T("mcp.title"), "settings", false).Key("mcp-access").OnClick(func() { l.extensionOp(nil, appcore.ExtensionAction{Op: "access"}) })
+		})
+		l.settingsField(c, uk).Children(func() {
 			ui.Box().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
 				renderThemedCheckbox(c, l.resetRankingChk, loc.T("settings.history.reset_ranking"))
 			})

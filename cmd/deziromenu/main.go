@@ -20,6 +20,7 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/desktop"
 	"github.com/qiyuanhuakai/deziromenu/internal/desktop/native"
 	"github.com/qiyuanhuakai/deziromenu/internal/desktop/taskbar"
+	"github.com/qiyuanhuakai/deziromenu/internal/engine/platform"
 	"github.com/qiyuanhuakai/deziromenu/internal/extension"
 	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
 	"github.com/qiyuanhuakai/deziromenu/internal/menuapi"
@@ -227,9 +228,18 @@ func trayMenuLabels(loc model.Language) (openSearch, openLaunchpad, settings, ch
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--selector-child" {
+		os.Exit(selectorMain(false))
+	}
+	if len(os.Args) == 2 && os.Args[1] == "--dmenu" && runtime.GOOS == "linux" {
+		os.Exit(selectorMain(true))
+	}
 	flags, err := parseFlags(os.Args[1:])
 	if err != nil {
 		os.Exit(2)
+	}
+	if flags.quitInstallation != "" {
+		platform.NotifyReplacement(flags.quitInstallation)
 	}
 	if flags.showVersion {
 		v := model.CurrentVersionInfo()

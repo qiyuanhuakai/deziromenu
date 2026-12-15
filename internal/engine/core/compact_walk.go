@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -30,12 +31,15 @@ type CompactWalkRecord struct {
 	ExtIdx          uint16
 	TypeGroup       uint8
 	Flags           uint8
-	_pad            uint16
+	DeviceIdx       uint16
 }
 
 // CompactWalkBuilder collects pointer-free CompactWalkRecords directly into flat byte arenas
 // for direct DZN2 shard serialization without ever allocating map[string]*IndexedEntry.
 type CompactWalkBuilder struct {
+	devices        []uint64
+	deviceMap      map[uint64]uint16
+	deviceOverflow bool
 	dirs           []string
 	dirSep         []byte
 	dirMap         map[string]uint32
@@ -192,7 +196,7 @@ func (b *CompactWalkBuilder) AddFromMapped(ni *MappedNameIndex, docID uint32, so
 	flags := ni.Flags(docID) &^ dzn2FlagLargeSize
 	idx := len(b.records)
 	b.records = append(b.records, CompactWalkRecord{
-		ObjectID:        ni.ObjectID(docID),
+		ObjectID: ni.ObjectID(docID), DeviceIdx: b.internDevice(ni.DeviceID(docID)),
 		SizeBytes:       ni.SizeBytes(docID),
 		ModTimeUnixNano: ni.ModTimeUnixNano(docID),
 		ParentIdx:       pIdx,
@@ -208,7 +212,7 @@ func (b *CompactWalkBuilder) AddFromMapped(ni *MappedNameIndex, docID uint32, so
 
 // AddFromIndexedEntry appends a materialized IndexedEntry (e.g., from a small delta upsert) into the builder.
 func (b *CompactWalkBuilder) AddFromIndexedEntry(ent *IndexedEntry, sourceMask uint32) int {
-	return b.Add(
+	i := b.Add(
 		ent.ParentPath,
 		ent.Name,
 		ent.ObjectID,
@@ -224,6 +228,8 @@ func (b *CompactWalkBuilder) AddFromIndexedEntry(ent *IndexedEntry, sourceMask u
 		ent.FileRef.IdentityStable,
 		ent.CaseSensitive,
 	)
+	b.records[i].DeviceIdx = b.internDevice(ent.DeviceID)
+	return i
 }
 
 func (b *CompactWalkBuilder) nameBytes(rec *CompactWalkRecord) []byte {
@@ -315,6 +321,9 @@ func writeDZN2ShardFromCompact(dir, finalName string, table *sourceTable, b *Com
 		return "", 0, err
 	}
 
+	if b != nil && b.deviceOverflow {
+		return "", 0, errors.New("too many devices in shard")
+	}
 	n := b.Len()
 	// Sort 4-byte indices instead of swapping 48-byte records.
 	order := make([]uint32, n)
@@ -385,9 +394,11 @@ func writeDZN2ShardFromCompact(dir, finalName string, table *sourceTable, b *Com
 	nameArena := make([]byte, 0, min(len(b.nameArena), n*16))
 	recBuf := make([]byte, n*dzn2RecBytes)
 	var largeSizes []int64
+	var runs deviceRuns
 
 	for outIdx, recIdx := range order {
 		rec := &b.records[recIdx]
+		runs.add(outIdx, b.device(rec.DeviceIdx))
 		dirIdx := dirRemap[rec.ParentIdx]
 		nb := b.nameBytes(rec)
 		nameView := unsafe.String(unsafe.SliceData(nb), len(nb))
@@ -466,7 +477,7 @@ func writeDZN2ShardFromCompact(dir, finalName string, table *sourceTable, b *Com
 		binary.LittleEndian.PutUint64(largeBuf[i*8:(i+1)*8], uint64(sz))
 	}
 
-	srcOff := uint64(dzn2HeaderBytes)
+	srcOff := uint64(dzn2HeaderBytes + len(runs))
 	extOff := srcOff + uint64(len(srcBytes))
 	dirTableOff := extOff + uint64(len(extBytes))
 	dirArenaOff := dirTableOff + uint64(len(dirTableBuf))
@@ -511,7 +522,7 @@ func writeDZN2ShardFromCompact(dir, finalName string, table *sourceTable, b *Com
 	hasher := sha256.New()
 	bw := bufio.NewWriterSize(tmpFile, 256*1024)
 	mw := io.MultiWriter(bw, hasher)
-	sections := [][]byte{hdr[:], srcBytes, extBytes, dirTableBuf, dirArena, recBuf, largeBuf, nameArena, tgBytes}
+	sections := [][]byte{hdr[:], runs, srcBytes, extBytes, dirTableBuf, dirArena, recBuf, largeBuf, nameArena, tgBytes}
 	var totalBytes int64
 	for _, sec := range sections {
 		if len(sec) == 0 {

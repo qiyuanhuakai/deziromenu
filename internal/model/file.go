@@ -8,6 +8,7 @@ import "time"
 type FileVersion struct {
 	SizeBytes          int64  `json:"size_bytes,omitempty"`
 	SizeKnown          bool   `json:"size_known"`
+	ModTimeMillis      bool   `json:"mod_time_millis,omitempty"` // DZN2 truncates timestamps to millisecond precision.
 	ModTimeUnixNano    int64  `json:"mod_time_unix_nano,omitempty"`
 	ChangeTimeUnixNano int64  `json:"change_time_unix_nano,omitempty"`
 	Fingerprint        string `json:"fingerprint,omitempty"`

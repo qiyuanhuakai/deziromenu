@@ -7,6 +7,7 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/desktop"
 	"github.com/qiyuanhuakai/deziromenu/internal/extension"
 	"github.com/qiyuanhuakai/deziromenu/internal/library"
+	"github.com/qiyuanhuakai/deziromenu/internal/mcppolicy"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 	"github.com/qiyuanhuakai/deziromenu/internal/persistence"
 )
@@ -81,6 +82,7 @@ type SourceModeView struct {
 // ViewModel is the immutable state snapshot published by AppCore's single-writer reducer to the UI (Spec §11.3).
 // UI components read ViewModel snapshots and dispatch Actions; they never mutate ViewModel fields.
 type ViewModel struct {
+	Access             *mcppolicy.Policy  `json:"-"`
 	ShortcutConflicts  map[string]bool    `json:"-"`
 	Extensions         *extension.Catalog `json:"-"`
 	ExtensionSheet     *ExtensionSheet    `json:"-"`

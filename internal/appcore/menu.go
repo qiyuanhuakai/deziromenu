@@ -49,6 +49,9 @@ func page(n, offset, limit int) (int, int, int) {
 }
 func (c *Core) HandleMenu(ctx context.Context, q menuapi.Request) (menuapi.Response, error) {
 	var out menuapi.Response
+	if q.Caller == command.MCP {
+		return c.handleMCP(ctx, q)
+	}
 	if q.Caller != command.CLI {
 		return out, command.ErrDenied
 	}
@@ -104,38 +107,50 @@ func (c *Core) HandleMenu(ctx context.Context, q menuapi.Request) (menuapi.Respo
 		}
 		out.Outcome = &v
 	case "apps.search":
-		ast, err := query.Parse(q.Query)
-		if err != nil {
-			return out, command.ErrInvalid
-		}
-		if err = c.withOwner(ctx, func() {
-			if c.deferredDiscovery {
-				c.deferredDiscovery = false
-				c.spawnAppDiscovery()
-			}
-		}); err != nil {
-			return menuapi.Response{}, err
-		}
-		select {
-		case <-c.catalogReady:
-		case <-ctx.Done():
-			return out, ctx.Err()
-		case <-c.doneCh:
-			return out, menuapi.ErrUnavailable
-		}
-		err = c.withOwner(ctx, func() {
-			items := c.catalog.SearchApps(ast, nil, model.SortRelevance)
-			a, b, next := page(len(items), q.Offset, q.Limit)
-			for _, item := range items[a:b] {
-				out.Apps = append(out.Apps, menuapi.App{ID: item.AppID, Title: item.DisplayName})
-			}
-			out.Next = next
-		})
-		if err != nil {
-			return menuapi.Response{}, err
-		}
+		return c.menuApps(ctx, q)
 	default:
 		return out, command.ErrUnsupported
+	}
+	return out, nil
+}
+
+func (c *Core) menuApps(ctx context.Context, q menuapi.Request) (menuapi.Response, error) {
+	var out menuapi.Response
+
+	ast, err := query.Parse(q.Query)
+	if err != nil {
+		return out, command.ErrInvalid
+	}
+	if err = c.withOwner(ctx, func() {
+		if c.deferredDiscovery {
+			c.deferredDiscovery = false
+			c.spawnAppDiscovery()
+		}
+	}); err != nil {
+		return menuapi.Response{}, err
+	}
+	select {
+	case <-c.catalogReady:
+	case <-ctx.Done():
+		return out, ctx.Err()
+	case <-c.doneCh:
+		return out, menuapi.ErrUnavailable
+	}
+	err = c.withOwner(ctx, func() {
+		items := c.catalog.SearchApps(ast, nil, model.SortRelevance)
+		a, b, next := page(len(items), q.Offset, q.Limit)
+		for _, item := range items[a:b] {
+			if q.Caller == command.MCP {
+				available := !item.Unavailable && !item.Stale && !item.Offline
+				out.Entries = append(out.Entries, menuapi.MCPMetadata{ID: item.AppID, Title: item.DisplayName, Available: &available})
+			} else {
+				out.Apps = append(out.Apps, menuapi.App{ID: item.AppID, Title: item.DisplayName})
+			}
+		}
+		out.Next = next
+	})
+	if err != nil {
+		return menuapi.Response{}, err
 	}
 	return out, nil
 }

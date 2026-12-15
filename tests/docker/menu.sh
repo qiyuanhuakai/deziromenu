@@ -20,6 +20,23 @@ grep -q core.version "$root/list"
 "${ctl[@]}" commands invoke core.settings | grep -q requires_interaction
 "${ctl[@]}" search --scope apps --query terminal >"$root/apps"
 test "$(stat -c %a "$root/run/menu.sock")" = 600
+# Check filesystem and SO_PEERCRED protection separately. Only relax the
+# disposable fixture socket after the ordinary permission test.
+if id otheruser &>/dev/null && sudo -n -u otheruser test -x "$BIN_DIR/deziromenuctl"; then
+  if sudo -n -u otheruser "${ctl[@]}" commands list >"$root/cross" 2>&1; then exit 1; fi
+  chmod 0711 "$root" "$root/run"
+  chmod 0666 "$root/run/menu.sock"
+  if sudo -n -u otheruser "${ctl[@]}" commands list >"$root/cross" 2>&1; then exit 1; fi
+  if grep -q core.version "$root/cross"; then exit 1; fi
+  chmod 0600 "$root/run/menu.sock"
+  chmod 0700 "$root" "$root/run"
+  "${ctl[@]}" commands list | grep -q core.version
+  echo "different Linux UID denied by menu IPC"
+fi
+if [[ $GDK_BACKEND == x11 ]];then
+  timeout 25s bash tests/docker/selector.sh
+  "${ctl[@]}" commands list | grep -q core.version
+fi
 if pgrep -u "$(id -u)" -f "^$BIN_DIR/deziromenu-worker " >/dev/null; then echo 'Unexpected worker on discovery';exit 1;fi
 "$BIN_DIR/deziromenu" --quit-installation "$BIN_DIR/deziromenu" --portable-dir "$root"
 for i in {1..60}; do

@@ -17,3 +17,4 @@ done
 sleep 1
 xdotool mousemove 500 400 click 1
 bash tests/docker/transfer.sh
+timeout 40s bash tests/docker/selector.sh

@@ -1,6 +1,7 @@
 package persistence
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -58,6 +59,13 @@ func ResolvePaths(opts PathOptions) (Paths, error) {
 	var p Paths
 	if opts.PortableDir != "" {
 		base := filepath.Clean(opts.PortableDir)
+		if goos == runtime.GOOS {
+			full, err := filepath.Abs(base)
+			if err != nil {
+				return Paths{}, err
+			}
+			base = full
+		}
 		p.ConfigDir = filepath.Join(base, "config")
 		p.StateDir = filepath.Join(base, "state")
 		p.EngineStateDir = filepath.Join(base, "engine-state")
@@ -66,7 +74,9 @@ func ResolvePaths(opts PathOptions) (Paths, error) {
 		p.TempDir = filepath.Join(base, "tmp")
 		if goos == "windows" {
 			p.RuntimeDir = filepath.Join(base, "run")
-			p.IPCAddress = windowsPipeName(opts.Username, getenv)
+			// Isolate each portable profile, including its sources and MCP approvals.
+			key := sha256.Sum256([]byte(strings.ToLower(base)))
+			p.IPCAddress = fmt.Sprintf("%s-%x", windowsPipeName(opts.Username, getenv), key[:10])
 		} else {
 			p.RuntimeDir = filepath.Join(base, "run")
 			p.IPCAddress = filepath.Join(p.RuntimeDir, "deziromenud.sock")

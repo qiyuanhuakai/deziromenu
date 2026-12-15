@@ -68,6 +68,7 @@ type CompactEntryInput struct {
 	NativePath      string
 	ParentPath      string
 	Name            string
+	DeviceID        uint64
 	ObjectID        uint64
 	VolumeID        string
 	SizeBytes       int64
@@ -181,9 +182,11 @@ func writeDZN2Shard(dir, finalName string, table *sourceTable, entries []Compact
 	nameArena := make([]byte, 0, len(entries)*12)
 	recBuf := make([]byte, len(entries)*dzn2RecBytes)
 	var largeSizes []int64
+	var runs deviceRuns
 
 	for i := range entries {
 		e := &entries[i]
+		runs.add(i, e.DeviceID)
 		dirIdx := internDir(e.ParentPath)
 		extIdx := internExt(e.Extension)
 
@@ -284,7 +287,7 @@ func writeDZN2Shard(dir, finalName string, table *sourceTable, entries []Compact
 	}
 
 	// Compute section offsets.
-	srcOff := uint64(dzn2HeaderBytes)
+	srcOff := uint64(dzn2HeaderBytes + len(runs))
 	extOff := srcOff + uint64(len(srcBytes))
 	dirTableOff := extOff + uint64(len(extBytes))
 	dirArenaOff := dirTableOff + uint64(len(dirTableBuf))
@@ -328,7 +331,7 @@ func writeDZN2Shard(dir, finalName string, table *sourceTable, entries []Compact
 	hasher := sha256.New()
 	bw := bufio.NewWriterSize(tmpFile, 256*1024)
 	mw := io.MultiWriter(bw, hasher)
-	sections := [][]byte{hdr[:], srcBytes, extBytes, dirTableBuf, dirArena, recBuf, largeBuf, nameArena, tgBytes}
+	sections := [][]byte{hdr[:], runs, srcBytes, extBytes, dirTableBuf, dirArena, recBuf, largeBuf, nameArena, tgBytes}
 	var totalBytes int64
 	for _, sec := range sections {
 		if len(sec) == 0 {
@@ -405,6 +408,7 @@ func decodeStringTable(data []byte, count int) ([]string, error) {
 type MappedNameIndex struct {
 	mf           platform.MappedFile
 	data         []byte
+	devices      deviceRuns
 	entryCount   int
 	dirCount     int
 	largeCount   int
@@ -475,7 +479,7 @@ func OpenDZN2Mapped(path, expectedSHA256 string) (*MappedNameIndex, error) {
 		_ = mf.Close()
 		return nil, ErrCorruptIndex
 	}
-	if uint64(dirCount)*dzn2DirRecBytes != dirArenaOff-dirTableOff ||
+	if srcOff < dzn2HeaderBytes || !deviceRuns(data[dzn2HeaderBytes:srcOff]).valid(entryCount) || uint64(dirCount)*dzn2DirRecBytes != dirArenaOff-dirTableOff ||
 		uint64(entryCount)*dzn2RecBytes != largeOff-recTableOff ||
 		uint64(largeCount)*8 != nameArenaOff-largeOff {
 		_ = mf.Close()
@@ -504,8 +508,8 @@ func OpenDZN2Mapped(path, expectedSHA256 string) (*MappedNameIndex, error) {
 	}
 
 	return &MappedNameIndex{
-		mf:           mf,
-		data:         data,
+		mf:   mf,
+		data: data, devices: data[dzn2HeaderBytes:srcOff],
 		entryCount:   entryCount,
 		dirCount:     dirCount,
 		largeCount:   largeCount,
@@ -531,6 +535,7 @@ func (m *MappedNameIndex) Close() error {
 	err := m.mf.Close()
 	m.mf = nil
 	m.data = nil
+	m.devices = nil
 	m.trigrams = nil
 	return err
 }
@@ -751,13 +756,13 @@ func (m *MappedNameIndex) MaterializeEntry(docID uint32, scratch []byte) Indexed
 	idStable := m.IdentityStable(docID)
 	opaqueEntryID := platform.ComputeOpaqueEntryID(defaultDomainID, fullCopy, cs)
 	fid := platform.FileIdentity{
-		ObjectID:       objID,
+		ObjectID: objID, DeviceID: m.DeviceID(docID),
 		IdentityStable: idStable,
 	}
 	opaqueObjID := platform.ComputeOpaqueObjectID(defaultDomainID, fid, fullCopy, cs)
 
 	return IndexedEntry{
-		DocID: docID,
+		DocID: docID, ObjectID: objID, DeviceID: fid.DeviceID,
 		FileRef: model.FileRef{
 			IndexDomainID:          defaultDomainID,
 			OpaqueObjectID:         opaqueObjID,
@@ -767,7 +772,7 @@ func (m *MappedNameIndex) MaterializeEntry(docID uint32, scratch []byte) Indexed
 			CurrentNativePath:      fullStr,
 			CurrentNativePathBytes: fullCopy,
 			FileVersion: model.FileVersion{
-				SizeBytes:       m.SizeBytes(docID),
+				ModTimeMillis: true, SizeBytes: m.SizeBytes(docID),
 				SizeKnown:       m.SizeKnown(docID),
 				ModTimeUnixNano: m.ModTimeUnixNano(docID),
 			},
@@ -792,10 +797,10 @@ func (m *MappedNameIndex) ToCompactInput(docID uint32, scratch []byte) CompactEn
 	fullBytes := m.NativePathInto(docID, scratch)
 	fullStr := string(fullBytes)
 	return CompactEntryInput{
-		NativePath:      fullStr,
-		ParentPath:      parentStr,
-		Name:            string(m.NameBytes(docID)),
-		ObjectID:        m.ObjectID(docID),
+		NativePath: fullStr,
+		ParentPath: parentStr,
+		Name:       string(m.NameBytes(docID)),
+		ObjectID:   m.ObjectID(docID), DeviceID: m.DeviceID(docID),
 		SizeBytes:       m.SizeBytes(docID),
 		ModTimeUnixNano: m.ModTimeUnixNano(docID),
 		TypeGroup:       m.TypeGroup(docID),

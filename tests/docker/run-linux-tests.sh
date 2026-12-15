@@ -118,6 +118,7 @@ else
 fi
 
 export BIN_DIR
+timeout 15s python3 tests/docker/cli-replace.py
 go build -tags mygo_nowebview -o "$BIN_DIR/transfer" ./tests/desktop/transfer
 export GSK_RENDERER=cairo LIBGL_ALWAYS_SOFTWARE=1 GTK_A11Y=none
 if [[ $TEST_DISPLAY != wayland ]]; then

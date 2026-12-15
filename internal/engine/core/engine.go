@@ -1922,7 +1922,7 @@ func (e *Engine) walkDirInto(
 		cls := query.ClassifyFile(name, fid.IsDir && !fid.IsSymlink)
 
 		ent := &IndexedEntry{
-			ObjectID: fid.ObjectID,
+			ObjectID: fid.ObjectID, DeviceID: fid.DeviceID,
 			FileRef: model.FileRef{
 				IndexDomainID:          defaultDomainID,
 				OpaqueObjectID:         opaqueObjID,
@@ -2494,10 +2494,10 @@ func (e *Engine) publishSnapshot() error {
 		for _, ent := range e.entries {
 			mask := table.encode(ent.FileRef.SourceMemberships, "")
 			compactInputs = append(compactInputs, CompactEntryInput{
-				NativePath:      ent.FileRef.CurrentNativePath,
-				ParentPath:      ent.ParentPath,
-				Name:            ent.Name,
-				ObjectID:        ent.ObjectID,
+				NativePath: ent.FileRef.CurrentNativePath,
+				ParentPath: ent.ParentPath,
+				Name:       ent.Name,
+				ObjectID:   ent.ObjectID, DeviceID: ent.DeviceID,
 				SizeBytes:       ent.FileRef.FileVersion.SizeBytes,
 				ModTimeUnixNano: ent.FileRef.FileVersion.ModTimeUnixNano,
 				TypeGroup:       ent.TypeGroup,

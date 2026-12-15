@@ -151,7 +151,7 @@ func statLocal(it model.SearchItem) (string, platform.FileIdentity, error) {
 		if ref.IsOffline || ref.IsSymlink {
 			return "", id, bad
 		}
-		if ref.IdentityStable && strings.HasPrefix(ref.OpaqueObjectID, "obj_") && platform.ComputeOpaqueObjectID(ref.IndexDomainID, id, []byte(p), runtime.GOOS != "windows") != ref.OpaqueObjectID {
+		if !platform.MatchesReference(ref, p, id) {
 			return "", id, bad
 		}
 	}

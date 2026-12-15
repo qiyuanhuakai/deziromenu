@@ -50,8 +50,29 @@ if ($LASTEXITCODE -or $list.commands.id -notcontains 'core.version') { throw 'Ba
 $reply = & $ctl --portable $portable commands invoke core.version --json | ConvertFrom-Json
 if ($LASTEXITCODE -or $reply.outcome.text -cne "DeziroMenu v$version") { throw 'IPC command failed' }
 if (Get-Process -Name deziromenu-worker -ErrorAction SilentlyContinue) { throw 'Unexpected persistent worker' }
-# Exercise replacement of a running menu through the registered installation path.
-Install-MenuTestPackage $setup.FullName $version
+& "$PSScriptRoot\windows-selector.ps1" -InstallRoot $target
+# Exercise replacement while a menu and a long-lived CLI hold their images.
+$start = [Diagnostics.ProcessStartInfo]::new()
+$start.FileName = $ctl
+$start.UseShellExecute = $false
+$start.CreateNoWindow = $true
+$start.RedirectStandardInput = $true
+$start.RedirectStandardOutput = $true
+$start.RedirectStandardError = $true
+$start.StandardInputEncoding = [Text.UTF8Encoding]::new($false)
+foreach ($arg in '--portable',$portable,'mcp') { $start.ArgumentList.Add($arg) }
+$stdio = [Diagnostics.Process]::Start($start)
+try {
+    $stdio.StandardInput.WriteLine('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}')
+    $stdio.StandardInput.Flush()
+    $hello = $stdio.StandardOutput.ReadLineAsync()
+    if (!$hello.Wait(10000) -or ($hello.Result | ConvertFrom-Json).result.serverInfo.version -cne $version) { throw 'MCP hello failed' }
+    Install-MenuTestPackage $setup.FullName $version
+    if (!$stdio.WaitForExit(4000) -or $stdio.ExitCode -eq 0) { throw 'Old MCP process survived replacement' }
+} finally {
+    if (!$stdio.HasExited) { $stdio.Kill($true) }
+    $stdio.Dispose()
+}
 if ((Get-Content -LiteralPath $marker) -ne 'keep') { throw 'Upgrade changed user data' }
 $uninstall = Start-Process -WindowStyle Hidden -FilePath "$target\Uninstall.exe" -ArgumentList "/S _?=$target" -PassThru
 if (!$uninstall.WaitForExit(60000) -or $uninstall.ExitCode) { throw 'Silent uninstall failed' }

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"runtime"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -141,11 +140,7 @@ func (s Scope) hit(r model.SearchItem, scope model.SearchScope, root string, pro
 		if e != nil || identity(id) != info.ID {
 			return h, false
 		}
-		if ref.IdentityStable && strings.HasPrefix(ref.OpaqueObjectID, "obj_") && platform.ComputeOpaqueObjectID(ref.IndexDomainID, id, []byte(name), runtime.GOOS != "windows") != ref.OpaqueObjectID {
-			return h, false
-		}
-		v := ref.FileVersion
-		if v.SizeKnown && v.SizeBytes != id.SizeBytes || v.ModTimeUnixNano != 0 && v.ModTimeUnixNano != id.ModTimeUnixNano {
+		if !platform.MatchesReference(ref, name, id) {
 			return h, false
 		}
 	}

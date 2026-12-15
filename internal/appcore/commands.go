@@ -13,6 +13,7 @@ import (
 func builtinCommands(lang model.Language) []command.Descriptor {
 	var list []command.Descriptor
 	for _, entry := range []struct{ id, key, terms string }{
+		{"core.mcp", "mcp.title", "mcp access permissions 本地 授权"},
 		{"core.extensions", "ext.title", "Lua plugins permissions scripts 插件 命令 扩展 脚本"},
 		{"core.scripts.new", "ext.new", "Lua script 新建 脚本"},
 		{"core.quicklinks.new", "tpl.newLink", "create link url web 链接"},
@@ -32,6 +33,9 @@ func builtinCommands(lang model.Language) []command.Descriptor {
 		{"core.version", "cmd.version", "about 关于"},
 	} {
 		d := command.Descriptor{ID: entry.id, Title: i18n.T(lang, entry.key), Subtitle: i18n.T(lang, "cmd.builtin"), Keywords: strings.Fields(entry.terms), Kind: command.View, Source: "builtin", Expose: []string{command.UI, command.CLI}, Revision: "1"}
+		if d.ID == "core.version" || d.ID == "core.settings" {
+			d.Expose = append(d.Expose, command.MCP)
+		}
 		if d.ID == "core.version" {
 			d.Kind = command.Action
 		}
@@ -213,6 +217,8 @@ func (c *Core) finishCommandLocked(reply commandReply, err error) {
 	}
 	var a Action
 	switch d.ID {
+	case "core.mcp":
+		a = Action{Type: ActionExtension, Extension: ExtensionAction{Op: "access"}}
 	case "core.extensions":
 		a = Action{Type: ActionExtension}
 	case "core.scripts.new":

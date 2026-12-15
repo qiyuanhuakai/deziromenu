@@ -35,6 +35,7 @@ var (
 // or for final top-K search results; NEVER retained as a full-corpus Go slice in Snapshot!).
 type IndexedEntry struct {
 	DocID         uint32          `json:"doc_id"`
+	DeviceID      uint64          `json:"device_id,omitempty"`
 	ObjectID      uint64          `json:"object_id,omitempty"`
 	FileRef       model.FileRef   `json:"file_ref"`
 	Name          string          `json:"name"`

@@ -214,6 +214,9 @@ func (l *Lease) broker(h Host, write, preview bool) worker.Broker {
 			return nil, e
 		}
 		cap := c.Capability
+		if l.caller == command.MCP && cap != "config.get" {
+			return nil, command.ErrDenied
+		}
 		switch cap {
 		case "fs.write", "network.http":
 			return nil, command.ErrUnsupported

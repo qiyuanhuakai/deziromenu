@@ -488,6 +488,7 @@ func (e *Engine) retryPathChanges(sourceID string, inc uint64, paths []string, e
 		// (Windows commonly emits duplicate FILE_ACTION_MODIFIED / ATTRIBUTES events with no metadata change).
 		if hasBase && ni != nil && !masked && !replacedDir &&
 			ni.IsDir(baseDocID) == ent.FileRef.IsDir &&
+			(!fid.IdentityStable || ni.ObjectID(baseDocID) == fid.ObjectID && ni.DeviceID(baseDocID) == fid.DeviceID) &&
 			ni.IsSymlink(baseDocID) == ent.FileRef.IsSymlink &&
 			ni.IsOffline(baseDocID) == ent.FileRef.IsOffline &&
 			(ent.FileRef.IsDir || ni.SizeBytes(baseDocID) == ent.FileRef.FileVersion.SizeBytes) &&
@@ -1169,7 +1170,7 @@ func (e *Engine) walkDirCompact(
 			register(p)
 		}
 		cls := query.ClassifyFile(we.Name, we.IsDir)
-		out.Add(
+		idx := out.Add(
 			we.ParentPath,
 			we.Name,
 			we.ObjectID,
@@ -1186,6 +1187,7 @@ func (e *Engine) walkDirCompact(
 			cs,
 		)
 
+		out.records[idx].DeviceIdx = out.internDevice(we.DeviceID)
 		if we.IsSymlink && we.IsDir {
 			return platform.ErrSkipDir
 		}
@@ -1294,6 +1296,7 @@ func (e *Engine) publishCompactScan(
 				rec.Flags&dzn2FlagIdentityStable != 0,
 				cs,
 			)
+			merged.records[idx].DeviceIdx = merged.internDevice(walkBuilder.device(rec.DeviceIdx))
 			seenCanon[canon] = idx
 		}
 
@@ -1620,7 +1623,7 @@ func buildIndexedEntryFromStat(p string, fid platform.FileIdentity, memberships 
 	parent := filepath.Dir(p)
 	cls := query.ClassifyFile(name, fid.IsDir && !fid.IsSymlink)
 	return &IndexedEntry{
-		ObjectID: fid.ObjectID,
+		ObjectID: fid.ObjectID, DeviceID: fid.DeviceID,
 		FileRef: model.FileRef{
 			IndexDomainID:          defaultDomainID,
 			OpaqueObjectID:         opaqueObjID,
@@ -1660,7 +1663,7 @@ func buildIndexedEntryFromWalk(we platform.WalkEntry, memberships []string, cs b
 	opaqueObjID := platform.ComputeOpaqueObjectID(defaultDomainID, fid, rawBytes, cs)
 	cls := query.ClassifyFile(we.Name, we.IsDir)
 	return &IndexedEntry{
-		ObjectID: we.ObjectID,
+		ObjectID: we.ObjectID, DeviceID: we.DeviceID,
 		FileRef: model.FileRef{
 			IndexDomainID:          defaultDomainID,
 			OpaqueObjectID:         opaqueObjID,

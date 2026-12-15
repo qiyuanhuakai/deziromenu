@@ -15,6 +15,7 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/desktop"
 	"github.com/qiyuanhuakai/deziromenu/internal/extension"
 	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
+	"github.com/qiyuanhuakai/deziromenu/internal/mcppolicy"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 	"github.com/qiyuanhuakai/deziromenu/internal/persistence"
 	"github.com/qiyuanhuakai/deziromenu/internal/protocol"
@@ -173,6 +174,7 @@ type Core struct {
 	templateCancel  context.CancelFunc
 	resolvedText    string
 	extensions      *extension.Manager
+	access          *mcppolicy.Store
 	extCancel       context.CancelFunc
 	extSeq          uint64
 	workers         *worker.Supervisor
@@ -404,6 +406,12 @@ func New(opts CoreOptions) (*Core, error) {
 	}
 	c.loadLibraryLocked()
 	c.loadExtensionsLocked()
+	state := c.opts.Paths.StateDir
+	if c.opts.ElevatedHost {
+		state = ""
+	}
+	c.access = mcppolicy.Open(state)
+	c.vm.Access = c.access.Snapshot()
 	c.rebuildCommandsLocked()
 	c.refreshEmptyStateLocked()
 	c.refreshLaunchpadLocked()
@@ -1554,6 +1562,13 @@ func (c *Core) handleActionLocked(a Action) error {
 		return nil
 
 	case ActionSetIncognito:
+		if c.access != nil {
+			if err := c.access.Private(a.Enabled); err != nil {
+				c.setErrorToastLocked(err)
+				return err
+			}
+			c.vm.Access = c.access.Snapshot()
+		}
 		c.history.SetIncognito(a.Enabled)
 		if c.vm.Incognito && !a.Enabled {
 			c.recentAfter = c.opts.Now().UnixNano()

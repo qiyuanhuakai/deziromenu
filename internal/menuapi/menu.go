@@ -27,6 +27,7 @@ const Prefix = "menu.v1."
 var ErrUnavailable = errors.New("MENU_UNAVAILABLE")
 
 type Request struct {
+	Policy  string          `json:"policy_revision,omitempty"`
 	Method  string          `json:"-"`
 	Caller  string          `json:"caller"`
 	Query   string          `json:"query,omitempty"`
@@ -47,12 +48,29 @@ type Plugin struct {
 	Enabled bool   `json:"enabled"`
 	Dev     bool   `json:"development,omitempty"`
 }
+
+// MCPMetadata intentionally has no path, template, defaults, search terms,
+// caller-supplied subtitle or action target. Library entries only set ID and title.
+type MCPMetadata struct {
+	ID        string        `json:"id"`
+	Title     string        `json:"title"`
+	Available *bool         `json:"available,omitempty"`
+	Kind      string        `json:"kind,omitempty"`
+	Args      []command.Arg `json:"args,omitempty"`
+}
+type MCPExecution struct {
+	Status    string `json:"status"`
+	Text      string `json:"text,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
+}
 type Response struct {
-	Plugins  []Plugin             `json:"plugins,omitempty"`
-	Commands []command.Descriptor `json:"commands,omitempty"`
-	Apps     []App                `json:"apps,omitempty"`
-	Outcome  *command.Outcome     `json:"outcome,omitempty"`
-	Next     int                  `json:"next,omitempty"`
+	Entries   []MCPMetadata        `json:"entries,omitempty"`
+	Execution *MCPExecution        `json:"execution,omitempty"`
+	Plugins   []Plugin             `json:"plugins,omitempty"`
+	Commands  []command.Descriptor `json:"commands,omitempty"`
+	Apps      []App                `json:"apps,omitempty"`
+	Outcome   *command.Outcome     `json:"outcome,omitempty"`
+	Next      int                  `json:"next,omitempty"`
 }
 type Handler func(context.Context, Request) (Response, error)
 

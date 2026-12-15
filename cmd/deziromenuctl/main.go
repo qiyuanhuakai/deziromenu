@@ -6,8 +6,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"github.com/qiyuanhuakai/deziromenu/internal/command"
-	"github.com/qiyuanhuakai/deziromenu/internal/menuapi"
 	"io"
 	"os"
 	"os/exec"
@@ -18,7 +16,10 @@ import (
 	"time"
 
 	"github.com/qiyuanhuakai/deziromenu/internal/client"
+	"github.com/qiyuanhuakai/deziromenu/internal/command"
+	"github.com/qiyuanhuakai/deziromenu/internal/engine/platform"
 	"github.com/qiyuanhuakai/deziromenu/internal/mcpserver"
+	"github.com/qiyuanhuakai/deziromenu/internal/menuapi"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 	"github.com/qiyuanhuakai/deziromenu/internal/persistence"
 	"github.com/qiyuanhuakai/deziromenu/internal/protocol"
@@ -82,6 +83,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	subArgs := rest[1:]
 
 	switch cmd {
+	case "select":
+		return duringInstallation(cfg, func(ctx context.Context) int { return cmdSelectContext(ctx, cfg, subArgs, os.Stdin) })
 	case "plugins":
 		return cmdPlugins(cfg, subArgs)
 	case "links":
@@ -89,14 +92,35 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "commands", "quicklinks", "snippets", "favorites":
 		return cmdMenu(cfg, cmd, subArgs)
 	case "mcp":
-		if len(subArgs) != 0 {
+		if len(subArgs) != 0 || cfg.startMenu {
 			return ExitInvalidArgs
 		}
-		if err := mcpserver.Serve(context.Background(), mcpserver.Options{Portable: cfg.portableDir}); err != nil {
-			fmt.Fprintln(stderr, err)
-			return ExitBackendError
+		opts := mcpserver.Options{Portable: cfg.portableDir}
+		if !cfg.noStart {
+			opts.StartIndex = func(ctx context.Context) error {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				exe, e := os.Executable()
+				if e != nil {
+					return e
+				}
+				name := "deziromenud"
+				if runtime.GOOS == "windows" {
+					name += ".exe"
+				}
+				// Ignore CLI overrides from the process launching MCP. Use only the
+				// sibling daemon, the configured portable profile and normal privileges.
+				return spawnDaemon(cliConfig{portableDir: cfg.portableDir, daemonBin: filepath.Join(filepath.Dir(exe), name)}, "")
+			}
 		}
-		return ExitOK
+		return duringInstallation(cfg, func(ctx context.Context) int {
+			if err := mcpserver.Serve(ctx, opts); err != nil {
+				fmt.Fprintln(stderr, err)
+				return ExitBackendError
+			}
+			return ExitOK
+		})
 	case "help", "-h", "--help":
 		printUsage(stdout)
 		return ExitOK
@@ -230,7 +254,12 @@ func spawnDaemon(cfg cliConfig, ipcAddr string) error {
 	}
 	cmd := exec.Command(bin, args...)
 	configureDetachedDaemonCmd(cmd)
-	return cmd.Start()
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	// A long-lived stdio session can outlive its daemon. Reap it even then.
+	go func() { _ = cmd.Wait() }()
+	return nil
 }
 
 func discoverDaemonBinary() string {
@@ -881,7 +910,9 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, `deziromenuctl - DeziroMenu headless search & index management CLI
 
 Usage:
-  deziromenuctl (quicklinks|snippets|favorites) list [--query TEXT] [--offset N] [--limit N] [--json]
+  deziromenuctl [--portable DIR] [--no-start] mcp
+  deziromenuctl (links|quicklinks|snippets|favorites) list [--query TEXT] [--offset N] [--limit N] [--json]
+  deziromenuctl select [--prompt TEXT] [--query TEXT] [--json] < candidates.txt
   deziromenuctl plugins schema [--json]
   deziromenuctl plugins validate PATH [--json]
   deziromenuctl plugins list [--query TEXT] [--offset N] [--limit N] [--json]
@@ -899,4 +930,24 @@ Commands:
   daemon      Manage user engine: start | stop
   diagnostics Print sanitized engine diagnostics summary
   version     Print version info`)
+}
+
+// Always allow normal cleanup first. A client can be blocked reading an
+// unfinished input line. The installer must still be able to replace the CLI.
+func duringInstallation(cfg cliConfig, run func(context.Context) int) int {
+	ctx, stop := platform.InstallationContext()
+	defer stop()
+	done := make(chan int, 1)
+	go func() { done <- run(ctx) }()
+	select {
+	case status := <-done:
+		return status
+	case <-ctx.Done():
+		select {
+		case <-done:
+		case <-time.After(250 * time.Millisecond):
+		}
+		fmt.Fprintln(cfg.stderr, "MENU_UNAVAILABLE")
+		return ExitBackendUnavailable
+	}
 }

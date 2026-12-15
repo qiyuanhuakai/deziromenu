@@ -22,6 +22,7 @@ const (
 // ExtensionSheet is a host-owned immutable page. Only the foreground command
 // retains arguments and navigation state. It is excluded from serialization.
 type ExtensionSheet struct {
+	AccessChoices  []AccessChoice
 	Confirm        command.Choice
 	pending        *ExtensionAction
 	ID, Page       string
@@ -36,6 +37,7 @@ type ExtensionSheet struct {
 	targetRevision string
 }
 type ExtensionAction struct {
+	Access                    AccessChange
 	Conflicts                 map[string]bool
 	Session, Revision         string
 	Development               bool
@@ -119,7 +121,7 @@ func extensionError(e error) string {
 	if errors.Is(e, context.Canceled) {
 		return "CANCELLED"
 	}
-	for _, s := range []string{"PERMISSION_REQUIRED", "BUDGET_EXCEEDED", "INVALID_PACKAGE", "INVALID_MANIFEST", "EXTENSIONS_READ_ONLY", "UNSUPPORTED", "INVALID_ARGUMENT", "REQUIRES_INTERACTION", "TARGET_CHANGED", "LUA_SYNTAX", "LUA_ERROR", "LUA_HANDLER_MISSING", "WORKER_UNAVAILABLE", "INDEX_UNAVAILABLE", "LUA_RUNTIME", "PLUGIN_API_MISMATCH"} {
+	for _, s := range []string{"MCP_POLICY_UNAVAILABLE", "PERMISSION_REQUIRED", "BUDGET_EXCEEDED", "INVALID_PACKAGE", "INVALID_MANIFEST", "EXTENSIONS_READ_ONLY", "UNSUPPORTED", "INVALID_ARGUMENT", "REQUIRES_INTERACTION", "TARGET_CHANGED", "LUA_SYNTAX", "LUA_ERROR", "LUA_HANDLER_MISSING", "WORKER_UNAVAILABLE", "INDEX_UNAVAILABLE", "LUA_RUNTIME", "PLUGIN_API_MISMATCH"} {
 		if strings.HasPrefix(e.Error(), s) {
 			if s == "LUA_SYNTAX" || s == "LUA_ERROR" || s == "INVALID_ARGUMENT" || s == "REQUIRES_INTERACTION" {
 				return string([]rune(e.Error())[:min(len([]rune(e.Error())), 512)])
@@ -144,6 +146,10 @@ func (c *Core) finishExtensionLocked(r *extensionReply, err error) bool {
 		if c.vm.Surface == model.SurfaceSearch && !c.panelHidden && c.vm.RawQuery != "" {
 			c.recomputeQueryLocked()
 		}
+	}
+	if c.access != nil && c.vm.Access != c.access.Snapshot() {
+		changed = true
+		c.vm.Access = c.access.Snapshot()
 	}
 	if r == nil || r.seq != c.extSeq || c.vm.ExtensionSheet == nil || c.vm.Modal != ModalExtensions {
 		return changed
@@ -208,6 +214,14 @@ func (c *Core) extensionActionLocked(a ExtensionAction) error {
 		return command.ErrDenied
 	}
 	switch a.Op {
+	case "access":
+		c.showExtensionLocked(&ExtensionSheet{Page: "access", AccessChoices: c.accessChoicesLocked()})
+		return nil
+	case "access_change":
+		if a.Sheet == "" {
+			return command.ErrDenied
+		}
+		return c.changeAccessLocked(s, a.Access)
 	case "hotkey":
 		if c.vm.Modal != ModalNone || c.panelHidden || !c.vm.PanelVisible {
 			return command.ErrDenied

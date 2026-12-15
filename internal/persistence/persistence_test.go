@@ -448,3 +448,19 @@ func TestPerformanceModesRetainCustomPolicy(t *testing.T) {
 		t.Fatal("lost legacy settings", err)
 	}
 }
+
+func TestPortableIPCProfilesStayIsolated(t *testing.T) {
+	a, e := persistence.ResolvePaths(persistence.PathOptions{OS: "windows", Username: "Alice", PortableDir: "profile-a"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	b, _ := persistence.ResolvePaths(persistence.PathOptions{OS: "windows", Username: "Alice", PortableDir: "profile-b"})
+	home, _ := persistence.ResolvePaths(persistence.PathOptions{OS: "windows", Username: "Alice", HomeDir: "local"})
+	if a.IPCAddress == b.IPCAddress || a.IPCAddress == home.IPCAddress {
+		t.Fatal("shared pipe across profiles")
+	}
+	local, e := persistence.ResolvePaths(persistence.PathOptions{PortableDir: "profile"})
+	if e != nil || !filepath.IsAbs(local.StateDir) {
+		t.Fatal("relative portable state")
+	}
+}

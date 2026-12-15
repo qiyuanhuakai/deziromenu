@@ -62,7 +62,7 @@ func (m *Manager) Change(ctx context.Context, r Change) error {
 	case "revoke":
 		i.Grants = nil
 	case "grant":
-		if !i.Enabled {
+		if !i.Enabled || (r.Capability == "mcp.expose") != (r.Caller == command.MCP) {
 			return command.ErrDenied
 		}
 		i.Grants = slices.DeleteFunc(i.Grants, func(g Grant) bool { return g.Capability == r.Capability && g.Caller == r.Caller })

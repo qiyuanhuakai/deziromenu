@@ -359,10 +359,14 @@ func ComputeOpaqueEntryID(domainID string, rawPath []byte, caseSensitive bool) s
 // When stable identity is unavailable, it degrades explicitly to entry-based identity.
 func ComputeOpaqueObjectID(domainID string, id FileIdentity, rawPath []byte, caseSensitive bool) string {
 	if id.IdentityStable && id.ObjectID != 0 {
-		h := sha256.New()
-		_, _ = io.WriteString(h, fmt.Sprintf("obj:v1:%s:%s:%d:%d", domainID, id.VolumeID, id.DeviceID, id.ObjectID))
-		sum := h.Sum(nil)
-		return "obj_" + hex.EncodeToString(sum[:16])
+		if id.VolumeID == "" && id.DeviceID != 0 {
+			if runtime.GOOS == "windows" {
+				id.VolumeID = fmt.Sprintf("winvol:%08x", id.DeviceID)
+			} else {
+				id.VolumeID = fmt.Sprintf("dev:%d", id.DeviceID)
+			}
+		}
+		return physicalID(domainID, id.VolumeID, id.DeviceID, id.ObjectID)
 	}
 	// Explicit degradation when filesystem lacks stable file IDs.
 	return "obj_fb_" + strings.TrimPrefix(ComputeOpaqueEntryID(domainID, rawPath, caseSensitive), "ent_")
@@ -392,4 +396,43 @@ func DisplaySafeString(raw []byte) (string, bool) {
 // DefaultCaseSensitive returns the platform default case sensitivity when per-filesystem probing is unavailable.
 func DefaultCaseSensitive() bool {
 	return runtime.GOOS != "windows"
+}
+
+func physicalID(domain, volume string, device, object uint64) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("obj:v1:%s:%s:%d:%d", domain, volume, device, object)))
+	return "obj_" + hex.EncodeToString(sum[:16])
+}
+
+// MatchesReference verifies metadata already read from the final path. Legacy
+// Linux DZN2 stored only inode, and old walk deltas omitted the volume label.
+// Accept those forms only with a matching canonical entry ID, size and time.
+func MatchesReference(ref *model.FileRef, path string, id FileIdentity) bool {
+	if ref == nil {
+		return true
+	}
+	v := ref.FileVersion
+	if v.SizeKnown && (!id.SizeKnown || v.SizeBytes != id.SizeBytes) {
+		return false
+	}
+	validTime := v.ModTimeUnixNano == 0 || v.ModTimeUnixNano == id.ModTimeUnixNano ||
+		v.ModTimeMillis && v.ModTimeUnixNano%1e6 == 0 && v.ModTimeUnixNano/1e6 == id.ModTimeUnixNano/1e6
+	if !ref.IdentityStable || !strings.HasPrefix(ref.OpaqueObjectID, "obj_") {
+		return validTime
+	}
+	if !id.IdentityStable {
+		return false
+	}
+	cs := runtime.GOOS != "windows"
+	if ComputeOpaqueObjectID(ref.IndexDomainID, id, []byte(path), cs) == ref.OpaqueObjectID {
+		return validTime
+	}
+	if !cs || ref.IndexDomainID != "dom_local" || ref.CurrentNativePath != path || ref.OpaqueEntryID != ComputeOpaqueEntryID(ref.IndexDomainID, []byte(path), cs) ||
+		v.ModTimeUnixNano == 0 || !id.IsDir && !v.SizeKnown {
+		return false
+	}
+	if ref.OpaqueObjectID == physicalID(ref.IndexDomainID, "", id.DeviceID, id.ObjectID) {
+		return validTime
+	}
+	return ref.OpaqueObjectID == physicalID(ref.IndexDomainID, "", 0, id.ObjectID) && (validTime ||
+		v.ChangeTimeUnixNano == 0 && v.ModTimeUnixNano%1e6 == 0 && v.ModTimeUnixNano/1e6 == id.ModTimeUnixNano/1e6)
 }

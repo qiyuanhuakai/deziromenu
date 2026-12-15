@@ -72,4 +72,4 @@ RPM 构建说明见 `packaging/linux/deziromenu.spec`，Arch 构建文件在 `pa
 
 ## 使用指南
 
-安装目录的 [命令](docs/commands.md)、[文件集成](docs/file-integrations.md)、[快捷链接](docs/quicklinks.md)、[文本片段](docs/snippets.md) 和 [插件 SDK](docs/plugin-sdk/README.md) 可离线阅读。Linux 位于 `/usr/share/doc/deziromenu/`。示例插件默认不加载，需在普通用户界面确认安装和启用。
+安装目录的 [命令](docs/commands.md)、[文件集成](docs/file-integrations.md)、[快捷链接](docs/quicklinks.md)、[文本片段](docs/snippets.md)、[MCP 授权](docs/mcp.md)、[选择器](docs/selector.md) 和 [插件 SDK](docs/plugin-sdk/README.md) 可离线阅读。Linux 位于 `/usr/share/doc/deziromenu/`。示例插件默认不加载，需在普通用户界面确认安装和启用。

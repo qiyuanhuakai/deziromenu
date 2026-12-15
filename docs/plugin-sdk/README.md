@@ -12,7 +12,7 @@ Windows 在安装目录的 `docs\plugin-sdk` 查看这些文件，Linux 在 `/us
 
 | 示例目录 | 入口 | 检查方法 |
 | --- | --- | --- |
-| [local-text](examples/local-text/plugin.toml) | `trim` | 无外部权限，演示包内 `require("modules.clean")` |
+| [local-text](examples/local-text/plugin.toml) | `trim` | 演示包内 `require("modules.clean")`。UI 和 CLI 不需额外授权，可按 [MCP 指南](../mcp.md) 单独批准客户端调用 |
 | [greetings](examples/greetings/plugin.toml) | `hello` | 用上下键选择语言，Enter 打开表单，生成问候语。复制需为 UI 单独授权 `clipboard.write` 并确认目标。设置可更改句尾符号 |
 | [projects](examples/projects/plugin.toml) | `proj` | 授予 UI 当前会话的 `fs.read` 目录，进入命令页后输入关键词。只浏览第一层，最多 50 项。连续输入以最后一次结果为准 |
 | [text-preview](examples/text-preview/plugin.toml) | 搜索结果动作 | 对包含测试文件的目录授予 `fs.read`。在 `.txt` 或 `.md` 结果上按 Ctrl+K，选「文本开头」读取至多 4096 字节，选「查看文件名」只显示选中项名称 |

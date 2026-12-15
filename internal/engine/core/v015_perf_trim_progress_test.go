@@ -128,13 +128,18 @@ func TestV015_LiveDeziromenudTrimMemoryReducesWorkingSetAndHeap(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start deziromenud: %v", err)
 	}
+	cli := client.New(client.Options{IPCAddress: ipcAddr, ClientName: "v015-trim-test"})
 	defer func() {
-		dcancel()
+		// Even on a failed assertion give the real controller time to close
+		// its child and mappings before the fixture directory is removed.
+		limit := time.AfterFunc(5*time.Second, dcancel)
+		defer limit.Stop()
+		shutdown, stop := context.WithTimeout(context.Background(), 2*time.Second)
+		defer stop()
+		_, _ = cli.DaemonStop(shutdown, "test_done")
+		_ = cli.Close()
 		_ = cmd.Wait()
 	}()
-
-	cli := client.New(client.Options{IPCAddress: ipcAddr, ClientName: "v015-trim-test"})
-	defer cli.Close()
 
 	// Wait for daemon IPC ready.
 	var hello *protocol.HelloResult
@@ -164,6 +169,7 @@ func TestV015_LiveDeziromenudTrimMemoryReducesWorkingSetAndHeap(t *testing.T) {
 		t.Fatalf("SourcesAdd: %v", err)
 	}
 	// Wait until source reaches Ready.
+	start := time.Now()
 	deadline = time.Now().Add(8 * time.Second)
 	for {
 		stRes, err := cli.IndexStatus(ctx, addRes.Source.SourceID)
@@ -176,6 +182,7 @@ func TestV015_LiveDeziromenudTrimMemoryReducesWorkingSetAndHeap(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 
+	t.Logf("live ordinary index ready in %v", time.Since(start))
 	// Populate query caches inside deziromenud before trimming.
 	for i := 0; i < 40; i++ {
 		ast, _ := query.Parse(fmt.Sprintf("trim_corpus_%02d", i%30))
@@ -214,5 +221,4 @@ func TestV015_LiveDeziromenudTrimMemoryReducesWorkingSetAndHeap(t *testing.T) {
 		t.Fatalf("post-trim Search failed: err=%v items=%d", err, len(b.Items))
 	}
 
-	_, _ = cli.DaemonStop(ctx, "test_done")
 }

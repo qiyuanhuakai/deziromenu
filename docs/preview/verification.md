@@ -187,6 +187,6 @@
 - **版本与升级**　Windows 资源版本 `0.2.0.40005`，DEB 和 RPM 使用 `0.2.0~rc.5`，Arch 使用 `0.2.0rc5`。升级来源为 v0.1.10 和 RC.4。沿用安装版索引格式和目录。
 - **待机重试**　Windows amd64，用 24 个临时文档启动实际 SeekFS 普通进程，模拟另一进程一直未确认待机。分别运行 RC.4 和 RC.5 开发构建 188 秒。正常进程清理次数从 7 次降至 1 次，两组都能唤回同一进程。在第 5 至 186 秒间每约 200 毫秒取样，累计缺页增量分别为 12,371 和 554 次。后者进程读写字节计数没有增加。缺页计数包括软缺页，不能据此推断磁盘读写量。这个对照只反映重试场景。
 - **内存策略**　`TestDeziroMenuStandbyHeap` 和 `TestDeziroMenuStandbyPressure` 检查清理被取消、失败、仅暂停、索引维护、唤回和内存压力。未清理时沿用原来的设置。Windows 仍可能调入共享库页面。
-- **模拟卷**　在 Windows amd64 上用 500 万条模拟 NTFS 记录运行 `TestDeziroMenuService`。生成记录并发布索引用时 17.1 秒，峰值工作集 788 MiB。待机 162 秒后工作集 7.8 MiB，唤回后首个精确查询用时 35 毫秒，查询后工作集 91.4 MiB。测试使用实际索引读写和查询逻辑，未测量物理卷读取、真实日志追赶或复杂模糊查询。
+- **模拟卷**　在 Windows amd64 上用 500 万条模拟 NTFS 记录运行 `TestDeziroMenuService`。两轮生成记录并发布索引用时分别为 17.1 和 27.4 秒，峰值工作集均约 788 MiB。待机 162 秒后工作集分别为 7.8 和 15.8 MiB。唤回后首个精确查询分别用时 35 和 38 毫秒，查询后工作集分别为 91.4 和 99.1 MiB。第二轮与跨平台回归同时运行，额外核对清理次数和唤回后的内存上限。测试使用实际索引读写和查询逻辑，未测量物理卷读取、真实日志追赶或复杂模糊查询。
 - **查询与卸载**　`TestStandbyRetriesOnlyUnconfirmedWorker`、`TestStandbyRefreshesOnlyOwnedWorker`、`TestStandbyCancelsBlockedProbe`、`TestStandbyUnloadRequiresCurrentWorker` 和 `TestBackgroundSearchRestoresOnlyBorrowedStandby` 覆盖重试、换进程、搜索打断、临时查询和用户偏好。另用真实进程复测不清理、平衡、卸载、前台打断四种情况。
 - **便携隔离**　`TestPortableSessionNamespaces` 在不同便携目录间测试授权、发现、唤回和退出，覆盖手动设置普通 IPC 地址的情形。模拟控制器不连接真实特权会话。复测方法见 [Windows 搜索进程待机](../../tests/release/README.md#windows-搜索进程待机)。

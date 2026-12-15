@@ -23,6 +23,13 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
+	copyOnClick := mode == "source" && os.Getenv("DEZIROMENU_TEST_WAYLAND_SEAT") == "1"
+	write := func() {
+		if err := mygo.Clipboard.WriteFiles(paths...); err != nil {
+			panic(err)
+		}
+		fmt.Println("READY")
+	}
 	mygo.App.SetName("Transfer-" + mode)
 	verify := func(got []string, err error) {
 		if err != nil || !slices.Equal(got, paths) {
@@ -37,7 +44,11 @@ func main() {
 			zone := ui.Box().Style(style.Width(style.Percent(100)), style.Height(style.Percent(100)), style.Background(style.RGBA(32, 82, 168, 1)))
 			switch mode {
 			case "source":
-				zone.DragData(data, transfer.DragOptions{Operations: transfer.Copy})
+				if copyOnClick {
+					zone.OnClick(write)
+				} else {
+					zone.DragData(data, transfer.DragOptions{Operations: transfer.Copy})
+				}
 			case "target":
 				zone.OnDataDrop(transfer.DropOptions{Formats: []transfer.Format{transfer.FileList, transfer.URIList}}, func(d transfer.Drop) { verify(d.Data.Files()) })
 			}
@@ -48,13 +59,16 @@ func main() {
 			w.SetPosition(600, 100)
 		}
 		w.Show()
+		if copyOnClick {
+			fmt.Println("WAITING")
+			return
+		}
 		time.AfterFunc(450*time.Millisecond, func() {
 			mygo.App.WhenReady(func() {
 				switch mode {
 				case "source":
-					if err := mygo.Clipboard.WriteFiles(paths...); err != nil {
-						panic(err)
-					}
+					write()
+					return
 				case "read":
 					verify(mygo.Clipboard.ReadFiles())
 					return
@@ -62,7 +76,7 @@ func main() {
 				default:
 					os.Exit(2)
 				}
-				fmt.Println("READY")
+				fmt.Println("READY", w.NativeHandle())
 			})
 		})
 	})

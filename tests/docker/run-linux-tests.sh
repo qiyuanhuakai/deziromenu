@@ -130,6 +130,6 @@ if [[ $TEST_DISPLAY != wayland ]]; then
 fi
 if [[ $TEST_DISPLAY != x11 ]]; then
   XDG_SESSION_TYPE=wayland GDK_BACKEND=wayland dbus-run-session -- bash tests/docker/desktop.sh
-dbus-run-session -- xvfb-run -a -s "-screen 0 1440x960x24 -noreset" bash tests/docker/wayland-transfer.sh
+  dbus-run-session -- xvfb-run -a -s "-screen 0 1800x1100x24 -noreset" bash tests/docker/wayland-transfer.sh
 fi
 echo "Linux verification passed ($TEST_PROFILE $TEST_DISPLAY)"

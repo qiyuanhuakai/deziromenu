@@ -7,13 +7,18 @@ mkdir "${files[1]}"
 trap 'for pid in ${src:-} ${dst:-};do kill "$pid" 2>/dev/null || true;done' EXIT
 ready(){
  for i in {1..80};do
-   if grep -q READY "$work/$1";then return;fi
+   if grep -q "${2:-READY}" "$work/$1";then return;fi
    sleep .1
  done
  cat "$work/$1";exit 1
 }
 "$BIN_DIR/transfer" source "${files[@]}" >"$work/src" 2>&1 &
 src=$!
+if [[ $GDK_BACKEND == wayland && ${DEZIROMENU_TEST_WAYLAND_SEAT:-} == 1 ]]; then
+ # Copy from a real input event in the sender after the preceding drag.
+ ready src WAITING
+ bash tests/docker/wayland-drag.sh copy
+fi
 ready src
 "$BIN_DIR/transfer" read "${files[@]}"
 if [[ "$GDK_BACKEND" == x11 ]];then

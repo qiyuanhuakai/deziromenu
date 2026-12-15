@@ -77,3 +77,9 @@ try {
 ```
 
 检查项包括未授权兄弟目录、名称与正文分开授权、索引断开后拒绝无权重启、重新连接后工具收窄以及旧会话拒绝返回。管理员进程不会开放这些工具，若从高权限终端运行该项会显示跳过。
+
+## 文件拖放复验
+
+- 在 GitHub 的临时 Windows 桌面运行 `windows-workflow.ps1`。程序确认托管环境和窗口所属进程，先用 Esc 取消一次 OLE 拖放，再把选中的两个文件拖给独立的接收程序。测试会移动系统指针并使用剪贴板。请勿在日常桌面模拟托管机的环境变量。本地 Windows 的独立桌面测试使用 `DEZIROMENU_SMOKE_NO_CLIPBOARD=1`，跳过这两类输入。
+- 用 [Linux 容器](../../README.md) 的 `TEST_PROFILE=full TEST_DISPLAY=all` 复验 X11 和 Wayland。Xvfb 中的 X11 客户端、嵌套 Weston 中的原生 Wayland 客户端分别执行上述两次拖放。只有容器中测试专用的 Weston 开启调试接口，用于定位两个测试窗口。无输入设备的 headless Weston 另测窗口、预览和退出。无需挂载用户的显示服务。
+- 核对日志中的 `PASS drag cancel`、`PASS target 2` 和 `PASS drag accept`。接收进程逐一核对两条完整路径，主进程复查选择和源文件。剪贴板另测含中文、空格和特殊字符的文件及目录。以上接收端是独立测试程序，实际文件管理器仍需分别复测。

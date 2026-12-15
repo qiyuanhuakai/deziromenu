@@ -185,7 +185,9 @@ func exercise(ctx context.Context, c *appcore.Core, view *mygoui.LauncherUI, w *
 	}
 	vm = c.Snapshot()
 	assert(len(vm.SelectedFiles) == 2 && vm.Preview == nil, "unexpected selection")
-	if os.Getenv("DEZIROMENU_SMOKE_NO_CLIPBOARD") != "1" && (hostedWindows() || runtime.GOOS == "linux" && os.Getenv("GDK_BACKEND") == "x11") {
+	backend := os.Getenv("GDK_BACKEND")
+	seat := runtime.GOOS == "linux" && (backend == "x11" || backend == "wayland" && os.Getenv("DEZIROMENU_TEST_WAYLAND_SEAT") == "1")
+	if os.Getenv("DEZIROMENU_SMOKE_NO_CLIPBOARD") != "1" && (hostedWindows() || seat) {
 		xs := vm.TransferItems("")
 		do(appcore.Action{Type: appcore.ActionFileTransfer, ItemAction: model.ActionCopyFiles})
 		capture("23-files")
@@ -194,13 +196,13 @@ func exercise(ctx context.Context, c *appcore.Core, view *mygoui.LauncherUI, w *
 		cmd := exec.CommandContext(ctx, exe(filepath.Dir(self), "transfer"), "read", xs[0].NativePath, xs[1].NativePath)
 		cmd.Stderr, cmd.Stdout = os.Stderr, os.Stdout
 		check(cmd.Run())
-		if runtime.GOOS == "linux" && os.Getenv("DEZIROMENU_SMOKE_DRAG") == "1" {
+		if os.Getenv("DEZIROMENU_SMOKE_DRAG") == "1" {
 			for _, op := range []string{"cancel", "accept"} {
-				drag := exec.CommandContext(ctx, "bash", "tests/docker/workflow-drag.sh", op, xs[0].NativePath, xs[1].NativePath)
-				drag.Stderr, drag.Stdout = os.Stderr, os.Stdout
-				check(drag.Start())
+				handle := w.NativeHandle()
 				done := make(chan error, 1)
-				go func() { done <- drag.Wait() }()
+				go func() {
+					done <- driveDrag(ctx, handle, op, exe(filepath.Dir(self), "transfer"), xs[0].NativePath, xs[1].NativePath)
+				}()
 				active := false
 			poll:
 				for {
@@ -215,9 +217,16 @@ func exercise(ctx context.Context, c *appcore.Core, view *mygoui.LauncherUI, w *
 				assert(active, "no active file drag: "+op)
 				wait("drag release", func(v appcore.ViewModel) bool { return !view.FileDragActive() })
 				assert(len(c.Snapshot().SelectedFiles) == 2, "lost selection: "+op)
+				for _, x := range xs {
+					info, err := os.Stat(x.NativePath)
+					check(err)
+					assert(info.Size() > 0, "lost source: "+op)
+				}
 				fmt.Println("PASS drag", op)
 			}
 		}
+	} else {
+		capture("23-files")
 	}
 	do(appcore.Action{Type: appcore.ActionFileMode, Enabled: false})
 	do(appcore.Action{Type: appcore.ActionPreview, ResultID: ids[".txt"], Enabled: true})

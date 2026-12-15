@@ -16,11 +16,17 @@ Keep the existing GUI, CLI, IPC and search models. The daemon constructs the pla
 
 ## Windows lifecycle
 
-Only the primary GUI asks for elevation on startup. Cancelling the prompt leaves the normal user process usable. A settings action can request elevation again. Developer captures, no-daemon launches and explicit test IPC endpoints do not initiate automatic elevation.
+At startup the primary GUI checks its own profile for a privileged session. When one is missing, it offers NTFS acceleration in the app. Only accepting the offer invokes UAC. Declining the offer or cancelling UAC leaves the normal user process usable. A settings action can request elevation again. Developer captures, no-daemon launches and explicit test IPC endpoints do not initiate automatic elevation.
 
 The interactive user owns configuration, ordinary walk databases, document access and the IPC bridge. The elevated `deziromenud.exe seekfs-session` controller owns a separate private seekfs process and its job. Only local fixed NTFS drive letters can be selected on its control channel. Its database directory is protected by an administrator and SYSTEM ACL. It cannot enable document discovery. The regular bridge checks directory access before displaying elevated matches. Results are scoped to configured locations. The physical NTFS index covers the selected volume.
 
 Quitting the app closes the GUI-owned ordinary job. A private elevated session is stopped on quit only if `indexing.stop_privileged_service_on_exit` is enabled. It is a per-login process, with no SCM registration or scheduled task. A separately managed service on `\\.\pipe\seekfs-service` is discovered via its status. An explicit `deziromenud serve --seekfs-pipe <local-pipe>` connects to a user-managed service for development. External services keep their own policies and lifecycle.
+
+Installed profiles retain the existing per-user controller name and protected storage. A Windows portable profile adds its existing 20-hex-digit directory identifier to both names. The identifier derives from the normalized data directory and is independent of the ordinary IPC address. A portable profile never falls back to the installed or default service on discovery failure. Elevating, pausing or stopping a portable session affects only that profile. A privileged index stays in protected storage even for a portable launch.
+
+The bridge tracks a separate acknowledgement for each worker on hide. It retries a missing acknowledgement after 30 seconds, doubling up to five minutes. Only the owner controller can report a replacement worker. An unload request includes the acknowledged worker PID. Search and configuration changes invalidate outstanding requests. A CLI or MCP search that borrows a sleeping engine returns it to its previous policy 15 seconds after the last such query finishes. Interactive use cancels the return.
+
+For an explicit standby with cleanup, the private worker releases idle caches and verifies that no query or maintenance started during collection. After that, it retains a finite Go memory limit and suppresses timed collections while asleep. Search, resumed replay and late maintenance restore the previous settings. Pause-only requests leave memory management to the running service.
 
 The private service permits read-only seekfs commands. Search terms are omitted from its service log. Changes to the selected volumes restart just the managed volume job, retaining valid databases and using the seekfs startup replay path. Ordinary content selection is restricted to explicit roots. Per-directory rules feed seekfs's fast selection, ordinary checks, extraction and verification. Git worktree discovery is disabled.
 

@@ -2,6 +2,15 @@
 
 All notable changes to DeziroMenu are documented in this file.
 
+## [0.2.0-rc.5] - 2026-12-16
+
+[Fifth release candidate](docs/preview/rc.5.md). The stable channel remains on v0.1.10.
+
+- Track standby for each private Windows SeekFS worker independently. Retry only unconfirmed workers with increasing delays. Recheck the worker identity before unloading it.
+- Keep the idle heap responsive to memory pressure without periodically faulting cold pages back in. Restore the previous runtime settings before queries or index maintenance.
+- Return a sleeping engine to its previous standby policy after a one-shot CLI or MCP search. Interactive searches cancel that return.
+- Give each Windows portable data directory its own NTFS consent, controller and protected index directory. Preserve the installed profile and existing index format.
+
 ## [0.2.0-rc.4] - 2026-12-16
 
 [Fourth release candidate](docs/preview/rc.4.md). The stable channel remains on v0.1.10.

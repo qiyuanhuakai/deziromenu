@@ -8,7 +8,7 @@
 set -eu
 # 示例版本号，复验候选版时分别填入实际的来源版与目标版。
 prev=0.1.10
-cur=0.2.0-rc.4
+cur=0.2.0-rc.5
 repo=qiyuanhuakai/deziromenu
 for v in "$prev" "$cur"; do
   (cd "bundles/$v"
@@ -33,12 +33,12 @@ docker run --rm --network=none --user root \
 
 ## 预览版收藏、插件和权限
 
-从 Alpha.11 起可额外检查同一存储格式的两个预览版。用上面的流程分别对两个版本验签、核对清单并构建镜像，再在新的离线容器内执行。下面以 RC.3 升级到 RC.4 为例。
+从 Alpha.11 起可额外检查同一存储格式的两个预览版。用上面的流程分别对两个版本验签、核对清单并构建镜像，再在新的离线容器内执行。下面以 RC.4 升级到 RC.5 为例。
 
 ```sh
 set -eu
-prev=0.2.0-rc.3
-cur=0.2.0-rc.4
+prev=0.2.0-rc.4
+cur=0.2.0-rc.5
 repo=qiyuanhuakai/deziromenu
 curl -fsSL --retry 3 "https://github.com/$repo/archive/refs/tags/v$prev.tar.gz" -o "bundles/$prev.tar.gz"
 docker run --rm --network=none --user root \
@@ -76,6 +76,19 @@ docker run --rm --network=none -e DEZIROMENU_DISTRIBUTION_TEST=1 -e CUR="$cur" \
 ```
 
 加上 `--force-cairo` 可复现常规图形测试强制设置 `GSK_RENDERER=cairo` 的环境。两组均限制为软件绘制。Ubuntu 24.04 的 GTK 4.14 在显式指定渲染器时可能额外加载 LLVM 和 Mesa，脚本单独列出这些映射的驻留量。比较时同时记录 RSS、按比例分摊共享页的 PSS、私有驻留、CPU 和磁盘读写。容器共享宿主内核和库页，PSS 会随并行测试变化。这些结果只适用于该容器，不能代表真实显卡或其他桌面环境。
+
+## Windows 搜索进程待机
+
+在普通权限 PowerShell 中运行以下两组测试。它们使用临时目录和测试管道，不需要打开真实 NTFS 卷，也不需要批准 UAC。
+
+```powershell
+go test -race -tags mygo_nowebview -count=1 -v ./internal/engine/seekfs -run '^Test(Standby|BackgroundSearch|PortableSession|RealSeekFSWalkService)'
+go run ./scripts/build_seekfs.go -check-service -out .scratch/standby-test/seekfs.exe
+```
+
+- 第一组在一个进程迟迟没有确认待机时，检查已确认进程只收到一次请求。另测搜索中断等待、控制器换进程、关闭清理、临时查询结束和便携目录隔离。实际普通扫描进程还会检查清理次数和唤回后继续搜索。
+- 第二组使用模拟卷、真实索引写入和映射读取。可在独立终端设置 `$env:DEZIROMENU_TEST_ROWS='5000000'` 和 `$env:DEZIROMENU_TEST_IDLE_SECONDS='162'` 后运行，分别记录建库、待机和醒来后首查。大样本需要额外磁盘空间。总工作集包含映射及共享页，私有提交量和私有驻留是两个指标。
+- 复测旧版安装包时，RC.4 及更早版本的便携目录可能沿用同一用户的安装版特权会话。请在独立测试环境使用旧版本。仅更换 `--ipc` 无法隔离旧版特权会话。
 
 ## 安装目录中的 MCP 与索引联动
 

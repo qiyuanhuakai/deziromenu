@@ -13,7 +13,8 @@
 | RC | 升级自 v0.1.10 或 Beta.4，复验签名、安装内容和多选文件拖放 | [RC.1](rc.1.md) · [构建](https://github.com/qiyuanhuakai/deziromenu/actions/runs/49532165710) |
 | RC | 升级自 v0.1.10 或 RC.1，复验启动台间距、收藏、命令、主题和创建指南 | [RC.2](rc.2.md) · [构建](https://github.com/qiyuanhuakai/deziromenu/actions/runs/49557429349) |
 | RC | 升级自 v0.1.10 或 RC.2，复验 Windows 主进程静置和重新唤起 | [RC.3](rc.3.md) · [构建](https://github.com/qiyuanhuakai/deziromenu/actions/runs/49567753076) |
-| RC | 升级自 v0.1.10 或 RC.3，复验索引恢复、键盘预览、收藏和主题 | [RC.4](rc.4.md) · [标签构建](https://github.com/qiyuanhuakai/deziromenu/actions/workflows/ci.yml?query=branch%3Av0.2.0-rc.4) |
+| RC | 升级自 v0.1.10 或 RC.3，复验索引恢复、键盘预览、收藏和主题 | [RC.4](rc.4.md) · [构建](https://github.com/qiyuanhuakai/deziromenu/actions/runs/49595947668) |
+| RC | 升级自 v0.1.10 或 RC.4，复验搜索进程待机和便携版特权隔离 | [RC.5](rc.5.md) · [标签构建](https://github.com/qiyuanhuakai/deziromenu/actions/workflows/ci.yml?query=branch%3Av0.2.0-rc.5) |
 
 ## 如何阅读
 
@@ -180,3 +181,12 @@
 - **预览边界**　`TestIsolatedPreview` 检查文本、文档提取、图片尺寸、压缩包目录、加密与损坏文件。`TestFavoritePreviewUsesSavedRevisionAndHonorsPrivacy` 检查条目修订和私密内容。`TestNativePreviewerIsDeclarative` 验证宿主预览不能调用 Lua。使用 RC.3 内置插件原件做更新演练，确认需要批准替换，更新后旧授权清除、旧入口失效且保留回滚版本。
 - **主题与收藏**　`TestResizableDialogsUseDeziroUIRecipe` 检查明暗主题、液态玻璃、云母、亚克力和低性能模式。收藏复用设置侧栏、搜索框和虚拟列表行。`TestFavoritesGuidedCreationAndPin` 检查创建、固定、编辑与保留筛选内容。Linux X11 独立桌面另测 760 × 540、22 像素字号和中英文界面。实机透明度受桌面合成器影响。
 - **滑杆交互**　Linux amd64 的并发检查中，原来的 `TestSlidersRapidDragNoFreeze` 曾两次超过 50 毫秒。改用固定标签、独立数值和每次拖动一个计时器后，在同一容器环境分别运行 18 轮计时测试。每轮模拟 100 次连续调整，原实现用时 23.3 至 33.3 毫秒，新实现用时 15.1 至 20.6 毫秒。此项衡量状态更新耗时，不含屏幕合成。`TestSliderSavesFinalValueAndStopsOnClose` 通过模拟时间验证各自的最终值和退出取消。
+
+### [RC.5 候选版](rc.5.md)
+
+- **版本与升级**　Windows 资源版本 `0.2.0.40005`，DEB 和 RPM 使用 `0.2.0~rc.5`，Arch 使用 `0.2.0rc5`。升级来源为 v0.1.10 和 RC.4。沿用安装版索引格式和目录。
+- **待机重试**　Windows amd64，用 24 个临时文档启动实际 SeekFS 普通进程，模拟另一进程一直未确认待机。分别运行 RC.4 和 RC.5 开发构建 188 秒。正常进程清理次数从 7 次降至 1 次，两组都能唤回同一进程。在第 5 至 186 秒间每约 200 毫秒取样，累计缺页增量分别为 12,371 和 554 次。后者进程读写字节计数没有增加。缺页计数包括软缺页，不能据此推断磁盘读写量。这个对照只反映重试场景。
+- **内存策略**　`TestDeziroMenuStandbyHeap` 和 `TestDeziroMenuStandbyPressure` 检查清理被取消、失败、仅暂停、索引维护、唤回和内存压力。未清理时沿用原来的设置。Windows 仍可能调入共享库页面。
+- **模拟卷**　在 Windows amd64 上用 500 万条模拟 NTFS 记录运行 `TestDeziroMenuService`。生成记录并发布索引用时 17.1 秒，峰值工作集 788 MiB。待机 162 秒后工作集 7.8 MiB，唤回后首个精确查询用时 35 毫秒，查询后工作集 91.4 MiB。测试使用实际索引读写和查询逻辑，未测量物理卷读取、真实日志追赶或复杂模糊查询。
+- **查询与卸载**　`TestStandbyRetriesOnlyUnconfirmedWorker`、`TestStandbyRefreshesOnlyOwnedWorker`、`TestStandbyCancelsBlockedProbe`、`TestStandbyUnloadRequiresCurrentWorker` 和 `TestBackgroundSearchRestoresOnlyBorrowedStandby` 覆盖重试、换进程、搜索打断、临时查询和用户偏好。另用真实进程复测不清理、平衡、卸载、前台打断四种情况。
+- **便携隔离**　`TestPortableSessionNamespaces` 在不同便携目录间测试授权、发现、唤回和退出，覆盖手动设置普通 IPC 地址的情形。模拟控制器不连接真实特权会话。复测方法见 [Windows 搜索进程待机](../../tests/release/README.md#windows-搜索进程待机)。

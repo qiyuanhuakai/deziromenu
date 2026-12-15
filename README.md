@@ -6,11 +6,11 @@ Windows 11 和 Linux 上的原生启动台、文件名与正文搜索。支持 a
 
 ## v0.2.0 候选版
 
-[下载 v0.2.0-rc.4](https://github.com/qiyuanhuakai/deziromenu/releases/tag/v0.2.0-rc.4) · [候选版说明](docs/preview/rc.4.md) · [各平台验收记录](docs/preview/verification.md) · [升级验证步骤](tests/release/README.md)
+[下载 v0.2.0-rc.5](https://github.com/qiyuanhuakai/deziromenu/releases/tag/v0.2.0-rc.5) · [候选版说明](docs/preview/rc.5.md) · [各平台验收记录](docs/preview/verification.md) · [升级验证步骤](tests/release/README.md)
 
 在启动台、搜索和收藏中用方向键选择，再按空格打开[全预览](docs/file-integrations.md#传输和预览)。预览中用方向键切换，空格或 Esc 关闭。输入查询时可照常打空格，按 ↑ 或 ↓ 进入结果区。收藏左侧按分类筛选，右侧可搜索、固定和编辑。二级窗口跟随当前 DeziroUI 主题。
 
-Windows 上，NTFS 日志缺口恢复期间仍可搜索可用的旧快照，修复进度显示在索引状态中。窗口隐藏后会释放输入焦点，并沿用上一版的后台内存策略。复测方法见 [Windows 静置检查](tests/release/README.md#windows-启动台静置复测)。
+Windows 上，NTFS 日志缺口恢复期间仍可搜索可用的旧快照，修复进度显示在索引状态中。隐藏窗口后，文件和正文搜索进程分别确认待机。平衡模式保留进程，避免反复清理和重新加载。便携版的特权会话和索引与安装版分开。复测方法见 [Windows 静置检查](tests/release/README.md#windows-启动台静置复测)。
 
 顶栏可切换「搜索」「启动台」「收藏」「命令」。在综合搜索输入 `>` 也能查找命令。按 Ctrl+K 打开当前结果的操作菜单。选择「紧凑搜索」会立即收起面板，按 ↓ 或点击右侧箭头展开。详情见 [命令指南](docs/commands.md) 和 [预览升级与权限边界](docs/adr/008-command-service-and-release.md)。预览是自愿安装，v0.1.10 用户首次加入需要手动下载并核实完整标签对应的构建证明。关闭预览通道不会自动降级。若 GitHub 限制请求，请在设置中提示的本地时间后重试。应用运行期间请避免替换配置文件，恢复备份前先退出。
 

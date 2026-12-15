@@ -43,7 +43,9 @@ deziromenuctl search --scope files --query "report ext:pdf" --json
 deziromenuctl --no-start index status --json
 ```
 
-`links` 和 `quicklinks` 均可使用。命令目录、应用、收藏与插件清单由菜单负责，`plugins validate` 只校验本地包。索引服务和菜单可独立运行。便携模式在每条命令上使用同一个 `--portable DIR`。为避免和默认配置串用，Windows 的便携模式按数据目录区分索引连接。请先退出旧版便携实例再升级。
+`links` 和 `quicklinks` 均可使用。命令目录、应用、收藏与插件清单由菜单负责，`plugins validate` 只校验本地包。索引服务和菜单可独立运行。便携模式在每条命令上使用同一个 `--portable DIR`。Windows 从 RC.5 开始按便携数据目录区分普通索引连接、NTFS 特权会话和受保护的索引目录。单独指定 `--ipc` 只会改变普通连接地址。请先退出旧版便携实例再升级。便携目录首次启用 NTFS 或移动后，可能需要重新同意提权并建立该目录专用的卷索引。安装版可继续使用原索引。
+
+Windows 上，若命令行或 MCP 查询临时唤醒了已待机的引擎，最后一次查询结束约 15 秒后会重新按原设置待机。在此期间从界面搜索会取消这次自动待机。
 
 - [插件命令与示例](plugin-sdk/README.md)说明参数、调用来源和权限。
 - [独立选择器](selector.md)可在脚本里用 `deziromenuctl select` 返回用户选择的行。

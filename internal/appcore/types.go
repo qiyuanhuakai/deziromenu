@@ -92,6 +92,11 @@ type ViewModel struct {
 	// Launchpad Surface State (macOS / tablet-style paged app grid, v0.1.0)
 	Launchpad LaunchpadViewModel `json:"launchpad"`
 
+	CommandMode      bool               `json:"command_mode,omitempty"`
+	CommandBusy      bool               `json:"command_busy,omitempty"`
+	CommandAmbiguous bool               `json:"command_ambiguous,omitempty"`
+	CommandResults   []model.SearchItem `json:"-"`
+	CompactExpanded  bool               `json:"compact_expanded,omitempty"`
 	// Query & Scope State
 	Scope             model.SearchScope  `json:"scope"`
 	ScopeSubtitle     string             `json:"scope_subtitle,omitempty"`
@@ -206,6 +211,9 @@ type ActionType string
 
 const (
 	// Lifecycle, Surface Separation (v0.1.0), & Navigation
+	ActionCompactMode   ActionType = "compact_mode"
+	ActionExpandSearch  ActionType = "expand_search"
+	ActionCommandMode   ActionType = "command_mode"
 	ActionPanelShown    ActionType = "panel_shown"
 	ActionPanelHidden   ActionType = "panel_hidden"
 	ActionOpenSearch    ActionType = "open_search"
@@ -314,6 +322,7 @@ const (
 	ActionCheckUpdates                   ActionType = "check_updates"
 	ActionInstallUpdate                  ActionType = "install_update"
 	ActionSkipUpdate                     ActionType = "skip_update"
+	ActionSetPreviewChannel              ActionType = "set_preview_channel"
 	ActionSetAutoUpdate                  ActionType = "set_auto_update"
 	ActionSetHistoryEnabled              ActionType = "set_history_enabled"
 	ActionSetIncognito                   ActionType = "set_incognito"
@@ -500,6 +509,7 @@ func (vm *ViewModel) Clone() ViewModel {
 	out.Categories = append([]model.AppCategory(nil), vm.Categories...)
 	out.RecentQueries = append([]model.QueryHistoryEntry(nil), vm.RecentQueries...)
 	out.RecentItems = append([]model.RecentItem(nil), vm.RecentItems...)
+	out.CommandResults = append([]model.SearchItem(nil), vm.CommandResults...)
 	out.AppResults = append([]model.SearchItem(nil), vm.AppResults...)
 	out.FileResults = append([]model.SearchItem(nil), vm.FileResults...)
 	out.ContentResults = append([]model.SearchItem(nil), vm.ContentResults...)

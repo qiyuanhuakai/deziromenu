@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
@@ -88,6 +89,9 @@ type Client struct {
 	githubToken    string
 
 	mu           sync.Mutex
+	preview      atomic.Bool
+	listETag     string
+	listBest     GitHubRelease
 	cachedETag   string
 	cachedAPIRel *GitHubRelease
 }
@@ -209,7 +213,16 @@ func (c *Client) Check(ctx context.Context, skippedVersion string) (*model.Updat
 		err  error
 	)
 
-	if c.useWebPrimary {
+	preview := c.preview.Load()
+	if preview {
+		rel, err = c.fetchCandidates(ctx)
+		if err != nil {
+			return nil, false, err
+		}
+		if rel.TagName == "" {
+			return nil, false, nil
+		}
+	} else if c.useWebPrimary {
 		rel, sums, err = c.checkViaWebRedirect(ctx)
 		if err != nil {
 			// Fallback to GitHub API only if web redirect itself failed (e.g. corporate mirror).
@@ -250,7 +263,7 @@ func (c *Client) Check(ctx context.Context, skippedVersion string) (*model.Updat
 		}
 	}
 
-	if rel.Draft {
+	if rel.Draft || !preview && rel.Prerelease || !c.allows(strings.TrimPrefix(rel.TagName, "v")) {
 		return nil, false, nil
 	}
 
@@ -270,6 +283,9 @@ func (c *Client) Check(ctx context.Context, skippedVersion string) (*model.Updat
 
 	info := SelectInstallerAsset(rel, c.goos, c.goarch, c.linuxDistro)
 	info.Version = latestVer
+	if preview && c.goos == "windows" && info.AssetName != "deziromenu-"+latestVer+"-windows-"+c.goarch+"-setup.exe" {
+		return nil, false, errors.New("unexpected preview asset")
+	}
 	if info.AssetName != "" && info.ExpectedSHA256 == "" && sums != nil {
 		if h, ok := sums[info.AssetName]; ok {
 			info.ExpectedSHA256 = h
@@ -395,7 +411,7 @@ func (c *Client) fetchAPIRelease(ctx context.Context) (GitHubRelease, error) {
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", c.userAgent)
-	if c.githubToken != "" {
+	if c.githubToken != "" && c.endpoint == DefaultLatestReleaseURL {
 		req.Header.Set("Authorization", "Bearer "+c.githubToken)
 	}
 

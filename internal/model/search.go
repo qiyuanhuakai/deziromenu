@@ -29,6 +29,7 @@ const (
 type SearchItemKind string
 
 const (
+	ItemKindCommand    SearchItemKind = "command"
 	ItemKindApp        SearchItemKind = "app"
 	ItemKindFile       SearchItemKind = "file"
 	ItemKindFolder     SearchItemKind = "folder"

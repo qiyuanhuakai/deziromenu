@@ -3,7 +3,7 @@
 ; preserves %LOCALAPPDATA%\DeziroMenu on uninstall by default and never touches indexed user files.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.1.10"
+  #error Pass MyAppVersion (full version) and MyNumericVersion (PE version)
 #endif
 
 #ifndef MyAppArch
@@ -18,6 +18,8 @@
 AppId={{8D6B4F43-2C1B-4C0E-9E2E-8B57C98F01A1}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
+VersionInfoVersion={#MyNumericVersion}
+VersionInfoProductTextVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 DefaultDirName={localappdata}\Programs\{#MyAppName}
 DefaultGroupName={#MyAppName}
@@ -50,6 +52,7 @@ Name: "autostart"; Description: "Start DeziroMenu at sign-in (single user-level 
 Source: "..\..\dist\win-stage-{#MyAppArch}\deziromenu.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\dist\win-stage-{#MyAppArch}\deziromenud.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\dist\win-stage-{#MyAppArch}\deziromenuctl.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\dist\win-stage-{#MyAppArch}\deziromenu-worker.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\dist\win-stage-{#MyAppArch}\seekfs.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\dist\win-stage-{#MyAppArch}\seekfs-LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\dist\win-stage-{#MyAppArch}\seekfs-NOTICE.md"; DestDir: "{app}"; Flags: ignoreversion
@@ -64,6 +67,7 @@ Name: "{autoprograms}\{#MyAppName} Launchpad"; Filename: "{app}\{#MyAppExeName}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--search"; IconFilename: "{app}\deziromenu.ico"; Tasks: desktopicon
 
 [Registry]
+Root: HKCU; Subkey: "Software\DeziroMenu"; ValueType: string; ValueName: "NumericVersion"; ValueData: "{#MyNumericVersion}"; Flags: uninsdeletevalue uninsdeletekeyifempty
 Root: HKCU; Subkey: "Software\DeziroMenu"; ValueType: string; ValueName: "InstallDir"; ValueData: "{app}"; Flags: uninsdeletevalue uninsdeletekeyifempty
 ; Single user-level autostart entry (Spec §17.2)
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "DeziroMenu"; ValueData: """{app}\{#MyAppExeName}"" --background"; Flags: uninsdeletevalue; Tasks: autostart
@@ -109,11 +113,22 @@ begin
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Existing: String;
+  OldVersion, NewVersion: Int64;
 begin
   Result := '';
+  if RegQueryStringValue(HKCU, 'Software\DeziroMenu', 'NumericVersion', Existing)
+     and StrToVersion(Existing, OldVersion) and StrToVersion('{#MyNumericVersion}', NewVersion)
+     and (ComparePackedVersion(OldVersion, NewVersion) > 0) then
+  begin
+    Result := 'A newer version is installed. Back up data and check the schema before downgrading.';
+    exit;
+  end;
   CloseLauncher;
   ReplaceServiceImage('deziromenud.exe');
   ReplaceServiceImage('seekfs.exe');
+  ReplaceServiceImage('deziromenu-worker.exe');
 end;
 procedure CurStepChanged(CurStep: TSetupStep);
 var

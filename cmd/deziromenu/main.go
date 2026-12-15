@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"github.com/qiyuanhuakai/deziromenu/internal/menuapi"
 	"log"
 	"os"
 	"os/exec"
@@ -305,6 +306,7 @@ func main() {
 	var (
 		win          *mygo.Window
 		tray         *mygo.Tray
+		menuService  *menuapi.Server
 		launcherUI   *mygoui.LauncherUI
 		core         *appcore.Core
 		caps         model.DesktopCapabilities
@@ -343,6 +345,48 @@ func main() {
 	}
 
 	var ensureWindow func() *mygo.Window
+	const compactHeight = 76
+	expandedHeight := unifiedWindowHeight
+	collapsed := false
+	var resizeGeneration uint64
+	resizeSearch := func(compact bool) {
+		if win == nil || win.IsDestroyed() || compact == collapsed {
+			return
+		}
+		w := win
+		cw, ch := w.ContentSize()
+		if compact && ch >= 540 {
+			expandedHeight = ch
+		}
+		collapsed = compact
+		resizeGeneration++
+		if w.IsMaximized() {
+			w.Unmaximize()
+		}
+		cw = max(760, cw)
+		height := expandedHeight
+		if compact {
+			height = compactHeight
+			w.SetMinimumSize(760, compactHeight)
+		} else {
+			w.SetMinimumSize(760, 540)
+		}
+		w.SetContentSize(cw, height)
+		if caps.SessionType != model.SessionWayland && w.IsVisible() {
+			current := core.Snapshot()
+			if current.TaskbarResident && flags.smokeCapture == "" {
+				tb := panelTaskbarBounds(deskPort.TaskbarBounds())
+				x, y, _, _ := computeTaskbarAnchor(tb, current.TaskbarPosition, cw, height)
+				w.SetPosition(x, y)
+			} else if !compact {
+				tb := panelTaskbarBounds(deskPort.TaskbarBounds())
+				x, y := w.Position()
+				if tb.WorkH > 0 && y+height > tb.WorkY+tb.WorkH {
+					w.SetPosition(x, max(tb.WorkY, tb.WorkY+tb.WorkH-height))
+				}
+			}
+		}
+	}
 
 	// Synchronous window Show/Focus + Win32 Foreground Z-order helper executed directly inside native
 	// activation callbacks (hotkey, second-instance, tray, taskbar restore) (AC-UX-06, REG-046).
@@ -359,7 +403,9 @@ func main() {
 		if winW < 400 {
 			winW = unifiedWindowWidth
 		}
-		if winH < 320 {
+		if snap.CompactCollapsed() {
+			winH = compactHeight
+		} else if winH < 320 {
 			winH = unifiedWindowHeight
 		}
 		if snap.TaskbarResident && flags.smokeCapture == "" {
@@ -377,6 +423,7 @@ func main() {
 				deskPort.BringWindowToFront(w.NativeHandle(), snap.WindowPinned)
 				// Smooth 110ms ease-out slide reveal out of the taskbar edge!
 				targetWin := w
+				gen := resizeGeneration
 				go func() {
 					const steps = 6
 					for i := 1; i <= steps; i++ {
@@ -386,7 +433,7 @@ func main() {
 						cx := sx + int(float64(tx-sx)*ease)
 						cy := sy + int(float64(ty-sy)*ease)
 						mygo.App.WhenReady(func() {
-							if !targetWin.IsDestroyed() && targetWin.IsVisible() && !targetWin.IsMinimized() {
+							if gen == resizeGeneration && !targetWin.IsDestroyed() && targetWin.IsVisible() && !targetWin.IsMinimized() {
 								targetWin.SetPosition(cx, cy)
 							}
 						})
@@ -483,6 +530,7 @@ func main() {
 			daemonSup.TerminateAndClose(2 * time.Second)
 			_ = stopSessionOnExit(context.Background())
 			if launcherUI != nil {
+				menuService.Close()
 				launcherUI.Close()
 			}
 			if core != nil {
@@ -637,6 +685,7 @@ func main() {
 		offerNTFS = needsNTFSConsent
 	}
 	core, err = appcore.New(appcore.CoreOptions{
+		CheckUpdatesOnShow:   flags.smokeCapture == "" && !flags.noDaemon,
 		NeedsNTFSConsent:     offerNTFS,
 		StartHidden:          flags.background,
 		DisableSystemRecents: flags.smokeCapture != "",
@@ -694,6 +743,7 @@ func main() {
 	}
 
 	launcherUI = mygoui.NewLauncherUI(core, mygoui.HostHooks{
+		OnCompactChanged: func(compact bool) { mygo.App.WhenReady(func() { resizeSearch(compact) }) },
 		OnHidePanel: func() {
 			mygo.App.WhenReady(hidePanelSync)
 		},
@@ -882,6 +932,8 @@ func main() {
 		})
 
 		win = w
+		collapsed = false
+		resizeSearch(snap.CompactCollapsed())
 		if cw, ch := w.ContentSize(); launcherUI != nil && cw >= 400 && ch >= 320 {
 			launcherUI.SetWindowSize(cw, ch)
 		}
@@ -996,6 +1048,13 @@ func main() {
 
 		// Start AppCore single-writer event loop and register global dual gesture hotkeys (Double Ctrl + Double Alt).
 		core.Start(appCtx)
+		if flags.smokeCapture == "" {
+			var menuErr error
+			menuService, menuErr = menuapi.Listen(appCtx, paths, core.HandleMenu)
+			if menuErr != nil {
+				log.Print("menu IPC unavailable")
+			}
+		}
 		startSnap := core.Snapshot()
 		searchHK := startSnap.SearchHotkey
 		lpHK := startSnap.LaunchpadHotkey
@@ -1170,6 +1229,14 @@ func runSmokeCapture(outDir string, win *mygo.Window, core *appcore.Core, uiCtrl
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetScope, Scope: model.ScopeAll})
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetQuery, Query: ""})
 	capture("00-search-home.png")
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionCompactMode, Enabled: true})
+	capture("11-compact.png")
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionCommandMode})
+	capture("12-commands.png")
+	uiCtrl.ShowActionMenu()
+	capture("13-actions.png")
+	uiCtrl.CloseAllContextMenus()
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionCompactMode, Enabled: false})
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetQuery, Query: "a"})
 	if snap := core.Snapshot(); len(snap.FlatResults) > 1 {
 		uiCtrl.SetHoveredResultID(snap.FlatResults[1].ResultID)

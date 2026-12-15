@@ -17,7 +17,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libadwaita-1-0 \
     xvfb \
     xauth \
-    dbus-x11 \
+    dbus-x11 weston xdotool xclip openbox libxi6 libxkbcommon0 libgl1 libglx-mesa0 dpkg-dev rpm python3-rpm \
     libgl1-mesa-dri \
     libegl1 \
     libgles2 \
@@ -44,5 +44,16 @@ RUN useradd -m -u 1050 -s /bin/bash deziro \
     && chown -R deziro:deziro /home/deziro
 
 WORKDIR /workspace
+USER deziro
+COPY --chown=deziro:deziro go.mod go.sum /tmp/modules/
+# The PE integration test also cross-builds the pinned upstream service.
+COPY --chown=deziro:deziro scripts/build_seekfs.go /tmp/modules/
+RUN cd /tmp/modules && go mod download \
+    && version="$(awk '/^[[:space:]]*version[[:space:]]*= "v/ {gsub(/"/,"",$3);print $3;exit}' build_seekfs.go)" \
+    && test -n "$version" \
+    && go mod download "github.com/holdfast-labs/seekfs@$version" \
+    && cd "$GOPATH/pkg/mod/github.com/holdfast-labs/seekfs@$version" && go mod download
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends pacman-package-manager && rm -rf /var/lib/apt/lists/*
 USER deziro
 CMD ["/bin/bash", "/workspace/tests/docker/run-linux-tests.sh"]

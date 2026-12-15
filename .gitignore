@@ -9,6 +9,7 @@
 /deziromenud
 /deziromenuctl
 /deziromenu-extractor
+/deziromenu-worker
 
 # Go test & coverage
 *.test

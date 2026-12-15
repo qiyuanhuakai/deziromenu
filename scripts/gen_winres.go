@@ -18,11 +18,11 @@ import (
 	"encoding/binary"
 	"flag"
 	"fmt"
+	"github.com/qiyuanhuakai/deziromenu/internal/model"
+	"github.com/qiyuanhuakai/deziromenu/internal/release"
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
-	"strings"
 	"unicode/utf16"
 )
 
@@ -48,6 +48,7 @@ type binaryTarget struct {
 }
 
 var targets = []binaryTarget{
+	{Dir: "cmd/deziromenu-worker", InternalName: "deziromenu-worker", OriginalFilename: "deziromenu-worker.exe", Description: "DeziroMenu On-Demand Command and Preview Worker"},
 	{
 		Dir:              "cmd/deziromenu",
 		InternalName:     "deziromenu",
@@ -149,18 +150,11 @@ func buildGroupIconData(imgs []icoImage) []byte {
 }
 
 func parseVersionQuad(ver string) [4]uint16 {
-	ver = strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(ver), "v"), "V")
-	if idx := strings.IndexAny(ver, "-+"); idx >= 0 {
-		ver = ver[:idx]
+	v, err := release.Parse(ver)
+	if err != nil {
+		panic(err)
 	}
-	parts := strings.Split(ver, ".")
-	var out [4]uint16
-	for i := 0; i < 4 && i < len(parts); i++ {
-		if n, err := strconv.Atoi(parts[i]); err == nil && n >= 0 && n <= 65535 {
-			out[i] = uint16(n)
-		}
-	}
-	return out
+	return v.Numeric
 }
 
 func utf16Bytes(s string) []byte {
@@ -461,7 +455,7 @@ func buildRsrcCOFF(spec archSpec, leaves []resLeaf) []byte {
 }
 
 func main() {
-	version := flag.String("version", "0.1.10", "Product/File version (semver)")
+	version := flag.String("version", model.AppVersion, "Product/File version (semver)")
 	iconPath := flag.String("icon", filepath.Join("packaging", "icons", "deziromenu.ico"), "Path to .ico file")
 	seekDir := flag.String("seekfs-dir", "", "generate only seekfs resources in this build directory")
 	flag.Parse()

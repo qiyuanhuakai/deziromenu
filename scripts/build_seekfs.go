@@ -46,9 +46,6 @@ var volumeIntegration []byte
 //go:embed seekfs_service_test.go.in
 var serviceTest []byte
 
-//go:embed gen_winres.go
-var resourceTool []byte
-
 // The four secondary sorts use the exact same final key (lowercase name,
 // then record ID) as the name rank already in memory. Keep upstream's
 // primary comparisons and public entry points unchanged.
@@ -452,13 +449,16 @@ func main() {
 	}
 	pkg := filepath.Join(work, "cmd", "seekfs")
 	// Keep go run ../scripts/build_seekfs.go independent of the caller's cwd.
-	gen := filepath.Join(work, "deziromenu_winres.go")
-	if err := os.WriteFile(gen, resourceTool, 0600); err != nil {
-		os.RemoveAll(work)
-		fail("stage resource generator: %v", err)
+	// go run strips local paths. Resolve the checked-out module even when
+	// this builder was invoked from a test package below the project root.
+	mod, err := exec.Command("go", "env", "GOMOD").Output()
+	if err != nil {
+		fail("resolve resource generator: %v", err)
 	}
+	gen := filepath.Join(filepath.Dir(strings.TrimSpace(string(mod))), "scripts", "gen_winres.go")
 	res := exec.Command("go", "run", gen, "-seekfs-dir", pkg,
 		"-icon", filepath.Join(pkg, "ui_frontend", "assets", "seekfs.ico"), "-version", strings.TrimPrefix(version, "v"))
+	res.Dir = filepath.Dir(gen)
 	if out, err := res.CombinedOutput(); err != nil {
 		os.RemoveAll(work)
 		fail("generate seekfs resources: %v\n%s", err, out)

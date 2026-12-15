@@ -127,8 +127,8 @@ func TestDefaultsAndAppError(t *testing.T) {
 	}
 
 	ver := model.CurrentVersionInfo()
-	if ver.AppVersion != "0.1.10" || ver.IndexFormatVersion != 2 {
-		t.Fatalf("expected AppVersion 0.1.10 & IndexFormatVersion 2, got %+v", ver)
+	if ver.AppVersion != model.AppVersion || ver.AppVersion == "" || ver.IndexFormatVersion != 2 {
+		t.Fatalf("expected current AppVersion & IndexFormatVersion 2, got %+v", ver)
 	}
 	if got := model.DefaultSearchHotkey().DisplayLabel(model.LangZhCN); got != "双击 Ctrl" {
 		t.Fatalf("unexpected zh-CN keycap label: %q", got)
@@ -233,8 +233,8 @@ func TestDefaultsAndAppError(t *testing.T) {
 	// Verify v0.1.5 DefaultActionShortcuts & NormalizeActionShortcuts.
 	order := model.ActionShortcutOrder()
 	defs := model.DefaultActionShortcuts()
-	if len(order) != 10 || len(defs) != 10 {
-		t.Fatalf("expected 10 default action shortcuts, got order=%d defs=%d", len(order), len(defs))
+	if len(order) != 11 || len(defs) != 11 || defs[model.ShortcutActions].Combo != "Ctrl+K" {
+		t.Fatalf("expected 11 default action shortcuts, got order=%d defs=%d", len(order), len(defs))
 	}
 	for _, id := range order {
 		b, ok := defs[id]
@@ -247,7 +247,7 @@ func TestDefaultsAndAppError(t *testing.T) {
 		"unknown_id":              {Trigger: model.HotkeyTriggerCombo, Combo: "Ctrl+Z"},
 		model.ShortcutCopyPath:    {Trigger: model.HotkeyTriggerCombo, Combo: ""}, // invalid -> fallback
 	})
-	if norm[model.ShortcutFocusSearch].Combo != "Ctrl+K" || norm[model.ShortcutCopyPath].Combo != "Ctrl+Shift+C" {
+	if norm[model.ShortcutActions].Combo == "Ctrl+K" || norm[model.ShortcutFocusSearch].Combo != "Ctrl+K" || norm[model.ShortcutCopyPath].Combo != "Ctrl+Shift+C" {
 		t.Fatalf("unexpected normalized shortcuts: %+v", norm)
 	}
 	if _, ok := norm["unknown_id"]; ok {

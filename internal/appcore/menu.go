@@ -1,0 +1,100 @@
+package appcore
+
+import (
+	"context"
+	"github.com/qiyuanhuakai/deziromenu/internal/command"
+	"github.com/qiyuanhuakai/deziromenu/internal/menuapi"
+	"github.com/qiyuanhuakai/deziromenu/internal/model"
+	"github.com/qiyuanhuakai/deziromenu/internal/query"
+)
+
+// Use the existing single writer for catalog access (its ranking index is lazy).
+// There is no second app catalog, and IPC reads never publish UI state.
+type access struct {
+	ctx  context.Context
+	run  func()
+	done chan struct{}
+}
+
+func (c *Core) withOwner(ctx context.Context, fn func()) error {
+	a := access{ctx, fn, make(chan struct{})}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.doneCh:
+		return menuapi.ErrUnavailable
+	case c.ownerReads <- a:
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.doneCh:
+		return menuapi.ErrUnavailable
+	case <-a.done:
+		return ctx.Err()
+	}
+}
+func page(n, offset, limit int) (int, int, int) {
+	a := min(n, max(0, offset))
+	b := a + min(n-a, max(1, limit))
+	next := 0
+	if b < n {
+		next = b
+	}
+	return a, b, next
+}
+func (c *Core) HandleMenu(ctx context.Context, q menuapi.Request) (menuapi.Response, error) {
+	var out menuapi.Response
+	if q.Caller != command.CLI {
+		return out, command.ErrDenied
+	}
+	reg := c.registry.Load()
+	switch q.Method {
+	case "commands.list":
+		items := reg.SearchCommands(q.Caller, q.Query, 0)
+		a, b, next := page(len(items), q.Offset, min(50, q.Limit))
+		out.Commands = items[a:b]
+		out.Next = next
+	case "commands.invoke":
+		q.Command.Caller = q.Caller
+		v, err := reg.Invoke(ctx, q.Command)
+		if err != nil {
+			return out, err
+		}
+		out.Outcome = &v
+	case "apps.search":
+		ast, err := query.Parse(q.Query)
+		if err != nil {
+			return out, command.ErrInvalid
+		}
+		if err = c.withOwner(ctx, func() {
+			if c.deferredDiscovery {
+				c.deferredDiscovery = false
+				c.spawnAppDiscovery()
+			}
+		}); err != nil {
+			return menuapi.Response{}, err
+		}
+		select {
+		case <-c.catalogReady:
+		case <-ctx.Done():
+			return out, ctx.Err()
+		case <-c.doneCh:
+			return out, menuapi.ErrUnavailable
+		}
+		err = c.withOwner(ctx, func() {
+			items := c.catalog.SearchApps(ast, nil, model.SortRelevance)
+			a, b, next := page(len(items), q.Offset, q.Limit)
+			for _, item := range items[a:b] {
+				out.Apps = append(out.Apps, menuapi.App{ID: item.AppID, Title: item.DisplayName})
+			}
+			out.Next = next
+		})
+		if err != nil {
+			return menuapi.Response{}, err
+		}
+	default:
+		return out, command.ErrUnsupported
+	}
+	return out, nil
+}

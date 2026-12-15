@@ -1,10 +1,10 @@
 Name:           deziromenu
-Version:        %{?_version}%{!?_version:0.1.10}
+Version:        %{_version}
 Release:        1%{?dist}
 Summary:        Native cross-platform application launchpad and local search
 License:        MIT
 URL:            https://github.com/qiyuanhuakai/deziromenu
-Requires:       glibc, gtk4 >= 4.14
+Requires:       glibc, gtk4 >= 4.14, libXi, libX11
 Recommends:     gtk4-layer-shell, xdg-desktop-portal
 
 %description
@@ -26,6 +26,7 @@ mkdir -p %{buildroot}/usr/share/doc/deziromenu
 install -m 0755 %{_sourcedir}/deziromenu %{buildroot}/usr/bin/deziromenu
 install -m 0755 %{_sourcedir}/deziromenud %{buildroot}/usr/bin/deziromenud
 install -m 0755 %{_sourcedir}/deziromenuctl %{buildroot}/usr/bin/deziromenuctl
+install -m 0755 %{_sourcedir}/deziromenu-worker %{buildroot}/usr/bin/deziromenu-worker
 install -m 0755 %{_sourcedir}/deziromenu-extractor %{buildroot}/usr/bin/deziromenu-extractor
 install -m 0644 %{_sourcedir}/io.deziro.DeziroMenu.desktop %{buildroot}/usr/share/applications/io.deziro.DeziroMenu.desktop
 install -m 0644 %{_sourcedir}/io.deziro.DeziroMenu.svg %{buildroot}/usr/share/icons/hicolor/scalable/apps/io.deziro.DeziroMenu.svg
@@ -46,6 +47,7 @@ fi
 /usr/bin/deziromenu
 /usr/bin/deziromenud
 /usr/bin/deziromenuctl
+/usr/bin/deziromenu-worker
 /usr/bin/deziromenu-extractor
 /usr/share/applications/io.deziro.DeziroMenu.desktop
 /usr/share/icons/hicolor/scalable/apps/io.deziro.DeziroMenu.svg

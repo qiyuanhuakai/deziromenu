@@ -6,15 +6,19 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/qiyuanhuakai/deziromenu/internal/command"
+	"github.com/qiyuanhuakai/deziromenu/internal/menuapi"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/qiyuanhuakai/deziromenu/internal/client"
+	"github.com/qiyuanhuakai/deziromenu/internal/mcpserver"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 	"github.com/qiyuanhuakai/deziromenu/internal/persistence"
 	"github.com/qiyuanhuakai/deziromenu/internal/protocol"
@@ -32,6 +36,7 @@ const (
 
 type cliConfig struct {
 	jsonOut     bool
+	startMenu   bool
 	noStart     bool
 	portableDir string
 	ipcOverride string
@@ -77,6 +82,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 	subArgs := rest[1:]
 
 	switch cmd {
+	case "commands":
+		return cmdMenu(cfg, cmd, subArgs)
+	case "mcp":
+		if len(subArgs) != 0 {
+			return ExitInvalidArgs
+		}
+		if err := mcpserver.Serve(context.Background(), mcpserver.Options{Portable: cfg.portableDir}); err != nil {
+			fmt.Fprintln(stderr, err)
+			return ExitBackendError
+		}
+		return ExitOK
 	case "help", "-h", "--help":
 		printUsage(stdout)
 		return ExitOK
@@ -113,6 +129,8 @@ func parseGlobalFlags(args []string, cfg *cliConfig) ([]string, error) {
 		switch {
 		case a == "--json":
 			cfg.jsonOut = true
+		case a == "--start-menu":
+			cfg.startMenu = true
 		case a == "--no-start":
 			cfg.noStart = true
 		case a == "--portable":
@@ -231,7 +249,7 @@ func discoverDaemonBinary() string {
 func cmdSearch(cfg cliConfig, args []string) int {
 	fs := flag.NewFlagSet("search", flag.ContinueOnError)
 	fs.SetOutput(cfg.stderr)
-	scopeStr := fs.String("scope", string(model.ScopeFiles), "search scope: files, content, or all")
+	scopeStr := fs.String("scope", string(model.ScopeFiles), "search scope: apps, files, content, or all")
 	rawQuery := fs.String("query", "", "search query string")
 	sortStr := fs.String("sort", string(model.SortRelevance), "sort order")
 	limit := fs.Int("limit", protocol.DefaultBatchLimit, "maximum results per page (1..200)")
@@ -248,6 +266,17 @@ func cmdSearch(cfg cliConfig, args []string) int {
 		qStr = strings.Join(fs.Args(), " ")
 	}
 	scope := model.SearchScope(strings.ToLower(strings.TrimSpace(*scopeStr)))
+	if scope == model.ScopeApps {
+		offset := 0
+		if *cursor != "" {
+			var err error
+			offset, err = strconv.Atoi(*cursor)
+			if err != nil {
+				return menuFailure(cfg, command.ErrInvalid)
+			}
+		}
+		return runMenu(cfg, menuapi.Request{Method: "apps.search", Query: qStr, Offset: offset, Limit: *limit})
+	}
 	switch scope {
 	case model.ScopeFiles, model.ScopeContent, model.ScopeAll:
 	default:
@@ -825,7 +854,10 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, `deziromenuctl - DeziroMenu headless search & index management CLI
 
 Usage:
-  deziromenuctl [--json] [--no-start] [--portable DIR] [--ipc ADDR] <command> [args]
+  deziromenuctl commands list [--query TEXT] [--offset N] [--limit N] [--json]
+  deziromenuctl commands invoke ID [--args-json OBJECT] [--revision REV] [--json]
+  deziromenuctl search --scope apps --query TEXT [--json]
+  deziromenuctl [--json] [--no-start|--start-menu] [--portable DIR] [--ipc ADDR] <command> [args]
 
 Commands:
   search      Search files or content (--scope files|content|all --query Q)

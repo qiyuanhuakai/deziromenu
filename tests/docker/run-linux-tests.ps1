@@ -1,11 +1,13 @@
+param(
+    [ValidateSet('quick','full')][string]$Profile = 'quick',
+    [ValidateSet('x11','wayland','all')][string]$Display = 'x11'
+)
 $ErrorActionPreference = "Stop"
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
-$ImageName = "deziromenu-linux-test:ubuntu2404-go1.27.5"
-
-Write-Host "Building Linux test image $ImageName..."
+$ImageName = "deziromenu-linux-test:020"
+$Output = Join-Path $RepoRoot "dist\linux-verification"
+New-Item -ItemType Directory -Force -Path $Output | Out-Null
 docker build -f (Join-Path $PSScriptRoot "Dockerfile.linux-test") -t $ImageName $RepoRoot
-
-Write-Host "Running real Linux tests inside container (non-root user deziro + otheruser)..."
-docker run --rm `
-  -v "${RepoRoot}:/workspace:ro" `
-  $ImageName bash /workspace/tests/docker/run-linux-tests.sh
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+docker run --rm --network=none -e "TEST_PROFILE=$Profile" -e "TEST_DISPLAY=$Display" -e ARTIFACTS=/artifacts -v "${RepoRoot}:/workspace:ro" -v "${Output}:/artifacts" $ImageName
+exit $LASTEXITCODE

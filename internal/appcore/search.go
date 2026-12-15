@@ -3,6 +3,7 @@ package appcore
 import (
 	"context"
 	"fmt"
+	"github.com/qiyuanhuakai/deziromenu/internal/command"
 	"strings"
 	"time"
 
@@ -199,6 +200,7 @@ func (c *Core) cancelInFlightSearchLocked() {
 // recomputeQueryLocked parses the query, updates query_sequence, cancels previous tasks,
 // executes immediate local app matching (0ms), and schedules debounced file/content RPCs (Spec QRY-001..005).
 func (c *Core) recomputeQueryLocked() {
+	c.cancelCommandLocked()
 	c.cancelInFlightSearchLocked()
 	c.querySeq++
 	c.vm.QuerySequence = c.querySeq
@@ -226,7 +228,11 @@ func (c *Core) recomputeQueryLocked() {
 	c.vm.EffectiveFilters = model.QueryFilters{}
 	c.vm.ScopeIncompatible = nil
 
-	parsed, parseErr := query.ParseWithOptions(c.vm.RawQuery, query.ParseOptions{
+	queryText, handled := c.searchCommandsLocked()
+	if handled {
+		return
+	}
+	parsed, parseErr := query.ParseWithOptions(queryText, query.ParseOptions{
 		Now: c.opts.Now(),
 	})
 	if parseErr != nil {
@@ -264,6 +270,9 @@ func (c *Core) recomputeQueryLocked() {
 	// 1. Immediate (0ms) local app catalog search for ScopeAll & ScopeApps (never blocked by slow engine!).
 	if c.vm.Scope == model.ScopeAll || c.vm.Scope == model.ScopeApps {
 		c.runLocalAppSearchLocked()
+		if c.vm.Scope == model.ScopeAll && merged.Filters.IsEmpty() && queryText == c.vm.RawQuery && len([]rune(strings.TrimSpace(queryText))) >= 2 {
+			c.vm.CommandResults = commandItems(c.registry.Load().SearchCommands(command.UI, queryText, 3))
+		}
 		c.rebuildFlatResultsLocked()
 	}
 
@@ -317,7 +326,7 @@ func (c *Core) recomputeQueryLocked() {
 
 	qSeq := c.querySeq
 	astCopy := merged
-	rawQuery := c.vm.RawQuery
+	rawQuery := queryText
 	sortOrder := c.vm.Sort
 	incPath := c.vm.IncludePathMatch
 	enableFuzzy := c.vm.EnableFuzzy
@@ -640,6 +649,7 @@ func (c *Core) rebuildFlatResultsLocked() {
 		flat = make([]model.SearchItem, 0, len(visibleApps)+len(foldedFiles))
 		flat = append(flat, visibleApps...)
 		flat = append(flat, foldedFiles...)
+		flat = append(flat, c.vm.CommandResults...)
 
 	case model.ScopeApps:
 		flat = append([]model.SearchItem(nil), c.vm.AppResults...)

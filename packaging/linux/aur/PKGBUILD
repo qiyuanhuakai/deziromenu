@@ -1,36 +1,39 @@
 # Maintainer: DeziroMenu Maintainers <maintainers@deziro.io>
 pkgname=deziromenu
-pkgver=0.1.10
+pkgver=0.2.0alpha1
+_appver=0.2.0-alpha.1
 pkgrel=1
 pkgdesc='Native cross-platform application launchpad and local file/content search (zero WebView)'
 arch=('x86_64' 'aarch64')
 url='https://github.com/qiyuanhuakai/deziromenu'
 license=('MIT')
-depends=('gtk4' 'glibc')
+depends=('gtk4' 'glibc' 'libxi' 'libx11')
 makedepends=('go>=1.27' 'pkgconf')
 optdepends=(
   'gtk4-layer-shell: Wayland overlay panel support on KDE/wlroots'
   'xdg-desktop-portal: Wayland global shortcuts support'
 )
-source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
+source=("${pkgname}-${_appver}.tar.gz::${url}/archive/refs/tags/v${_appver}.tar.gz")
 sha256sums=('SKIP')
 
 build() {
-  cd "${srcdir}/${pkgname}-${pkgver}"
+  cd "${srcdir}/${pkgname}-${_appver}"
   export CGO_ENABLED=0
-  local ldflags="-s -w -X main.version=${pkgver}"
+  local ldflags="-s -w -X main.version=${_appver}"
 
   go build -tags mygo_nowebview -trimpath -ldflags "${ldflags}" -o build/deziromenu ./cmd/deziromenu
   go build -trimpath -ldflags "${ldflags}" -o build/deziromenud ./cmd/deziromenud
   go build -trimpath -ldflags "${ldflags}" -o build/deziromenuctl ./cmd/deziromenuctl
+  go build -tags moeluanojit -trimpath -ldflags "${ldflags}" -o build/deziromenu-worker ./cmd/deziromenu-worker
   go build -trimpath -ldflags "${ldflags}" -o build/deziromenu-extractor ./cmd/deziromenu-extractor
 }
 
 package() {
-  cd "${srcdir}/${pkgname}-${pkgver}"
+  cd "${srcdir}/${pkgname}-${_appver}"
   install -Dm755 build/deziromenu "${pkgdir}/usr/bin/deziromenu"
   install -Dm755 build/deziromenud "${pkgdir}/usr/bin/deziromenud"
   install -Dm755 build/deziromenuctl "${pkgdir}/usr/bin/deziromenuctl"
+  install -Dm755 build/deziromenu-worker "${pkgdir}/usr/bin/deziromenu-worker"
   install -Dm755 build/deziromenu-extractor "${pkgdir}/usr/bin/deziromenu-extractor"
 
   install -Dm644 packaging/linux/io.deziro.DeziroMenu.desktop \

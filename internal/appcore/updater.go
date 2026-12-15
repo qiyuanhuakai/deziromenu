@@ -25,6 +25,7 @@ func (c *Core) handleCheckUpdatesLocked(manual bool) error {
 	c.vm.UpdateStatus.Error = ""
 	c.vm.UpdateStatus.ProgressPct = 0
 
+	channel := c.config.AutoUpdate.Channel
 	skipped := c.config.AutoUpdate.SkippedVersion
 	if manual {
 		// Manual user check should still reveal a newer release even if previously skipped.
@@ -40,6 +41,7 @@ func (c *Core) handleCheckUpdatesLocked(manual bool) error {
 			kind:            evUpdateChecked,
 			updateInfo:      info,
 			updateAvailable: hasUpdate,
+			updateChannel:   channel,
 			updateCheckedAt: now,
 			err:             err,
 		})
@@ -48,6 +50,9 @@ func (c *Core) handleCheckUpdatesLocked(manual bool) error {
 }
 
 func (c *Core) handleUpdateCheckedLocked(ev internalEvent) {
+	if ev.updateChannel != c.config.AutoUpdate.Channel {
+		return
+	}
 	ts := ev.updateCheckedAt
 	c.vm.UpdateStatus.LastCheckedAt = &ts
 	if ev.err != nil {

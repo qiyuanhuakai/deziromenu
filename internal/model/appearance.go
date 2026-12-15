@@ -142,6 +142,7 @@ func DefaultLaunchpadHotkey() HotkeyBinding {
 
 // Configurable in-app action shortcut identifiers (v0.1.5).
 const (
+	ShortcutActions      = "actions"
 	ShortcutFocusSearch  = "focus_search"
 	ShortcutScopeAll     = "scope_all"
 	ShortcutScopeApps    = "scope_apps"
@@ -158,6 +159,7 @@ const (
 func ActionShortcutOrder() []string {
 	return []string{
 		ShortcutFocusSearch,
+		ShortcutActions,
 		ShortcutScopeAll,
 		ShortcutScopeApps,
 		ShortcutScopeFiles,
@@ -177,6 +179,7 @@ func DefaultActionShortcuts() map[string]HotkeyBinding {
 	}
 	return map[string]HotkeyBinding{
 		ShortcutFocusSearch:  combo("Ctrl+L"),
+		ShortcutActions:      combo("Ctrl+K"),
 		ShortcutScopeAll:     combo("Ctrl+1"),
 		ShortcutScopeApps:    combo("Ctrl+2"),
 		ShortcutScopeFiles:   combo("Ctrl+3"),
@@ -202,6 +205,21 @@ func NormalizeActionShortcuts(in map[string]HotkeyBinding) map[string]HotkeyBind
 		}
 		if err := b.Validate(); err == nil {
 			out[id] = b
+		}
+	}
+	// Preserve existing shortcuts when a new default is introduced.
+	if _, configured := in[ShortcutActions]; !configured {
+		used := map[string]bool{}
+		for id, b := range out {
+			if id != ShortcutActions {
+				used[strings.ToLower(b.Combo)] = true
+			}
+		}
+		for _, candidate := range []string{"Ctrl+K", "Ctrl+Shift+K", "Alt+K", "Ctrl+Alt+K", "Ctrl+Shift+J", "Alt+J", "Ctrl+Alt+J", "Alt+M", "Ctrl+Alt+M", "Ctrl+Shift+M", "Ctrl+Alt+H", "Ctrl+Shift+H"} {
+			if !used[strings.ToLower(candidate)] {
+				out[ShortcutActions] = HotkeyBinding{Trigger: HotkeyTriggerCombo, Combo: candidate}
+				break
+			}
 		}
 	}
 	return out
@@ -317,6 +335,7 @@ func DefaultLowMemoryConfig() LowMemoryConfig {
 
 // AutoUpdateConfig persists user preferences for GitHub Releases update checking (v0.1.0).
 type AutoUpdateConfig struct {
+	Channel            string `json:"channel" toml:"channel"`
 	Enabled            bool   `json:"enabled" toml:"enabled"`
 	CheckIntervalHours int    `json:"check_interval_hours" toml:"check_interval_hours"`
 	SkippedVersion     string `json:"skipped_version,omitempty" toml:"skipped_version"`

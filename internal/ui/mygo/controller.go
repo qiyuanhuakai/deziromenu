@@ -23,6 +23,7 @@ import (
 // HostHooks connects the MyGo native view to outer frameless window/dialog/backdrop/tray hooks
 // provided by cmd/deziromenu (or headless ui.Tester in unit tests).
 type HostHooks struct {
+	OnCompactChanged         func(bool)
 	OnHidePanel              func()
 	OnShowPanel              func()
 	OnMinimize               func()
@@ -150,6 +151,9 @@ type LauncherUI struct {
 	setLabelMaxCharsSig   *ui.Signal[float64] // 6..28 continuous Launchpad label length slider
 	setFontSizeSig        *ui.Signal[float64]
 	setTabSwitchSig       *ui.Signal[bool]
+	setCompactSig         *ui.Signal[bool]
+	actionTarget          string
+	actionIndex           *ui.Signal[int]
 	setLowPerformanceSig  *ui.Signal[bool]
 	setAutostartSig       *ui.Signal[bool]
 	setTaskbarResidentSig *ui.Signal[bool]
@@ -164,6 +168,7 @@ type LauncherUI struct {
 	setContentFmtSigs     map[string]*ui.Signal[bool]
 	setHistEnabledSig     *ui.Signal[bool]
 	setIncogSig           *ui.Signal[bool]
+	setPreviewChannelSig  *ui.Signal[bool]
 	setAutoUpdateSig      *ui.Signal[bool]
 	setIdleSeconds        *ui.Signal[string]
 	setPerformanceMode    *ui.Signal[string]
@@ -307,52 +312,53 @@ func NewLauncherUI(core *appcore.Core, hooks HostHooks) *LauncherUI {
 	}
 
 	l := &LauncherUI{
-		core:                  core,
-		hooks:                 hooks,
-		textures:              NewTextureCache(budget),
-		logoBitmap:            logoBmp,
-		vm:                    ui.NewSignal(&initial),
-		shellKey:              ui.NewSignal(""),
-		queryText:             ui.NewSignal(initial.RawQuery),
-		lpFilterText:          ui.NewSignal(initial.Launchpad.FilterQuery),
-		focusSearch:           ui.NewSignal(true),
-		focusLP:               ui.NewSignal(false),
-		systemDark:            ui.NewSignal(false),
-		iconRev:               ui.NewSignal(uint64(0)),
-		settingsTab:           ui.NewSignal("appearance"),
-		winWidth:              ui.NewSignal(920),
-		winHeight:             ui.NewSignal(640),
-		scanStatusSig:         ui.NewSignal(scanStatusFromVM(initial)),
-		contentStatusSig:      ui.NewSignal(contentStatusFromVM(initial)),
-		searchStatusSig:       ui.NewSignal(searchStatusFromVM(initial)),
-		sourceStatusSig:       ui.NewSignal(&emptySourceStatuses),
-		toastSig:              ui.NewSignal(toastFromVM(initial)),
-		lpMultiSelect:         ui.NewSignal(false),
-		lpSelectedIDs:         ui.NewSignal(&emptySel1),
-		lpFilterModeSig:       ui.NewSignal("all"),
-		lpHoverDropKey:        ui.NewSignal(""),
-		folderRenameInput:     ui.NewSignal(""),
-		folderRenaming:        ui.NewSignal(false),
-		hoveredResultID:       ui.NewSignal(""),
-		filtersExpanded:       ui.NewSignal(false),
-		shortcutsKey:          ui.NewSignal(actionShortcutsKey(initial.ActionShortcuts)),
-		sliderTimers:          make(map[string]*time.Timer),
-		sliderGuardUntil:      make(map[string]time.Time),
-		hiddenFilterText:      ui.NewSignal(""),
-		hiddenOriginFilt:      ui.NewSignal(""),
-		hiddenSelectedIDs:     ui.NewSignal(&emptySel2),
-		aliasModalOpen:        ui.NewSignal(false),
-		aliasModalAppID:       ui.NewSignal(""),
-		aliasModalName:        ui.NewSignal(""),
-		aliasModalInput:       ui.NewSignal(""),
-		setMatSig:             ui.NewSignal(string(initial.Material)),
-		setSchemeSig:          ui.NewSignal(string(initial.ColorScheme)),
-		setLangSig:            ui.NewSignal(string(initial.Language)),
-		setFontFamilySig:      ui.NewSignal(initial.FontFamily),
-		setOpacityPctSig:      ui.NewSignal(opacityPct),
-		setIconSizeSig:        ui.NewSignal(float64(iconSz)),
-		setLabelMaxCharsSig:   ui.NewSignal(float64(labelMaxChars)),
-		setFontSizeSig:        ui.NewSignal(float64(initial.Config.Appearance.FontSize)),
+		core:                core,
+		hooks:               hooks,
+		textures:            NewTextureCache(budget),
+		logoBitmap:          logoBmp,
+		vm:                  ui.NewSignal(&initial),
+		shellKey:            ui.NewSignal(""),
+		queryText:           ui.NewSignal(initial.RawQuery),
+		lpFilterText:        ui.NewSignal(initial.Launchpad.FilterQuery),
+		focusSearch:         ui.NewSignal(true),
+		focusLP:             ui.NewSignal(false),
+		systemDark:          ui.NewSignal(false),
+		iconRev:             ui.NewSignal(uint64(0)),
+		settingsTab:         ui.NewSignal("appearance"),
+		winWidth:            ui.NewSignal(920),
+		winHeight:           ui.NewSignal(640),
+		scanStatusSig:       ui.NewSignal(scanStatusFromVM(initial)),
+		contentStatusSig:    ui.NewSignal(contentStatusFromVM(initial)),
+		searchStatusSig:     ui.NewSignal(searchStatusFromVM(initial)),
+		sourceStatusSig:     ui.NewSignal(&emptySourceStatuses),
+		toastSig:            ui.NewSignal(toastFromVM(initial)),
+		lpMultiSelect:       ui.NewSignal(false),
+		lpSelectedIDs:       ui.NewSignal(&emptySel1),
+		lpFilterModeSig:     ui.NewSignal("all"),
+		lpHoverDropKey:      ui.NewSignal(""),
+		folderRenameInput:   ui.NewSignal(""),
+		folderRenaming:      ui.NewSignal(false),
+		hoveredResultID:     ui.NewSignal(""),
+		filtersExpanded:     ui.NewSignal(false),
+		shortcutsKey:        ui.NewSignal(actionShortcutsKey(initial.ActionShortcuts)),
+		sliderTimers:        make(map[string]*time.Timer),
+		sliderGuardUntil:    make(map[string]time.Time),
+		hiddenFilterText:    ui.NewSignal(""),
+		hiddenOriginFilt:    ui.NewSignal(""),
+		hiddenSelectedIDs:   ui.NewSignal(&emptySel2),
+		aliasModalOpen:      ui.NewSignal(false),
+		aliasModalAppID:     ui.NewSignal(""),
+		aliasModalName:      ui.NewSignal(""),
+		aliasModalInput:     ui.NewSignal(""),
+		setMatSig:           ui.NewSignal(string(initial.Material)),
+		setSchemeSig:        ui.NewSignal(string(initial.ColorScheme)),
+		setLangSig:          ui.NewSignal(string(initial.Language)),
+		setFontFamilySig:    ui.NewSignal(initial.FontFamily),
+		setOpacityPctSig:    ui.NewSignal(opacityPct),
+		setIconSizeSig:      ui.NewSignal(float64(iconSz)),
+		setLabelMaxCharsSig: ui.NewSignal(float64(labelMaxChars)),
+		setFontSizeSig:      ui.NewSignal(float64(initial.Config.Appearance.FontSize)),
+		setCompactSig:       ui.NewSignal(initial.Config.Appearance.CompactSearch), actionIndex: ui.NewSignal(0),
 		setTabSwitchSig:       ui.NewSignal(!initial.Config.Appearance.TabFocusNavigation),
 		setLowPerformanceSig:  ui.NewSignal(initial.Config.Appearance.LowPerformance),
 		setAutostartSig:       ui.NewSignal(initial.AutostartEnabled),
@@ -368,6 +374,7 @@ func NewLauncherUI(core *appcore.Core, hooks HostHooks) *LauncherUI {
 		setContentFmtSigs:     fmtSigs,
 		setHistEnabledSig:     ui.NewSignal(initial.Config.History.Enabled),
 		setIncogSig:           ui.NewSignal(initial.Incognito),
+		setPreviewChannelSig:  ui.NewSignal(initial.AutoUpdate.Channel == "preview"),
 		setAutoUpdateSig:      ui.NewSignal(initial.AutoUpdate.Enabled),
 		setIdleSeconds:        ui.NewSignal(fmt.Sprint(initial.Config.LowMemory.IdleDelaySeconds())),
 		setPerformanceMode:    ui.NewSignal(string(initial.Config.PerformanceMode)),
@@ -719,7 +726,7 @@ func (l *LauncherUI) Render() {
 	// retains its normal focus traversal, including dialogs and settings.
 	ui.Dynamic(func() {
 		vm := l.vm.Get()
-		if vm == nil || vm.ActiveView != appcore.ViewLauncher || vm.Config.Appearance.TabFocusNavigation || vm.Modal != appcore.ModalNone || vm.Launchpad.OpenFolderID != "" || l.aliasModalOpen.Get() {
+		if vm == nil || vm.ActiveView != appcore.ViewLauncher || vm.Config.Appearance.TabFocusNavigation || vm.Modal != appcore.ModalNone || vm.Launchpad.OpenFolderID != "" || l.aliasModalOpen.Get() || l.contextMenuSignal("actions").Get() {
 			return
 		}
 		ui.Shortcut(0, ui.KeyTab, func() {
@@ -806,7 +813,9 @@ func (l *LauncherUI) Render() {
 				if cur == nil {
 					return
 				}
-				l.renderDezirclipTopBar(c, uk, mat, sem, loc, *cur)
+				if !cur.CompactCollapsed() {
+					l.renderDezirclipTopBar(c, uk, mat, sem, loc, *cur)
+				}
 			})
 
 			// 2. Active view content directly inside the single window backdrop (no wrapper card!)
@@ -861,6 +870,7 @@ func (l *LauncherUI) Render() {
 				}
 				l.renderModals(c, uk, kit, mat, sem, loc, *cur)
 				l.renderAliasModal(c, uk, kit, sem, loc)
+				l.renderActions(c, uk, loc, *cur)
 				if cur.Modal == appcore.ModalNone && cur.Surface == model.SurfaceLaunchpad && cur.ActiveView == appcore.ViewLauncher {
 					l.renderFolderOverlay(c, uk, mat, sem, loc, *cur)
 				}
@@ -981,6 +991,13 @@ func (l *LauncherUI) applySnapshotOnUI(snap appcore.ViewModel) {
 	}
 	l.vmInitialized = true
 	l.lastStructuralRev = snap.StructuralRevision
+	previous := l.vm.Peek()
+	if l.hooks.OnCompactChanged != nil && (previous == nil || previous.CompactCollapsed() != snap.CompactCollapsed()) {
+		l.hooks.OnCompactChanged(snap.CompactCollapsed())
+	}
+	if !snap.PanelVisible || snap.Surface != model.SurfaceSearch || snap.ActiveView != appcore.ViewLauncher || snap.Modal != appcore.ModalNone {
+		l.contextMenuSignal("actions").Set(false)
+	}
 
 	// Sync Search text input when AppCore updated query externally
 	if snap.RawQuery != l.queryText.Peek() && !l.composing.Load() {
@@ -1215,6 +1232,7 @@ func (l *LauncherUI) syncSettingsSignalsFromVM(vm appcore.ViewModel) {
 	if !l.sliderGuarded("font_size") {
 		setF64(l.setFontSizeSig, float64(vm.Config.Appearance.FontSize))
 	}
+	setBool(l.setCompactSig, vm.Config.Appearance.CompactSearch)
 	setBool(l.setTabSwitchSig, !vm.Config.Appearance.TabFocusNavigation)
 	setBool(l.setLowPerformanceSig, vm.Config.Appearance.LowPerformance)
 	setBool(l.setAutostartSig, vm.AutostartEnabled)
@@ -1247,6 +1265,7 @@ func (l *LauncherUI) syncSettingsSignalsFromVM(vm appcore.ViewModel) {
 
 	setBool(l.setHistEnabledSig, vm.Config.History.Enabled)
 	setBool(l.setIncogSig, vm.Incognito)
+	setBool(l.setPreviewChannelSig, vm.AutoUpdate.Channel == "preview")
 	setBool(l.setAutoUpdateSig, vm.AutoUpdate.Enabled)
 
 	if string(vm.Config.PerformanceMode) != l.setPerformanceMode.Peek() {
@@ -1391,6 +1410,20 @@ func (l *LauncherUI) dispatchConfiguredShortcut(shortcutID string) {
 		return
 	}
 	switch shortcutID {
+	case model.ShortcutActions:
+		if vm.ActiveView != appcore.ViewLauncher || vm.Surface != model.SurfaceSearch || vm.Modal != appcore.ModalNone || l.aliasModalOpen.Peek() {
+			return
+		}
+		if vm.CompactCollapsed() {
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionExpandSearch, Enabled: true})
+			return
+		}
+		if vm.SelectedResultID != "" {
+			l.actionTarget = vm.SelectedResultID
+			l.actionIndex.Set(0)
+			sig := l.contextMenuSignal("actions")
+			sig.Set(!sig.Peek())
+		}
 	case model.ShortcutFocusSearch:
 		if vm.ActiveView != appcore.ViewLauncher {
 			l.core.Dispatch(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewLauncher})
@@ -1804,8 +1837,18 @@ func (l *LauncherUI) handleSearchTextKey(k ui.TextKey) bool {
 	if l.tryCaptureRecordedCombo(k.Mods, k.Key) {
 		return true
 	}
+	if l.actionKey(k) {
+		return true
+	}
 	if k.Mods != 0 && l.tryDispatchActionShortcut(k.Mods, k.Key) {
 		return true
+	}
+	if snap := l.vm.Peek(); snap.CompactCollapsed() {
+		switch k.Key {
+		case ui.KeyDown, ui.KeyUp, ui.KeyPageUp, ui.KeyPageDown, ui.KeyEnter:
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionExpandSearch, Enabled: true})
+			return true
+		}
 	}
 	switch k.Key {
 	case ui.KeyDown:
@@ -1905,7 +1948,15 @@ func (l *LauncherUI) handleLaunchpadTextKey(k ui.TextKey) bool {
 }
 
 func (l *LauncherUI) handleEscape() {
+	if l.HasOpenContextMenu() {
+		l.CloseAllContextMenus()
+		return
+	}
 	snap := l.vm.Peek()
+	if snap.Config.Appearance.CompactSearch && snap.CompactExpanded && snap.ActiveView == appcore.ViewLauncher && snap.Modal == appcore.ModalNone && snap.Surface == model.SurfaceSearch {
+		l.core.Dispatch(appcore.Action{Type: appcore.ActionExpandSearch})
+		return
+	}
 	if snap.Modal != appcore.ModalNone {
 		l.core.Dispatch(appcore.Action{Type: appcore.ActionCloseModal})
 		return
@@ -2206,6 +2257,9 @@ func (l *LauncherUI) saveFile(title, defaultName string, onPicked func(path stri
 // Only decoded textures are read synchronously. Even a cached PNG
 // requires decoding, which can stall the first frame of a new page.
 func (l *LauncherUI) resolveItemIcon(item model.SearchItem, size int) *ui.Bitmap {
+	if item.Kind == model.ItemKindCommand {
+		return nil
+	}
 	return l.queueItemIcon(item, size, false)
 }
 

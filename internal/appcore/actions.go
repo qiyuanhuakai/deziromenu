@@ -37,6 +37,9 @@ func (c *Core) invokeItemActionLocked(resultID string, act model.ActionKind) err
 		c.setErrorToastLocked(err)
 		return err
 	}
+	if item.Kind == model.ItemKindCommand {
+		return c.invokeCommandLocked(item, act)
+	}
 	if act == "" {
 		act = defaultActionForItem(item)
 	}

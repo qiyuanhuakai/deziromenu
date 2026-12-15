@@ -4,6 +4,10 @@ Windows 11 和 Linux 上的原生启动台、文件名与正文搜索。支持 a
 
 [v0.1.10 发布页](https://github.com/qiyuanhuakai/deziromenu/releases/tag/v0.1.10) 提供 GitHub Actions 签署的构建证明和 SHA-256 清单。Windows 安装包没有 Authenticode 发布者签名。打包与签名说明见 [安装指南](packaging/README.md)，更新内容见 [变更日志](CHANGELOG.md)，后端测试方法见 [后端验证记录](docs/backend-verification.md)。
 
+## v0.2.0 预览
+
+在搜索框中输入 `>` 或点击“命令”，按 Ctrl+K 打开当前结果的操作菜单。外观设置可切换紧凑搜索。详情见 [命令指南](docs/commands.md) 和 [预览升级与权限边界](docs/adr/008-command-service-and-release.md)。预览是自愿安装，v0.1.10 用户首次加入需要手动下载并核实完整标签对应的构建证明。关闭预览通道不会自动降级。
+
 ## 使用
 
 - 双击 Ctrl 打开搜索，双击 Alt 打开启动台。可以在设置中改为长按或组合键。X11 使用 XInput 2 识别双击和长按，无需 root。Wayland 或桌面环境未提供全局快捷键时，可绑定 `deziromenu --search` 和 `deziromenu --launchpad`。

@@ -12,47 +12,36 @@ echo "Go:      $(go version)"
 echo "GTK4:    $(pkg-config --modversion gtk4)"
 echo "============================================================"
 
-# Work on a clean writable copy inside container so Go cache / temp builds never mutate host bind mount
-export GOPATH=/tmp/gopath
-export GOMODCACHE=/tmp/gopath/pkg/mod
-export GOCACHE=/tmp/gocache
-mkdir -p "$GOMODCACHE" "$GOCACHE"
-WORK=/tmp/deziromenu-src
-rm -rf "$WORK"
-mkdir -p "$WORK"
-cp -a /workspace/. "$WORK/"
+[[ $(id -u) != 0 ]] || { echo "Run functional tests as deziro"; exit 1; }
+export TEST_PROFILE="${TEST_PROFILE:-quick}" TEST_DISPLAY="${TEST_DISPLAY:-x11}"
+case "$TEST_PROFILE" in quick|full) ;; *) exit 2;; esac
+case "$TEST_DISPLAY" in x11|wayland|all) ;; *) exit 2;; esac
+export HOME="$(mktemp -d)" GOCACHE="${GOCACHE:-/tmp/gocache}"
+export XDG_RUNTIME_DIR="$HOME/runtime" XDG_CONFIG_HOME="$HOME/config" XDG_CACHE_HOME="$HOME/cache" XDG_DATA_HOME="$HOME/data"
+mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$GOCACHE"
+export ARTIFACTS="${ARTIFACTS:-/tmp/verification}"
+mkdir -p "$ARTIFACTS"
+WORK=$(mktemp -d)
+# inotify and mmap tests use a native Linux filesystem, never the host mount.
+tar -C /workspace --exclude=.git --exclude=dist --exclude=.scratch --exclude=build --exclude=coverage --exclude=node_modules -cf - . | tar --no-same-owner -xf - -C "$WORK"
 cd "$WORK"
-
-echo ""
-echo "[Phase 1/4] Full Linux -race unit & headless tests..."
-go test -race -count=1 -tags mygo_nowebview \
-  ./internal/model/... \
-  ./internal/protocol/... \
-  ./internal/query/... \
-  ./internal/persistence/... \
-  ./internal/extractor/... \
-  ./internal/engine/... \
-  ./internal/client/... \
-  ./internal/appcore/... \
-  ./internal/desktop/... \
-  ./cmd/deziromenud/... \
-  ./cmd/deziromenuctl/... \
-  ./cmd/deziromenu-extractor/...
-
-echo ""
-echo "[Phase 2/4] Real Linux kernel integration tests (mmap, flock, inotify, A/a, backslash, non-UTF-8, /proc, PSS)..."
-go test -race -count=1 -v -run "TestLinuxRealPlatformAndSecurity|TestLinuxMultiProcessPSS|TestAC_QRY_01_03_05_08|TestAC_TXT_04_06_07_10|TestAC_IDX_and_SEC|TestAC_REL_03_HeadlessCLI" ./tests/integration/...
-
-echo ""
-echo "[Phase 3/4] Real 2nd-user AC-SEC-01 isolation test (deziro UID=$(id -u) vs otheruser UID=$(id -u otheruser))..."
+export GOTOOLCHAIN=local
+bash tests/docker/check-versions.sh
+echo "[1] vet and race, profile=$TEST_PROFILE display=$TEST_DISPLAY"
+packages=(./internal/... ./cmd/... ./tests/integration/...)
+go vet -tags mygo_nowebview "${packages[@]}"
+args=()
+if [[ $TEST_PROFILE == quick ]]; then args+=(-short); fi
+xvfb-run -a go test -count=1 -race -tags mygo_nowebview "${args[@]}" "${packages[@]}" 2>&1 | tee "$ARTIFACTS/tests.log"
+echo "[2] non-root process isolation"
 BIN_DIR=/tmp/deziro-bins
-rm -rf "$BIN_DIR" && mkdir -p "$BIN_DIR"
+mkdir -p "$BIN_DIR"
 go build -tags mygo_nowebview -o "$BIN_DIR/deziromenud" ./cmd/deziromenud
 go build -tags mygo_nowebview -o "$BIN_DIR/deziromenuctl" ./cmd/deziromenuctl
+go build -tags moeluanojit -o "$BIN_DIR/deziromenu-worker" ./cmd/deziromenu-worker
 go build -tags mygo_nowebview -o "$BIN_DIR/deziromenu-extractor" ./cmd/deziromenu-extractor
 
 SEC_ROOT=/tmp/deziro-sec-test
-rm -rf "$SEC_ROOT"
 mkdir -p "$SEC_ROOT/portable" "$SEC_ROOT/corpus"
 chmod 0755 "$SEC_ROOT" "$SEC_ROOT/portable" "$SEC_ROOT/corpus"
 echo "SECRET_OWNER_ONLY_DOCUMENT" > "$SEC_ROOT/corpus/private_notes.txt"
@@ -86,7 +75,7 @@ fi
 
 # Test 3b: Even if directory & socket permissions were explicitly relaxed to 0755/0666,
 # SO_PEERCRED UID verification inside deziromenud MUST STILL REJECT otheruser!
-chmod 0755 "$SOCK_DIR"
+chmod 0755 "$SEC_ROOT/portable" "$SOCK_DIR"
 chmod 0666 "$SOCK_PATH"
 if sudo -u otheruser "$BIN_DIR/deziromenuctl" --no-start --ipc "$SOCK_PATH" index status --json >/tmp/otheruser-out2.txt 2>&1; then
   echo "AC-SEC-01 VIOLATION: SO_PEERCRED allowed otheruser when socket mode was 0666!"
@@ -111,7 +100,7 @@ grep -E '^(Pss|Rss|Private_Dirty|Private_Clean):' "/proc/$DAEMON_PID/smaps_rollu
 echo "Live Linux daemon Open FDs: $(ls -1 "/proc/$DAEMON_PID/fd" | wc -l)"
 
 "$BIN_DIR/deziromenuctl" --no-start --portable "$SEC_ROOT/portable" --ipc "$SOCK_PATH" daemon stop --json >/dev/null
-wait "$DAEMON_PID" || true
+wait "$DAEMON_PID"
 trap - EXIT
 
 echo ""
@@ -128,21 +117,17 @@ else
   echo "AC-REL-03 PASS: Zero WebKit/WebView shared library linkage in ldd output"
 fi
 
-# Run headless UI unit tests on Linux too
-go test -race -count=1 -tags mygo_nowebview ./internal/ui/mygo/... ./cmd/deziromenu/...
-
-# Attempt real Xvfb smoke launch (capture exit status & stderr honestly)
-mkdir -p /tmp/linux-shots
-set +e
-LIBGL_ALWAYS_SOFTWARE=1 GDK_BACKEND=x11 xvfb-run -a -s "-screen 0 1280x800x24" \
-  timeout 15s "$BIN_DIR/deziromenu" --no-daemon --portable-dir /tmp/linux-gui-port --smoke-capture /tmp/linux-shots >/tmp/xvfb-smoke.log 2>&1
-XVFB_RC=$?
-set -e
-echo "Xvfb smoke-capture exit code: $XVFB_RC"
-cat /tmp/xvfb-smoke.log || true
-ls -la /tmp/linux-shots || true
-
-echo ""
-echo "============================================================"
-echo "ALL REAL LINUX CONTAINER CHECKS FINISHED SUCCESSFULLY!"
-echo "============================================================"
+export BIN_DIR
+go build -tags mygo_nowebview -o "$BIN_DIR/transfer" ./tests/desktop/transfer
+export GSK_RENDERER=cairo LIBGL_ALWAYS_SOFTWARE=1 GTK_A11Y=none
+if [[ $TEST_DISPLAY != wayland ]]; then
+  for pkg in linux taskbar; do
+    DEZIROMENU_XVFB_TEST=1 xvfb-run -a -s "-screen 0 1280x960x24 -noreset" go test -race -count=3 -tags mygo_nowebview ./internal/desktop/"$pkg" -run '^TestX11'
+  done
+  XDG_SESSION_TYPE=x11 GDK_BACKEND=x11 dbus-run-session -- xvfb-run -a -s "-screen 0 1440x960x24 -noreset" bash tests/docker/desktop.sh
+fi
+if [[ $TEST_DISPLAY != x11 ]]; then
+  XDG_SESSION_TYPE=wayland GDK_BACKEND=wayland dbus-run-session -- bash tests/docker/desktop.sh
+dbus-run-session -- xvfb-run -a -s "-screen 0 1440x960x24 -noreset" bash tests/docker/wayland-transfer.sh
+fi
+echo "Linux verification passed ($TEST_PROFILE $TEST_DISPLAY)"

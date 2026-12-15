@@ -148,6 +148,11 @@ func (l *LauncherUI) bindSettingsWatches() {
 			})
 		})
 	})
+	watchBool(l.setCompactSig, func(next bool) {
+		if l.core.Snapshot().Config.Appearance.CompactSearch != next {
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionCompactMode, Enabled: next})
+		}
+	})
 	watchBool(l.setTabSwitchSig, func(next bool) {
 		app := l.core.Snapshot().Config.Appearance
 		if app.TabFocusNavigation == next {
@@ -304,6 +309,11 @@ func (l *LauncherUI) bindSettingsWatches() {
 			l.core.Dispatch(appcore.Action{Type: appcore.ActionSetIncognito, Enabled: next})
 		}
 	})
+	watchBool(l.setPreviewChannelSig, func(next bool) {
+		if next != (l.vm.Peek().AutoUpdate.Channel == "preview") {
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionSetPreviewChannel, Enabled: next})
+		}
+	})
 	watchBool(l.setAutoUpdateSig, func(next bool) {
 		cur := l.vm.Peek().AutoUpdate
 		if next != cur.Enabled {
@@ -449,7 +459,7 @@ func (l *LauncherUI) renderSettingsAppearance(c *ui.Context, uk uikit.Kit, mat M
 	isTranslucent := mat.Material != model.MaterialFlat
 
 	uk.SettingsSectionCard(c, loc.T("settings.group.appearance"), nil, func() {
-		// Surface Material dropdown (default: Follow System!)
+		uk.SettingsToggleField(c, l.setCompactSig, loc.T("cmd.compact"), "", loc.T("cmd.description"), nil).Key("compact-search")
 		matOpts := []uikit.SelectOption{
 			{Value: string(model.MaterialSystem), Label: loc.T("settings.material.system")},
 			{Value: string(model.MaterialFlat), Label: loc.T("settings.material.flat")},
@@ -1192,6 +1202,9 @@ func (l *LauncherUI) renderSettingsUpdates(c *ui.Context, uk uikit.Kit, sem Sema
 			})
 		})
 
+		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
+			uk.SettingsToggleField(c, l.setPreviewChannelSig, loc.T("update.preview_channel"), "", loc.T("update.preview_channel.desc"), nil)
+		})
 		uk.SettingsField(c, uikit.SettingsFieldOptions{Last: true}).Children(func() {
 			uk.SettingsToggleField(c, l.setAutoUpdateSig, loc.T("update.auto_check"), "", "", nil)
 		})

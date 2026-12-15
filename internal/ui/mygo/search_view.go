@@ -38,13 +38,15 @@ func (l *LauncherUI) renderSearchView(c *ui.Context, uk uikit.Kit, kit controls.
 			if vm == nil {
 				return
 			}
-			l.renderScopeTabsAndStatus(c, palette, sem, loc, *vm)
+			if !vm.CompactCollapsed() {
+				l.renderScopeTabsAndStatus(c, palette, sem, loc, *vm)
+			}
 		})
 
 		// 3. Context-aware, strictly conflict-free Filter Bar (hidden on ScopeApps!)
 		ui.Dynamic(func() {
 			vm := l.vm.Get()
-			if vm == nil || vm.Scope == model.ScopeApps || !l.filtersExpanded.Get() {
+			if vm == nil || vm.CommandMode || vm.CompactCollapsed() || vm.Scope == model.ScopeApps || !l.filtersExpanded.Get() {
 				return
 			}
 			l.renderFilterBar(c, palette, sem, loc, *vm)
@@ -56,6 +58,9 @@ func (l *LauncherUI) renderSearchView(c *ui.Context, uk uikit.Kit, kit controls.
 			if vm == nil {
 				return
 			}
+			if vm.CompactCollapsed() || vm.CommandMode {
+				return
+			}
 			if len(vm.ScopeIncompatible) > 0 {
 				l.renderIncompatibleBanner(c, uk, palette, sem, loc, vm.ScopeIncompatible)
 			}
@@ -65,7 +70,7 @@ func (l *LauncherUI) renderSearchView(c *ui.Context, uk uikit.Kit, kit controls.
 		})
 
 		// 5. Main content: Clean minimal Empty State OR STABLE VirtualList (NO "加载更多结果", NO "显示所有应用"!)
-		ui.Column().Key("search-results-area").
+		ui.Column().Key("search-results-area").Hidden(func() bool { return l.vm.Get().CompactCollapsed() }).
 			Style(
 				style.Grow(1),
 				style.Width(style.Percent(100)),
@@ -95,7 +100,9 @@ func (l *LauncherUI) renderSearchView(c *ui.Context, uk uikit.Kit, kit controls.
 			if vm == nil {
 				return
 			}
-			l.renderSearchFooter(palette, sem, mat, loc, *vm)
+			if !vm.CompactCollapsed() {
+				l.renderSearchFooter(palette, sem, mat, loc, *vm)
+			}
 		})
 	})
 }
@@ -139,13 +146,16 @@ func (l *LauncherUI) renderScopeTabsAndStatus(c *ui.Context, palette *ui.Theme, 
 			Children(func() {
 				for _, sm := range scopes {
 					sm := sm
-					active := vm.Scope == sm.Scope
+					active := !vm.CommandMode && vm.Scope == sm.Scope
 					lbl := sm.Label
 					if sm.Scope == model.ScopeAll {
 						// Spec §3.1: ScopeAll explicitly shows "应用与文件名" / "Apps & Filenames"
 						lbl = sm.Label + " · " + sm.Subtitle
 					}
 					l.renderFlatPill("scope-"+string(sm.Scope), lbl, active, palette, sem, func() {
+						if vm.CommandMode {
+							l.core.Dispatch(appcore.Action{Type: appcore.ActionCommandMode})
+						}
 						l.core.Dispatch(appcore.Action{
 							Type:  appcore.ActionSetScope,
 							Scope: sm.Scope,
@@ -153,8 +163,23 @@ func (l *LauncherUI) renderScopeTabsAndStatus(c *ui.Context, palette *ui.Theme, 
 					})
 				}
 
+				l.renderFlatPill("scope-command", "> "+loc.T("cmd.title"), vm.CommandMode, palette, sem, func() {
+					l.core.Dispatch(appcore.Action{Type: appcore.ActionCommandMode})
+					l.focusSearch.Set(true)
+					if l.searchInput != nil {
+						l.searchInput.Focus()
+					}
+				})
 				ui.Box().Style(style.Grow(1))
-
+				if vm.CommandMode {
+					if vm.CommandBusy {
+						l.renderMiniTag(loc.T("cmd.busy"), sem.AccentSoft, palette.Accent)
+					}
+					if vm.CommandAmbiguous {
+						l.renderMiniTag(loc.T("cmd.alias"), sem.WarningSoft, sem.Warning)
+					}
+					return
+				}
 				if vm.Scope != model.ScopeApps {
 					expanded := l.filtersExpanded.Get()
 					filtered := !vm.FilterChips.IsEmpty() || vm.Sort != "" && vm.Sort != model.SortRelevance
@@ -937,6 +962,9 @@ func (l *LauncherUI) renderResultRowCard(c *ui.Context, uk uikit.Kit, kit contro
 								ui.Image(bmp).Style(style.Width(30), style.Height(30))
 							} else {
 								fallbackSVG := svgFile
+								if item.Kind == model.ItemKindCommand {
+									fallbackSVG = svgCommand
+								}
 								if item.Kind == model.ItemKindApp {
 									fallbackSVG = svgLaunchpad
 								} else if item.Kind == model.ItemKindFolder {
@@ -988,7 +1016,7 @@ func (l *LauncherUI) renderResultRowCard(c *ui.Context, uk uikit.Kit, kit contro
 						}
 					})
 
-					if item.Kind != model.ItemKindApp {
+					if item.Kind != model.ItemKindApp && item.Kind != model.ItemKindCommand {
 						var meta []string
 						if sz := FormatBytes(item.SizeBytes); item.Kind != model.ItemKindFolder && sz != "" {
 							meta = append(meta, sz)
@@ -1151,7 +1179,7 @@ func actionIconSVG(act model.ActionKind, isPinned bool) *ui.SVG {
 func (l *LauncherUI) renderResultKind(kind model.SearchItemKind, loc i18n.Localizer, palette *ui.Theme, sem SemanticColors) {
 	bg, fg := sem.BadgeBg, palette.Text
 	switch kind {
-	case model.ItemKindApp:
+	case model.ItemKindCommand, model.ItemKindApp:
 		bg, fg = sem.AccentSoft, palette.Accent
 	case model.ItemKindFolder:
 		bg, fg = sem.WarningSoft, sem.Warning
@@ -1187,12 +1215,12 @@ func (l *LauncherUI) renderSearchFooter(palette *ui.Theme, sem SemanticColors, m
 			style.Gap(12),
 			style.Shrink(0),
 		).Children(func() {
-		ui.Text(fmt.Sprintf("%s · %s · %s · %s",
-			loc.T("shortcut.hint.enter"),
-			loc.T("shortcut.hint.reveal"),
-			loc.T("shortcut.hint.copy"),
-			loc.T("shortcut.hint.esc"),
-		)).Style(style.TextColor(palette.TextMuted), style.FontSize(float32(max(10, mat.Tokens.FontSize-2))))
+		hints := []string{loc.T("shortcut.hint.enter")}
+		if !vm.CommandMode {
+			hints = append(hints, loc.T("shortcut.hint.reveal"))
+		}
+		hints = append(hints, vm.ActionShortcuts[model.ShortcutActions].Combo+" "+loc.T("cmd.actions"), loc.T("shortcut.hint.esc"))
+		ui.Text(strings.Join(hints, " · ")).Style(style.TextColor(palette.TextMuted), style.FontSize(float32(max(10, mat.Tokens.FontSize-2))))
 		ui.Box().Style(style.Grow(1))
 		// Leaf scan/content telemetry summary in footer (reads ONLY l.scanStatusSig / l.contentStatusSig!)
 		ui.Dynamic(func() {

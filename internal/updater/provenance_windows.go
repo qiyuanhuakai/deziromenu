@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
 
@@ -26,8 +25,6 @@ import (
 //go:embed sigstore-public-root.json
 var sigstoreRoot []byte
 
-var releaseVersion = regexp.MustCompile("^[0-9]+[.][0-9]+[.][0-9]+$")
-
 // InstallRelease authenticates the official workflow before running any
 // shutdown hook. No PATH tools, user certificates or unsigned fallback.
 func (c *Client) InstallRelease(ctx context.Context, path string, info model.UpdateInfo, hooks UpgradeHooks) error {
@@ -37,7 +34,7 @@ func (c *Client) InstallRelease(ctx context.Context, path string, info model.Upd
 		return PrepareAndLaunchUpgrade(ctx, path, info.ExpectedSHA256, hooks)
 	}
 	version := info.Version
-	if !releaseVersion.MatchString(version) {
+	if !c.allows(version) || (info.TagName != "" && info.TagName != "v"+version) {
 		return errors.New("invalid release version")
 	}
 	if cmp, err := CompareSemver(c.currentVersion, version); err != nil || cmp >= 0 {
@@ -81,6 +78,9 @@ func (c *Client) InstallRelease(ctx context.Context, path string, info model.Upd
 		return err
 	}
 	defer release()
+	if !c.allows(version) {
+		return errors.New("release channel changed")
+	}
 	return launchVerified(ctx, path, hooks)
 }
 

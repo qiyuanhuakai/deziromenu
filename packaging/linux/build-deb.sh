@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build Debian/Ubuntu/Linux Mint .deb package for DeziroMenu v0.1.10 (amd64 & arm64, GTK 4.14+, zero WebKitGTK).
-VERSION="${VERSION:-0.1.10}"
+# Build Debian/Ubuntu/Linux Mint .deb package for DeziroMenu (amd64 & arm64, GTK 4.14+, zero WebKitGTK).
 ARCH="${ARCH:-amd64}"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$ROOT_DIR"
+VERSION="$(go run ./scripts/version.go -check "${VERSION:-}")"
+PKG_VERSION="$(go run ./scripts/version.go -format linux)"
 DIST_DIR="${ROOT_DIR}/dist"
 STAGE_DIR="${DIST_DIR}/deb-stage-${VERSION}-${ARCH}"
 PKG_DIR="${STAGE_DIR}/deziromenu_${VERSION}_${ARCH}"
@@ -28,12 +30,14 @@ echo "[deziromenu] Building Linux (${ARCH}) binaries with -tags mygo_nowebview..
 CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build -tags mygo_nowebview -trimpath -ldflags "${LDFLAGS}" -o "${PKG_DIR}/usr/bin/deziromenu" "${ROOT_DIR}/cmd/deziromenu"
 CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build -trimpath -ldflags "${LDFLAGS}" -o "${PKG_DIR}/usr/bin/deziromenud" "${ROOT_DIR}/cmd/deziromenud"
 CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build -trimpath -ldflags "${LDFLAGS}" -o "${PKG_DIR}/usr/bin/deziromenuctl" "${ROOT_DIR}/cmd/deziromenuctl"
+CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build -tags moeluanojit -trimpath -ldflags "${LDFLAGS}" -o "${PKG_DIR}/usr/bin/deziromenu-worker" "${ROOT_DIR}/cmd/deziromenu-worker"
 CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build -trimpath -ldflags "${LDFLAGS}" -o "${PKG_DIR}/usr/bin/deziromenu-extractor" "${ROOT_DIR}/cmd/deziromenu-extractor"
 
 chmod 0755 \
   "${PKG_DIR}/usr/bin/deziromenu" \
   "${PKG_DIR}/usr/bin/deziromenud" \
   "${PKG_DIR}/usr/bin/deziromenuctl" \
+  "${PKG_DIR}/usr/bin/deziromenu-worker" \
   "${PKG_DIR}/usr/bin/deziromenu-extractor"
 
 install -m 0644 "${ROOT_DIR}/packaging/linux/io.deziro.DeziroMenu.desktop" \
@@ -58,7 +62,7 @@ fi
 
 cat > "${PKG_DIR}/DEBIAN/control" <<EOF
 Package: deziromenu
-Version: ${VERSION}
+Version: ${PKG_VERSION}
 Section: utils
 Priority: optional
 Architecture: ${ARCH}

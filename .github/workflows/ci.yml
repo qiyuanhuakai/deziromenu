@@ -46,11 +46,24 @@ jobs:
             throw "Private key material must NEVER be committed: $($bad.FullName -join ', ')"
           }
 
+      - name: Check distribution versions before packaging
+        run: |
+          $expected = (go run ./scripts/version.go -sync)
+          if ($LASTEXITCODE -or !$expected) { throw 'Invalid application version' }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and "v$expected" -cne $env:GITHUB_REF_NAME) { throw 'Unexpected release tag' }
+          git diff --exit-code -- packaging/linux/aur
+          if ($LASTEXITCODE) { throw 'Stale PKGBUILD. Run go run ./scripts/version.go -sync' }
+
       - name: Run go vet (Windows)
         run: go vet -tags mygo_nowebview ./internal/... ./cmd/... ./tests/integration/...
 
       - name: Run full -race test suite + i18n AST audit + historical REG regressions
         run: go test -race -count=1 -tags mygo_nowebview ./internal/... ./cmd/... ./tests/integration/...
+
+      - name: Verify file references across two independent native Windows processes
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: .\tests\release\windows-transfer.ps1
 
       - name: Stage Windows amd64 and arm64 applications and check architecture and PE resources with verify_winres.go
         run: .\packaging\windows\build-installer.ps1 -StageOnly
@@ -82,16 +95,24 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends libgtk-4-dev libgtk-4-1 libxi6 xvfb xauth dpkg-dev
 
-      - name: Run go vet (Linux)
-        run: go vet -tags mygo_nowebview ./internal/... ./cmd/... ./tests/integration/...
-
-      - name: Run full -race test suite + i18n AST audit + historical REG regressions (Xvfb)
-        run: xvfb-run -a go test -race -count=1 -tags mygo_nowebview ./internal/... ./cmd/... ./tests/integration/...
-
-      - name: Test X11 gestures and panel placement in isolated displays
+      - name: Non-root Linux race and desktop checks in a disconnected Ubuntu 24.04 container
         run: |
-          DEZIROMENU_XVFB_TEST=1 xvfb-run -a go test -race -count=1 -tags mygo_nowebview ./internal/desktop/linux -run '^TestX11Gestures$'
-          DEZIROMENU_XVFB_TEST=1 xvfb-run -a -s "-screen 0 1280x960x24 -noreset" go test -race -count=5 -tags mygo_nowebview ./internal/desktop/taskbar -run '^TestX11Taskbar$'
+          set -euo pipefail
+          docker build -t deziromenu-check -f tests/docker/Dockerfile.linux-test .
+          mkdir -p dist/verification
+          sudo chown 1050:1050 dist/verification
+          profile=full
+          if [[ "$GITHUB_REF_NAME" == *-alpha.* ]]; then profile=quick; fi
+          docker run --rm --network=none -v "$PWD:/workspace:ro" -v "$PWD/dist/verification:/artifacts" \
+            -e TEST_PROFILE="$profile" -e TEST_DISPLAY=all -e ARTIFACTS=/artifacts deziromenu-check
+
+      - name: Keep display evidence and functional logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-verification
+          path: dist/verification
+          retention-days: 7
 
       - name: Build linux/amd64 and linux/arm64 .deb packages and verify zero WebKitGTK linkage
         run: |
@@ -109,6 +130,7 @@ jobs:
           for deb in dist/deziromenu_*_amd64.deb dist/deziromenu_*_arm64.deb; do
             echo "=== dpkg-deb --info ${deb} ==="
             dpkg-deb --info "${deb}"
+            test "$(dpkg-deb -f "$deb" Version)" = "$(go run ./scripts/version.go -format linux)"
             dpkg-deb --contents "${deb}"
           done
 
@@ -123,6 +145,7 @@ jobs:
           for pkg in dist/*.rpm; do
             rpm -qp --queryformat '%{NAME} %{VERSION} %{ARCH}\n' "$pkg"
             rpm -qpl "$pkg"
+            test "$(rpm -qp --queryformat "%{VERSION}" "$pkg")" = "$(go run ./scripts/version.go -format linux)"
           done
           cp packaging/linux/aur/PKGBUILD dist/PKGBUILD
           cp packaging/linux/aur/.SRCINFO dist/default.SRCINFO
@@ -222,6 +245,13 @@ jobs:
 
       - name: Verify staged applications and package both installers
         run: .\packaging\windows\build-installer.ps1 -PackageOnly -RequireSigned:($env:SIGN_WINDOWS -eq 'true')
+
+      - name: Verify previous provenance and run clean Windows installation, upgrade and uninstall
+        if: github.repository == 'qiyuanhuakai/deziromenu' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: .\tests\release\windows-upgrade.ps1
 
       - name: Sign final installers
         if: env.SIGN_WINDOWS == 'true'

@@ -23,6 +23,7 @@ type StartupConfig struct {
 
 // AppearanceConfig maps to Settings Group 3 (Spec §3.4, v0.1.4 materials + opacity + icon size + font + label length + i18n).
 type AppearanceConfig struct {
+	CompactSearch          bool                `toml:"compact_search,omitempty" json:"compact_search,omitempty"`
 	Theme                  string              `toml:"theme" json:"theme"` // Legacy alias synced with ColorScheme
 	ColorScheme            model.ColorScheme   `toml:"color_scheme" json:"color_scheme"`
 	Material               model.ThemeMaterial `toml:"material" json:"material"`

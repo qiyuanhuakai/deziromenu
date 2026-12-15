@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version = "0.1.10",
+    [string]$Version,
     [ValidateSet('amd64', 'arm64')][string[]]$Arches = @('amd64','arm64'),
     [switch]$StageOnly,
     [switch]$PackageOnly,
@@ -12,9 +12,14 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($StageOnly -and $PackageOnly) { throw 'Choose either -StageOnly or -PackageOnly.' }
 $RootDir = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+$canonical = (& go run "$RootDir\scripts\version.go" -format app)
+if ($LASTEXITCODE -or !$canonical -or ($Version -and $Version -cne $canonical)) { throw "Expected canonical application version $canonical" }
+$Version = $canonical
+$numericVersion = (& go run "$RootDir\scripts\version.go" -format pe)
+if ($LASTEXITCODE) { throw 'Invalid PE version' }
 $DistDir = Join-Path $RootDir 'dist'
 $Signer = Join-Path $RootDir 'scripts\sign-windows.ps1'
-$ImageNames = @('deziromenu.exe','deziromenud.exe','deziromenuctl.exe','seekfs.exe')
+$ImageNames = @('deziromenu.exe','deziromenud.exe','deziromenuctl.exe','deziromenu-worker.exe','seekfs.exe')
 New-Item -ItemType Directory -Force -Path $DistDir | Out-Null
 
 function New-WindowsStage([string]$Arch, [string]$StageDir) {
@@ -30,10 +35,10 @@ function New-WindowsStage([string]$Arch, [string]$StageDir) {
         $env:GOOS = 'windows'
         $env:GOARCH = $Arch
         $env:CGO_ENABLED = '0'
-        foreach ($app in @('deziromenu','deziromenud','deziromenuctl')) {
+        foreach ($app in @('deziromenu','deziromenud','deziromenuctl','deziromenu-worker')) {
             $flags = "-s -w -X main.version=$Version"
             if ($app -eq 'deziromenu') { $flags += ' -H=windowsgui' }
-            & go build -tags mygo_nowebview -trimpath -ldflags $flags -o "$StageDir\$app.exe" "./cmd/$app"
+            & go build -tags "mygo_nowebview,moeluanojit" -trimpath -ldflags $flags -o "$StageDir\$app.exe" "./cmd/$app"
             if ($LASTEXITCODE) { throw "Build failed for $app on $Arch" }
         }
         # Use the host toolchain for go run even when targeting Windows ARM64.
@@ -54,7 +59,7 @@ function New-NSISPackage([string]$Arch, [string]$StageDir, [string]$OutputFile) 
         $wslRoot = (& wsl.exe --exec pwd).Trim()
         if ($LASTEXITCODE -or -not $wslRoot) { throw 'Cannot locate project in WSL.' }
         $nsis = if ($env:DEZIRO_WSL_MAKENSIS) { $env:DEZIRO_WSL_MAKENSIS } else { 'makensis' }
-        $nsisArgs = @('-V2', "-DVERSION=$Version", "-DARCH=$Arch", "-DSTAGE_DIR=$wslRoot/dist/win-stage-$Arch",
+        $nsisArgs = @('-V2', "-DVERSION=$Version", "-DNUMERIC_VERSION=$numericVersion", "-DARCH=$Arch", "-DSTAGE_DIR=$wslRoot/dist/win-stage-$Arch",
             "-DICON_PATH=$wslRoot/packaging/icons/deziromenu.ico", "-DOUT_FILE=$wslRoot/dist/$(Split-Path $OutputFile -Leaf)",
             "$wslRoot/packaging/windows/deziromenu.nsi")
         if ($env:DEZIRO_WSL_NSISDIR) {
@@ -63,9 +68,9 @@ function New-NSISPackage([string]$Arch, [string]$StageDir, [string]$OutputFile) 
             & wsl.exe --exec $nsis @nsisArgs
         }
     } elseif (Test-Path -LiteralPath $makensis -PathType Leaf) {
-        & $makensis /V2 "/DVERSION=$Version" "/DARCH=$Arch" "/DSTAGE_DIR=$StageDir" "/DICON_PATH=$RootDir\packaging\icons\deziromenu.ico" "/DOUT_FILE=$OutputFile" "$PSScriptRoot\deziromenu.nsi"
+        & $makensis /V2 "/DVERSION=$Version" "/DNUMERIC_VERSION=$numericVersion" "/DARCH=$Arch" "/DSTAGE_DIR=$StageDir" "/DICON_PATH=$RootDir\packaging\icons\deziromenu.ico" "/DOUT_FILE=$OutputFile" "$PSScriptRoot\deziromenu.nsi"
     } elseif (Get-Command docker -ErrorAction SilentlyContinue) {
-        $cmd = "apt-get update -qq && apt-get install -y -qq nsis && makensis -V2 -DVERSION=$Version -DARCH=$Arch -DSTAGE_DIR=/work/dist/win-stage-$Arch -DICON_PATH=/work/packaging/icons/deziromenu.ico -DOUT_FILE=/work/dist/$(Split-Path $OutputFile -Leaf) /work/packaging/windows/deziromenu.nsi"
+        $cmd = "apt-get update -qq && apt-get install -y -qq nsis && makensis -V2 -DVERSION=$Version -DNUMERIC_VERSION=$numericVersion -DARCH=$Arch -DSTAGE_DIR=/work/dist/win-stage-$Arch -DICON_PATH=/work/packaging/icons/deziromenu.ico -DOUT_FILE=/work/dist/$(Split-Path $OutputFile -Leaf) /work/packaging/windows/deziromenu.nsi"
         & docker run --rm -v "${RootDir}:/work" ubuntu:24.04 bash -c $cmd
     } else {
         throw 'Install NSIS, pass -UseWSL with NSIS installed in WSL, or use Docker.'
@@ -94,7 +99,8 @@ try {
         foreach ($image in $images) {
             if ((Split-Path -Leaf $image) -eq 'seekfs.exe') { continue }
             $product = (Get-Item -LiteralPath $image).VersionInfo.ProductVersion
-            if ($product -ne $Version) { throw "Expected version $Version in $image, found '$product'" }
+            if ((Get-Item -LiteralPath $image).VersionInfo.FileVersion -ne $numericVersion) { throw "Incorrect PE file version in $image" }
+            if ($product -cne $Version) { throw "Expected version $Version in $image, found '$product'" }
         }
         if ($Sign) { & $Signer -Paths $images }
         elseif ($RequireSigned) { & $Signer -VerifyOnly -Paths $images }

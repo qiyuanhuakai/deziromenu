@@ -3,6 +3,7 @@ package appcore
 import (
 	"context"
 	"fmt"
+	"github.com/qiyuanhuakai/deziromenu/internal/command"
 	"os"
 	"runtime/debug"
 	"strings"
@@ -20,6 +21,7 @@ import (
 
 // CoreOptions configures AppCore construction and dependency injection.
 type CoreOptions struct {
+	CheckUpdatesOnShow        bool
 	StartHidden               bool
 	NeedsNTFSConsent          func(context.Context) bool
 	DisableSystemRecents      bool
@@ -52,6 +54,7 @@ type internalEventKind int
 
 const (
 	evAppsDiscovered internalEventKind = iota + 1
+	evCommand
 	evSearchBatch
 	evRecentFiles
 	evRecentModified
@@ -77,6 +80,7 @@ const (
 )
 
 type internalEvent struct {
+	command  commandReply
 	modified []model.SearchItem
 	kind     internalEventKind
 
@@ -128,6 +132,7 @@ type internalEvent struct {
 	// Updater state
 	updateInfo      *model.UpdateInfo
 	updateAvailable bool
+	updateChannel   string
 	updateCheckedAt time.Time
 	updateState     model.UpdateState
 	updateProgress  int
@@ -146,6 +151,12 @@ type subscriber struct {
 // Core is the UI-agnostic single-writer business state machine for DeziroMenu (Spec §11.2-11.3).
 // It MUST NOT import MyGo or deziro-ui packages and is 100% headlessly testable.
 type Core struct {
+	registry       atomic.Pointer[command.Registry]
+	commandSeq     uint64
+	commandCancel  context.CancelFunc
+	ownerReads     chan access
+	catalogReady   chan struct{}
+	catalogOnce    sync.Once
 	indexWriteDone <-chan struct{}
 	modifiedReadAt time.Time
 	modifiedFiles  []model.SearchItem
@@ -270,14 +281,19 @@ func New(opts CoreOptions) (*Core, error) {
 	if upd == nil {
 		upd = updater.New(updater.Options{})
 	}
+	if cfg.AutoUpdate.Channel == "" && opts.CheckUpdatesOnShow && strings.Contains(model.AppVersion, "-") {
+		cfg.AutoUpdate.Channel = "preview"
+	}
+	upd.SetPreview(cfg.AutoUpdate.Channel == "preview")
 	c := &Core{
-		opts:                      opts,
-		desktop:                   opts.Desktop,
-		engine:                    opts.Engine,
-		updater:                   upd,
-		catalog:                   NewAppCatalog(appsSt),
-		history:                   histStore,
-		config:                    cfg,
+		opts:       opts,
+		desktop:    opts.Desktop,
+		engine:     opts.Engine,
+		updater:    upd,
+		catalog:    NewAppCatalog(appsSt),
+		history:    histStore,
+		config:     cfg,
+		ownerReads: make(chan access), catalogReady: make(chan struct{}),
 		actionCh:                  make(chan actionEnvelope, 128),
 		eventCh:                   make(chan internalEvent, 256),
 		stopCh:                    make(chan struct{}),
@@ -352,6 +368,7 @@ func New(opts CoreOptions) (*Core, error) {
 			Desktop: &deskCap,
 		},
 	}
+	c.rebuildCommandsLocked()
 	c.refreshEmptyStateLocked()
 	c.refreshLaunchpadLocked()
 	snap := c.vm.Clone()
@@ -565,6 +582,11 @@ func (c *Core) run() {
 			return
 		case <-c.loopCtx.Done():
 			return
+		case a := <-c.ownerReads:
+			if a.ctx.Err() == nil {
+				a.run()
+			}
+			close(a.done)
 		case env := <-c.actionCh:
 			err := c.handleActionLocked(env.action)
 			structural := env.action.Type != ActionDismissToast
@@ -580,6 +602,7 @@ func (c *Core) run() {
 }
 
 func (c *Core) cleanupTimersLocked() {
+	c.cancelCommandLocked()
 	c.resetRecentsLocked()
 	if c.iconWarmCancel != nil {
 		c.iconWarmCancel()
@@ -659,6 +682,12 @@ func (c *Core) handleActionLocked(a Action) error {
 	}
 	switch a.Type {
 	case ActionPanelShown:
+		if c.opts.CheckUpdatesOnShow && c.config.AutoUpdate.Enabled {
+			ts := c.vm.UpdateStatus.LastCheckedAt
+			if ts == nil || c.opts.Now().Sub(*ts) >= time.Duration(c.config.AutoUpdate.CheckIntervalHours)*time.Hour {
+				_ = c.handleCheckUpdatesLocked(false)
+			}
+		}
 		c.probeNTFSOnShowLocked()
 		resume := c.panelHidden
 		c.panelHidden = false
@@ -679,6 +708,8 @@ func (c *Core) handleActionLocked(a Action) error {
 		return nil
 
 	case ActionPanelHidden:
+		c.vm.CompactExpanded = false
+		c.cancelCommandLocked()
 		if c.panelHidden {
 			return nil
 		}
@@ -734,6 +765,7 @@ func (c *Core) handleActionLocked(a Action) error {
 		return nil
 
 	case ActionOpenLaunchpad:
+		c.cancelCommandLocked()
 		if c.recentCancel != nil {
 			c.resetRecentsLocked()
 		}
@@ -939,6 +971,7 @@ func (c *Core) handleActionLocked(a Action) error {
 		return nil
 
 	case ActionSetView:
+		c.cancelCommandLocked()
 		c.vm.ActiveView = a.View
 		if a.View == ViewDiagnostics {
 			c.spawnDiagnosticsRefresh(a.IncludeUnsanitize)
@@ -979,7 +1012,26 @@ func (c *Core) handleActionLocked(a Action) error {
 		return nil
 
 	// Query / Scope / Filter / Selection / Paging
+	case ActionExpandSearch:
+		c.vm.CompactExpanded = a.Enabled
+		return nil
+	case ActionCompactMode:
+		c.config.Appearance.CompactSearch = a.Enabled
+		c.vm.Config = c.config
+		c.vm.CompactExpanded = false
+		c.persistConfigLocked()
+		return nil
+	case ActionCommandMode:
+		c.vm.Scope = model.ScopeAll
+		c.vm.ScopeSubtitle = c.scopeSubtitleLocked(model.ScopeAll)
+		if c.vm.CommandMode {
+			a.Query = ""
+		} else {
+			a.Query = "> "
+		}
+		fallthrough
 	case ActionSetQuery:
+		c.vm.CompactExpanded = false
 		c.vm.RawQuery = a.Query
 		c.userMovedSelect = false
 		c.recomputeQueryLocked()
@@ -1284,7 +1336,14 @@ func (c *Core) handleActionLocked(a Action) error {
 		return c.handleSetThemeLocked(a.ColorScheme)
 
 	case ActionSetLanguage:
-		return c.handleSetLanguageLocked(a.Language)
+		err := c.handleSetLanguageLocked(a.Language)
+		if err == nil {
+			c.rebuildCommandsLocked()
+			if c.vm.CommandMode {
+				c.recomputeQueryLocked()
+			}
+		}
+		return err
 
 	case ActionUpdateHotkey:
 		return c.handleUpdateHotkeyLocked(a.Hotkey)
@@ -1351,6 +1410,21 @@ func (c *Core) handleActionLocked(a Action) error {
 	case ActionSkipUpdate:
 		return c.handleSkipUpdateLocked()
 
+	case ActionSetPreviewChannel:
+		switch c.vm.UpdateStatus.State {
+		case model.UpdateStateInstalling, model.UpdateStateVerifying, model.UpdateStateDownloading:
+			return model.NewError(model.ErrActionUnsupported, "update running")
+		}
+		c.config.AutoUpdate.Channel = "stable"
+		if a.Enabled {
+			c.config.AutoUpdate.Channel = "preview"
+		}
+		c.updater.SetPreview(a.Enabled)
+		c.vm.Config = c.config
+		c.vm.AutoUpdate = c.config.AutoUpdate
+		c.vm.UpdateStatus = model.UpdateStatus{State: model.UpdateStateIdle}
+		c.persistConfigLocked()
+		return nil
 	case ActionSetAutoUpdate:
 		return c.handleSetAutoUpdateLocked(a.Enabled, a.CheckIntervalHours)
 
@@ -1444,7 +1518,11 @@ func (c *Core) handleActionLocked(a Action) error {
 
 func (c *Core) handleInternalEventLocked(ev internalEvent) bool {
 	switch ev.kind {
+	case evCommand:
+		c.finishCommandLocked(ev.command, ev.err)
+		return true
 	case evAppsDiscovered:
+		defer c.catalogOnce.Do(func() { close(c.catalogReady) })
 		if ev.err != nil {
 			c.recordErrorLocked(model.ErrInternal)
 			return false
@@ -1725,7 +1803,7 @@ func (c *Core) refreshCatalogViewsAndQueryLocked() {
 	c.refreshEmptyStateLocked()
 	c.markLaunchpadDirtyLocked()
 	c.refreshLaunchpadLocked()
-	if !c.vm.IsEmptyInput && (c.vm.Scope == model.ScopeAll || c.vm.Scope == model.ScopeApps) {
+	if !c.vm.CommandMode && !c.vm.IsEmptyInput && (c.vm.Scope == model.ScopeAll || c.vm.Scope == model.ScopeApps) {
 		c.runLocalAppSearchLocked()
 		c.rebuildFlatResultsLocked()
 	}

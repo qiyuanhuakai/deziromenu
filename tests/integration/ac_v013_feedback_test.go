@@ -150,7 +150,7 @@ func parsePEResourceTypes(t *testing.T, pePath string) (map[uint32]bool, uint16)
 	return types, oh64.Subsystem
 }
 
-// TestV013_WindowsPEIconsBothArches builds all four shipping Windows programs for BOTH amd64 and arm64
+// TestV013_WindowsPEIconsBothArches builds all five shipping Windows programs for BOTH amd64 and arm64
 // and independently parses every PE .rsrc directory to assert RT_ICON(3), RT_GROUP_ICON(14), RT_VERSION(16),
 // plus IMAGE_SUBSYSTEM_WINDOWS_GUI(2) on deziromenu.exe.
 func TestV013_WindowsPEIconsBothArches(t *testing.T) {
@@ -171,6 +171,7 @@ func TestV013_WindowsPEIconsBothArches(t *testing.T) {
 		{"./cmd/deziromenu", "deziromenu.exe", true},
 		{"./cmd/deziromenud", "deziromenud.exe", false},
 		{"./cmd/deziromenuctl", "deziromenuctl.exe", false},
+		{"./cmd/deziromenu-worker", "deziromenu-worker.exe", false},
 		{"seekfs", "seekfs.exe", false},
 	}
 

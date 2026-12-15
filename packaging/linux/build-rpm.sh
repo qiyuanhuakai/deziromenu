@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build Fedora/RHEL/openSUSE .rpm package for DeziroMenu v0.1.10 (amd64 -> x86_64, arm64 -> aarch64).
-VERSION="${VERSION:-0.1.10}"
+# Build Fedora/RHEL/openSUSE .rpm package for DeziroMenu (amd64 -> x86_64, arm64 -> aarch64).
 GOARCH_TARGET="${ARCH:-amd64}"
 case "${GOARCH_TARGET}" in
   amd64|x86_64)
@@ -20,6 +19,9 @@ case "${GOARCH_TARGET}" in
 esac
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$ROOT_DIR"
+VERSION="$(go run ./scripts/version.go -check "${VERSION:-}")"
+PKG_VERSION="$(go run ./scripts/version.go -format linux)"
 DIST_DIR="${ROOT_DIR}/dist"
 RPMBUILD_TOP="${DIST_DIR}/rpmbuild-${VERSION}-${RPM_ARCH}"
 
@@ -31,6 +33,7 @@ echo "[deziromenu] Building Linux (${GOARCH_TARGET} / ${RPM_ARCH}) binaries for 
 CGO_ENABLED=0 GOOS=linux GOARCH="${GOARCH_TARGET}" go build -tags mygo_nowebview -trimpath -ldflags "${LDFLAGS}" -o "${RPMBUILD_TOP}/SOURCES/deziromenu" "${ROOT_DIR}/cmd/deziromenu"
 CGO_ENABLED=0 GOOS=linux GOARCH="${GOARCH_TARGET}" go build -trimpath -ldflags "${LDFLAGS}" -o "${RPMBUILD_TOP}/SOURCES/deziromenud" "${ROOT_DIR}/cmd/deziromenud"
 CGO_ENABLED=0 GOOS=linux GOARCH="${GOARCH_TARGET}" go build -trimpath -ldflags "${LDFLAGS}" -o "${RPMBUILD_TOP}/SOURCES/deziromenuctl" "${ROOT_DIR}/cmd/deziromenuctl"
+CGO_ENABLED=0 GOOS=linux GOARCH="${GOARCH_TARGET}" go build -tags moeluanojit -trimpath -ldflags "${LDFLAGS}" -o "${RPMBUILD_TOP}/SOURCES/deziromenu-worker" "${ROOT_DIR}/cmd/deziromenu-worker"
 CGO_ENABLED=0 GOOS=linux GOARCH="${GOARCH_TARGET}" go build -trimpath -ldflags "${LDFLAGS}" -o "${RPMBUILD_TOP}/SOURCES/deziromenu-extractor" "${ROOT_DIR}/cmd/deziromenu-extractor"
 
 cp "${ROOT_DIR}/packaging/linux/io.deziro.DeziroMenu.desktop" "${RPMBUILD_TOP}/SOURCES/"
@@ -47,7 +50,7 @@ cp "${ROOT_DIR}/packaging/linux/deziromenu.spec" "${RPMBUILD_TOP}/SPECS/"
 rpmbuild -bb \
   --target "${RPM_ARCH}" \
   --define "_topdir ${RPMBUILD_TOP}" \
-  --define "_version ${VERSION}" \
+  --define "_version ${PKG_VERSION}" \
   --define "dist %{nil}" \
   --define "__strip /bin/true" \
   --define "debug_package %{nil}" \

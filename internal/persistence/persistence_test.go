@@ -125,7 +125,7 @@ func TestConfigLoadSaveMigrationAndDowngradeProtection(t *testing.T) {
 		cfg.Appearance.FontFamily != "" ||
 		cfg.Startup.TaskbarResident ||
 		cfg.Startup.TaskbarPosition != "center" ||
-		len(cfg.Startup.ActionShortcuts) != 10 ||
+		len(cfg.Startup.ActionShortcuts) != len(model.ActionShortcutOrder()) ||
 		cfg.LowMemory.Enabled ||
 		!cfg.AutoUpdate.Enabled {
 		t.Fatalf("unexpected default config: %+v err=%v", cfg, err)
@@ -156,7 +156,7 @@ func TestConfigLoadSaveMigrationAndDowngradeProtection(t *testing.T) {
 		!reloaded.Startup.TaskbarResident ||
 		reloaded.Startup.TaskbarPosition != "left" ||
 		reloaded.Startup.ActionShortcuts[model.ShortcutFocusSearch].Combo != "Ctrl+K" ||
-		len(reloaded.Startup.ActionShortcuts) != 10 ||
+		len(reloaded.Startup.ActionShortcuts) != len(model.ActionShortcutOrder()) ||
 		!reloaded.SetupComplete {
 		t.Fatalf("reloaded config mismatch: %+v err=%v", reloaded, err)
 	}

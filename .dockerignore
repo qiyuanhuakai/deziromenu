@@ -1,0 +1,5 @@
+*
+!go.mod
+!go.sum
+!tests/docker/Dockerfile.linux-test
+!scripts/build_seekfs.go

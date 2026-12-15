@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+set -euo pipefail
+out="$ARTIFACTS/$GDK_BACKEND"
+mkdir -p "$out"
+trap 'if [[ -n "${compositor:-}" ]]; then kill "$compositor" 2>/dev/null || true; wait "$compositor" || true; fi' EXIT
+if [[ "$GDK_BACKEND" == wayland ]]; then
+  unset DISPLAY
+  export WAYLAND_DISPLAY=wayland-deziro
+  renderer=(--renderer=pixman)
+  if grep -q -- '--use-pixman' <<<"$(weston --help)"; then renderer=(--use-pixman); fi
+  weston --backend=headless-backend.so "${renderer[@]}" --socket="$WAYLAND_DISPLAY" --idle-time=0 --width=1440 --height=960 >"$out/weston.log" 2>&1 &
+  compositor=$!
+  for i in {1..100}; do
+    [[ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]] && break
+    sleep .1
+  done
+  [[ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]] || { cat "$out/weston.log"; exit 1; }
+else
+  openbox >"$out/openbox.log" 2>&1 &
+  compositor=$!
+fi
+echo "Testing native GTK on $GDK_BACKEND"
+timeout -k 3s 60s "$BIN_DIR/deziromenu" --no-daemon --portable-dir "$(mktemp -d)" --smoke-capture "$out" 2>&1 | tee "$out/app.log"
+for file in 00-search-home.png 02-launchpad-v016-themed-select-grid.png 10-diagnostics.png 11-compact.png 12-commands.png 13-actions.png; do
+  test "$(stat -c %s "$out/$file")" -gt 1024
+done
+if grep -Eq 'smoke-capture .*failed|panic:|fatal error:' "$out/app.log"; then exit 1; fi
+python3 - "$out" <<'PY'
+import struct,sys,pathlib
+def size(name):
+    png=(pathlib.Path(sys.argv[1])/name).read_bytes()
+    return struct.unpack('>II',png[16:24])
+if not (50<=size('11-compact.png')[1]<150 and size('12-commands.png')[1]>=500):
+    raise ValueError("window did not collapse or expand")
+PY
+timeout 35s bash tests/docker/menu.sh
+if [[ $GDK_BACKEND == x11 ]];then bash tests/docker/transfer.sh;fi

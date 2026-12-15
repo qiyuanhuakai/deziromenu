@@ -200,7 +200,7 @@ func TestNoWebViewDependencies(t *testing.T) {
 	binaries := []string{
 		"./cmd/deziromenu",
 		"./cmd/deziromenud",
-		"./cmd/deziromenuctl",
+		"./cmd/deziromenuctl", "./cmd/deziromenu-worker",
 		"./cmd/deziromenu-extractor",
 	}
 	for _, pkg := range binaries {
@@ -229,7 +229,7 @@ func TestLinuxCrossCompile(t *testing.T) {
 
 	headlessCmds := []string{
 		"./cmd/deziromenud",
-		"./cmd/deziromenuctl",
+		"./cmd/deziromenuctl", "./cmd/deziromenu-worker",
 		"./cmd/deziromenu-extractor",
 	}
 	tmpBinDir := t.TempDir()
@@ -328,22 +328,22 @@ func TestMultiArchCrossCompile(t *testing.T) {
 		{
 			goos:   "windows",
 			goarch: "amd64",
-			pkgs:   []string{"./cmd/deziromenu", "./cmd/deziromenud", "./cmd/deziromenuctl"},
+			pkgs:   []string{"./cmd/deziromenu", "./cmd/deziromenud", "./cmd/deziromenuctl", "./cmd/deziromenu-worker"},
 		},
 		{
 			goos:   "windows",
 			goarch: "arm64",
-			pkgs:   []string{"./cmd/deziromenu", "./cmd/deziromenud", "./cmd/deziromenuctl"},
+			pkgs:   []string{"./cmd/deziromenu", "./cmd/deziromenud", "./cmd/deziromenuctl", "./cmd/deziromenu-worker"},
 		},
 		{
 			goos:   "linux",
 			goarch: "amd64",
-			pkgs:   []string{"./cmd/deziromenud", "./cmd/deziromenuctl", "./cmd/deziromenu-extractor"},
+			pkgs:   []string{"./cmd/deziromenud", "./cmd/deziromenuctl", "./cmd/deziromenu-worker", "./cmd/deziromenu-extractor"},
 		},
 		{
 			goos:   "linux",
 			goarch: "arm64",
-			pkgs:   []string{"./cmd/deziromenud", "./cmd/deziromenuctl", "./cmd/deziromenu-extractor"},
+			pkgs:   []string{"./cmd/deziromenud", "./cmd/deziromenuctl", "./cmd/deziromenu-worker", "./cmd/deziromenu-extractor"},
 		},
 	}
 

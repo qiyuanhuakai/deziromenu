@@ -342,25 +342,7 @@ func TestV014_UIOverhaulAndPackagingContracts(t *testing.T) {
 		t.Errorf("LAUNCHPAD V014 VIOLATION: launchpad_view.go missing uniform toolbar icon buttons (uk.IconButton / renderToolbarIconBtn)")
 	}
 
-	// Verify current model.AppVersion across all packaging scripts + -H=windowsgui.
-	winPkg := readRepoSource(t, "packaging", "windows", "build-installer.ps1")
-	if !strings.Contains(winPkg, `"`+model.AppVersion+`"`) || !strings.Contains(winPkg, "-H=windowsgui") {
-		t.Errorf("PACKAGING VIOLATION: build-installer.ps1 must default to %s with -H=windowsgui", model.AppVersion)
-	}
-	for _, rel := range [][]string{
-		{"packaging", "windows", "deziromenu.nsi"},
-		{"packaging", "windows", "deziromenu.iss"},
-		{"packaging", "linux", "build-deb.sh"},
-		{"packaging", "linux", "build-rpm.sh"},
-		{"packaging", "linux", "deziromenu.spec"},
-		{"packaging", "linux", "aur", "PKGBUILD"},
-		{"packaging", "linux", "aur", ".SRCINFO"},
-		{"packaging", "README.md"},
-	} {
-		if !strings.Contains(readRepoSource(t, rel...), model.AppVersion) {
-			t.Errorf("PACKAGING VIOLATION: %s missing version %s", filepath.Join(rel...), model.AppVersion)
-		}
-	}
+	verifyDistributionVersion(t)
 
 	// Validate GitHub Actions CI workflow exists and covers both windows-ci & linux-ci.
 	ciYml := readRepoSource(t, ".github", "workflows", "ci.yml")

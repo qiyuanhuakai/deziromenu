@@ -1,13 +1,14 @@
-; NSIS Per-User Installer for DeziroMenu v0.1.10 (Windows amd64 & arm64, zero elevation required).
+; NSIS Per-User Installer for DeziroMenu (Windows amd64 & arm64, zero elevation required).
 ; Built with makensis (native or via Docker):
-;   makensis -DVERSION=0.1.10 -DARCH=amd64 -DSTAGE_DIR=... -DICON_PATH=... -DOUT_FILE=... deziromenu.nsi
+;   makensis -DVERSION=<semver> -DNUMERIC_VERSION=<PE> -DARCH=amd64 -DSTAGE_DIR=... -DICON_PATH=... -DOUT_FILE=... deziromenu.nsi
 
 Unicode True
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
+!include "WordFunc.nsh"
 
 !ifndef VERSION
-  !define VERSION "0.1.10"
+  !error "Pass VERSION and NUMERIC_VERSION via build-installer.ps1"
 !endif
 !ifndef ARCH
   !define ARCH "amd64"
@@ -28,10 +29,11 @@ InstallDir "$LOCALAPPDATA\Programs\DeziroMenu"
 InstallDirRegKey HKCU "Software\DeziroMenu" "InstallDir"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
-VIProductVersion "${VERSION}.0"
+VIProductVersion "${NUMERIC_VERSION}"
+VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "ProductName" "DeziroMenu"
 VIAddVersionKey "FileDescription" "DeziroMenu Setup"
-VIAddVersionKey "FileVersion" "${VERSION}"
+VIAddVersionKey "FileVersion" "${NUMERIC_VERSION}"
 VIAddVersionKey "LegalCopyright" "DeziroMenu contributors"
 
 Icon "${ICON_PATH}"
@@ -81,12 +83,23 @@ UninstallIcon "${ICON_PATH}"
 
 Section "DeziroMenu Core (Required)" SecCore
   SectionIn RO
+  ; Compare numeric PE versions before asking the old launcher to exit.
+  ReadRegStr $0 HKCU "Software\DeziroMenu" "NumericVersion"
+  ${If} $0 != ""
+    ${VersionCompare} $0 "${NUMERIC_VERSION}" $1
+    ${If} $1 == 1
+      MessageBox MB_OK|MB_ICONSTOP "A newer DeziroMenu is installed. Back up data and check the schema before downgrading." /SD IDOK
+      SetErrorLevel 2
+      Abort
+    ${EndIf}
+  ${EndIf}
   !insertmacro CloseLauncher
   SetOutPath "$INSTDIR"
 
   File "${STAGE_DIR}\deziromenu.exe"
   !insertmacro InstallEngineImage "deziromenud.exe"
   !insertmacro InstallEngineImage "seekfs.exe"
+  !insertmacro InstallEngineImage "deziromenu-worker.exe"
   File "${STAGE_DIR}\deziromenuctl.exe"
   File "${STAGE_DIR}\seekfs-LICENSE"
   File "${STAGE_DIR}\seekfs-NOTICE.md"
@@ -121,6 +134,7 @@ Section "DeziroMenu Core (Required)" SecCore
 
   ; Per-user Add/Remove Programs metadata
   WriteRegStr HKCU "Software\DeziroMenu" "InstallDir" "$INSTDIR"
+  WriteRegStr HKCU "Software\DeziroMenu" "NumericVersion" "${NUMERIC_VERSION}"
   WriteRegStr HKCU "Software\DeziroMenu" "Version" "${VERSION}"
   WriteRegStr HKCU "Software\DeziroMenu" "Arch" "${ARCH}"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\DeziroMenu" "DisplayName" "DeziroMenu ${VERSION} (${ARCH})"
@@ -158,6 +172,8 @@ Section "Uninstall"
   Delete "$INSTDIR\seekfs.exe.previous"
   Delete "$INSTDIR\seekfs-LICENSE"
   Delete "$INSTDIR\seekfs-NOTICE.md"
+  Delete "$INSTDIR\deziromenu-worker.exe"
+  Delete "$INSTDIR\deziromenu-worker.exe.previous"
   Delete "$INSTDIR\deziromenuctl.exe"
   Delete "$INSTDIR\deziromenu-extractor.exe"
   Delete "$INSTDIR\deziromenu-ntfs-helper.exe"

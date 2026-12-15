@@ -1091,6 +1091,13 @@ func (c *Core) handleSetActionShortcutLocked(shortcutID string, binding *model.H
 		return err
 	}
 	cur := model.NormalizeActionShortcuts(c.config.Startup.ActionShortcuts)
+	// Rebinding a default shortcut swaps the conflicting binding, so the
+	// previous action remains reachable and the new binding has one owner.
+	for key, prev := range cur {
+		if key != id && b.Combo != "" && strings.EqualFold(prev.Combo, b.Combo) {
+			cur[key] = cur[id]
+		}
+	}
 	cur[id] = b
 	c.config.Startup.ActionShortcuts = cur
 	c.vm.ActionShortcuts = model.NormalizeActionShortcuts(cur)

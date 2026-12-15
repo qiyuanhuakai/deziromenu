@@ -244,7 +244,8 @@ func prepareSource(dest, source string) error {
 			{"if idle > 0 {\n\t\t\tgo serviceIdleMemoryReleaseLoop(s, idle)", "if !menuPrivate && idle > 0 {\n go serviceIdleMemoryReleaseLoop(s, idle)"},
 		},
 		"service_protocol.go": {
-			{"type serviceVolumeIndex struct {", "type serviceVolumeIndex struct {\n menuCascades *menuCascadeBatch"},
+			{"type serviceVolumeIndex struct {", "type serviceVolumeIndex struct {\n menuCascades *menuCascadeBatch\n menuStarting, menuRepairing, menuRepairBlocked atomic.Bool\n menuPublish sync.Mutex"},
+			{`if info.State == "replaying" {`, `if info.State == "rebuilding" { return serviceHealthDegraded, "rebuilding volume "+info.Volume }; if info.State == "replaying" {`},
 			{"type overlayBaseIDSet struct {", "type overlayBaseIDSet struct {\n menuSorted []int32"},
 			{"type serviceResponse struct {", "type serviceResponse struct {\n MenuStandby bool `json:\"menu_standby,omitempty\"`\n MenuWriting bool `json:\"menu_writing,omitempty\"`\n MenuBusy bool `json:\"menu_busy,omitempty\"`\n MenuTrimCount uint64 `json:\"menu_trim_count,omitempty\"`\n MenuScanned map[string]int64 `json:\"menu_scanned,omitempty\"`"},
 			{"resp.ExecutableHash = executableContentHash(exe)", "if menuPrivate {resp.ExecutableHash=menuImageHash();resp.MenuScanned=menuProgress();resp.MenuStandby=menuWakeChannel()!=nil;resp.MenuTrimCount=menuTrimCount.Load();resp.MenuWriting=menuReaders.Load()>0;resp.MenuBusy=menuMaintaining.Load()>0||serviceActiveQueries.Load()>0}else{resp.ExecutableHash = executableContentHash(exe)}"},
@@ -263,6 +264,13 @@ func prepareSource(dest, source string) error {
 			{"trace.publishDiskBudget()\n\tsearchMS := float64(time.Since(searchStart).Nanoseconds()) / 1_000_000\n\tif err != nil {", "trace.publishDiskBudget()\n searchMS:=float64(time.Since(searchStart).Nanoseconds()) / 1_000_000\n if err!=nil{ s.indexMu.RUnlock()"},
 			{"resp.CursorRestarted = v2Restarted", "if !req.CountOnly {matches=menuOwnResults(matches)}\n resp.FuzzyCorrection=strings.Clone(resp.FuzzyCorrection)\n s.indexMu.RUnlock()\n resp.CursorRestarted = v2Restarted"},
 			{"func (s *goSearchService) serviceCommandInfo(w io.Writer, req *serviceRequest) {", "func (s *goSearchService) serviceCommandInfo(w io.Writer, req *serviceRequest) {\n s.menuInfo(req)"},
+			// Read only the published metadata of a private NTFS volume. A
+			// startup catch-up mutates the journal cursor before it is live.
+			{"idx := vol.index\n\t\ttotal += idx.entryCount()", `if menuPrivate {
+                if info,ok:=s.menuVolumeInfo(vol);ok {total+=info.Entries;infos=append(infos,info);continue}
+            }
+            idx := vol.index
+            total += idx.entryCount()`},
 			{"info.Memory = vol.residentMemoryInfo()", "if !menuPrivate {info.Memory = vol.residentMemoryInfo()}"},
 			{"func serviceCommandAllowed(command string, caps serviceCapabilities) bool {", "func serviceCommandAllowed(command string, caps serviceCapabilities) bool {\n if menuPrivate && classifyServiceCommand(command)!=serviceCommandReadOnly{return false}"},
 
@@ -317,7 +325,7 @@ func prepareSource(dest, source string) error {
 			{"cancel := func() bool {\n\t\tif vol.replayGen.Load() != gen {", "cancel := func() bool {\n if menuWakeChannel()!=nil {return true}\n if vol.replayGen.Load() != gen {"},
 			{"for batch := 0; batch < serviceUSNReplayDrainBatches; batch++ {", "for batch := 0; batch < serviceUSNReplayDrainBatches; batch++ {\n if menuWakeChannel()!=nil {return applied,nil}"},
 			{"case <-ticker.C:\n\t\t\ts.indexMu.RLock()\n\t\t\tvolumes := append([]*serviceVolumeIndex(nil), s.volumes...)", "case <-ticker.C:\n if menuWakeChannel()!=nil {ticker.Stop(); if !s.menuAwaitReplay(){return}; ticker.Reset(replayStallCheck); continue}\n s.indexMu.RLock()\n volumes := append([]*serviceVolumeIndex(nil), s.volumes...)"},
-			{"func (s *goSearchService) checkReplayStall(vol *serviceVolumeIndex) {", "func (s *goSearchService) checkReplayStall(vol *serviceVolumeIndex) {\n if menuWakeChannel()!=nil {return}"},
+			{"func (s *goSearchService) checkReplayStall(vol *serviceVolumeIndex) {", "func (s *goSearchService) checkReplayStall(vol *serviceVolumeIndex) {\n if menuWakeChannel()!=nil || vol.menuStarting.Load() || vol.menuRepairing.Load() {return}"},
 			{"s.sweepStaleIndexTempFilesIfDue(time.Now())", "if !s.menuAwaitReplay() {return}\n s.sweepStaleIndexTempFilesIfDue(time.Now())"},
 			{"case <-time.After(delay):\n\t\t}\n\t\ts.indexMu.RLock()", "case <-time.After(delay):\n }\n if !s.menuAwaitReplay(){return}\n s.indexMu.RLock()"},
 			// FSCTL_READ_USN_JOURNAL starts AT the supplied cursor. Commit
@@ -325,7 +333,19 @@ func prepareSource(dest, source string) error {
 			{"if len(changes) > serviceUSNReplayBatchMax {", "resumeUSN := menuResumeUSN(nextUSN, changes, serviceUSNReplayBatchMax)\n if len(changes) > serviceUSNReplayBatchMax {"},
 			{"appliedCheckpoint := walCheckpointForApplied(nextUSN, changes)", "appliedCheckpoint := resumeUSN\n if appliedCheckpoint <= fromUSN {return false,errors.New(\"USN cursor did not advance\")}"},
 			{"fromUSN = appliedCheckpoint", "if menuPrivate && len(changes)>0 && nextUSN-fromUSN < int64(len(buffer)/2) {s.menuAfterReplay(len(changes))}\n fromUSN = appliedCheckpoint"},
-			{"func (s *goSearchService) backgroundCatchUpVolume(vol *serviceVolumeIndex) {", "func (s *goSearchService) backgroundCatchUpVolume(vol *serviceVolumeIndex) {\n defer s.menuMaintenance()()"},
+			{"func (s *goSearchService) backgroundCatchUpVolume(vol *serviceVolumeIndex) {", "func (s *goSearchService) backgroundCatchUpVolume(vol *serviceVolumeIndex) {\n defer s.menuMaintenance()()\n defer vol.menuStarting.Store(false)"},
+			// A successful in-place replacement retires the old persist loop.
+			// Failed repairs belong to the existing backoff path, never to
+			// the five-second foreground replay retry.
+			{"gen = vol.replayGen.Load()\n\t\t\t\t\ttime.Sleep(replayIdleDelay)", "gen = vol.replayGen.Load()\n if menuPrivate {go s.persistVolumeLoop(vol)}\n time.Sleep(replayIdleDelay)"},
+			{"var blocked staleRecoveryBlockedError\n\t\t\t\tif errors.As(rebuildErr, &blocked)", "if menuPrivate {go s.staleRecoveryLoop(vol);return}\n var blocked staleRecoveryBlockedError\n if errors.As(rebuildErr, &blocked)"},
+			{"func (s *goSearchService) staleRecoveryLoop(vol *serviceVolumeIndex) {", "func (s *goSearchService) staleRecoveryLoop(vol *serviceVolumeIndex) {\n if vol.menuRepairBlocked.Load(){return}"},
+			{"func (s *goSearchService) persistVolumeIfDue(vol *serviceVolumeIndex, force bool) {", `func (s *goSearchService) persistVolumeIfDue(vol *serviceVolumeIndex, force bool) {
+                if menuPrivate {
+                    if !vol.menuPublish.TryLock(){return}
+                    defer vol.menuPublish.Unlock()
+                    if vol.menuRepairing.Load() || vol.menuRepairBlocked.Load() || vol.recovering.Load() {return}
+                }`},
 			// A committed WAL already covers small deltas. Keep the upstream
 			// WAL, overlay and tombstone limits, without rewriting the whole
 			// volume every half hour for a few changes. An ongoing atomic
@@ -341,12 +361,17 @@ func prepareSource(dest, source string) error {
 				if menuPrivate && len(changes)>1 {vol.menuCascades=&menuCascadeBatch{}; defer func(){vol.menuCascades=nil}()}`},
 			{"latest := latestOverlaySlotsByFRN(overlay.records)", "latest, candidates := vol.menuCascadeCandidates(deletedFRN)"},
 			{"for frn, slot := range latest {\n\t\tif frn == 0 || frn == deletedFRN {", "for frn, slot := range candidates {\n if frn == 0 || frn == deletedFRN {"},
-			// Use seekfs's existing service test seam for the startup builder too.
+			// Both the startup and live recovery builders use the same seekfs
+			// test seam. The production provider remains indexUSNVolume.
+			{"func (s *goSearchService) rebuildVolumeInPlace(vol *serviceVolumeIndex) error {", "func (s *goSearchService) menuReplaceVolume(vol *serviceVolumeIndex) error {"},
+			{"idx, err := indexUSNVolume(vol.volume)\n\tif err != nil {\n\t\treturn err", "idx, err := serviceIndexUSNVolume(vol.volume)\n if err != nil {return err"},
 			{`return nil, errors.New("stale index rebuild requires a volume and db path")
 	}
 	idx, err := indexUSNVolume(vol.volume)`, `return nil, errors.New("stale index rebuild requires a volume and db path")
     }
     idx, err := serviceIndexUSNVolume(vol.volume)`},
+			{"if err := commitStageIndexFile(vol.dbPath, tmp); err != nil {\n\t\ts.indexMu.Unlock()\n\t\trelease()", "if err := s.menuCommitRepair(vol, tmp); err != nil {\n s.indexMu.Unlock()\n release()"},
+			{"loaded, loadErr := loadIndexForService(vol.dbPath)\n\tif loadErr != nil {\n\t\ts.indexMu.Unlock()", "loaded, loadErr := loadIndexForService(vol.dbPath)\n if loadErr != nil {\n if menuPrivate {loadErr=errors.Join(loadErr,s.menuReloadAfterFailure(vol))}\n s.indexMu.Unlock()"},
 			{`go s.watchWalkRoot(vol, root)
 	}`, `go s.watchWalkRoot(vol, root)
             }

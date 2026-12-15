@@ -885,3 +885,36 @@ func (c projectSearch) Search(ctx context.Context, p protocol.SearchParams) (*mo
 	b := c.engine.Search(ctx, p.ToSearchRequest("projected"))
 	return &b, nil
 }
+
+func TestPublishedVolumeRecovery(t *testing.T) {
+	src := model.Source{SourceID: "c", Mode: model.SourceModeNTFSAccelerated, NamePolicy: model.NamePolicy{Enabled: true}}
+	for _, tc := range []struct {
+		state   string
+		want    model.SourceState
+		scanned int64
+	}{
+		{"replaying", model.SourceStateCatchingUp, 5316365},
+		{"rebuilding", model.SourceStateRebuilding, 1388},
+		{"stale", model.SourceStateDegraded, 0},
+	} {
+		st := initialStatus(src, false)
+		v := volumeState{State: tc.state, Entries: 5316365, Indexed: true, Error: "real failure"}
+		if !updatePublishedVolume(&st, v, 1388) || st.State != tc.want || st.Counts.Scanned != tc.scanned || st.Counts.Indexed != 5316365 || st.Coverage.Complete {
+			t.Fatalf("wrong %s status %+v", tc.state, st)
+		}
+		e := &Engine{cfg: configuration{Sources: []model.Source{src}}, status: map[string]model.IndexStatus{"c": st}}
+		if tc.state == "stale" {
+			if st.Reason != v.Error || !st.Coverage.Partial || st.Coverage.Building || !e.canParkLocked() {
+				t.Fatalf("failed repair %+v", st)
+			}
+		} else if st.Reason != "" || st.ErrorCode != "" || !st.Coverage.Building || e.canParkLocked() {
+			t.Fatalf("cannot park active repair %+v", st)
+		}
+	}
+	for _, v := range []volumeState{{State: "ready", Indexed: true, Entries: 13}, {State: "error", Indexed: true, Entries: 13}, {State: "stale", Indexed: true}, {State: "stale", Entries: 22}} {
+		st := initialStatus(src, false)
+		if updatePublishedVolume(&st, v, 0) {
+			t.Fatal("not a published volume in recovery", v)
+		}
+	}
+}

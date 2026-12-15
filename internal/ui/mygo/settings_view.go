@@ -871,6 +871,8 @@ func (l *LauncherUI) renderSettingsSources(c *ui.Context, uk uikit.Kit, mat Mate
 								ui.Text(title).Style(style.TextColor(palette.Text), style.FontSize(12), style.FontWeight(style.Weight(500)), style.MaxLines(1), style.Ellipsis("…"))
 								if st.Stage == model.IndexStageCommitting {
 									l.renderMiniTag(loc.Tf("scan.progress.committing", title, st.Counts.Scanned), sem.AccentSoft, palette.Accent)
+								} else if progress := appcore.NTFSProgressText(loc, st, title); progress != "" {
+									l.renderMiniTag(progress, sem.AccentSoft, palette.Accent)
 								} else if st.State == model.SourceStateScanning || st.State == model.SourceStateRebuilding || st.State == model.SourceStateCatchingUp {
 									l.renderMiniTag(loc.Tf("scan.progress.scanning", title, st.Counts.Scanned, modeTag), sem.AccentSoft, palette.Accent)
 								} else if st.State == model.SourceStatePaused {
@@ -882,7 +884,11 @@ func (l *LauncherUI) renderSettingsSources(c *ui.Context, uk uikit.Kit, mat Mate
 								countVal = st.Counts.Scanned
 							}
 							sub := fmt.Sprintf("%s · %s · %d", src.NativeRoot, SourceModeLabelLoc(loc, mv.EffectiveMode), countVal)
-							ui.Text(sub).Style(style.TextColor(palette.TextMuted), style.FontSize(11), style.MaxLines(1), style.Ellipsis("…"))
+							if st.Mode == model.SourceModeNTFSAccelerated && st.State == model.SourceStateRebuilding && st.Counts.Indexed > 0 {
+								ui.Text(loc.Tf("settings.indexing.ntfs_snapshot", st.Counts.Indexed)).Style(style.TextColor(palette.TextMuted), style.FontSize(11), style.Wrap(true))
+							} else {
+								ui.Text(sub).Style(style.TextColor(palette.TextMuted), style.FontSize(11), style.MaxLines(1), style.Ellipsis("…"))
+							}
 							if st.ContentError != "" {
 								ui.Text(loc.Tf("settings.indexing.content_error", st.ContentError)).Style(style.TextColor(sem.Warning), style.FontSize(11), style.Wrap(true))
 							}

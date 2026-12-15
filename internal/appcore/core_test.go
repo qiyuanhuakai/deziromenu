@@ -2111,6 +2111,32 @@ func TestRefreshProvisionalContentOnceWhileVisible(t *testing.T) {
 	}
 }
 
+func TestIndexingNTFSSnapshotRecovery(t *testing.T) {
+	for _, locale := range []model.Language{model.LangZhCN, model.LangEn, model.LangEo} {
+		c := &Core{}
+		c.vm.ActiveLocale = locale
+		c.vm.IndexStatuses = []model.IndexStatus{{SourceID: "F:", State: model.SourceStateCatchingUp, Mode: model.SourceModeNTFSAccelerated, Counts: model.IndexCounts{Indexed: 89123}}}
+		c.refreshIndexingProgressLocked()
+		before := c.vm.IndexingSummaryText
+		if !c.vm.IndexingActive || !strings.Contains(before, "F:") || strings.Contains(before, "scan.progress.") {
+			t.Fatalf("catch-up %s: %s", locale, before)
+		}
+		st := &c.vm.IndexStatuses[0]
+		st.State, st.Counts.Scanned = model.SourceStateRebuilding, 456
+		st.Stage = model.IndexStageExtracting
+		c.refreshIndexingProgressLocked()
+		restoring := c.vm.IndexingSummaryText
+		if !c.vm.IndexingActive || !c.vm.ContentIndexingActive || c.vm.IndexingScannedCount != 456 || !strings.Contains(restoring, "456") || strings.Contains(restoring, "89123") || restoring == before {
+			t.Fatalf("repair %s: %s", locale, restoring)
+		}
+		st.State, st.Stage, st.Counts.Indexed = model.SourceStateReady, model.IndexStageReady, 89234
+		c.refreshIndexingProgressLocked()
+		if c.vm.IndexingActive || c.vm.ContentIndexingActive || c.vm.IndexingStage != model.IndexStageReady || !strings.Contains(c.vm.IndexingSummaryText, "89234") {
+			t.Fatalf("ready %s: %s", locale, c.vm.IndexingSummaryText)
+		}
+	}
+}
+
 func TestLoadingContentDoesNotReportReadyZero(t *testing.T) {
 	c := &Core{}
 	c.vm.ContentConfigured = true

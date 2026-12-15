@@ -409,12 +409,14 @@ func (e *Engine) reconcile(ctx context.Context, cfg configuration, jobs map[stri
 			case !info.OK:
 				statusError(&st, model.ErrBackendUnavailable, "seekfs service unavailable")
 				delay = time.Second
-			case info.Loading || vol.State == "indexing" || vol.State == "replaying":
-				st.Counts.Scanned = max(vol.Entries, info.MenuScanned[drive(s)])
-				if vol.State == "replaying" {
-					st.State = model.SourceStateCatchingUp
-					st.Counts.Indexed = vol.Entries
+			case updatePublishedVolume(&st, vol, info.MenuScanned[drive(s)]):
+				// A snapshot remains searchable during replay and replacement.
+				// Refresh promptly, including the first ready/failed transition.
+				if st.Coverage.Building {
+					delay = time.Second
 				}
+			case info.Loading || vol.State == "indexing":
+				st.Counts.Scanned = max(vol.Entries, info.MenuScanned[drive(s)])
 				delay = time.Second
 			case vol.State == "error" || vol.State == "stale":
 				statusError(&st, model.ErrIndexCorrupt, vol.Error)
@@ -694,6 +696,35 @@ func fallbackFolders(root string) []string {
 	}
 	return roots
 }
+
+// updatePublishedVolume treats the last published file count and the
+// progress of a new MFT enumeration as two separate quantities. Do not
+// infer a repair from a busy service or match upstream error strings.
+func updatePublishedVolume(st *model.IndexStatus, vol volumeState, scanned int64) bool {
+	if !vol.Indexed || vol.Entries <= 0 {
+		return false
+	}
+	switch vol.State {
+	case "rebuilding":
+		st.State = model.SourceStateRebuilding
+		st.Counts.Scanned = scanned
+	case "replaying":
+		st.State = model.SourceStateCatchingUp
+		st.Counts.Scanned = vol.Entries
+	case "stale":
+		// The repair failed, or an external service provided no recovery
+		// signal. Keep partial results and the real failure visible.
+		st.State = model.SourceStateDegraded
+		st.Stage = ""
+		st.Reason = vol.Error
+		st.Coverage = model.Coverage{Partial: true, State: model.CoveragePartialSourceError, Hint: vol.Error}
+	default:
+		return false
+	}
+	st.Counts.Indexed = vol.Entries
+	return true
+}
+
 func statusError(s *model.IndexStatus, code model.ErrorCode, reason string) {
 	s.State = model.SourceStateError
 	s.ErrorCode = code

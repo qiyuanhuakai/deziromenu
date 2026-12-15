@@ -396,6 +396,21 @@ func (c *Core) refreshStatusBannerLocked() {
 	c.vm.Banner = nil
 }
 
+// NTFSProgressText describes a published snapshot while SeekFS brings the
+// journal up to date. A content stage may be active at the same time.
+func NTFSProgressText(loc i18n.Localizer, st model.IndexStatus, label string) string {
+	if st.Mode != model.SourceModeNTFSAccelerated || st.Counts.Indexed < 1 {
+		return ""
+	}
+	switch st.State {
+	case model.SourceStateRebuilding:
+		return loc.Tf("scan.progress.ntfs_rebuilding", label, st.Counts.Scanned)
+	case model.SourceStateCatchingUp:
+		return loc.Tf("scan.progress.ntfs_replaying", label)
+	}
+	return ""
+}
+
 // refreshIndexingProgressLocked updates live indexing progress fields and localized scan summary text on ViewModel (v0.1.4).
 func (c *Core) refreshIndexingProgressLocked() {
 	labelByID := make(map[string]string, len(c.vm.Sources))
@@ -440,6 +455,7 @@ func (c *Core) refreshIndexingProgressLocked() {
 
 	locale := c.vm.ActiveLocale
 	active := false
+	var ntfsProgress string
 	committing := false
 	activeLabel := ""
 	var activeMode model.SourceMode
@@ -476,9 +492,10 @@ func (c *Core) refreshIndexingProgressLocked() {
 			if activeLabel == "" {
 				activeLabel = resolveLabel(st.SourceID)
 				activeMode = resolveMode(st)
+				ntfsProgress = NTFSProgressText(i18n.New(locale, ""), st, activeLabel)
 			}
 			n := st.Counts.Scanned
-			if st.Counts.Indexed > n {
+			if st.Counts.Indexed > n && st.State != model.SourceStateRebuilding {
 				n = st.Counts.Indexed
 			}
 			scanned += n
@@ -538,6 +555,9 @@ func (c *Core) refreshIndexingProgressLocked() {
 		if committing {
 			c.vm.IndexingStage = model.IndexStageCommitting
 			c.vm.IndexingSummaryText = i18n.Tf(locale, "scan.progress.committing", activeLabel, scanned)
+		} else if ntfsProgress != "" {
+			c.vm.IndexingStage = model.IndexStageScanning
+			c.vm.IndexingSummaryText = ntfsProgress
 		} else {
 			c.vm.IndexingStage = model.IndexStageScanning
 			c.vm.IndexingSummaryText = i18n.Tf(locale, "scan.progress.scanning", activeLabel, scanned, localizedMode(locale, activeMode))

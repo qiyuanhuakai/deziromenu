@@ -255,6 +255,121 @@ func TestDeziroMenuVolumeReload(t *testing.T) {
 	load(3)
 }
 
+// Simulate a truncated NTFS journal without touching a real volume. Exercise
+// the actual index mapping, status endpoint and replacement builder.
+func TestDeziroMenuRecovery(t *testing.T) {
+	useSyntheticSettingsVolumes(t)
+	t.Setenv("SEEKFS_DIR", t.TempDir())
+	t.Setenv("DEZIROMENU_SEEKFS_VOLUMES", "F:")
+	t.Setenv("DEZIROMENU_SEEKFS_REBUILD", "")
+	if err := os.MkdirAll(defaultIndexDir(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	s := settingsTestService(t, settingsTestConfig(t, "[content]\nmode=\"off\"\ngit=false\n"), nil)
+	defer close(s.stop)
+	s.dbs = []string{defaultVolumeDB(defaultIndexDir(), "F:")}
+	info := func() serviceResponse {
+		t.Helper()
+		var b bytes.Buffer
+		s.serviceCommandInfo(&b, &serviceRequest{})
+		var r serviceResponse
+		if err := json.Unmarshal(b.Bytes(), &r); err != nil || !r.OK || len(r.DBs) != 1 {
+			t.Fatalf("info: %v %s", err, b.String())
+		}
+		return r
+	}
+	search := func(query string, want int) {
+		t.Helper()
+		var b bytes.Buffer
+		s.serviceCommandSearch(&b, serviceCapabilities{ReadOnly: true}, servicePrincipal{}, &serviceRequest{Query: query, Limit: 4})
+		var r serviceResponse
+		if err := json.Unmarshal(b.Bytes(), &r); err != nil || !r.OK || len(r.Rows) != want {
+			t.Fatalf("query %q want %d: %v %s", query, want, err, b.String())
+		}
+	}
+	builds := 0
+	useSettingsIndexStub(t, func(d string) (*Index, error) {
+		builds++
+		idx := settingsTestBuildIndex(d)
+		idx.Version = indexVersion
+		idx.Roots = []string{d + "\\"}
+		idx.BuiltAt = time.Now()
+		idx.Checkpoint = 105951570944
+		if builds > 1 {
+			menuScanned(1234)
+			r := info()
+			if !r.MenuBusy || r.MenuScanned[d] != 1234 || r.DBs[0].State != "rebuilding" || r.DBs[0].StaleReason != "" || r.DBs[0].Entries != 2 || r.Health == serviceHealthError {
+				t.Fatalf("repair was reported as failure: %+v", r)
+			}
+			if builds == 2 {
+				search("needle", 1)
+				idx.Records[1].Name = "restored.txt"
+				idx.Checkpoint = 106015230000
+			} else if builds == 4 {
+				search("restored", 1)
+				idx.Records[1].Name = "blocked.txt"
+			} else {
+				return nil, fmt.Errorf("test disk full")
+			}
+		}
+		return idx, nil
+	})
+	var err error
+	s.indexes, s.volumes, _, err = s.menuLoadVolumes()
+	if err != nil || len(s.volumes) != 1 {
+		t.Fatal("load", err)
+	}
+	v := s.volumes[0]
+	defer func() {
+		_ = closeIndexMMapRecords(v.index)
+		menuSetStandby(true)
+		t.Setenv("DEZIROMENU_SEEKFS_VOLUMES", "")
+		menuSetStandby(false)
+	}()
+	if d := info().DBs[0]; d.State != "replaying" || d.Entries != 2 {
+		t.Fatalf("early status %+v", d)
+	}
+	v.menuStarting.Store(false)
+	j := usnJournalDataV0{UsnJournalID: v.journalID, FirstUsn: 106015227904, NextUsn: 106015230000}
+	gap := validateUSNCheckpoint(v, j)
+	if gap == nil || !shouldRebuildStaleIndex(gap) {
+		t.Fatalf("missed checkpoint gap: %v", gap)
+	}
+	v.state = "stale"
+	v.staleReason = gap.Error()
+	if err := s.rebuildVolumeInPlace(v); err != nil {
+		t.Fatal(err)
+	}
+	d := info().DBs[0]
+	if d.State != "ready" || d.StaleReason != "" || d.Checkpoint != j.NextUsn || builds != 2 || validateUSNCheckpoint(v, j) != nil {
+		t.Fatalf("after repair %+v", d)
+	}
+	search("restored", 1)
+	search("needle", 0)
+	if err := s.rebuildVolumeInPlace(v); err == nil {
+		t.Fatal("lost real failure")
+	}
+	if d = info().DBs[0]; d.State != "stale" || d.StaleReason != "test disk full" || v.menuRepairing.Load() || menuBuilding.Load() != nil {
+		t.Fatalf("error not retained %+v", d)
+	}
+	search("restored", 1)
+	// An unrelated reader that denies delete sharing must leave the
+	// original mapping readable and suppress repeated MFT builds.
+	locked, err := os.Open(v.dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer locked.Close()
+	if err := s.rebuildVolumeInPlace(v); err == nil || !v.menuRepairBlocked.Load() {
+		t.Fatalf("locked publication: %v", err)
+	}
+	if d := info().DBs[0]; d.State != "stale" || d.Entries != 2 || !strings.Contains(d.StaleReason, "locked") {
+		t.Fatalf("lost old mapping %+v", d)
+	}
+	search("restored", 1)
+	search("needle", 0)
+}
+
 func TestDeziroMenuPrivateCommands(t *testing.T) {
 	t.Setenv("SEEKFS_DIR", t.TempDir())
 	cap := serviceCapabilities{ReadOnly: true, Mutate: true}

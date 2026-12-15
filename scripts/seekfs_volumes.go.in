@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 func (s *goSearchService) menuLoadVolumes() ([]*Index, []*serviceVolumeIndex, int, error) {
@@ -57,11 +58,117 @@ func (s *goSearchService) menuLoadVolumes() ([]*Index, []*serviceVolumeIndex, in
 			}
 			idx = vol.index
 		}
+		// Mark the published snapshot before its catch-up goroutine starts.
+		vol.menuStarting.Store(true)
 		indexes = append(indexes, idx)
 		volumes = append(volumes, vol)
 		total += idx.entryCount()
 	}
 	return indexes, volumes, total, nil
+}
+
+// A gap in the USN journal does not invalidate the last searchable
+// snapshot. Report the actual work, independently for each drive. In
+// particular, a busy sibling volume is not evidence of a repair.
+func (s *goSearchService) menuVolumeInfo(v *serviceVolumeIndex) (dbInfo, bool) {
+	s.indexMu.RLock()
+	defer s.indexMu.RUnlock()
+	if !v.needsBackgroundCatchUp() {
+		return dbInfo{}, false
+	}
+	idx := v.index
+	d := dbInfo{Path: v.dbPath, Source: idx.Source, Volume: v.volume, Entries: idx.entryCount(), BuiltAt: idx.BuiltAt.Format(time.RFC3339Nano)}
+	switch {
+	case v.menuRepairing.Load():
+		d.State = "rebuilding"
+	case v.menuStarting.Load():
+		d.State = "replaying"
+	default:
+		v.mu.Lock()
+		d.JournalID, d.Checkpoint = v.journalID, v.checkpoint
+		d.State, d.StaleReason = v.state, v.staleReason
+		d.PersistFailures, d.LastPersistError = v.persistFailures, v.lastPersistErr
+		if !v.lastReplayAt.IsZero() {
+			d.LastReplayAt = v.lastReplayAt.Format(time.RFC3339Nano)
+		}
+		v.mu.Unlock()
+	}
+	return d, true
+}
+
+// Serialize large replacement builds across private drives. Keep serving
+// the old mapping through seekfs while it stages the replacement, and
+// never let an older WAL fold publish over the repaired base.
+var menuRepairMu sync.Mutex
+
+func (s *goSearchService) rebuildVolumeInPlace(vol *serviceVolumeIndex) error {
+	if !menuPrivate || vol == nil || len(vol.volume) != 2 || vol.volume[0] < 'A' || vol.volume[0] > 'Z' {
+		return s.menuReplaceVolume(vol)
+	}
+	if !vol.menuRepairing.CompareAndSwap(false, true) {
+		return errors.New("volume recovery already active")
+	}
+	defer vol.menuRepairing.Store(false)
+	progress := &menuCounter[vol.volume[0]-'A']
+	progress.Store(0)
+	defer s.menuMaintenance()()
+	menuRepairMu.Lock()
+	defer menuRepairMu.Unlock()
+	vol.menuPublish.Lock()
+	defer vol.menuPublish.Unlock()
+	select {
+	case <-s.stop:
+		return errors.New("service stopped")
+	default:
+	}
+	menuBuilding.Store(progress)
+	defer menuBuilding.Store(nil)
+	err := s.menuReplaceVolume(vol)
+	if err != nil {
+		var blocked staleRecoveryBlockedError
+		vol.menuRepairBlocked.Store(errors.As(err, &blocked))
+		s.indexMu.Lock()
+		vol.state, vol.staleReason = "stale", err.Error()
+		s.indexMu.Unlock()
+	}
+	return err
+}
+
+// With indexMu held, replace the staged file in one same-directory
+// rename. If Windows refuses the swap, rebuild all references to the old
+// mapping before releasing readers. An in-place rewrite could truncate
+// the only usable snapshot while another process has the file open.
+func (s *goSearchService) menuCommitRepair(v *serviceVolumeIndex, tmp string) error {
+	if !menuPrivate {
+		return commitStageIndexFile(v.dbPath, tmp)
+	}
+	if err := os.Rename(tmp, v.dbPath); err != nil {
+		_ = os.Remove(tmp)
+		return errors.Join(err, s.menuReloadAfterFailure(v))
+	}
+	return nil
+}
+
+func (s *goSearchService) menuReloadAfterFailure(v *serviceVolumeIndex) error {
+	idx, err := loadIndexForService(v.dbPath)
+	if err != nil {
+		// Never give a reader pointers into an unmapped file. This
+		// volume reports a real error with no searchable entries.
+		idx = &Index{Volume: v.volume, Source: "usn", Compact: true}
+	}
+	replacement := newServiceVolumeIndex(v.dbPath, idx)
+	if err == nil {
+		err = replacement.replayWAL()
+	}
+	replacement.state = "stale"
+	replaceServiceVolumeContents(v, replacement)
+	for i, current := range s.volumes {
+		if current == v {
+			s.indexes[i] = idx
+			break
+		}
+	}
+	return err
 }
 
 // Update once per upstream I/O batch. The MFT and journal enumeration may

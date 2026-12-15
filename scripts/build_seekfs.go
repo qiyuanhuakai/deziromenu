@@ -255,6 +255,26 @@ func prepareSource(dest, source string) error {
 			{"type serviceRequest struct {", "type serviceRequest struct {\n MenuStandby bool `json:\"menu_standby,omitempty\"`\n MenuResume bool `json:\"menu_resume,omitempty\"`\n MenuIdle bool `json:\"menu_idle,omitempty\"`"},
 		},
 		"service_server.go": {
+			// Search takes indexMu for the lifetime of its mmap, not vol.mu.
+			// It needs only the published view, not live journal/persistence
+			// diagnostics. Copying the latter races both replay paths. Taking
+			// the replay mutex here would stall queries behind WAL fsync.
+			{`		journalID:    vol.journalID,
+		checkpoint:   vol.checkpoint,
+		state:        vol.state,
+		staleReason:  vol.staleReason,`, ""},
+			{`		dirty:             vol.dirty,
+		lastPersist:       vol.lastPersist,
+		persistFailures:   vol.persistFailures,
+		persistRetryAfter: vol.persistRetryAfter,
+		lastPersistErr:    vol.lastPersistErr,
+	}`, `}
+	if !menuPrivate {
+		view.journalID,view.checkpoint=vol.journalID,vol.checkpoint
+		view.state,view.staleReason=vol.state,vol.staleReason
+		view.dirty,view.lastPersist=vol.dirty,vol.lastPersist
+		view.persistFailures,view.persistRetryAfter,view.lastPersistErr=vol.persistFailures,vol.persistRetryAfter,vol.lastPersistErr
+	}`},
 			// SeekFS 1.12.1: compact row strings and cursor ranking reference
 			// the current mapping. An idle resume can replace it mid-response.
 			// Keep the same snapshot through cursor generation, then detach

@@ -823,3 +823,36 @@ func TestDeziroMenuJournalCascadeCost(t *testing.T) {
 		t.Logf("128 folders x24 files graph=%t elapsed=%v allocated=%d B", fast, elapsed, after.TotalAlloc-before.TotalAlloc)
 	}
 }
+
+// Live journal replay advances the checkpoint under vol.mu. Searches
+// retain the published read view but must not wait for that lock or copy
+// the replay/persist diagnostics concurrently.
+func TestDeziroMenuActiveSearchSnapshot(t *testing.T) {
+	vol := &serviceVolumeIndex{dbPath: "synthetic", volume: "F:", index: &Index{Source: "usn", Compact: true, Volume: "F:"}}
+	vol.publishSnapshot()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 1; i <= 128; i++ {
+			vol.mu.Lock()
+			vol.checkpoint = int64(i)
+			vol.dirty = true
+			vol.state = "ready"
+			vol.lastPersistErr = ""
+			vol.mu.Unlock()
+		}
+	}()
+	for i := 0; i < 64; i++ {
+		v := snapshotServiceVolumeForSearch(vol)
+		if v.index != vol.index || v.snap.Load() != vol.snap.Load() {
+			t.Fatal("no published base")
+		}
+	}
+	<-done
+	if view := snapshotServiceVolumeForSearch(vol); view.checkpoint != 0 || view.dirty || view.state != "" {
+		t.Fatal("private search copied mutable volume diagnostics")
+	}
+	if d, ok := new(goSearchService).menuVolumeInfo(vol); !ok || d.State != "ready" || d.Checkpoint != 128 {
+		t.Fatal("missing live progress", d)
+	}
+}

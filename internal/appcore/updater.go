@@ -86,11 +86,13 @@ func (c *Core) handleInstallUpdateLocked() error {
 		return model.NewError(model.ErrNotFound, "no update available to install")
 	}
 
-	// Arch/AUR guidance path: copy AUR install command instead of downloading a non-existent archive.
+	// Arch uses a package helper or a version-specific preview recipe.
 	if avail.PackageKind == "aur" || (avail.AssetURL == "" && avail.InstallHint != "") {
 		hint := avail.InstallHint
 		if hint != "" {
-			_ = c.desktop.CopyText(c.loopCtx, hint)
+			if err := c.desktop.CopyText(c.loopCtx, hint); err != nil {
+				return err
+			}
 			c.setToastLocked("info", i18n.Tf(c.vm.ActiveLocale, "update.aur_hint_copied", hint))
 		}
 		return nil

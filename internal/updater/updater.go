@@ -85,6 +85,7 @@ type Client struct {
 	goarch         string
 	linuxDistro    LinuxDistroFamily
 	httpClient     *http.Client
+	downloadClient *http.Client
 	userAgent      string
 	githubToken    string
 
@@ -139,9 +140,12 @@ func New(opts Options) *Client {
 	if distro == "" && goos == "linux" {
 		distro = DetectLinuxDistro("/etc/os-release")
 	}
-	hc := opts.HTTPClient
+	hc, dl := opts.HTTPClient, opts.HTTPClient
 	if hc == nil {
 		hc = &http.Client{Timeout: 30 * time.Second}
+		// Release metadata is small. Let the app's ten-minute download
+		// deadline cover the whole installer even on slower connections.
+		dl = &http.Client{Timeout: 10 * time.Minute}
 	}
 	ua := opts.UserAgent
 	if ua == "" {
@@ -160,6 +164,7 @@ func New(opts Options) *Client {
 		goarch:         goarch,
 		linuxDistro:    distro,
 		httpClient:     hc,
+		downloadClient: dl,
 		userAgent:      ua,
 		githubToken:    tok,
 	}
@@ -501,6 +506,16 @@ func SelectInstallerAsset(rel GitHubRelease, goos, goarch string, distro LinuxDi
 	if goos == "linux" {
 		if distro == DistroArch {
 			info.PackageKind = "aur"
+			if rel.Prerelease || strings.Contains(info.Version, "-") {
+				// AUR helpers follow the stable package. Give the user the
+				// matching release recipe, never execute it from the app.
+				for _, a := range rel.Assets {
+					if a.Name == "PKGBUILD" && a.BrowserDownloadURL == DefaultWebRepoURL+"/releases/download/v"+info.Version+"/PKGBUILD" {
+						info.InstallHint = a.BrowserDownloadURL
+					}
+				}
+				return info
+			}
 			info.InstallHint = "yay -S deziromenu-bin  # or paru -S deziromenu-bin"
 			return info
 		}
@@ -626,16 +641,22 @@ func (c *Client) DownloadAndVerify(ctx context.Context, info *model.UpdateInfo, 
 		}
 		info.ExpectedSHA256 = expected
 	}
-	if len(expected) != 64 {
+	if _, err := hex.DecodeString(expected); len(expected) != 2*sha256.Size || err != nil {
 		return "", fmt.Errorf("updater: invalid expected sha256 %q", expected)
 	}
 
+	const maxInstallerSize = 512 << 20
+	safeName := info.AssetName
+	if !filepath.IsLocal(safeName) || safeName == "." || strings.ContainsAny(safeName, "/\\:\x00") || filepath.Base(safeName) != safeName {
+		return "", errors.New("updater: invalid installer file name")
+	}
+	if info.AssetSize < 0 || info.AssetSize > maxInstallerSize {
+		return "", errors.New("updater: invalid installer size")
+	}
 	if err := os.MkdirAll(destDir, 0o700); err != nil {
 		return "", fmt.Errorf("create update dir: %w", err)
 	}
-	safeName := filepath.Base(info.AssetName)
 	targetPath := filepath.Join(destDir, safeName)
-	tmpPath := targetPath + ".download"
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, info.AssetURL, nil)
 	if err != nil {
@@ -643,7 +664,7 @@ func (c *Client) DownloadAndVerify(ctx context.Context, info *model.UpdateInfo, 
 	}
 	req.Header.Set("User-Agent", c.userAgent)
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.downloadClient.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("download installer: %w", err)
 	}
@@ -652,43 +673,48 @@ func (c *Client) DownloadAndVerify(ctx context.Context, info *model.UpdateInfo, 
 		return "", fmt.Errorf("download installer HTTP %d", resp.StatusCode)
 	}
 
-	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	total := info.AssetSize
+	if total == 0 {
+		total = resp.ContentLength
+	}
+	if total > maxInstallerSize || (resp.ContentLength >= 0 && total != resp.ContentLength) {
+		return "", errors.New("updater: unexpected installer content length")
+	}
+	f, err := os.CreateTemp(destDir, ".installer-*.download")
 	if err != nil {
 		return "", err
 	}
-	cleanup := func() {
-		_ = f.Close()
-		_ = os.Remove(tmpPath)
-	}
-
+	tmpPath := f.Name()
+	defer func() {
+		if f != nil {
+			_ = f.Close()
+		}
+		if tmpPath != "" {
+			_ = os.Remove(tmpPath)
+		}
+	}()
 	hasher := sha256.New()
-	total := resp.ContentLength
-	if total <= 0 {
-		total = info.AssetSize
-	}
-
 	buf := make([]byte, 32*1024)
 	var written int64
 	lastPct := -1
 	for {
 		if err := ctx.Err(); err != nil {
-			cleanup()
 			return "", err
 		}
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
+			if written+int64(n) > maxInstallerSize || (total > 0 && written+int64(n) > total) {
+				return "", errors.New("updater: installer exceeds advertised size")
+			}
 			chunk := buf[:n]
 			if _, werr := f.Write(chunk); werr != nil {
-				cleanup()
 				return "", werr
 			}
 			_, _ = hasher.Write(chunk)
 			written += int64(n)
 			if onProgress != nil && total > 0 {
 				pct := int((written * 100) / total)
-				if pct > 100 {
-					pct = 100
-				}
+				pct = min(99, pct)
 				if pct != lastPct {
 					lastPct = pct
 					onProgress(pct)
@@ -699,30 +725,37 @@ func (c *Client) DownloadAndVerify(ctx context.Context, info *model.UpdateInfo, 
 			break
 		}
 		if rerr != nil {
-			cleanup()
 			return "", rerr
 		}
 	}
 
-	if err := f.Sync(); err != nil {
-		cleanup()
+	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmpPath)
+	if written == 0 || (total > 0 && written != total) {
+		return "", errors.New("updater: incomplete installer")
+	}
+	if err := f.Sync(); err != nil {
+		return "", err
+	}
+	err = f.Close()
+	f = nil
+	if err != nil {
 		return "", err
 	}
 
 	actual := hex.EncodeToString(hasher.Sum(nil))
 	if actual != expected {
-		_ = os.Remove(tmpPath)
 		return "", fmt.Errorf("updater: SHA-256 checksum mismatch for %s (got %s, want %s)", safeName, actual, expected)
 	}
 
-	if err := os.Rename(tmpPath, targetPath); err != nil {
-		_ = os.Remove(tmpPath)
+	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+	if err := os.Rename(tmpPath, targetPath); err != nil {
+		return "", err
+	}
+	tmpPath = ""
 	if onProgress != nil {
 		onProgress(100)
 	}

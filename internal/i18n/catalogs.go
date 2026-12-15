@@ -640,8 +640,8 @@ var catalogZhCN = map[string]string{
 	"update.install_now":          "立即安装更新",
 	"update.skip_version":         "跳过此版本",
 	"update.open_release":         "查看发行说明",
-	"update.aur_hint":             "Arch Linux 用户可通过 AUR 更新：%s",
-	"update.aur_hint_copied":      "已复制 AUR 更新命令：%s",
+	"update.aur_hint":             "安装方式：%s",
+	"update.aur_hint_copied":      "已复制安装信息：%s",
 	"update.check_failed":         "检查更新失败：%s",
 	"update.error":                "更新失败：%s",
 
@@ -1369,8 +1369,8 @@ var catalogEn = map[string]string{
 	"update.install_now":          "Install Update",
 	"update.skip_version":         "Skip This Version",
 	"update.open_release":         "View Release Notes",
-	"update.aur_hint":             "Arch Linux users can update via AUR: %s",
-	"update.aur_hint_copied":      "Copied AUR update command: %s",
+	"update.aur_hint":             "Install using %s",
+	"update.aur_hint_copied":      "Copied installation details for %s",
 	"update.check_failed":         "Update check failed: %s",
 	"update.error":                "Update error: %s",
 
@@ -2098,8 +2098,8 @@ var catalogEo = map[string]string{
 	"update.install_now":          "Instali Ĝisdatigon",
 	"update.skip_version":         "Preterpasi Ĉi Tiun Version",
 	"update.open_release":         "Vidi Eldonnotojn",
-	"update.aur_hint":             "Uzantoj de Arch Linux povas ĝisdatigi per AUR: %s",
-	"update.aur_hint_copied":      "Kopiita AUR-ĝisdatiga komando: %s",
+	"update.aur_hint":             "Instalu per %s",
+	"update.aur_hint_copied":      "Kopiis informojn pri instalado de %s",
 	"update.check_failed":         "Ĝisdatiga kontrolo malsukcesis: %s",
 	"update.error":                "Ĝisdatiga eraro: %s",
 

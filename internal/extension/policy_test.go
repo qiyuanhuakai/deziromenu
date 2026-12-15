@@ -87,6 +87,7 @@ func TestBrokerFences(t *testing.T) {
 	if len(i.Grants) != 2 {
 		t.Fatal("unspent grant erased")
 	}
+	granted := m.Snapshot()
 	var wins atomic.Int32
 	var wg sync.WaitGroup
 	for range 5 {
@@ -106,6 +107,9 @@ func TestBrokerFences(t *testing.T) {
 		})
 	}
 	wg.Wait()
+	if spent := m.Snapshot(); granted == spent || !granted.SameRevisions(spent) {
+		t.Fatal("spending once must not revoke the active lease")
+	}
 	if wins.Load() != 1 || len(current().Grants) != 0 {
 		t.Fatal("reusable single-use grants")
 	}
@@ -119,6 +123,9 @@ func TestBrokerFences(t *testing.T) {
 		}
 	}
 	must(t, change("disable", "", "", ""))
+	if granted.SameRevisions(m.Snapshot()) || l.ctx.Err() == nil {
+		t.Fatal("disable must invalidate the catalog and the active lease")
+	}
 	if _, err = host(ctx, worker.Call{Capability: "notify", Args: []any{"no"}}); err == nil || effects.Load() != 0 {
 		t.Fatal("stale call")
 	}

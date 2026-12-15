@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/qiyuanhuakai/deziromenu/internal/model"
 	"github.com/qiyuanhuakai/deziromenu/internal/updater"
 )
 
@@ -323,5 +324,69 @@ func TestPrepareAndLaunchUpgradeFullHookOrderAndAbortGuards(t *testing.T) {
 	})
 	if err == nil || anyRan {
 		t.Fatalf("SHA mismatch must abort before any hook runs: err=%v anyRan=%v", err, anyRan)
+	}
+}
+
+func TestDownloadIntegrityAndCancellation(t *testing.T) {
+	payload := []byte(strings.Repeat("installer", 10000))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(200)
+		w.(http.Flusher).Flush() // chunked with no Content-Length
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+	c := updater.New(updater.Options{HTTPClient: srv.Client()})
+	for _, kind := range []string{"larger", "smaller", "digest", "nonhex", "cancel", "oversize", "slash", "backslash", "empty", "valid"} {
+		t.Run(kind, func(t *testing.T) {
+			dir := t.TempDir()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			info := model.UpdateInfo{AssetURL: srv.URL, AssetName: "setup.exe", AssetSize: int64(len(payload)), ExpectedSHA256: fmt.Sprintf("%x", sha256.Sum256(payload))}
+			switch kind {
+			case "larger":
+				info.AssetSize--
+			case "smaller":
+				info.AssetSize++
+			case "digest":
+				info.ExpectedSHA256 = strings.Repeat("0", 64)
+			case "nonhex":
+				info.ExpectedSHA256 = strings.Repeat("x", 64)
+			case "oversize":
+				info.AssetSize = 513 << 20
+			case "slash":
+				info.AssetName = "../setup.exe"
+			case "backslash":
+				info.AssetName = "..\\setup.exe"
+			case "empty":
+				info.AssetName = "."
+			}
+			sentinel := filepath.Join(dir, "setup.exe.download")
+			if err := os.WriteFile(sentinel, []byte("unrelated"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			done := 0
+			path, err := c.DownloadAndVerify(ctx, &info, dir, func(p int) {
+				if p == 100 {
+					done++
+				}
+				if kind == "cancel" {
+					cancel()
+				}
+			})
+			entries, readErr := os.ReadDir(dir)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if kind == "valid" {
+				if err != nil || done != 1 || len(entries) != 2 || path != filepath.Join(dir, "setup.exe") {
+					t.Fatalf("path=%s progress=%d err=%v", path, done, err)
+				}
+			} else if err == nil || done != 0 || len(entries) != 1 {
+				t.Fatalf("rejected download progress=%d files=%v err=%v", done, entries, err)
+			}
+			if b, err := os.ReadFile(sentinel); err != nil || string(b) != "unrelated" {
+				t.Fatal("overwrote pre-existing file")
+			}
+		})
 	}
 }

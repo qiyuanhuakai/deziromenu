@@ -1,10 +1,16 @@
 package updater
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -73,4 +79,125 @@ func TestAttestedRelease(t *testing.T) {
 	if verifyProvenance(b, v, "wrong.exe", digest) == nil || verifyProvenance(b, "0.0.0", name, digest) == nil || verifyProvenance(b, v, name, strings.Repeat("0", 64)) == nil {
 		t.Fatal("accepted mismatched identity")
 	}
+
+	if runtime.GOARCH == "amd64" {
+		t.Run("app_upgrade", func(t *testing.T) { testVerifiedUpgrade(t, dir, v, name, digest) })
+	}
+}
+
+// Use the actual release assets. Only HTTP transport and starting an installer
+// are simulated. Keep production URLs so this never takes the embedder bypass.
+func testVerifiedUpgrade(t *testing.T, dir, v, name, digest string) {
+	rel := previewRelease(v)
+	if meta := os.Getenv("DEZIROMENU_RELEASE_META"); meta != "" {
+		data, err := os.ReadFile(meta)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rel = GitHubRelease{}
+		if err = json.Unmarshal(data, &rel); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		for i, a := range rel.Assets {
+			st, err := os.Stat(filepath.Join(dir, a.Name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			rel.Assets[i].Size = st.Size()
+		}
+	}
+	from := os.Getenv("DEZIROMENU_UPGRADE_FROM")
+	if from == "" {
+		from = "0.1.10"
+		if v == from {
+			from = "0.1.9"
+		}
+	}
+	prefix := DefaultWebRepoURL + "/releases/download/v" + v + "/"
+	hc := &http.Client{Transport: fixtureTransport(func(r *http.Request) (*http.Response, error) {
+		url := r.URL.String()
+		if url == strings.TrimSuffix(DefaultLatestReleaseURL, "/latest")+"?per_page=50" {
+			w := httptest.NewRecorder()
+			if err := json.NewEncoder(w).Encode([]GitHubRelease{rel}); err != nil {
+				return nil, err
+			}
+			return w.Result(), nil
+		}
+		for _, a := range []string{name, "SHA256SUMS.txt", "deziromenu-" + v + ".sigstore.json"} {
+			if url == prefix+a {
+				f, err := os.Open(filepath.Join(dir, a))
+				if err != nil {
+					return nil, err
+				}
+				st, err := f.Stat()
+				if err != nil {
+					f.Close()
+					return nil, err
+				}
+				return &http.Response{StatusCode: 200, Header: make(http.Header), ContentLength: st.Size(), Body: f}, nil
+			}
+		}
+		return nil, fmt.Errorf("unexpected release URL %q", url)
+	})}
+	c := New(Options{CurrentVersion: from, HTTPClient: hc})
+	c.SetPreview(true)
+	info, ok, err := c.Check(t.Context(), "")
+	if err != nil || !ok || info == nil || info.Version != v || info.AssetName != name || info.AssetSize <= 0 {
+		t.Fatalf("check %s -> %s: ok=%v err=%v", from, v, ok, err)
+	}
+	path, err := c.DownloadAndVerify(t.Context(), info, t.TempDir(), nil)
+	if err != nil || info.ExpectedSHA256 != digest {
+		t.Fatalf("download digest=%s err=%v", info.ExpectedSHA256, err)
+	}
+	var steps []string
+	step := func(s string) func(context.Context) error {
+		return func(context.Context) error { steps = append(steps, s); return nil }
+	}
+	hooks := UpgradeHooks{
+		StopWrites: step("writes"), CommitCheckpoint: step("checkpoint"), StopEngine: step("engine"), StopAllHelpers: step("helpers"),
+		LaunchInstaller: func(_ context.Context, p string) error {
+			if p != path {
+				t.Fatal("wrong installer", p)
+			}
+			if f, err := os.OpenFile(p, os.O_WRONLY, 0); err == nil {
+				f.Close()
+				t.Fatal("unlocked installer")
+			}
+			steps = append(steps, "launch")
+			return nil
+		}, QuitSelf: func() { steps = append(steps, "quit") },
+	}
+	for _, bad := range []string{"wrong digest", "wrong tag", "wrong name", "disabled preview", "changed on disk"} {
+		x := *info
+		switch bad {
+		case "wrong digest":
+			x.ExpectedSHA256 = strings.Repeat("0", 64)
+		case "wrong tag":
+			x.TagName = "v0.2.0-rc.99"
+		case "wrong name":
+			x.AssetName = "other.exe"
+		case "disabled preview":
+			if !rel.Prerelease {
+				continue
+			}
+			c.SetPreview(false)
+		case "changed on disk":
+			if err = os.WriteFile(path, []byte("changed after download"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err = c.InstallRelease(t.Context(), path, x, hooks); err == nil || len(steps) > 0 {
+			t.Fatalf("%s: shutdown reached %v err=%v", bad, steps, err)
+		}
+		c.SetPreview(true)
+	}
+	path, err = c.DownloadAndVerify(t.Context(), info, filepath.Dir(path), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = c.InstallRelease(t.Context(), path, *info, hooks); err != nil || strings.Join(steps, ",") != "writes,checkpoint,engine,helpers,launch,quit" {
+		t.Fatalf("unexpected upgrade %v err=%v", steps, err)
+	}
+	t.Logf("%s -> %s verified up to locked installer handoff", from, v)
 }

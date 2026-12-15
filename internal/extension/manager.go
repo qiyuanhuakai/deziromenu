@@ -63,6 +63,19 @@ type Catalog struct {
 	ReadOnly bool        `json:"-"`
 }
 
+// SameRevisions compares the command identities used to validate an
+// in-flight response. Every committed edit (including revocation) assigns
+// a new revision. Spending a one-shot grant only replaces the in-memory
+// snapshot, without invalidating the lease that just acquired it.
+func (c *Catalog) SameRevisions(other *Catalog) bool {
+	if c == other {
+		return true
+	}
+	return c != nil && other != nil && c.Schema == other.Schema && c.ReadOnly == other.ReadOnly && slices.EqualFunc(c.Items, other.Items, func(a, b Installed) bool {
+		return a.Revision != "" && a.Revision == b.Revision && a.Enabled == b.Enabled && a.Manifest.ID == b.Manifest.ID
+	})
+}
+
 func (c *Catalog) Find(id string) (Installed, bool) {
 	if c != nil {
 		for _, v := range c.Items {

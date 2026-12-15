@@ -73,7 +73,7 @@ func (c *Core) handleMCP(ctx context.Context, r menuapi.Request) (menuapi.Respon
 	if !p.Current(c.opts.Paths.StateDir) || now.Incognito || now.Access != p || c.access.Snapshot() != p {
 		return zero, command.ErrDenied
 	}
-	if (r.Method == "commands.invoke" || r.Method == "commands.list") && snap.Extensions != now.Extensions ||
+	if (r.Method == "commands.invoke" || r.Method == "commands.list") && !snap.Extensions.SameRevisions(c.extensions.Snapshot()) ||
 		(r.Method == "quicklinks.list" || r.Method == "snippets.list") && snap.Library != now.Library {
 		return zero, command.ErrDenied
 	}

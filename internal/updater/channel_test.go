@@ -65,3 +65,52 @@ func TestPreviewChannel(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestUpgradeSequence(t *testing.T) {
+	versions := []string{"0.1.10", "0.2.0-alpha.2", "0.2.0-alpha.10", "0.2.0-beta.1", "0.2.0-rc.1", "0.2.0"}
+	for i, from := range versions {
+		t.Run(from, func(t *testing.T) {
+			upto := min(len(versions), i+2)
+			var list []GitHubRelease
+			for _, v := range versions[:upto] {
+				list = append(list, previewRelease(v))
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/releases/latest" {
+					latest := list[0]
+					if !list[upto-1].Prerelease {
+						latest = list[upto-1]
+					}
+					json.NewEncoder(w).Encode(latest)
+					return
+				}
+				json.NewEncoder(w).Encode(list)
+			}))
+			defer server.Close()
+			c := New(Options{OS: "windows", Arch: "amd64", CurrentVersion: from, EndpointURL: server.URL + "/releases/latest"})
+			for _, on := range []bool{false, true, false} {
+				c.SetPreview(on)
+				r, ok, err := c.Check(t.Context(), "")
+				want := i+1 < len(versions) && (on || versions[i+1] == "0.2.0")
+				if err != nil || ok != want || ok && (r == nil || r.Version != versions[i+1]) {
+					t.Fatalf("preview=%v got %+v ok=%v err=%v", on, r, ok, err)
+				}
+			}
+		})
+	}
+}
+
+func TestArchPreviewRecipe(t *testing.T) {
+	const v = "0.2.0-rc.2"
+	r := previewRelease(v)
+	link := DefaultWebRepoURL + "/releases/download/v" + v + "/PKGBUILD"
+	r.Assets = append(r.Assets, GitHubAsset{Name: "PKGBUILD", BrowserDownloadURL: link, Size: 500})
+	c := New(Options{OS: "linux", Arch: "amd64", LinuxDistro: DistroArch})
+	if !c.candidate(r) || SelectInstallerAsset(r, "linux", "amd64", DistroArch).InstallHint != link {
+		t.Fatal("missing release-specific recipe")
+	}
+	r.Assets[len(r.Assets)-1].BrowserDownloadURL = "https://example.org/PKGBUILD"
+	if c.candidate(r) || SelectInstallerAsset(r, "linux", "amd64", DistroArch).InstallHint != "" {
+		t.Fatal("accepted unofficial recipe")
+	}
+}

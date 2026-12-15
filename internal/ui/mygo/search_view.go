@@ -100,7 +100,6 @@ func (l *LauncherUI) renderSearchView(c *ui.Context, uk uikit.Kit, kit controls.
 				// Reuse the same keyboard navigation and actions for recents and matches.
 				l.renderStableVirtualResultsList(c, uk, kit, mat, sem, loc)
 			})
-			l.previewPane(c, uk, loc)
 		})
 
 		// 6. Subtle bottom keyboard hints + resolved material & clean hotkey keycap
@@ -116,6 +115,18 @@ func (l *LauncherUI) renderSearchView(c *ui.Context, uk uikit.Kit, kit controls.
 	})
 }
 
+func themedSearchField(c *ui.Context, uk uikit.Kit, value *ui.Signal[string], options controls.SearchFieldOptions) *ui.TextInputElement {
+	frame := ui.Column().Style(style.Grow(1), style.MinWidth(0))
+	appearance := uk.ClipboardSearchAppearance(c)
+	appearance.Frame(frame)
+	var field *ui.TextInputElement
+	frame.Children(func() {
+		field = controls.SearchField(value, options, appearance.Field)
+		field.Element.Style(fieldType(c))
+	})
+	return field
+}
+
 func (l *LauncherUI) renderSearchInputRow(c *ui.Context, uk uikit.Kit, sem SemanticColors, loc i18n.Localizer) {
 	page := l.vm.Peek().CommandPage
 	placeholder := loc.T("search.placeholder")
@@ -123,28 +134,22 @@ func (l *LauncherUI) renderSearchInputRow(c *ui.Context, uk uikit.Kit, sem Seman
 		placeholder = loc.T("cmd.filter")
 	}
 	ui.Row().Key("search-field-wrap").Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Shrink(0), style.Gap(8)).Children(func() {
-		frame := ui.Column().Style(style.Grow(1), style.MinWidth(0))
-		appearance := uk.ClipboardSearchAppearance(c)
-		appearance.Frame(frame)
-		frame.Children(func() {
-			l.searchInput = controls.SearchField(l.queryText, controls.SearchFieldOptions{
-				Label: placeholder, Placeholder: placeholder, Focus: l.focusSearch, OnKey: l.handleSearchTextKey,
-				OnEdit: func(composing bool) {
-					l.composing.Store(composing)
-					vm := l.vm.Peek()
-					if composing || l.syncingQuery || vm == nil || vm.CommandPage != page || vm.ActiveView != appcore.ViewLauncher || vm.Surface != model.SurfaceSearch {
-						return
-					}
-					next := l.queryText.Peek()
-					if page {
-						next = "> " + next
-					}
-					if next != vm.RawQuery {
-						l.core.Dispatch(appcore.Action{Type: appcore.ActionSetQuery, Query: next})
-					}
-				},
-			}, appearance.Field)
+		l.searchInput = themedSearchField(c, uk, l.queryText, controls.SearchFieldOptions{
+			Label: placeholder, Placeholder: placeholder, Focus: l.focusSearch, OnKey: l.handleSearchTextKey,
+			OnEdit: func(composing bool) {
+				l.composing.Store(composing)
+				vm := l.vm.Peek()
+				if composing || l.syncingQuery || vm == nil || vm.CommandPage != page || vm.ActiveView != appcore.ViewLauncher || vm.Surface != model.SurfaceSearch {
+					return
+				}
+				next := l.queryText.Peek()
+				if page {
+					next = "> " + next
+				}
+				l.editQuery(appcore.ActionSetQuery, next)
+			},
 		})
+		l.bindPreviewSpace(l.searchInput, l.queryText)
 		ui.Dynamic(func() {
 			if vm := l.vm.Get(); vm != nil && vm.CompactCollapsed() {
 				renderIconBtn("search-expand", svgChevronDown, loc.T("cmd.expand"), 32, c.Theme(), sem, false, false, false, func() {
@@ -907,6 +912,45 @@ func (l *LauncherUI) isAppPinned(appID string) bool {
 	return false
 }
 
+// Both the search list and Favorites use this row for selection, spacing,
+// hover, elevation and the accessible list-item role.
+func resultRow(key, title string, palette *ui.Theme, mat MaterialSpec, sem SemanticColors, isSelected func() bool) ui.Element {
+	return ui.Column().Key(key).
+		Role(ui.RoleListItem).
+		Label(title).
+		AccessSelected(isSelected).
+		Style(
+			style.Width(style.Percent(100)),
+			style.Padding(float32(mat.Tokens.Gap*2-8), float32(mat.Tokens.Padding)),
+			style.Gap(float32(mat.Tokens.Gap-4)),
+			style.Radius(mat.RowRadius),
+			style.BorderWidth(1),
+			style.Cursor(style.CursorPointer),
+			style.Dynamic(func() style.Attr {
+				if isSelected() {
+					return style.Of(
+						style.Background(sem.AccentSoft),
+						style.BorderColor(palette.Accent),
+						style.Hover(style.Background(sem.AccentSoft)),
+					)
+				}
+				if mat.SurfaceElevated.Blur > 0 {
+					return style.Of(
+						style.Background(mat.RowBg),
+						style.BorderColor(mat.RowBorder),
+						style.Shadow(mat.SurfaceElevated),
+						style.Hover(style.Background(mat.RowHoverBg)),
+					)
+				}
+				return style.Of(
+					style.Background(mat.RowBg),
+					style.BorderColor(mat.RowBorder),
+					style.Hover(style.Background(mat.RowHoverBg)),
+				)
+			}),
+		)
+}
+
 func (l *LauncherUI) renderResultRowCard(c *ui.Context, uk uikit.Kit, kit controls.Kit, palette *ui.Theme, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, item model.SearchItem) {
 	var pressMods ui.Modifiers
 	rightClickOpen := l.contextMenuSignal("rc:" + item.ResultID)
@@ -919,40 +963,7 @@ func (l *LauncherUI) renderResultRowCard(c *ui.Context, uk uikit.Kit, kit contro
 	ui.Box().Key("row-wrap-"+item.ResultID).
 		Style(style.Width(style.Percent(100)), style.Padding(1, 2)).
 		Children(func() {
-			rowEl := ui.Column().Key("row-"+item.ResultID).
-				Role(ui.RoleListItem).
-				Label(item.DisplayName).
-				AccessSelected(isSelected).
-				Style(
-					style.Width(style.Percent(100)),
-					style.Padding(float32(mat.Tokens.Gap*2-8), float32(mat.Tokens.Padding)),
-					style.Gap(float32(mat.Tokens.Gap-4)),
-					style.Radius(mat.RowRadius),
-					style.BorderWidth(1),
-					style.Cursor(style.CursorPointer),
-					style.Dynamic(func() style.Attr {
-						if isSelected() {
-							return style.Of(
-								style.Background(sem.AccentSoft),
-								style.BorderColor(palette.Accent),
-								style.Hover(style.Background(sem.AccentSoft)),
-							)
-						}
-						if mat.SurfaceElevated.Blur > 0 {
-							return style.Of(
-								style.Background(mat.RowBg),
-								style.BorderColor(mat.RowBorder),
-								style.Shadow(mat.SurfaceElevated),
-								style.Hover(style.Background(mat.RowHoverBg)),
-							)
-						}
-						return style.Of(
-							style.Background(mat.RowBg),
-							style.BorderColor(mat.RowBorder),
-							style.Hover(style.Background(mat.RowHoverBg)),
-						)
-					}),
-				).
+			rowEl := resultRow("row-"+item.ResultID, item.DisplayName, palette, mat, sem, isSelected).
 				OnHover(func(in bool) {
 					if in {
 						if l.hoveredResultID.Peek() != item.ResultID {
@@ -970,6 +981,7 @@ func (l *LauncherUI) renderResultRowCard(c *ui.Context, uk uikit.Kit, kit contro
 						l.core.Dispatch(appcore.Action{Type: appcore.ActionFileSelect, ResultID: item.ResultID, Range: mods&ui.Shift != 0, Additive: mods&ui.Ctrl != 0})
 						return
 					}
+					l.searchBrowsing = true
 					if vm != nil && vm.SelectedResultID == item.ResultID {
 						act := model.ActionOpen
 						if item.Kind == model.ItemKindApp {
@@ -1304,7 +1316,7 @@ func (l *LauncherUI) renderSearchFooter(palette *ui.Theme, sem SemanticColors, m
 			style.Gap(12),
 			style.Shrink(0),
 		).Children(func() {
-		hints := []string{loc.T("shortcut.hint.enter")}
+		hints := []string{loc.T("shortcut.hint.enter"), loc.T("prv.space")}
 		if vm.CommandMode {
 			hints = append(hints, loc.T("cmd.hint"))
 		} else {

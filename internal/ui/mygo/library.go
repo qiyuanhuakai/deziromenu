@@ -13,6 +13,7 @@ import (
 )
 
 type libraryDraft struct {
+	favoriteNavigation
 	template                     *templateDraft
 	page, revision, kind         string
 	category                     *ui.Signal[string]
@@ -46,7 +47,10 @@ func (l *LauncherUI) libraryDialog(c *ui.Context, uk uikit.Kit, loc i18n.Localiz
 		l.libraryDraft = f
 	}
 	if sheet.BodyLoaded && !f.template.loaded {
-		f.template.body.Set(sheet.Body)
+		// An existing snippet has no text area until its body arrives. Bind
+		// that first mount to a new signal, without mutating reactive state
+		// during layout or resetting edits on subsequent snapshots.
+		f.template.body = ui.NewSignal(sheet.Body)
 		f.template.loaded = true
 	}
 	palette := c.Theme()
@@ -63,7 +67,8 @@ func (l *LauncherUI) libraryDialog(c *ui.Context, uk uikit.Kit, loc i18n.Localiz
 			ui.Row().Style(style.Gap(6), style.Width(style.Percent(100)), style.Wrap(true)).Children(func() {
 				ui.Box().Style(style.Grow(1))
 				secondary(c, loc.T("modal.cancel"), false).OnClick(func() { open.Set(false) })
-				primary(c, loc.T("modal.save"), vm.LibraryBusy).Key("library-submit").OnClick(func() {
+				waitingForBody := e.Kind == library.Snippet && e.ID != "" && !sheet.BodyLoaded
+				primary(c, loc.T("modal.save"), vm.LibraryBusy || waitingForBody).Key("library-submit").OnClick(func() {
 					if vm.LibraryBusy {
 						return
 					}

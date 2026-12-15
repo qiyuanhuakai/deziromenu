@@ -112,6 +112,8 @@ type LauncherUI struct {
 
 	// Launchpad multi-select batch hide, drag-drop folders & unified filter state
 	lpMultiSelect     *ui.Signal[bool]
+	lpCursor          *ui.Signal[string]
+	searchBrowsing    bool
 	lpSelectedIDs     *ui.Signal[*map[string]bool]
 	lpFilterModeSig   *ui.Signal[string]
 	lpHoverDropKey    *ui.Signal[string]
@@ -232,23 +234,24 @@ type LauncherUI struct {
 	lastThemeKey               string
 
 	// Subscription & icon loading state
-	mu                 sync.Mutex
-	uiCtx              *ui.Context
-	lastRev            uint64
-	lastStructuralRev  uint64
-	vmInitialized      bool
-	lastHideSeq        uint64
-	unsub              func()
-	iconCtx            context.Context
-	iconCancel         context.CancelFunc
-	iconSlots          chan struct{}
-	prefetchSlot       chan struct{}
-	visibleRequests    map[string]bool
-	iconRefreshPending atomic.Bool
-	failedIcons        map[string]time.Time
-	loadingIcons       map[string]context.Context
-	syncingQuery       bool
-	syncingLP          bool
+	mu                        sync.Mutex
+	uiCtx                     *ui.Context
+	lastRev                   uint64
+	lastStructuralRev         uint64
+	vmInitialized             bool
+	lastHideSeq               uint64
+	unsub                     func()
+	iconCtx                   context.Context
+	iconCancel                context.CancelFunc
+	iconSlots                 chan struct{}
+	prefetchSlot              chan struct{}
+	visibleRequests           map[string]bool
+	iconRefreshPending        atomic.Bool
+	failedIcons               map[string]time.Time
+	loadingIcons              map[string]context.Context
+	searchEdit, launchpadEdit uint64
+	syncingQuery              bool
+	syncingLP                 bool
 }
 
 func textureBudget(vm appcore.ViewModel) int64 {
@@ -341,6 +344,7 @@ func NewLauncherUI(core *appcore.Core, hooks HostHooks) *LauncherUI {
 		searchStatusSig:     ui.NewSignal(searchStatusFromVM(initial)),
 		sourceStatusSig:     ui.NewSignal(&emptySourceStatuses),
 		toastSig:            ui.NewSignal(toastFromVM(initial)),
+		lpCursor:            ui.NewSignal(""),
 		lpMultiSelect:       ui.NewSignal(false),
 		lpSelectedIDs:       ui.NewSignal(&emptySel1),
 		lpFilterModeSig:     ui.NewSignal("all"),
@@ -565,6 +569,8 @@ func (l *LauncherUI) ReleaseHiddenResources() {
 	// The hidden subscriber intentionally skips subsequent snapshots, so
 	// it cannot release an old preview, form or command argument for us.
 	l.pendingView.Store(nil)
+	l.lpCursor.Set("")
+	l.searchBrowsing = false
 	l.previewSig.Set(nil)
 	l.extensionDraft = nil
 	l.libraryDraft, l.libraryList = nil, nil
@@ -652,7 +658,7 @@ func (l *LauncherUI) HasActiveOverlay() bool {
 	if snap.WindowPinned || snap.RecordingHotkeySurface != "" || snap.RecordingShortcutID != "" {
 		return true
 	}
-	if snap.Modal != appcore.ModalNone || snap.Launchpad.OpenFolderID != "" {
+	if snap.Modal != appcore.ModalNone || snap.Launchpad.OpenFolderID != "" || snap.Preview != nil {
 		return true
 	}
 	if snap.ActiveView != appcore.ViewLauncher {
@@ -762,7 +768,7 @@ func (l *LauncherUI) Render() {
 	// a dialog. When unbound, MyGo routes paging to the text editor.
 	ui.Dynamic(func() {
 		vm := l.vm.Get()
-		if vm != nil && vm.ActiveView == appcore.ViewLauncher && vm.Modal == appcore.ModalNone && vm.Launchpad.OpenFolderID == "" && !l.aliasModalOpen.Get() && !l.contextMenuSignal("actions").Get() {
+		if vm != nil && (vm.ActiveView == appcore.ViewLauncher || vm.ActiveView == appcore.ViewLibrary) && vm.Modal == appcore.ModalNone && vm.Preview == nil && (vm.Launchpad.OpenFolderID == "" || !l.folderRenaming.Get()) && !l.aliasModalOpen.Get() && !l.contextMenuSignal("actions").Get() {
 			l.registerPagingShortcuts()
 		}
 	})
@@ -771,7 +777,7 @@ func (l *LauncherUI) Render() {
 	// retains its normal focus traversal, including dialogs and settings.
 	ui.Dynamic(func() {
 		vm := l.vm.Get()
-		if vm == nil || vm.ActiveView != appcore.ViewLauncher || vm.Config.Appearance.TabFocusNavigation || vm.Modal != appcore.ModalNone || vm.Launchpad.OpenFolderID != "" || l.aliasModalOpen.Get() || l.contextMenuSignal("actions").Get() {
+		if vm == nil || vm.ActiveView != appcore.ViewLauncher || vm.Config.Appearance.TabFocusNavigation || vm.Preview != nil || vm.Modal != appcore.ModalNone || vm.Launchpad.OpenFolderID != "" || l.aliasModalOpen.Get() || l.contextMenuSignal("actions").Get() {
 			return
 		}
 		ui.Shortcut(0, ui.KeyTab, func() {
@@ -829,6 +835,11 @@ func (l *LauncherUI) Render() {
 				return mat.CanvasBgForOpacity(l.setOpacityPctSig.Get() / 100.0)
 			}),
 			style.TextColor(palette.Text),
+			mat.underlay(c, func() bool {
+				v := l.vm.Get()
+				return v != nil && (v.Preview != nil || v.Modal != appcore.ModalNone || l.aliasModalOpen.Get() ||
+					v.ActiveView == appcore.ViewLauncher && v.Surface == model.SurfaceLaunchpad && v.Launchpad.OpenFolderID != "")
+			}),
 			style.Font(mat.FontStack),
 			style.FontSize(float32(mat.Tokens.FontSize)),
 			style.Overflow(style.Clip),
@@ -873,7 +884,7 @@ func (l *LauncherUI) Render() {
 				).Children(func() {
 				switch vm.ActiveView {
 				case appcore.ViewLibrary:
-					l.renderLibraryPage(c, uk, sem, loc)
+					l.renderLibraryPage(c, uk, mat, sem, loc)
 				case appcore.ViewSettings:
 					// Settings keeps its ScrollView & Rail STABLE across vm updates -> ZERO scroll jump!
 					l.renderSettingsView(c, uk, kit, mat, sem, loc)
@@ -895,13 +906,7 @@ func (l *LauncherUI) Render() {
 					})
 				default:
 					if vm.Surface == model.SurfaceLaunchpad {
-						ui.Dynamic(func() {
-							cur := l.vm.Get()
-							if cur == nil {
-								return
-							}
-							l.renderLaunchpadView(c, uk, kit, mat, sem, loc, *cur)
-						})
+						l.renderLaunchpadView(c, uk, mat, sem, loc)
 					} else {
 						// Search mounts patterns.VirtualList ONCE (NEVER torn down on ActionSelectResult or hover!)
 						l.renderSearchView(c, uk, kit, mat, sem, loc)
@@ -919,12 +924,14 @@ func (l *LauncherUI) Render() {
 				overlay.Opacity = cur.Opacity
 				l.overlayMaterial = overlay
 				l.renderModals(c, uk, kit, overlay, sem, loc, *cur)
-				l.renderAliasModal(c, uk, kit, sem, loc)
+				l.renderAliasModal(c, uk, loc)
 				l.renderActions(c, uk, loc, *cur)
 				if cur.Modal == appcore.ModalNone && cur.Surface == model.SurfaceLaunchpad && cur.ActiveView == appcore.ViewLauncher {
 					l.renderFolderOverlay(c, uk, overlay, sem, loc, *cur)
 				}
 			})
+
+			l.previewViewer(c, uk, mat, sem, loc)
 
 			// 4. Leaf Toast overlay (reads ONLY l.toastSig so toast pop/dismiss NEVER tears down modals/menus!)
 			ui.Dynamic(func() {
@@ -1077,14 +1084,14 @@ func (l *LauncherUI) applySnapshotOnUI(snap appcore.ViewModel) {
 	if snap.CommandPage {
 		text = strings.TrimPrefix(text, "> ")
 	}
-	if text != l.queryText.Peek() && !l.composing.Load() {
+	if snap.SearchEdit >= l.searchEdit && text != l.queryText.Peek() && !l.composing.Load() {
 		l.syncingQuery = true
 		l.queryText.Set(text)
 		l.syncingQuery = false
 	}
 
 	// Sync Launchpad filter input
-	if snap.Launchpad.FilterQuery != l.lpFilterText.Peek() && !l.composing.Load() {
+	if snap.LaunchpadEdit >= l.launchpadEdit && snap.Launchpad.FilterQuery != l.lpFilterText.Peek() && !l.composing.Load() {
 		l.syncingLP = true
 		l.lpFilterText.Set(snap.Launchpad.FilterQuery)
 		l.syncingLP = false
@@ -1237,6 +1244,7 @@ func (l *LauncherUI) applySnapshotOnUI(snap appcore.ViewModel) {
 	if cp.Modal != appcore.ModalLibrary {
 		l.libraryDraft = l.libraryList
 	}
+	l.syncNavigation(previous, &cp)
 	l.previewSig.Set(cp.Preview)
 	l.vm.Set(&cp)
 	l.vmStructuralSets.Add(1)
@@ -1377,6 +1385,7 @@ func (l *LauncherUI) syncSettingsSignalsFromVM(vm appcore.ViewModel) {
 }
 
 func (l *LauncherUI) focusSearchAndSelect() {
+	l.searchBrowsing = false
 	l.focusSearch.Set(true)
 	if l.searchInput != nil {
 		l.searchInput.Focus()
@@ -1385,45 +1394,6 @@ func (l *LauncherUI) focusSearchAndSelect() {
 			l.searchInput.SetTextSelection(0, len([]rune(txt)))
 		}
 	}
-}
-
-func (l *LauncherUI) registerPagingShortcuts() {
-	// Launchpad instant paging via Left/Right/PageUp/PageDown + Search PageUp/PageDown
-	ui.Shortcut(0, ui.KeyPageUp, func() {
-		vm := l.vm.Peek()
-		if vm == nil || vm.ActiveView != appcore.ViewLauncher || vm.Modal != appcore.ModalNone || l.composing.Load() || l.dialogDepth.Load() > 0 || l.HasOpenContextMenu() {
-			return
-		}
-		if vm.Surface == model.SurfaceLaunchpad {
-			l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPage, MoveDelta: -1})
-		} else if vm.ActiveView == appcore.ViewLauncher && len(vm.FlatResults) > 0 {
-			l.keyboardScrollPending.Store(true)
-			l.core.Dispatch(appcore.Action{Type: appcore.ActionMoveSelection, MoveDelta: -6})
-		}
-	})
-	ui.Shortcut(0, ui.KeyPageDown, func() {
-		vm := l.vm.Peek()
-		if vm == nil || vm.ActiveView != appcore.ViewLauncher || vm.Modal != appcore.ModalNone || l.composing.Load() || l.dialogDepth.Load() > 0 || l.HasOpenContextMenu() {
-			return
-		}
-		if vm.Surface == model.SurfaceLaunchpad {
-			l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPage, MoveDelta: 1})
-		} else if vm.ActiveView == appcore.ViewLauncher && len(vm.FlatResults) > 0 {
-			l.keyboardScrollPending.Store(true)
-			l.core.Dispatch(appcore.Action{Type: appcore.ActionMoveSelection, MoveDelta: 6})
-		}
-	})
-	ui.Shortcut(0, ui.KeyLeft, func() {
-		if !l.composing.Load() && l.dialogDepth.Load() == 0 && !l.HasOpenContextMenu() && l.vm.Peek().ActiveView == appcore.ViewLauncher && l.vm.Peek().Modal == appcore.ModalNone && l.vm.Peek().Surface == model.SurfaceLaunchpad && strings.TrimSpace(l.lpFilterText.Peek()) == "" {
-			l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPage, MoveDelta: -1})
-		}
-	})
-	ui.Shortcut(0, ui.KeyRight, func() {
-		if !l.composing.Load() && l.dialogDepth.Load() == 0 && !l.HasOpenContextMenu() && l.vm.Peek().ActiveView == appcore.ViewLauncher && l.vm.Peek().Modal == appcore.ModalNone && l.vm.Peek().Surface == model.SurfaceLaunchpad && strings.TrimSpace(l.lpFilterText.Peek()) == "" {
-			l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPage, MoveDelta: 1})
-		}
-	})
-
 }
 
 func (l *LauncherUI) registerShortcuts() {
@@ -1513,14 +1483,12 @@ func (l *LauncherUI) dispatchConfiguredShortcut(shortcutID string) {
 	if vm == nil || vm.Modal != appcore.ModalNone {
 		return
 	}
-	if (vm.ActiveView != appcore.ViewLauncher || vm.CommandMode) && shortcutID != model.ShortcutOpenSettings && shortcutID != model.ShortcutTogglePin && shortcutID != model.ShortcutFocusSearch && shortcutID != model.ShortcutActions {
+	if (vm.ActiveView != appcore.ViewLauncher || vm.CommandMode) && shortcutID != model.ShortcutOpenSettings && shortcutID != model.ShortcutTogglePin && shortcutID != model.ShortcutFocusSearch && shortcutID != model.ShortcutActions && shortcutID != model.ShortcutPreview {
 		return
 	}
 	switch shortcutID {
 	case model.ShortcutPreview:
-		if vm.ActiveView == appcore.ViewLauncher && vm.Surface == model.SurfaceSearch && vm.Modal == appcore.ModalNone && !l.HasOpenContextMenu() {
-			l.core.Dispatch(appcore.Action{Type: appcore.ActionPreview, Enabled: vm.Preview == nil})
-		}
+		l.toggleViewer(vm)
 	case model.ShortcutActions:
 		if vm.ActiveView != appcore.ViewLauncher || vm.Surface != model.SurfaceSearch || vm.Modal != appcore.ModalNone || l.aliasModalOpen.Peek() {
 			return
@@ -1538,6 +1506,7 @@ func (l *LauncherUI) dispatchConfiguredShortcut(shortcutID string) {
 	case model.ShortcutFocusSearch:
 		if vm.ActiveView == appcore.ViewLibrary {
 			if f := l.libraryList; f != nil && f.filterInput != nil {
+				f.navigating = false
 				f.filterInput.Focus()
 				f.filterInput.SetTextSelection(0, len([]rune(f.filter.Peek())))
 			}
@@ -1547,6 +1516,7 @@ func (l *LauncherUI) dispatchConfiguredShortcut(shortcutID string) {
 			l.core.Dispatch(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewLauncher})
 		}
 		if vm.Surface == model.SurfaceLaunchpad {
+			l.lpCursor.Set("")
 			l.focusLP.Set(true)
 			if l.lpInput != nil {
 				l.lpInput.Focus()
@@ -1946,6 +1916,27 @@ func uiKeyToAcceleratorName(k ui.Key) string {
 	return ""
 }
 
+// Keep edits ordered independently of search jobs. A previous snapshot can
+// arrive between two keystrokes, even when the newer text is empty again.
+// QuerySequence cannot be used here because it also changes on refreshes.
+func (l *LauncherUI) editQuery(kind appcore.ActionType, text string) {
+	vm := l.vm.Peek()
+	seq, ack, current := &l.searchEdit, vm.SearchEdit, vm.RawQuery
+	if kind == appcore.ActionLaunchpadFilter {
+		seq, ack, current = &l.launchpadEdit, vm.LaunchpadEdit, vm.Launchpad.FilterQuery
+	}
+	if ack >= *seq && current == text {
+		return
+	}
+	*seq = max(*seq, ack) + 1
+	if kind == appcore.ActionLaunchpadFilter {
+		l.lpCursor.Set("")
+	} else {
+		l.searchBrowsing = false
+	}
+	l.core.Dispatch(appcore.Action{Type: kind, Query: text, EditSequence: *seq})
+}
+
 // handleSearchTextKey handles navigation & configurable shortcuts inside the SearchField.
 // CRITICAL (Spec QRY-006 / AC-UX-01): NEVER hijack keys during active IME composition!
 func (l *LauncherUI) handleSearchTextKey(k ui.TextKey) bool {
@@ -1969,22 +1960,13 @@ func (l *LauncherUI) handleSearchTextKey(k ui.TextKey) bool {
 		}
 	}
 	switch k.Key {
-	case ui.KeyDown:
-		l.keyboardScrollPending.Store(true)
-		l.core.Dispatch(appcore.Action{Type: appcore.ActionMoveSelection, MoveDelta: 1})
-		return true
-	case ui.KeyUp:
-		l.keyboardScrollPending.Store(true)
-		l.core.Dispatch(appcore.Action{Type: appcore.ActionMoveSelection, MoveDelta: -1})
-		return true
-	case ui.KeyPageDown:
-		l.keyboardScrollPending.Store(true)
-		l.core.Dispatch(appcore.Action{Type: appcore.ActionMoveSelection, MoveDelta: 6})
-		return true
-	case ui.KeyPageUp:
-		l.keyboardScrollPending.Store(true)
-		l.core.Dispatch(appcore.Action{Type: appcore.ActionMoveSelection, MoveDelta: -6})
-		return true
+	case ui.KeyLeft, ui.KeyRight:
+		if k.Mods != 0 || !l.searchBrowsing && l.queryText.Peek() != "" {
+			return false
+		}
+		return l.browse(k.Key)
+	case ui.KeyUp, ui.KeyDown, ui.KeyPageDown, ui.KeyPageUp:
+		return k.Mods == 0 && l.browse(k.Key)
 	case ui.KeyHome:
 		if snap := l.vm.Peek(); snap != nil && len(snap.FlatResults) > 0 && k.Mods == 0 && strings.TrimSpace(l.queryText.Peek()) == "" {
 			l.keyboardScrollPending.Store(true)
@@ -2021,46 +2003,40 @@ func (l *LauncherUI) handleLaunchpadTextKey(k ui.TextKey) bool {
 		return false
 	}
 	snap := l.vm.Peek()
-	if snap.Launchpad.OpenFolderID != "" || snap.Modal != appcore.ModalNone {
+	if snap.Modal != appcore.ModalNone {
 		if k.Key == ui.KeyEscape {
 			l.handleEscape()
 			return true
 		}
 		return k.Key == ui.KeyPageDown || k.Key == ui.KeyPageUp || k.Key == ui.KeyEnter
 	}
+	if k.Mods != 0 {
+		return l.tryDispatchActionShortcut(k.Mods, k.Key)
+	}
 	switch k.Key {
 	case ui.KeyEscape:
+		if snap.Preview != nil || snap.Launchpad.OpenFolderID != "" {
+			l.handleEscape()
+			return true
+		}
 		if l.lpMultiSelect.Peek() {
 			l.ToggleLaunchpadMultiSelect(false)
 			return true
 		}
 		if strings.TrimSpace(l.lpFilterText.Peek()) != "" {
 			l.lpFilterText.Set("")
-			l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadFilter, Query: ""})
+			l.editQuery(appcore.ActionLaunchpadFilter, "")
 			return true
 		}
 		l.handleEscape()
 		return true
-	case ui.KeyEnter:
-		if len(snap.Launchpad.GridItems) > 0 {
-			first := snap.Launchpad.GridItems[0]
-			if first.Folder != nil {
-				l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenLaunchpadFolder, FolderID: first.Folder.Folder.ID})
-			} else if first.App != nil {
-				l.core.Dispatch(appcore.Action{Type: appcore.ActionInvokeItem, ResultID: first.App.SearchItem.ResultID, ItemAction: model.ActionLaunch})
-			}
-			return true
+	case ui.KeyLeft, ui.KeyRight, ui.KeyHome, ui.KeyEnd:
+		if l.lpCursor.Peek() == "" && l.lpFilterText.Peek() != "" && snap.Launchpad.OpenFolderID == "" {
+			return false
 		}
-	case ui.KeyPageDown:
-		if snap.Launchpad.Page+1 < snap.Launchpad.TotalPages {
-			l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPage, MoveDelta: 1})
-			return true
-		}
-	case ui.KeyPageUp:
-		if snap.Launchpad.Page > 0 {
-			l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPage, MoveDelta: -1})
-			return true
-		}
+		return l.gridKey(k.Key)
+	case ui.KeyEnter, ui.KeyUp, ui.KeyDown, ui.KeyPageUp, ui.KeyPageDown:
+		return l.gridKey(k.Key)
 	}
 	return false
 }
@@ -2105,7 +2081,7 @@ func (l *LauncherUI) handleEscape() {
 	}
 	if snap.ActiveView == appcore.ViewLauncher && snap.Surface != model.SurfaceLaunchpad && strings.TrimSpace(snap.RawQuery) != "" {
 		l.queryText.Set("")
-		l.core.Dispatch(appcore.Action{Type: appcore.ActionSetQuery, Query: ""})
+		l.editQuery(appcore.ActionSetQuery, "")
 		return
 	}
 	if l.hooks.OnHidePanel != nil && !snap.WindowPinned {
@@ -2156,10 +2132,13 @@ func (l *LauncherUI) buildItemContextActions(loc i18n.Localizer, item model.Sear
 			},
 		})
 	}
+	// A declarative previewer uses the same viewer as Space. Give it
+	// the existing preview slot so installing it never duplicates the row.
+	previewIndex := len(actions)
+	actions = append(actions, uikit.MenuAction{Label: loc.T("shortcut.preview"), Run: func() {
+		l.core.Dispatch(appcore.Action{Type: appcore.ActionPreview, Enabled: true, ResultID: item.ResultID, ItemAction: model.ActionOpen})
+	}})
 	if item.Kind == model.ItemKindFile || item.Kind == model.ItemKindFolder || item.Kind == model.ItemKindContentHit {
-		actions = append(actions, uikit.MenuAction{Label: loc.T("shortcut.preview"), Run: func() {
-			l.core.Dispatch(appcore.Action{Type: appcore.ActionPreview, Enabled: true, ResultID: item.ResultID})
-		}})
 		actions = append(actions, uikit.MenuAction{Label: loc.T("files.copy"), Run: func() { l.dispatchItemAction(item, model.ActionCopyFiles, false) }})
 		label := loc.T("dir.parent")
 		if item.Kind == model.ItemKindFolder {
@@ -2195,13 +2174,20 @@ func (l *LauncherUI) buildItemContextActions(loc i18n.Localizer, item model.Sear
 			if choice.Preview {
 				label = loc.T("shortcut.preview") + "  ·  " + label
 			}
-			actions = append(actions, uikit.MenuAction{Label: label, Run: func() {
-				kind := appcore.ActionExtension
+			action := uikit.MenuAction{Label: label, Run: func() {
+				a := appcore.Action{Type: appcore.ActionExtension, ResultID: item.ResultID, Enabled: true, Extension: appcore.ExtensionAction{Op: "context", ID: choice.ID, Revision: choice.Revision, ItemID: item.ResultID}}
 				if choice.Preview {
-					kind = appcore.ActionPreview
+					a.Type = appcore.ActionPreview
+					a.ItemAction = model.ActionOpen
 				}
-				l.core.Dispatch(appcore.Action{Type: kind, ResultID: item.ResultID, Enabled: true, Extension: appcore.ExtensionAction{Op: "context", ID: choice.ID, Revision: choice.Revision, ItemID: item.ResultID}})
-			}})
+				l.core.Dispatch(a)
+			}}
+			if choice.Native {
+				action.Label = loc.T("builtin.text-preview")
+				actions[previewIndex] = action
+				continue
+			}
+			actions = append(actions, action)
 		}
 	}
 	return actions
@@ -2222,6 +2208,12 @@ func (l *LauncherUI) buildAppTileContextActions(loc i18n.Localizer, app appcore.
 					ResultID:   app.SearchItem.ResultID,
 					ItemAction: model.ActionLaunch,
 				})
+			},
+		}, {
+			Label: loc.T("shortcut.preview"),
+			Run: func() {
+				l.lpCursor.Set(app.SearchItem.ResultID)
+				l.core.Dispatch(appcore.Action{Type: appcore.ActionPreview, Enabled: true, ResultID: app.SearchItem.ResultID})
 			},
 		},
 		{

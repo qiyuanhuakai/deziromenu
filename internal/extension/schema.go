@@ -40,19 +40,31 @@ func Schema() map[string]any {
 			kind = constant("query")
 		case "previewers":
 			kind = constant("view")
-			required = append(required, "extensions")
+			required = []string{"id", "title", "kind"}
 			n = 0
 		case "result_actions":
 			kind = constant("action")
 			required = append(required, "kinds")
 		}
-		defs[name] = record(obj{
-			"id": ident, "title": obj{"type": "string", "minLength": 1, "maxLength": 384}, "handler": ident, "kind": kind,
+		var renderer any = false
+		if name == "previewers" {
+			renderer = constant("native")
+		}
+		def := record(obj{
+			"renderer": renderer,
+			"id":       ident, "title": obj{"type": "string", "minLength": 1, "maxLength": 384}, "handler": ident, "kind": kind,
 			"subtitle": text, "icon_ref": text, "args": array(ref("argument"), n, false), "keywords": array(text, 32, false), "aliases": array(text, 12, false),
 			"kinds":      array(one("app", "file", "folder", "content_hit"), 6, name == "result_actions"),
 			"extensions": array(obj{"type": "string", "pattern": fileExt.String()}, 32, name == "previewers"),
 			"expose":     array(one("ui", "cli", "mcp"), 3, false),
 		}, required...)
+		if name == "previewers" {
+			def["oneOf"] = []obj{
+				{"required": []string{"handler", "extensions"}, "not": obj{"required": []string{"renderer"}}},
+				{"required": []string{"renderer", "kinds"}, "not": obj{"required": []string{"handler"}}, "properties": obj{"kinds": obj{"minItems": 1}, "expose": obj{"maxItems": 0}}},
+			}
+		}
+		defs[name] = def
 	}
 	props := obj{
 		"id":   obj{"type": "string", "pattern": "^[a-z0-9_-]+([.][a-z0-9_-]+)+$", "maxLength": 104, "not": obj{"pattern": "^(core|user|script|plugin)[.]"}},

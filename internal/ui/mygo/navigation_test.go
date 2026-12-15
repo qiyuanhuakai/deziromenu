@@ -162,6 +162,22 @@ func TestFavoritesGuidedCreationAndPin(t *testing.T) {
 			wait("pinned", func() bool { return vm().Library.Entries[0].Pinned })
 			click("action.edit")
 			wait("editor reopened", func() bool { return vm().Modal == appcore.ModalLibrary })
+			if kind == library.Snippet {
+				wait("snippet loaded", func() bool {
+					f := l.libraryDraft
+					return f != nil && f.template != nil && f.template.loaded && vm().LibrarySheet.BodyLoaded
+				})
+				body := l.libraryDraft.template.body
+				if body.Peek() == "" || body.Peek() != vm().LibrarySheet.Body {
+					t.Fatal("missing saved snippet body")
+				}
+				body.Set("unsaved text")
+				l.applySnapshotOnUI(core.Snapshot())
+				tt.Frame()
+				if l.libraryDraft.template.body.Peek() != "unsaved text" {
+					t.Fatal("snapshot overwrote a local edit")
+				}
+			}
 			click("modal.cancel")
 			wait("same filter after closing", func() bool {
 				return vm().Modal == appcore.ModalNone && l.libraryDraft != nil && l.libraryDraft.filter.Peek() == alias

@@ -54,7 +54,7 @@ func (m *Manager) Run(ctx context.Context, inv Invocation, host Host) (command.O
 	if !ok || i.Revision != inv.Revision {
 		return zero, command.ErrStale
 	}
-	if !i.Descriptor(c).Visible(inv.Caller) {
+	if c.Renderer != "" || !i.Descriptor(c).Visible(inv.Caller) {
 		return zero, command.ErrDenied
 	}
 	has := func(group []Command) bool {

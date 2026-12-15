@@ -946,6 +946,12 @@ func (c *Core) handleActionLocked(a Action) error {
 		return nil
 
 	case ActionLaunchpadFilter:
+		if a.EditSequence != 0 {
+			if a.EditSequence <= c.vm.LaunchpadEdit {
+				return nil
+			}
+			c.vm.LaunchpadEdit = a.EditSequence
+		}
 		if c.vm.Launchpad.FilterQuery != a.Query {
 			c.vm.Launchpad.FilterQuery = a.Query
 			c.vm.Launchpad.Page = 0
@@ -1191,6 +1197,12 @@ func (c *Core) handleActionLocked(a Action) error {
 	case ActionCommandMode:
 		return c.switchCommandPageLocked()
 	case ActionSetQuery:
+		if a.EditSequence != 0 {
+			if a.EditSequence <= c.vm.SearchEdit {
+				return nil
+			}
+			c.vm.SearchEdit = a.EditSequence
+		}
 		// An explicit query (including CLI activation) starts a search.
 		// Refreshes from the index still stay suspended behind Favorites.
 		if c.vm.ActiveView == ViewLibrary {

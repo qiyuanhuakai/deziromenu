@@ -120,8 +120,12 @@ type ViewModel struct {
 	CommandResults   []model.SearchItem `json:"-"`
 	CompactExpanded  bool               `json:"compact_expanded,omitempty"`
 	// Query & Scope State
-	Scope             model.SearchScope  `json:"scope"`
-	ScopeSubtitle     string             `json:"scope_subtitle,omitempty"`
+	Scope         model.SearchScope `json:"scope"`
+	ScopeSubtitle string            `json:"scope_subtitle,omitempty"`
+	// Local acknowledgements for the two independently edited fields.
+	// Background snapshots must never roll back an unacknowledged edit.
+	SearchEdit        uint64             `json:"-"`
+	LaunchpadEdit     uint64             `json:"-"`
 	RawQuery          string             `json:"raw_query"`
 	QuerySequence     uint64             `json:"query_sequence"`
 	ParsedQuery       model.QueryAST     `json:"parsed_query"`
@@ -416,6 +420,7 @@ type Action struct {
 
 	// Query / Scope / Filters / Selection
 	Query            string
+	EditSequence     uint64
 	Scope            model.SearchScope
 	CycleDelta       int
 	FilterChips      model.QueryFilters

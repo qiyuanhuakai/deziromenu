@@ -16,7 +16,7 @@ import (
 // Results, snippets and file contents never pass through the matching phase.
 type ExtensionItemAction struct {
 	ID, Revision, Plugin, Title string
-	Preview                     bool
+	Preview, Native             bool
 }
 
 func ExtensionItems(cat *extension.Catalog, it model.SearchItem) []ExtensionItemAction {
@@ -41,14 +41,14 @@ func ExtensionItems(cat *extension.Catalog, it model.SearchItem) []ExtensionItem
 				if !d.Visible(command.UI) {
 					continue
 				}
-				actions = append(actions, ExtensionItemAction{d.ID, d.Revision, i.Manifest.ID, cmd.Title, preview})
+				actions = append(actions, ExtensionItemAction{ID: d.ID, Revision: d.Revision, Plugin: i.Manifest.ID, Title: cmd.Title, Preview: preview, Native: cmd.Renderer == "native"})
 			}
 		}
 	}
 	return actions
 }
 func matchesItem(cmd extension.Command, preview bool, it model.SearchItem) bool {
-	if preview && it.Kind != model.ItemKindFile && it.Kind != model.ItemKindContentHit {
+	if preview && cmd.Renderer != "native" && it.Kind != model.ItemKindFile && it.Kind != model.ItemKindContentHit {
 		return false
 	}
 	if len(cmd.Kinds) > 0 && !slices.Contains(cmd.Kinds, string(it.Kind)) {
@@ -60,22 +60,22 @@ func matchesItem(cmd extension.Command, preview bool, it model.SearchItem) bool 
 	return true
 }
 
-func (c *Core) itemExtensionLocked(a ExtensionAction, it model.SearchItem, preview bool) (extension.Installed, command.Descriptor, error) {
+func (c *Core) itemExtensionLocked(a ExtensionAction, it model.SearchItem, preview bool) (extension.Installed, extension.Command, error) {
 	var zero extension.Installed
-	var desc command.Descriptor
+	var empty extension.Command
 	if c.panelHidden || c.opts.ElevatedHost || c.vm.ActiveView != ViewLauncher || c.vm.Surface != model.SurfaceSearch || it.ResultID == "" {
-		return zero, desc, command.ErrDenied
+		return zero, empty, command.ErrDenied
 	}
 	cat := c.extensions.Snapshot()
 	for _, choice := range ExtensionItems(cat, it) {
 		if choice.ID == a.ID && choice.Revision == a.Revision && choice.Preview == preview {
 			i, cmd, ok := cat.Lookup(a.ID)
 			if ok {
-				return i, i.Descriptor(cmd), nil
+				return i, cmd, nil
 			}
 		}
 	}
-	return zero, desc, command.ErrStale
+	return zero, empty, command.ErrStale
 }
 
 func (c *Core) openResultActionLocked(a ExtensionAction) error {
@@ -83,12 +83,13 @@ func (c *Core) openResultActionLocked(a ExtensionAction) error {
 	if !ok {
 		return command.ErrStale
 	}
-	i, d, err := c.itemExtensionLocked(a, it, false)
+	i, cmd, err := c.itemExtensionLocked(a, it, false)
 	if err != nil {
 		return err
 	}
 	c.cancelPreviewLocked()
 	c.cancelCommandLocked()
+	d := i.Descriptor(cmd)
 	s := &ExtensionSheet{Page: "invoke", Plugin: i, Descriptor: d, target: &it}
 	c.showExtensionLocked(s)
 	if len(d.Args) == 0 {

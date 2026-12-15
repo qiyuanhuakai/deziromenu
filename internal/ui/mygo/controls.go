@@ -11,6 +11,12 @@ func controlHeight(p *ui.Theme) float32 {
 	return max(30, p.FontSize+12+p.Spacing)
 }
 
+// Single-line preset fields reserve vertical padding for their default
+// size. Let the native text editor center larger glyphs in the same frame.
+func fieldType(c *ui.Context) style.Attr {
+	return style.Of(style.FontSize(func() float32 { return c.Theme().FontSize }), style.PaddingTop(0), style.PaddingBottom(0))
+}
+
 func secondary(c *ui.Context, label string, disabled bool) ui.Element {
 	return textButton(c, label, disabled, false, false)
 }

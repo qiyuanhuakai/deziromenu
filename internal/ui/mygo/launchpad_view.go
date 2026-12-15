@@ -231,73 +231,10 @@ func (l *LauncherUI) applyLPFilterSelection(val string) {
 	})
 }
 
-// renderLaunchpadView renders the fixed, non-scrolling paged Launchpad tab inside the unified window (v0.1.4):
-// - ONE clean single-row control bar: wide auto-focused SearchField + atomic UnifiedFilter Select + 4 uniform 32x32 bordered icon buttons!
-// - Shorter configurable labels (default 12 chars) showing user Alias as primary Launchpad label!
-// - Alphabetically sorted Apps & Drag-and-Drop Folders (1x1 / 2x1 / 2x2) + iPadOS Tablet-style Folder Overlay!
-func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit controls.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
-	palette := c.Theme()
-	lp := vm.Launchpad
-	iconSize := vm.LaunchpadIconSize
-	if iconSize < 28 || iconSize > 64 {
-		iconSize = 40
-	}
-	labelMaxChars := vm.LaunchpadLabelMaxChars
-	if labelMaxChars < 6 || labelMaxChars > 28 {
-		labelMaxChars = 12
-	}
-	curW := l.winWidth.Get()
-	curH := l.winHeight.Get()
-	cols, maxRows, tileW, tileH := configuredGridDims(curW, curH, vm)
-	multiSelect := l.lpMultiSelect.Get()
-	selMap := *l.lpSelectedIDs.Get()
-
-	hasWSL := runtime.GOOS == "windows"
-	if !hasWSL {
-		for _, a := range vm.CatalogApps {
-			if a.Entry.Origin == model.AppOriginWSL {
-				hasWSL = true
-				break
-			}
-		}
-	}
-
-	// Build ONE unified filter dropdown options list (v0.1.5 REG-029: NO separate "手动" tab —
-	// manual apps live naturally inside Windows or WSL based on their target!).
-	filterOpts := []uikit.SelectOption{
-		{Value: "all", Label: loc.T("launchpad.category.all")},
-		{Value: "pinned", Label: loc.T("launchpad.category.pinned")},
-	}
-	if hasWSL {
-		filterOpts = append(filterOpts,
-			uikit.SelectOption{Value: "origin:" + string(model.AppOriginWindows), Label: loc.T("category.windows")},
-			uikit.SelectOption{Value: "origin:" + string(model.AppOriginWSL), Label: loc.T("category.wsl")},
-		)
-	}
-	for _, cat := range vm.Categories {
-		filterOpts = append(filterOpts, uikit.SelectOption{
-			Value: "cat:" + cat.ID,
-			Label: cat.Name,
-		})
-	}
-
-	// Unified top-level grid items (folders + ungrouped apps, already alphabetically sorted by AppCore!)
-	gridItems := lp.GridItems
-	if lp.Columns >= 3 && lp.Rows >= 2 {
-		// While a resize is in flight, never combine the old page with a
-		// new row count. AppCore publishes page and coordinates atomically.
-		cols, maxRows = lp.Columns, lp.Rows
-	}
-	// Keep page membership stable when selecting. Only the previews in
-	// multi-cell folders need a pixel estimate for their inner buttons.
-	heightBudget := curH - launchpadChrome
-	if multiSelect {
-		heightBudget -= 56
-	} else if len(pinnedShortcuts(vm)) > 0 {
-		heightBudget -= 44
-	}
-	tileH = max(float32(iconSize)+24, float32(heightBudget)/float32(maxRows)-6)
-
+// Keep the editor mounted through selection, icon loads, page changes
+// and previews. Replacing it underneath a dialog loses the caret and
+// breaks the toolkit's focus restoration when the dialog closes.
+func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer) {
 	ui.Column().Key("launchpad-surface").
 		Style(
 			style.Width(style.Percent(100)),
@@ -316,268 +253,337 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 				style.Shrink(0),
 			).Children(func() {
 			ui.Box().Key("lp-filter-wrap").Style(style.Grow(1), style.MinWidth(240)).Children(func() {
-				uk.ClipboardSearch(c, uikit.HeaderOptions{
-					Query:       l.lpFilterText,
+				l.lpInput = themedSearchField(c, uk, l.lpFilterText, controls.SearchFieldOptions{
+					Label:       loc.T("launchpad.search"),
 					Placeholder: loc.T("launchpad.search"),
-					FocusQuery:  l.focusLP,
-					OnQueryEdit: func(composing bool) {
+					Focus:       l.focusLP,
+					OnEdit: func(composing bool) {
 						l.composing.Store(composing)
 						if composing || l.syncingLP {
 							return
 						}
-						next := l.lpFilterText.Peek()
-						if next == l.vm.Peek().Launchpad.FilterQuery {
-							return
-						}
-						l.core.Dispatch(appcore.Action{
-							Type:  appcore.ActionLaunchpadFilter,
-							Query: next,
-						})
+						l.editQuery(appcore.ActionLaunchpadFilter, l.lpFilterText.Peek())
 					},
-					OnQueryKey: l.handleLaunchpadTextKey,
+					OnKey: l.handleLaunchpadTextKey,
 				})
+				l.bindPreviewSpace(l.lpInput, l.lpFilterText)
 			})
 
-			ui.Box().Key("lp-unified-filter").Style(style.Shrink(0)).Children(func() {
-				renderThemedSelect(c, uk, l.lpFilterModeSig, loc.T("launchpad.category.all"), filterOpts, 185, false)
-			})
-
-			// Authentic deziro-ui Liquid Glass uikit.IconButton toolbar controls (v0.1.5 REG-026: ZERO flat white boxes!)
-			ui.Row().Key("lp-toolbar-icons").Style(style.Align(style.Center), style.Gap(5), style.Shrink(0)).Children(func() {
-				uk.IconButton(c, "more", loc.T("launchpad.multiselect.toggle"), multiSelect, false).Key("lp-multi-toggle").OnClick(func() {
-					l.ToggleLaunchpadMultiSelect(!multiSelect)
-				})
-				uk.IconButton(c, "reveal", loc.T("hidden.title"), false, false).Key("lp-hidden-mgr").OnClick(func() {
-					l.hiddenFilterText.Set("")
-					l.hiddenOriginFilt.Set("")
-					empty := make(map[string]bool)
-					l.hiddenSelectedIDs.Set(&empty)
-					l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenModal, Modal: appcore.ModalHiddenApps})
-				})
-				uk.IconButton(c, "tag", loc.T("launchpad.manage_categories"), false, false).Key("lp-manage-cats").OnClick(func() {
-					l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenModal, Modal: appcore.ModalManageCategories})
-				})
-				uk.IconButton(c, "add", loc.T("launchpad.add_app"), false, false).Key("lp-add-app").OnClick(func() {
-					l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenModal, Modal: appcore.ModalAddApp})
-				})
-			})
-		})
-
-		if !multiSelect {
-			l.launchpadShortcuts(c, uk, loc, vm)
-		}
-		// 2. Slim Multi-Select Batch Action Bar (v0.1.5 REG-026: authentic deziro-ui Liquid Glass secondary buttons, uniform 32px!)
-		if multiSelect {
-			count := len(selMap)
-			ui.Row().Key("lp-multiselect-bar").
-				Style(
-					style.Width(style.Percent(100)),
-					style.Padding(6, 10),
-					style.Radius(8),
-					style.Background(sem.SurfaceAlt),
-					style.BorderWidth(1),
-					style.BorderColor(sem.Divider),
-					style.Align(style.Center),
-					style.Gap(8),
-					style.Shrink(0),
-				).Children(func() {
-				ui.Text(loc.T("launchpad.multiselect.toggle")).Style(
-					style.TextColor(palette.TextMuted),
-					style.FontSize(12),
-					style.FontWeight(style.Weight(500)),
-				)
-				ui.Box().Style(style.Grow(1))
-				secondary(c, loc.T("launchpad.multiselect.select_page"), false).Key("lp-batch-select-page").OnClick(func() {
-					next := make(map[string]bool, len(selMap)+len(lp.PageApps))
-					for k, v := range selMap {
-						next[k] = v
-					}
-					for _, a := range lp.PageApps {
-						next[a.Entry.AppID] = true
-					}
-					l.lpSelectedIDs.Set(&next)
-				})
-				if count > 0 {
-					primary(c, loc.Tf("launchpad.multiselect.hide_selected", count), false).Key("lp-batch-hide-selected").OnClick(func() {
-						ids := make([]string, 0, len(selMap))
-						for id, ok := range selMap {
-							if ok {
-								ids = append(ids, id)
-							}
-						}
-						if len(ids) > 0 {
-							l.core.Dispatch(appcore.Action{Type: appcore.ActionBatchHideApps, AppIDs: ids})
-						}
-						l.ToggleLaunchpadMultiSelect(false)
-					})
-				} else {
-					secondary(c, loc.Tf("launchpad.multiselect.hide_selected", count), true).Key("lp-batch-hide-selected")
+			ui.Dynamic(func() {
+				vm := l.vm.Get()
+				if vm == nil {
+					return
 				}
-				secondary(c, loc.T("launchpad.multiselect.cancel"), false).Key("lp-batch-cancel").OnClick(func() {
-					l.ToggleLaunchpadMultiSelect(false)
-				})
-			})
-		}
+				multiSelect := l.lpMultiSelect.Get()
+				hasWSL := runtime.GOOS == "windows"
+				if !hasWSL {
+					for _, a := range vm.CatalogApps {
+						if a.Entry.Origin == model.AppOriginWSL {
+							hasWSL = true
+							break
+						}
+					}
+				}
 
-		// 3. Fixed Non-Scrolling Viewport Grid (supports Apps + 1x1/2x1/2x2 Drag-and-Drop Folders + Wheel paging!)
-		pageBody := func() {
-			if vm.Modal == appcore.ModalHiddenApps {
-				ui.Box().Style(style.Grow(1))
-				return
-			}
-			if len(gridItems) == 0 {
-				ui.Column().Key("lp-empty").
-					Style(
-						style.Grow(1),
-						style.Width(style.Percent(100)),
-						style.Justify(style.Center),
-						style.Align(style.Center),
-						style.Gap(10),
-					).Children(func() {
-					ui.Icon(svgLaunchpad).Style(style.Width(32), style.Height(32), style.TextColor(palette.TextMuted.Alpha(0.5)))
-					ui.Text(loc.T("launchpad.empty")).Style(
-						style.TextColor(palette.TextMuted),
-						style.FontSize(13),
-						style.FontWeight(style.Weight(500)),
+				// Build ONE unified filter dropdown options list (v0.1.5 REG-029: NO separate "手动" tab —
+				// manual apps live naturally inside Windows or WSL based on their target!).
+				filterOpts := []uikit.SelectOption{
+					{Value: "all", Label: loc.T("launchpad.category.all")},
+					{Value: "pinned", Label: loc.T("launchpad.category.pinned")},
+				}
+				if hasWSL {
+					filterOpts = append(filterOpts,
+						uikit.SelectOption{Value: "origin:" + string(model.AppOriginWindows), Label: loc.T("category.windows")},
+						uikit.SelectOption{Value: "origin:" + string(model.AppOriginWSL), Label: loc.T("category.wsl")},
 					)
-					primary(c, loc.T("launchpad.add_app"), false).OnClick(func() {
+				}
+				for _, cat := range vm.Categories {
+					filterOpts = append(filterOpts, uikit.SelectOption{
+						Value: "cat:" + cat.ID,
+						Label: cat.Name,
+					})
+				}
+
+				ui.Box().Key("lp-unified-filter").Style(style.Shrink(0)).Children(func() {
+					renderThemedSelect(c, uk, l.lpFilterModeSig, loc.T("launchpad.category.all"), filterOpts, 185, false)
+				})
+
+				// Authentic deziro-ui Liquid Glass uikit.IconButton toolbar controls (v0.1.5 REG-026: ZERO flat white boxes!)
+				ui.Row().Key("lp-toolbar-icons").Style(style.Align(style.Center), style.Gap(5), style.Shrink(0)).Children(func() {
+					uk.IconButton(c, "more", loc.T("launchpad.multiselect.toggle"), multiSelect, false).Key("lp-multi-toggle").OnClick(func() {
+						l.ToggleLaunchpadMultiSelect(!multiSelect)
+					})
+					uk.IconButton(c, "reveal", loc.T("hidden.title"), false, false).Key("lp-hidden-mgr").OnClick(func() {
+						l.hiddenFilterText.Set("")
+						l.hiddenOriginFilt.Set("")
+						empty := make(map[string]bool)
+						l.hiddenSelectedIDs.Set(&empty)
+						l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenModal, Modal: appcore.ModalHiddenApps})
+					})
+					uk.IconButton(c, "tag", loc.T("launchpad.manage_categories"), false, false).Key("lp-manage-cats").OnClick(func() {
+						l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenModal, Modal: appcore.ModalManageCategories})
+					})
+					uk.IconButton(c, "add", loc.T("launchpad.add_app"), false, false).Key("lp-add-app").OnClick(func() {
 						l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenModal, Modal: appcore.ModalAddApp})
 					})
 				})
-				return
-			}
-
-			gridW := float32(cols)*(tileW+6) - 6
-			rowPercent := float32(100) / float32(maxRows)
-			ui.Column().Key(fmt.Sprintf("lp-grid-p%d-s%d-l%d-c%d-r%d", lp.Page, iconSize, labelMaxChars, cols, maxRows)).
-				Role(ui.RoleList).Label(loc.T("launchpad.title")).
-				OnDrop(func(d lpDragApp, _ ui.Point) {
-					for _, f := range lp.Folders {
-						for _, member := range f.Apps {
-							if member.Entry.AppID == d.AppID {
-								l.core.Dispatch(appcore.Action{Type: appcore.ActionRemoveAppFromFolder, FolderID: f.Folder.ID, AppID: d.AppID})
-								return
-							}
-						}
-					}
-				}).
-				Style(style.Grow(1), style.Width(style.Percent(100)), style.MinHeight(0), style.Align(style.Center), style.Justify(style.Start)).
-				Children(func() {
-					ui.Box().Key("lp-grid-cells").Style(style.Width(gridW), style.Grow(1), style.MinHeight(0)).Children(func() {
-						for _, gi := range gridItems {
-							w := float32(gi.ColumnSpan)*(tileW+6) - 6
-							h := style.Percent(float32(gi.RowSpan) * rowPercent)
-							key := gi.Key()
-							if key == "" {
-								continue
-							}
-							ui.Box().Key("lp-cell-"+key).Style(
-								style.Position(style.Absolute), style.Left(float32(gi.Column)*(tileW+6)), style.Top(style.Percent(float32(gi.Row)*rowPercent)),
-								style.Width(w), style.Height(h), style.Padding(3, 0), style.Shrink(0),
-							).Children(func() {
-								if gi.Folder != nil {
-									l.renderLaunchpadFolderTile(c, uk, mat, sem, loc, *gi.Folder, iconSize, labelMaxChars, gi.ColumnSpan, tileW, tileH)
-								} else {
-									l.renderLaunchpadTile(c, uk, mat, sem, loc, *gi.App, iconSize, labelMaxChars, tileW, multiSelect, selMap[gi.App.Entry.AppID])
-								}
-							})
-						}
-					})
-				})
-			// The next page has lower priority than all currently visible tiles.
-			if !vm.Config.ReduceEffects() && lp.Page+1 < lp.TotalPages && lp.OpenFolderID == "" {
-				l.prefetchPage(lp)
-			}
-		}
-
-		uikit.WheelHotZone(c, func(ev ui.ScrollEvent) {
-			if l.HasOpenContextMenu() || vm.Modal != appcore.ModalNone || lp.OpenFolderID != "" {
-				return
-			}
-			delta := ev.DY
-			if delta == 0 {
-				delta = ev.DX
-			}
-			if delta > 0 && lp.Page+1 < lp.TotalPages {
-				l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPage, Page: lp.Page + 1})
-			} else if delta < 0 && lp.Page > 0 {
-				l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPage, Page: lp.Page - 1})
-			}
-		}, pageBody).Style(
-			style.Grow(1),
-			style.Width(style.Percent(100)),
-			style.MinHeight(0),
-			style.Overflow(style.Clip),
-		)
-
-		// 4. Compact Bottom Pagination Dock: < icon + clickable dots + page indicator + > icon
-		ui.Row().Key("lp-pagination-dock").
-			Style(
-				style.Width(style.Percent(100)),
-				style.Height(32),
-				style.Justify(style.Center),
-				style.Align(style.Center),
-				style.Gap(10),
-				style.Shrink(0),
-			).Children(func() {
-			prev := uk.IconButton(c, "back", loc.T("launchpad.prev_page"), false, lp.Page <= 0).Key("lp-prev").OnClick(func() {
-				l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPage, Page: lp.Page - 1})
 			})
-
-			l.pageDrop(prev, lp, lp.Page-1)
-			ui.Row().Key("lp-page-dots").Tooltip(loc.T("launchpad.drag_hint")).
-				Style(
-					style.Align(style.Center),
-					style.Gap(6),
-					style.Padding(1, 8),
-					style.Radius(999),
-					style.Background(sem.SurfaceAlt),
-					style.BorderWidth(1),
-					style.BorderColor(sem.Divider),
-				).Children(func() {
-				maxDots := lp.TotalPages
-				if maxDots > 10 {
-					maxDots = 10
-				}
-				first := max(0, min(lp.Page-maxDots/2, lp.TotalPages-maxDots))
-				for i := 0; i < maxDots; i++ {
-					pageIdx := first + i
-					active := pageIdx == lp.Page
-					dotW := float32(7)
-					dotBg := palette.TextMuted.Alpha(0.35)
-					if active {
-						dotW = 20
-						dotBg = palette.Accent
-					}
-					dot := ui.ButtonBase().Key(fmt.Sprintf("lp-dot-%d", pageIdx)).
-						Label(loc.Tf("launchpad.page_indicator", pageIdx+1, lp.TotalPages)).
-						Tooltip(loc.Tf("launchpad.page_indicator", pageIdx+1, lp.TotalPages)).
-						Style(style.Width(max(16, dotW)), style.Height(22), style.Radius(10), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer), style.Hover(style.Background(sem.AccentSoft))).
-						OnClick(func() { l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPage, Page: pageIdx}) })
-					l.pageDrop(dot, lp, pageIdx)
-					dot.Children(func() {
-						ui.Box().PassThrough(true).Style(style.Width(dotW), style.Height(7), style.Radius(999), style.Dynamic(func() style.Attr {
-							if l.lpHoverDropKey.Get() == fmt.Sprintf("page:%d", pageIdx) {
-								return style.Background(palette.Accent)
-							}
-							return style.Background(dotBg)
-						}))
-					})
-				}
-				ui.Text(loc.Tf("launchpad.page_indicator", lp.Page+1, lp.TotalPages)).Style(
-					style.TextColor(palette.TextMuted),
-					style.FontSize(float32(max(10, mat.Tokens.FontSize-2))),
-					style.Margin(0, 0, 0, 4),
-				)
-			})
-
-			next := uk.IconButton(c, "forward", loc.T("launchpad.next_page"), false, lp.Page+1 >= lp.TotalPages).Key("lp-next").OnClick(func() {
-				l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPage, Page: lp.Page + 1})
-			})
-			l.pageDrop(next, lp, lp.Page+1)
+		})
+		ui.Dynamic(func() {
+			if vm := l.vm.Get(); vm != nil {
+				l.renderLaunchpadPage(c, uk, mat, sem, loc, *vm)
+			}
 		})
 	})
-	_ = kit
+}
+
+func (l *LauncherUI) renderLaunchpadPage(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
+	palette := c.Theme()
+	lp := vm.Launchpad
+	iconSize := vm.LaunchpadIconSize
+	if iconSize < 28 || iconSize > 64 {
+		iconSize = 40
+	}
+	labelMaxChars := vm.LaunchpadLabelMaxChars
+	if labelMaxChars < 6 || labelMaxChars > 28 {
+		labelMaxChars = 12
+	}
+	curW := l.winWidth.Get()
+	curH := l.winHeight.Get()
+	cols, maxRows, tileW, tileH := configuredGridDims(curW, curH, vm)
+	multiSelect := l.lpMultiSelect.Get()
+	selMap := *l.lpSelectedIDs.Get()
+
+	// Unified top-level grid items (folders + ungrouped apps, already alphabetically sorted by AppCore!)
+	gridItems := lp.GridItems
+	if lp.Columns >= 3 && lp.Rows >= 2 {
+		// While a resize is in flight, never combine the old page with a
+		// new row count. AppCore publishes page and coordinates atomically.
+		cols, maxRows = lp.Columns, lp.Rows
+	}
+	// Keep page membership stable when selecting. Only the previews in
+	// multi-cell folders need a pixel estimate for their inner buttons.
+	heightBudget := curH - launchpadChrome
+	if multiSelect {
+		heightBudget -= 56
+	} else if len(pinnedShortcuts(vm)) > 0 {
+		heightBudget -= 44
+	}
+	tileH = max(float32(iconSize)+24, float32(heightBudget)/float32(maxRows)-6)
+
+	if !multiSelect {
+		l.launchpadShortcuts(c, uk, loc, vm)
+	}
+	// 2. Slim Multi-Select Batch Action Bar (v0.1.5 REG-026: authentic deziro-ui Liquid Glass secondary buttons, uniform 32px!)
+	if multiSelect {
+		count := len(selMap)
+		ui.Row().Key("lp-multiselect-bar").
+			Style(
+				style.Width(style.Percent(100)),
+				style.Padding(6, 10),
+				style.Radius(8),
+				style.Background(sem.SurfaceAlt),
+				style.BorderWidth(1),
+				style.BorderColor(sem.Divider),
+				style.Align(style.Center),
+				style.Gap(8),
+				style.Shrink(0),
+			).Children(func() {
+			ui.Text(loc.T("launchpad.multiselect.toggle")).Style(
+				style.TextColor(palette.TextMuted),
+				style.FontSize(12),
+				style.FontWeight(style.Weight(500)),
+			)
+			ui.Box().Style(style.Grow(1))
+			secondary(c, loc.T("launchpad.multiselect.select_page"), false).Key("lp-batch-select-page").OnClick(func() {
+				next := make(map[string]bool, len(selMap)+len(lp.PageApps))
+				for k, v := range selMap {
+					next[k] = v
+				}
+				for _, a := range lp.PageApps {
+					next[a.Entry.AppID] = true
+				}
+				l.lpSelectedIDs.Set(&next)
+			})
+			if count > 0 {
+				primary(c, loc.Tf("launchpad.multiselect.hide_selected", count), false).Key("lp-batch-hide-selected").OnClick(func() {
+					ids := make([]string, 0, len(selMap))
+					for id, ok := range selMap {
+						if ok {
+							ids = append(ids, id)
+						}
+					}
+					if len(ids) > 0 {
+						l.core.Dispatch(appcore.Action{Type: appcore.ActionBatchHideApps, AppIDs: ids})
+					}
+					l.ToggleLaunchpadMultiSelect(false)
+				})
+			} else {
+				secondary(c, loc.Tf("launchpad.multiselect.hide_selected", count), true).Key("lp-batch-hide-selected")
+			}
+			secondary(c, loc.T("launchpad.multiselect.cancel"), false).Key("lp-batch-cancel").OnClick(func() {
+				l.ToggleLaunchpadMultiSelect(false)
+			})
+		})
+	}
+
+	// 3. Fixed Non-Scrolling Viewport Grid (supports Apps + 1x1/2x1/2x2 Drag-and-Drop Folders + Wheel paging!)
+	pageBody := func() {
+		if vm.Modal == appcore.ModalHiddenApps {
+			ui.Box().Style(style.Grow(1))
+			return
+		}
+		if len(gridItems) == 0 {
+			ui.Column().Key("lp-empty").
+				Style(
+					style.Grow(1),
+					style.Width(style.Percent(100)),
+					style.Justify(style.Center),
+					style.Align(style.Center),
+					style.Gap(10),
+				).Children(func() {
+				ui.Icon(svgLaunchpad).Style(style.Width(32), style.Height(32), style.TextColor(palette.TextMuted.Alpha(0.5)))
+				ui.Text(loc.T("launchpad.empty")).Style(
+					style.TextColor(palette.TextMuted),
+					style.FontSize(13),
+					style.FontWeight(style.Weight(500)),
+				)
+				primary(c, loc.T("launchpad.add_app"), false).OnClick(func() {
+					l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenModal, Modal: appcore.ModalAddApp})
+				})
+			})
+			return
+		}
+
+		gridW := float32(cols)*(tileW+6) - 6
+		rowPercent := float32(100) / float32(maxRows)
+		ui.Column().Key(fmt.Sprintf("lp-grid-p%d-s%d-l%d-c%d-r%d", lp.Page, iconSize, labelMaxChars, cols, maxRows)).
+			Role(ui.RoleList).Label(loc.T("launchpad.title")).
+			OnDrop(func(d lpDragApp, _ ui.Point) {
+				for _, f := range lp.Folders {
+					for _, member := range f.Apps {
+						if member.Entry.AppID == d.AppID {
+							l.core.Dispatch(appcore.Action{Type: appcore.ActionRemoveAppFromFolder, FolderID: f.Folder.ID, AppID: d.AppID})
+							return
+						}
+					}
+				}
+			}).
+			Style(style.Grow(1), style.Width(style.Percent(100)), style.MinHeight(0), style.Align(style.Center), style.Justify(style.Start)).
+			Children(func() {
+				ui.Box().Key("lp-grid-cells").Style(style.Width(gridW), style.Grow(1), style.MinHeight(0)).Children(func() {
+					for _, gi := range gridItems {
+						w := float32(gi.ColumnSpan)*(tileW+6) - 6
+						h := style.Percent(float32(gi.RowSpan) * rowPercent)
+						key := gi.Key()
+						if key == "" {
+							continue
+						}
+						ui.Box().Key("lp-cell-"+key).Style(
+							style.Position(style.Absolute), style.Left(float32(gi.Column)*(tileW+6)), style.Top(style.Percent(float32(gi.Row)*rowPercent)),
+							style.Width(w), style.Height(h), style.Padding(3, 0), style.Shrink(0),
+						).Children(func() {
+							if gi.Folder != nil {
+								l.renderLaunchpadFolderTile(c, uk, mat, sem, loc, *gi.Folder, iconSize, labelMaxChars, gi.ColumnSpan, tileW, tileH)
+							} else {
+								l.renderLaunchpadTile(c, uk, mat, sem, loc, *gi.App, iconSize, labelMaxChars, tileW, multiSelect, selMap[gi.App.Entry.AppID])
+							}
+						})
+					}
+				})
+			})
+		// The next page has lower priority than all currently visible tiles.
+		if !vm.Config.ReduceEffects() && lp.Page+1 < lp.TotalPages && lp.OpenFolderID == "" {
+			l.prefetchPage(lp)
+		}
+	}
+
+	uikit.WheelHotZone(c, func(ev ui.ScrollEvent) {
+		if l.HasOpenContextMenu() || vm.Modal != appcore.ModalNone || lp.OpenFolderID != "" {
+			return
+		}
+		delta := ev.DY
+		if delta == 0 {
+			delta = ev.DX
+		}
+		if delta > 0 && lp.Page+1 < lp.TotalPages {
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPage, Page: lp.Page + 1})
+		} else if delta < 0 && lp.Page > 0 {
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPage, Page: lp.Page - 1})
+		}
+	}, pageBody).Style(
+		style.Grow(1),
+		style.Width(style.Percent(100)),
+		style.MinHeight(0),
+		style.Overflow(style.Clip),
+	)
+
+	// 4. Compact Bottom Pagination Dock: < icon + clickable dots + page indicator + > icon
+	ui.Row().Key("lp-pagination-dock").
+		Style(
+			style.Width(style.Percent(100)),
+			style.Height(32),
+			style.Justify(style.Center),
+			style.Align(style.Center),
+			style.Gap(10),
+			style.Shrink(0),
+		).Children(func() {
+		prev := uk.IconButton(c, "back", loc.T("launchpad.prev_page"), false, lp.Page <= 0).Key("lp-prev").OnClick(func() {
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPage, Page: lp.Page - 1})
+		})
+
+		l.pageDrop(prev, lp, lp.Page-1)
+		ui.Row().Key("lp-page-dots").Tooltip(loc.T("launchpad.drag_hint")).
+			Style(
+				style.Align(style.Center),
+				style.Gap(6),
+				style.Padding(1, 8),
+				style.Radius(999),
+				style.Background(sem.SurfaceAlt),
+				style.BorderWidth(1),
+				style.BorderColor(sem.Divider),
+			).Children(func() {
+			maxDots := lp.TotalPages
+			if maxDots > 10 {
+				maxDots = 10
+			}
+			first := max(0, min(lp.Page-maxDots/2, lp.TotalPages-maxDots))
+			for i := 0; i < maxDots; i++ {
+				pageIdx := first + i
+				active := pageIdx == lp.Page
+				dotW := float32(7)
+				dotBg := palette.TextMuted.Alpha(0.35)
+				if active {
+					dotW = 20
+					dotBg = palette.Accent
+				}
+				dot := ui.ButtonBase().Key(fmt.Sprintf("lp-dot-%d", pageIdx)).
+					Label(loc.Tf("launchpad.page_indicator", pageIdx+1, lp.TotalPages)).
+					Tooltip(loc.Tf("launchpad.page_indicator", pageIdx+1, lp.TotalPages)).
+					Style(style.Width(max(16, dotW)), style.Height(22), style.Radius(10), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer), style.Hover(style.Background(sem.AccentSoft))).
+					OnClick(func() { l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPage, Page: pageIdx}) })
+				l.pageDrop(dot, lp, pageIdx)
+				dot.Children(func() {
+					ui.Box().PassThrough(true).Style(style.Width(dotW), style.Height(7), style.Radius(999), style.Dynamic(func() style.Attr {
+						if l.lpHoverDropKey.Get() == fmt.Sprintf("page:%d", pageIdx) {
+							return style.Background(palette.Accent)
+						}
+						return style.Background(dotBg)
+					}))
+				})
+			}
+			ui.Text(loc.Tf("launchpad.page_indicator", lp.Page+1, lp.TotalPages)).Style(
+				style.TextColor(palette.TextMuted),
+				style.FontSize(float32(max(10, mat.Tokens.FontSize-2))),
+				style.Margin(0, 0, 0, 4),
+			)
+		})
+
+		next := uk.IconButton(c, "forward", loc.T("launchpad.next_page"), false, lp.Page+1 >= lp.TotalPages).Key("lp-next").OnClick(func() {
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPage, Page: lp.Page + 1})
+		})
+		l.pageDrop(next, lp, lp.Page+1)
+	})
 }
 
 func effectiveLaunchpadLabel(app appcore.AppItemView) string {
@@ -607,6 +613,7 @@ func (l *LauncherUI) renderLaunchpadTile(c *ui.Context, uk uikit.Kit, mat Materi
 	tile := ui.Column().Key("lp-tile-"+app.Entry.AppID).
 		Role(ui.RoleListItem).
 		Label(primaryLabel).
+		AccessSelected(func() bool { return l.lpCursor.Get() == dropKey || multiSelect && checked }).
 		Tooltip(tooltip).
 		Style(
 			style.Width(tileW),
@@ -626,7 +633,7 @@ func (l *LauncherUI) renderLaunchpadTile(c *ui.Context, uk uikit.Kit, mat Materi
 						style.BorderColor(palette.Accent),
 					)
 				}
-				if multiSelect && checked {
+				if l.lpCursor.Get() == dropKey || multiSelect && checked {
 					return style.Of(
 						style.Background(sem.AccentSoft),
 						style.BorderWidth(1),
@@ -712,6 +719,7 @@ func (l *LauncherUI) renderLaunchpadFolderTile(c *ui.Context, uk uikit.Kit, mat 
 	tile := ui.Column().Key("lp-folder-"+folder.ID).
 		Role(ui.RoleListItem).
 		Label(folder.Name).
+		AccessSelected(func() bool { return l.lpCursor.Get() == dropKey }).
 		Tooltip(folder.Name).
 		Style(
 			style.Width(tileW*float32(colSpan)+6*float32(colSpan-1)),
@@ -724,7 +732,7 @@ func (l *LauncherUI) renderLaunchpadFolderTile(c *ui.Context, uk uikit.Kit, mat 
 			style.Radius(12),
 			style.Cursor(style.CursorPointer),
 			style.Dynamic(func() style.Attr {
-				if l.lpHoverDropKey.Get() == dropKey {
+				if l.lpHoverDropKey.Get() == dropKey || l.lpCursor.Get() == dropKey {
 					return style.Of(
 						style.Background(sem.AccentSoft),
 						style.BorderWidth(2),
@@ -960,14 +968,11 @@ func (l *LauncherUI) renderFolderOverlay(c *ui.Context, uk uikit.Kit, mat Materi
 			).OnClick(func() {
 			l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenLaunchpadFolder, FolderID: ""})
 		}).Children(func() {
-			cols := min(4, max(1, len(active.Apps)))
-			if width < 560 {
-				cols = min(cols, 3)
-			}
+			cols := folderColumns(len(active.Apps), width)
 			size := float32(max(30, min(54, vm.LaunchpadIconSize)))
 			cellH := size + float32(max(40, mat.Tokens.FontSize+26))
 			bodyH := min(float32(max(108, min(380, height-176))), float32((len(active.Apps)+cols-1)/cols)*(cellH+8))
-			card := mat.dialogSurface(c).Key("tablet-folder-card").
+			card := mat.dialogSurface(c).Style(mat.underlay(c, func() bool { return l.previewSig.Get() != nil })).Key("tablet-folder-card").
 				Role(ui.RoleDialog).
 				Label(active.Folder.Name).
 				Style(
@@ -1073,10 +1078,21 @@ func (l *LauncherUI) renderFolderOverlay(c *ui.Context, uk uikit.Kit, mat Materi
 							if multi && (*selected)[id] {
 								bg, edge = sem.AccentSoft, palette.Accent
 							}
-							tile := ui.Column().Key("folder-app-"+id).Role(ui.RoleButton).Label(lbl).Tooltip(lbl).Style(
+							focused := func() bool { return l.lpCursor.Get() == app.SearchItem.ResultID }
+							tile := ui.Column().Key("folder-app-"+id).Role(ui.RoleButton).Label(lbl).Tooltip(lbl).AccessSelected(focused).Style(
 								style.MinWidth(0), style.Height(cellH), style.Padding(4), style.Radius(13), style.Align(style.Center), style.Justify(style.Center), style.Gap(6),
-								style.Background(bg), style.BorderWidth(1), style.BorderColor(edge), style.Cursor(style.CursorPointer), style.Hover(style.Background(mat.RowHoverBg)),
+								style.BorderWidth(1), style.Cursor(style.CursorPointer), style.Dynamic(func() style.Attr {
+									if focused() {
+										return style.Of(style.Background(sem.AccentSoft), style.BorderColor(palette.Accent))
+									}
+									return style.Of(style.Background(bg), style.BorderColor(edge), style.Hover(style.Background(mat.RowHoverBg)))
+								}),
 							).OnClick(func() { l.activateFolderApp(app) })
+							ui.Watch(focused, func(active, _ bool) {
+								if active {
+									c.Post(func() { tile.ScrollIntoView(ui.ScrollIntoViewOptions{}) })
+								}
+							})
 							l.attachFolderActions(c, uk, tile, loc, openID, app, "inside")
 							if !multi {
 								tile.Drag(lpDragApp{AppID: id})

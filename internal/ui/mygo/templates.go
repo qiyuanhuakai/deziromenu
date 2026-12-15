@@ -69,8 +69,8 @@ func (l *LauncherUI) templateEditor(c *ui.Context, uk uikit.Kit, loc i18n.Locali
 				note(loc.T("prv.busy"))
 			}
 		} else {
-			uk.SettingsLabel(c, loc.T("tpl.body"))
-			uk.TextArea(c, t.body, loc.T("tpl.body")).Placeholder("{date}  {arg:name}  {clipboard}").Style(style.Width(style.Percent(100)), style.Height(86))
+			uk.SettingsLabel(c, loc.T("tpl.body")).Style(style.FontSize(func() float32 { return c.Theme().FontSize }))
+			uk.TextArea(c, t.body, loc.T("tpl.body")).Placeholder("{date}  {arg:name}  {clipboard}").Style(style.Width(style.Percent(100)), style.FontSize(func() float32 { return c.Theme().FontSize }), style.Height(86))
 		}
 		renderThemedCheckbox(c, t.sensitive, loc.T("tpl.private"))
 		ui.Dynamic(func() {
@@ -148,8 +148,8 @@ func (l *LauncherUI) templateInvoke(c *ui.Context, uk uikit.Kit, loc i18n.Locali
 			if field.Required {
 				label += " *"
 			}
-			uk.SettingsLabel(c, label)
-			uk.TextField(c, t.values[field.Name], label).Password(field.Sensitive).OnSubmit(submit).Style(style.Width(style.Percent(100)))
+			uk.SettingsLabel(c, label).Style(style.FontSize(func() float32 { return c.Theme().FontSize }))
+			uk.TextField(c, t.values[field.Name], label).Password(field.Sensitive).OnSubmit(submit).Style(style.Width(style.Percent(100)), fieldType(c), style.MinHeight(func() float32 { return controlHeight(c.Theme()) }))
 		}
 		primary(c, loc.T("tpl.expand"), false).Key("template-expand").OnClick(submit)
 		return
@@ -158,7 +158,7 @@ func (l *LauncherUI) templateInvoke(c *ui.Context, uk uikit.Kit, loc i18n.Locali
 		secondary(c, loc.T("tpl.show"), false).Key("template-reveal").OnClick(func() { l.libraryOp("reveal", e) })
 	} else {
 		// Display literal text in a read-only editor. No rich content, link or HTML renderer.
-		uk.TextArea(c, ui.NewSignal(s.Preview), loc.T("shortcut.preview")).ReadOnly(true).Style(style.Width(style.Percent(100)), style.Height(134))
+		uk.TextArea(c, ui.NewSignal(s.Preview), loc.T("shortcut.preview")).ReadOnly(true).Style(style.Width(style.Percent(100)), style.FontSize(func() float32 { return c.Theme().FontSize }), style.Height(134))
 	}
 	ui.Row().Style(style.Gap(6), style.Width(style.Percent(100)), style.Wrap(true)).Children(func() {
 		if len(e.Args) > 0 || e.UsesClipboard {

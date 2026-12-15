@@ -26,8 +26,10 @@ Windows 在安装目录的 `docs\plugin-sdk` 查看这些文件，Linux 在 `/us
 | [local-text](examples/local-text/plugin.toml) | `trim` | 演示包内 `require("modules.clean")`。UI 和 CLI 不需额外授权，可按 [MCP 指南](../mcp.md) 单独批准客户端调用 |
 | [greetings](examples/greetings/plugin.toml) | `hello` | 用上下键选择语言，Enter 打开表单，生成问候语。复制需为 UI 单独授权 `clipboard.write` 并确认目标。设置可更改句尾符号 |
 | [projects](examples/projects/plugin.toml) | `proj` | 授予 UI 当前会话的 `fs.read` 目录，进入命令页后输入关键词。只浏览第一层，最多 50 项。连续输入以最后一次结果为准 |
-| [text-preview](examples/text-preview/plugin.toml) | 搜索结果动作 | 对包含测试文件的目录授予 `fs.read`。在 `.txt` 或 `.md` 结果上按 Ctrl+K，选「文本开头」读取至多 4096 字节，选「查看文件名」只显示选中项名称 |
+| [全预览 2.0](examples/text-preview/plugin.toml) | 搜索结果动作 | 搜索并选中应用、文件、目录或正文结果，按 Ctrl+K 选择「全预览」。由宿主打开与空格一致的 DeziroUI 预览窗口。文件类结果还可选择「查看文件名」 |
 | [git-version](examples/git-version/plugin.toml) | `gitver` | 选择本机 Git 程序，查询版本，验证独立授权和进程退出 |
+
+按空格使用全预览无需安装示例。原「文本预览」用户可在内置插件中审查相同 ID `example.text-preview` 的 2.0.0 更新，替换后重新启用。旧版读取文件开头的脚本和目录读取授权会一并撤销。新版只声明[宿主预览入口](manifest.md#宿主预览)，不申请 `fs.read`。
 
 ## 外部命令示例
 

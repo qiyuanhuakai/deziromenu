@@ -512,6 +512,35 @@ func newTestCore(t *testing.T, desk *mockDesktop, eng *mockEngine) *Core {
 	return core
 }
 
+func TestIndependentFieldEditOrder(t *testing.T) {
+	c := newTestCore(t, newMockDesktop(), nil)
+	send := func(kind ActionType, sequence uint64, query string) {
+		t.Helper()
+		if err := c.DispatchSync(Action{Type: kind, EditSequence: sequence, Query: query}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send(ActionSetQuery, 6, "one two")
+	send(ActionLaunchpadFilter, 2, "a b")
+	send(ActionSetQuery, 5, "one")
+	send(ActionLaunchpadFilter, 2, "old")
+	check := func(search, filter string, searchSeq, filterSeq uint64) {
+		t.Helper()
+		v := c.Snapshot()
+		if v.RawQuery != search || v.Launchpad.FilterQuery != filter || v.SearchEdit != searchSeq || v.LaunchpadEdit != filterSeq {
+			t.Fatalf("unexpected fields %q, %q at %d and %d", v.RawQuery, v.Launchpad.FilterQuery, v.SearchEdit, v.LaunchpadEdit)
+		}
+	}
+	check("one two", "a b", 6, 2)
+	send(ActionSetQuery, 0, "from cli")
+	send(ActionLaunchpadFilter, 3, "")
+	send(ActionLaunchpadFilter, 1, "a")
+	check("from cli", "", 6, 3)
+	send(ActionSetQuery, 7, "")
+	send(ActionSetQuery, 6, "one two")
+	check("", "", 7, 3)
+}
+
 func TestCoreEmptyInputScopeSwitchAndStaleQueryIsolation(t *testing.T) {
 	desk := newMockDesktop()
 	desk.apps = []model.AppEntry{

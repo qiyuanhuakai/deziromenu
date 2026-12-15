@@ -295,3 +295,49 @@ func TestGitBrokerNarrowExecution(t *testing.T) {
 		t.Fatal("duplicate invocation")
 	}
 }
+
+func TestNativePreviewerIsDeclarative(t *testing.T) {
+	base := Command{ID: "full", Title: "Preview", Kind: command.View, Renderer: "native", Kinds: []string{"app", "file", "folder", "content_hit"}}
+	makeManifest := func() Manifest {
+		m := manifest("test.preview")
+		m.Commands = nil
+		m.Permissions = nil
+		m.Previewers = []Command{base}
+		return m
+	}
+	m := makeManifest()
+	must(t, m.Validate())
+	for _, edit := range []func(*Command){
+		func(c *Command) { c.Handler = "callback" },
+		func(c *Command) { c.Renderer = "custom" },
+		func(c *Command) { c.Kind = command.Action },
+		func(c *Command) { c.Kinds = nil },
+		func(c *Command) { c.Expose = []string{command.MCP} },
+		func(c *Command) { c.Args = []command.Arg{{Name: "file", Type: "text"}} },
+		func(c *Command) { c.Renderer = ""; c.Handler = "run" }, // Lua needs file types.
+	} {
+		x := makeManifest()
+		edit(&x.Previewers[0])
+		if e := x.Validate(); !errors.Is(e, ErrManifest) {
+			t.Fatal("invalid preview manifest", x.Previewers, e)
+		}
+	}
+	x := makeManifest()
+	x.Previewers = nil
+	x.Commands = []Command{base}
+	if e := x.Validate(); !errors.Is(e, ErrManifest) {
+		t.Fatal("renderer accepted outside previewer", e)
+	}
+	item := Installed{Version: Version{Manifest: m}, Enabled: true, Revision: "R"}
+	mgr := new(Manager)
+	mgr.current.Store(&Catalog{Items: []Installed{item}})
+	if len(mgr.Snapshot().Public()) != 0 {
+		t.Fatal("renderer exposed as generic command")
+	}
+	for _, caller := range []string{command.UI, command.CLI, command.MCP} {
+		inv := Invocation{Request: command.Request{ID: item.Descriptor(base).ID, Revision: item.Revision, Caller: caller}, Selected: map[string]any{"kind": "app"}, Preview: true}
+		if _, e := mgr.Run(t.Context(), inv, nil); !errors.Is(e, command.ErrDenied) {
+			t.Fatal(caller, e)
+		}
+	}
+}

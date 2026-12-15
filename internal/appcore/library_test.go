@@ -305,3 +305,49 @@ func TestPreviewTracksRevisionAndRejectsReplacedObject(t *testing.T) {
 		t.Fatal("opened new object without explicit selection")
 	}
 }
+
+func TestFavoritePreviewUsesSavedRevisionAndHonorsPrivacy(t *testing.T) {
+	entry := library.Entry{ID: "favorite", Title: "Sample", Revision: "a", Enabled: true, Kind: library.Quicklink, Template: "https://example.invalid/?q={query}"}
+	c := &Core{loopCtx: t.Context(), vm: ViewModel{ActiveView: ViewLibrary, Library: &library.Catalog{Entries: []library.Entry{entry}}}}
+	defer c.cancelPreviewLocked()
+	open := func(e library.Entry) *PreviewPanel {
+		t.Helper()
+		e.Template = "not the saved template"
+		if err := c.openPreviewLocked(Action{Type: ActionPreview, Enabled: true, Entry: e}); err != nil {
+			t.Fatal(err)
+		}
+		c.syncPreviewLocked()
+		if c.preview.timer != nil || c.preview.stop != nil {
+			t.Fatal("metadata-only preview ran a job")
+		}
+		return c.vm.Preview
+	}
+	if v := open(entry); v == nil || v.Detail != entry.Template || v.EntryID != entry.ID {
+		t.Fatal(v)
+	}
+	updated := entry
+	updated.Revision = "b"
+	c.vm.Library.Entries[0] = updated
+	c.syncPreviewLocked()
+	if c.vm.Preview != nil {
+		t.Fatal("kept an old version")
+	}
+	if err := c.openPreviewLocked(Action{Type: ActionPreview, Enabled: true, Entry: entry}); err == nil {
+		t.Fatal("accepted obsolete entry")
+	}
+	for _, e := range []library.Entry{
+		{ID: "s", Title: "Private", Revision: "1", Kind: library.Snippet, Enabled: true, Sensitive: true},
+		{ID: "f", Title: "Disabled", Revision: "1", Kind: library.File, Target: filepath.Join(t.TempDir(), "private.txt")},
+	} {
+		c.vm.Library.Entries[0] = e
+		v := open(e)
+		if v == nil || v.Detail != "" || v.Path != "" || v.Item.NativePath != "" || v.Data != nil || v.Private != e.Sensitive || v.Item.Unavailable == e.Enabled {
+			t.Fatal(v)
+		}
+	}
+	c.panelHidden = true
+	c.syncPreviewLocked()
+	if c.vm.Preview != nil {
+		t.Fatal("hidden panel retained preview")
+	}
+}

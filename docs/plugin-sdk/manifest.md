@@ -15,12 +15,27 @@
 
 ## 命令表
 
-必填 `id`、`handler`、`title`、`kind`。ID 和处理函数名匹配 `[A-Za-z_][A-Za-z0-9_-]{0,63}`。完整 ID 为 `plugin.<包 ID>.<局部 ID>`。可选 `subtitle`、`icon_ref`、`keywords`、`aliases`、`args`、`kinds`、`extensions`、`expose`。标题等标签不允许控制字符和双向控制符。关键词最多 32 个，别名最多 12 个，不能使用保留的查询运算符。
+必填 `id`、`title`、`kind`。Lua 动作还须填写 `handler`。ID 和处理函数名匹配 `[A-Za-z_][A-Za-z0-9_-]{0,63}`。完整 ID 为 `plugin.<包 ID>.<局部 ID>`。可选 `subtitle`、`icon_ref`、`keywords`、`aliases`、`args`、`kinds`、`extensions`、`expose`。标题等标签不允许控制字符和双向控制符。关键词最多 32 个，别名最多 12 个，不能使用保留的查询运算符。
 
 - 命令类型为 `action`、`view` 或 `query`。`expose` 默认为 `["ui"]`，可显式添加 `cli` 或 `mcp`。公开入口不自动授予操作权限。
 - `providers` 用 `kind="query"`。使用单个 `text` 参数开启显式动态查询页，其他参数组合按表单提交。只在用户选中命令后查询，禁止隐式写入和打开。结果用 list、text、detail 或 actions。
-- `previewers` 用 `kind="view"`，须列出带点的小写 `extensions`，不带参数。仅显式预览当前选中文件，只有已授权的 `fs.read` 可读取这个文件，禁止列目录和返回可执行动作。结果用 detail 或 text。
-- `result_actions` 用 `kind="action"`，`kinds` 至少包含 `app`、`file`、`folder`、`content_hit` 之一，可同时指定扩展名。预览器和结果动作通过 `menu.context().selected` 读取 `kind`、`name` 和本次选择的 `path` 或 `app_id`，收不到索引正文。
+- Lua `previewers` 用 `kind="view"`，须列出带点的小写 `extensions`，不带参数。仅显式预览当前选中文件，只有已授权的 `fs.read` 可读取这个文件，禁止列目录和返回可执行动作。结果用 detail 或 text。
+- `result_actions` 用 `kind="action"`，`kinds` 至少包含 `app`、`file`、`folder`、`content_hit` 之一，可同时指定扩展名。Lua 预览器和结果动作通过 `menu.context().selected` 读取 `kind`、`name` 和本次选择的 `path` 或 `app_id`，收不到索引正文。
+
+## 宿主预览
+
+`renderer = "native"` 仅适用于 `[[previewers]]`。在包含运行时和入口文件的插件中加入以下声明，便可从 Ctrl+K 打开与空格相同的 DeziroUI 窗口。
+
+```toml
+[[previewers]]
+id = "full"
+title = "全预览"
+kind = "view"
+renderer = "native"
+kinds = ["app", "file", "folder", "content_hit"]
+```
+
+`kinds` 至少列出一种目标。可用 `extensions` 缩小范围。省略 `handler`、`args` 和 `expose`。此入口仅供界面使用，由宿主检查选中项、执行预览并展示内容。它不会调用 Lua、向插件回传内容或授予文件访问权限。参见[完整示例](examples/text-preview/plugin.toml)。
 
 ## 参数和权限
 

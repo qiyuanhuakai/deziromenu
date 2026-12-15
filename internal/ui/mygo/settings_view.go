@@ -377,26 +377,13 @@ func (l *LauncherUI) renderSettingsView(c *ui.Context, uk uikit.Kit, kit control
 			style.MinHeight(0),
 			style.Overflow(style.Clip),
 		).Children(func() {
-		// Left authentic deziro-ui SettingsRail
-		ui.Box().Key("settings-rail-wrap").
-			Style(
-				style.Width(210),
-				style.Height(style.Percent(100)),
-				style.Padding(12, 10),
-				style.BorderWidth(0, 1, 0, 0),
-				style.BorderColor(sem.Divider),
-				style.Shrink(0),
-			).Children(func() {
-			uk.SettingsRail(c, loc.T("settings.title"), func() string {
-				t := l.settingsTab.Get()
-				if t == "" {
-					return "appearance"
-				}
-				return t
-			}, sections, func(id string) {
-				l.settingsTab.Set(id)
-			})
-		})
+		settingsRail(c, uk, sem, "settings-rail-wrap", loc.T("settings.title"), func() string {
+			t := l.settingsTab.Get()
+			if t == "" {
+				return "appearance"
+			}
+			return t
+		}, sections, l.settingsTab.Set)
 
 		// Right STABLE ScrollView — ONLY re-mounts when user switches Settings tab!
 		ui.Dynamic(func() {
@@ -440,6 +427,20 @@ func (l *LauncherUI) renderSettingsView(c *ui.Context, uk uikit.Kit, kit control
 // -----------------------------------------------------------------------------
 // 1. Appearance & Language (Select dropdowns + Opacity & Launchpad Icon Size sliders + Toggle)
 // -----------------------------------------------------------------------------
+// Shared by Settings and Favorites, including the scroll behavior on
+// short windows and the preset's selected/hover styles.
+func settingsRail(c *ui.Context, uk uikit.Kit, sem SemanticColors, key, title string, active func() string, sections []uikit.SettingsSection, pick func(string)) {
+	ui.ScrollView().Key(key).Style(
+		style.Width(max(210, uk.SettingsRailWidth()+20)),
+		style.Height(style.Percent(100)), style.MinHeight(0),
+		style.BorderWidth(0, 1, 0, 0), style.BorderColor(sem.Divider), style.Shrink(0),
+	).Children(func() {
+		ui.Column().Style(style.Width(style.Percent(100)), style.Padding(12, 10)).Children(func() {
+			uk.SettingsRail(c, title, active, sections, pick)
+		})
+	})
+}
+
 func (l *LauncherUI) settingsLabel(c *ui.Context, uk uikit.Kit, label string) {
 	uk.SettingsFieldLabel(c, label, "", "").Style(style.FontSize(float32(l.vm.Peek().Config.Appearance.FontSize)))
 }

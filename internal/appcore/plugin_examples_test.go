@@ -144,7 +144,9 @@ func TestPluginExamplesAndExplicitTargets(t *testing.T) {
 				t.Fatal("lost parent")
 			}
 		case "text-preview":
-			grant()
+			if len(s.Plugin.Manifest.Permissions) != 0 {
+				t.Fatal("native preview must not ask to read a directory")
+			}
 		}
 	}
 	act(Action{Type: ActionCloseModal})
@@ -156,7 +158,7 @@ func TestPluginExamplesAndExplicitTargets(t *testing.T) {
 	if len(choices) != 2 || choices[0].Preview || !choices[1].Preview || c.workers.Stats().LuaPID != 0 {
 		t.Fatal(choices)
 	}
-	if options := ExtensionItems(c.Snapshot().Extensions, transferItem(filepath.Join(root, "a.bin"), false)); len(options) != 0 {
+	if options := ExtensionItems(c.Snapshot().Extensions, transferItem(filepath.Join(root, "a.bin"), false)); len(options) != 2 || !options[1].Preview {
 		t.Fatal(options)
 	}
 	a := ExtensionAction{Op: "context", ItemID: item.ResultID, Revision: choices[0].Revision, ID: choices[0].ID}

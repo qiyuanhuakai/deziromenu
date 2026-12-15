@@ -66,7 +66,8 @@ type Command struct {
 	Keywords   []string      `toml:"keywords" json:"keywords,omitempty"`
 	Aliases    []string      `toml:"aliases" json:"aliases,omitempty"`
 	Kind       string        `toml:"kind" json:"kind"`
-	Handler    string        `toml:"handler" json:"handler"`
+	Handler    string        `toml:"handler,omitempty" json:"handler,omitempty"`
+	Renderer   string        `toml:"renderer,omitempty" json:"renderer,omitempty"`
 	Args       []command.Arg `toml:"args" json:"args,omitempty"`
 	Extensions []string      `toml:"extensions" json:"extensions,omitempty"`
 	Kinds      []string      `toml:"kinds" json:"kinds,omitempty"`
@@ -136,7 +137,16 @@ func (m Manifest) Validate() error {
 	}
 	seen := map[string]bool{}
 	for _, v := range all {
-		if !localName.MatchString(v.ID) || !localName.MatchString(v.Handler) || seen[v.ID] || strings.TrimSpace(v.Title) == "" || !command.ValidLabel(v.Title, 384) || !command.ValidLabel(v.Subtitle, 768) || !command.ValidLabel(v.Icon, 128) || len(v.Aliases) > 12 || len(v.Keywords) > 32 || len(v.Extensions) > 32 || len(v.Kinds) > 6 || len(v.Expose) > 3 || command.ValidateSchema(v.Args) != nil {
+		// A native preview is a declarative shortcut to the host viewer.
+		// It cannot run Lua or request data back from the viewer.
+		if v.Renderer != "" {
+			if v.Renderer != "native" || v.Handler != "" || len(v.Kinds) == 0 || len(v.Expose) != 0 || !slices.ContainsFunc(m.Previewers, func(p Command) bool { return p.ID == v.ID }) {
+				return ErrManifest
+			}
+		} else if !localName.MatchString(v.Handler) {
+			return ErrManifest
+		}
+		if !localName.MatchString(v.ID) || seen[v.ID] || strings.TrimSpace(v.Title) == "" || !command.ValidLabel(v.Title, 384) || !command.ValidLabel(v.Subtitle, 768) || !command.ValidLabel(v.Icon, 128) || len(v.Aliases) > 12 || len(v.Keywords) > 32 || len(v.Extensions) > 32 || len(v.Kinds) > 6 || len(v.Expose) > 3 || command.ValidateSchema(v.Args) != nil {
 			return ErrManifest
 		}
 		seen[v.ID] = true
@@ -175,7 +185,7 @@ func (m Manifest) Validate() error {
 		}
 	}
 	for _, p := range m.Previewers {
-		if len(p.Extensions) == 0 || p.Kind != command.View || len(p.Args) > 0 {
+		if len(p.Extensions) == 0 && p.Renderer != "native" || p.Kind != command.View || len(p.Args) > 0 {
 			return ErrManifest
 		}
 	}

@@ -106,8 +106,8 @@ func (l *LauncherUI) renderModals(c *ui.Context, uk uikit.Kit, kit controls.Kit,
 
 func renderUIKitLabeledTextField(c *ui.Context, uk uikit.Kit, value *ui.Signal[string], label, placeholder string) {
 	ui.Column().Style(style.Width(style.Percent(100)), style.Gap(4)).Children(func() {
-		uk.SettingsLabel(c, label)
-		uk.TextField(c, value, label).Placeholder(placeholder).Style(style.Width(style.Percent(100)))
+		uk.SettingsLabel(c, label).Style(style.FontSize(func() float32 { return c.Theme().FontSize }))
+		uk.TextField(c, value, label).Placeholder(placeholder).Style(style.Width(style.Percent(100)), fieldType(c), style.MinHeight(func() float32 { return controlHeight(c.Theme()) }))
 	})
 }
 
@@ -330,11 +330,11 @@ func (l *LauncherUI) renderHiddenAppsManager(c *ui.Context, uk uikit.Kit, sem Se
 }
 
 // renderAliasModal renders a sleek uikit.DialogView for editing an app's custom search aliases.
-func (l *LauncherUI) renderAliasModal(c *ui.Context, uk uikit.Kit, kit controls.Kit, sem SemanticColors, loc i18n.Localizer) {
+func (l *LauncherUI) renderAliasModal(c *ui.Context, uk uikit.Kit, loc i18n.Localizer) {
 	if !l.aliasModalOpen.Get() {
 		return
 	}
-	uk.DialogView(c, l.aliasModalOpen, uikit.DialogViewOptions{
+	l.editorPanel(c, l.aliasModalOpen, uikit.DialogViewOptions{
 		Title:      loc.T("modal.alias.title"),
 		CloseLabel: loc.T("nav.close"),
 		Layout:     uikit.EditorDialog,
@@ -365,8 +365,6 @@ func (l *LauncherUI) renderAliasModal(c *ui.Context, uk uikit.Kit, kit controls.
 			})
 		})
 	}, nil)
-	_ = kit
-	_ = sem
 }
 
 // renderCategoryManager uses 100% authentic uikit.TextField, uikit.Button, uikit.SettingsRemoveButton.

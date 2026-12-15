@@ -16,6 +16,26 @@ func (m MaterialSpec) dialogBackdrop() style.Color {
 	return style.RGBA(0, 0, 0, opacity)
 }
 
+// On a transparent window a backdrop sample is composited over the
+// original pixels. Letters under the dialog can therefore stay sharp.
+// Soften the underlying application layer, leaving the preset's dialog,
+// and the desktop outside the window, untouched.
+func (m MaterialSpec) underlay(c *ui.Context, covered func() bool) style.Attr {
+	if m.LowPerformance || m.Material == model.MaterialFlat {
+		return style.Blur(0)
+	}
+	return style.Blur(func() float32 {
+		if !covered() {
+			return 0
+		}
+		prefs := c.Preferences()
+		if prefs.ReduceTransparency || prefs.HighContrast {
+			return 0
+		}
+		return 4
+	})
+}
+
 func (m MaterialSpec) dialogSurface(c *ui.Context) ui.Element {
 	mode := "light"
 	if m.Dark {
@@ -26,10 +46,15 @@ func (m MaterialSpec) dialogSurface(c *ui.Context) ui.Element {
 	if err != nil {
 		kit = controls.NewKit(m.Tokens, m.Dark)
 	}
+	// Kit returns an independent palette. Set the local type scale before
+	// WithInterfaceFont makes its font-specific copy. Otherwise the themed
+	// scope resets custom labels and buttons to the preset's default size.
+	pal := ui.Untrack(func() *ui.Theme { return kit.Theme(c) })
+	pal.FontSize, pal.Spacing = float32(m.Tokens.FontSize), float32(m.Tokens.Gap)
 	if m.LowPerformance {
 		kit = kit.WithOpaqueOverlays()
 	}
-	return kit.WithInterfaceFont(m.FontStack).WindowSurface(c).Style(style.FontSize(c.Theme().FontSize))
+	return kit.WithInterfaceFont(m.FontStack).WindowSurface(c).Style(style.FontSize(float32(m.Tokens.FontSize)))
 }
 
 type panelOptions struct {

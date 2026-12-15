@@ -994,6 +994,8 @@ func (l *LauncherUI) renderResultRowCard(c *ui.Context, uk uikit.Kit, kit contro
 								if item.Kind == model.ItemKindCommand {
 									fallbackSVG = svgCommand
 									switch item.IconRef {
+									case "symbol:link":
+										fallbackSVG = svgLinkURI
 									case "symbol:search":
 										fallbackSVG = svgSearch
 									case "symbol:apps":

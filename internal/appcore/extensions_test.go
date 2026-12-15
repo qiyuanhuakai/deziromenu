@@ -22,11 +22,15 @@ import (
 func extensionCore(t *testing.T) *Core { return extensionCoreEngine(t, nil) }
 func extensionCoreEngine(t *testing.T, engine EngineClient) *Core {
 	t.Helper()
+	return extensionCoreFixture(t, engine, "../../cmd/deziromenu-worker")
+}
+func extensionCoreFixture(t *testing.T, engine EngineClient, program string) *Core {
+	t.Helper()
 	exe := filepath.Join(t.TempDir(), "deziromenu-worker")
 	if runtime.GOOS == "windows" {
 		exe += ".exe"
 	}
-	if log, e := exec.Command("go", "build", "-tags", "moeluanojit", "-o", exe, "../../cmd/deziromenu-worker").CombinedOutput(); e != nil {
+	if log, e := exec.Command("go", "build", "-tags", "moeluanojit", "-o", exe, program).CombinedOutput(); e != nil {
 		t.Fatal(e, string(log))
 	}
 	c, e := New(CoreOptions{Desktop: newMockDesktop(), Engine: engine, WorkerPath: exe, Paths: persistence.Paths{StateDir: t.TempDir()}, DisableReconnectLoop: true})
@@ -188,5 +192,56 @@ func TestUpgradeClosesActiveAndQueuedWorker(t *testing.T) {
 	}
 	if err := os.Remove(c.workers.Path); err != nil {
 		t.Fatal("worker image still locked", err)
+	}
+}
+
+// Wait for the request to reach a separate worker, not just the debounce.
+// The fixture deliberately sends a normal response *after* cancellation.
+func TestSupersededProviderAfterWorkerStart(t *testing.T) {
+	c := extensionCoreFixture(t, nil, "../worker/testdata/reply")
+	op := func(a ExtensionAction, wait bool) *ExtensionSheet {
+		t.Helper()
+		if s := c.Snapshot().ExtensionSheet; s != nil {
+			a.Sheet = s.ID
+		}
+		if err := c.DispatchSync(Action{Type: ActionExtension, Extension: a}); err != nil {
+			t.Fatal(a.Op, err)
+		}
+		if wait {
+			waitUntil(t, 5*time.Second, func() bool { return !c.Snapshot().ExtensionBusy })
+		}
+		return c.Snapshot().ExtensionSheet
+	}
+	m := op(ExtensionAction{Op: "new"}, true).Plugin.Manifest
+	m.Commands[0].Kind = command.Query
+	s := op(ExtensionAction{Op: "save", Manifest: m, Code: extension.ExampleCode}, true)
+	if s == nil || s.Page != "manage" {
+		t.Fatalf("save: %+v", s)
+	}
+	op(ExtensionAction{Op: "change", Change: extension.Change{Operation: "enable"}}, true)
+	s = op(ExtensionAction{Op: "run", ID: "plugin." + m.ID + ".run"}, true)
+	if s.Page != "query" || s.Result.Text != "ok" {
+		t.Fatalf("open: %+v", s)
+	}
+	marker := filepath.Join(filepath.Dir(c.workers.Path), "awaiting-cancel")
+	slow := func() {
+		t.Helper()
+		op(ExtensionAction{Op: "query", Args: map[string]any{"text": "wait"}}, false)
+		waitUntil(t, 4*time.Second, func() bool { _, e := os.Stat(marker); return e == nil && c.workers.Stats().LuaPID > 0 })
+		if e := os.Remove(marker); e != nil {
+			t.Fatal(e)
+		}
+	}
+	slow()
+	s = op(ExtensionAction{Op: "query", Args: map[string]any{"text": "new"}}, true)
+	if s.Result.Text != "ok" || s.Args["text"] != "new" || s.Error != "" || c.workers.Stats().Cancelled != 1 {
+		t.Fatal(s, c.workers.Stats())
+	}
+	slow()
+	op(ExtensionAction{Op: "back"}, true)
+	waitUntil(t, 2*time.Second, func() bool { return c.workers.Stats().LuaPID == 0 })
+	s = c.Snapshot().ExtensionSheet
+	if s == nil || s.Page != "manage" || s.Result.Text != "" || c.workers.Stats().Cancelled != 2 {
+		t.Fatal(s, c.workers.Stats())
 	}
 }

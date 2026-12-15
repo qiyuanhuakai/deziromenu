@@ -26,8 +26,30 @@ func NewScript() Manifest {
 		{ID: "run", Title: "Lua", Handler: "run", Kind: command.Action, Args: []command.Arg{{Name: "text", Type: "text"}}},
 	}}
 }
+func scriptPath(path string) bool {
+	return filepath.IsAbs(path) && strings.EqualFold(filepath.Ext(path), ".lua") &&
+		!strings.Contains(strings.TrimPrefix(path, filepath.VolumeName(path)), ":")
+}
+
+// ExportSource writes an independent user-selected draft. Do not overwrite
+// existing scripts, launch a file association or export any saved grants.
+func ExportSource(path, source string) error {
+	if !scriptPath(path) || source == "" || !command.ValidText(source, MaxSource) {
+		return ErrPackage
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return ErrPackage
+	}
+	_, err = io.WriteString(f, source)
+	if closeErr := f.Close(); err != nil || closeErr != nil {
+		return ErrPackage
+	}
+	return nil
+}
+
 func ImportSource(path string) (string, error) {
-	if !filepath.IsAbs(path) || !strings.EqualFold(filepath.Ext(path), ".lua") {
+	if !scriptPath(path) {
 		return "", ErrPackage
 	}
 	initial, e := os.Lstat(path)
@@ -47,7 +69,11 @@ func ImportSource(path string) (string, error) {
 	if e != nil || len(b) == 0 || !command.ValidText(string(b), MaxSource) {
 		return "", ErrPackage
 	}
-	return strings.TrimPrefix(string(b), "\ufeff"), nil
+	text := strings.TrimPrefix(string(b), "\ufeff")
+	if len(text) == 0 {
+		return "", ErrPackage
+	}
+	return text, nil
 }
 
 // Test is intentionally independent of installed permissions. No preview,

@@ -110,6 +110,8 @@ jobs:
           if [[ "$GITHUB_REF_NAME" == *-alpha.* ]]; then profile=quick; fi
           docker run --rm --network=none -v "$PWD:/workspace:ro" -v "$PWD/dist/verification:/artifacts" \
             -e TEST_PROFILE="$profile" -e TEST_DISPLAY=all -e ARTIFACTS=/artifacts deziromenu-check
+          # Exercise the full evidence tree under the actual uploader UID.
+          find dist/verification -type f -print0 | xargs -0 -r sha256sum > "$RUNNER_TEMP/verification-sha256.txt"
 
       - name: Keep display evidence and functional logs
         if: always()

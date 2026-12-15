@@ -6,11 +6,11 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	strict "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"sync"
-	"unicode/utf8"
 
 	"github.com/qiyuanhuakai/deziromenu/internal/command"
 )
@@ -99,10 +99,32 @@ func (p *pipe) recv() (message, error) {
 		}
 		return m, io.EOF
 	}
-	if !utf8.Valid(p.r.Bytes()) || json.Unmarshal(p.r.Bytes(), &m) != nil || m.V != Version || m.ID == "" {
+	// Reject duplicates, unknown members, invalid UTF-8 and mixed
+	// message types before a request can reach the host broker.
+	if strict.Unmarshal(p.r.Bytes(), &m, strict.RejectUnknownMembers(true)) != nil || !m.valid() {
 		return m, errors.New("INVALID_WORKER_FRAME")
 	}
 	return m, nil
+}
+
+func (m message) valid() bool {
+	if m.V != Version || m.ID == "" || len(m.ID) > 128 || len(m.Error) > 4096 {
+		return false
+	}
+	switch m.Method {
+	case "hello", "cancel", "close":
+		return m.Seq == 0 && m.Job == nil && m.Call == nil && m.Result == nil && m.Value == nil && m.Error == ""
+	case "host_call":
+		return m.Seq > 0 && m.Job == nil && m.Call != nil && m.Call.Capability != "" && m.Result == nil && m.Value == nil && m.Error == ""
+	case "host_result":
+		return m.Seq > 0 && m.Job == nil && m.Call == nil && m.Result == nil && (m.Value == nil || m.Error == "")
+	case "result":
+		return m.Seq == 0 && m.Job == nil && m.Call == nil && m.Value == nil && (m.Result != nil) != (m.Error != "")
+	case "module", "execute", "query", "validate", "invoke_action", "preview_plugin", "preview", GitVersionMethod:
+		return m.Seq == 0 && m.Job != nil && m.Call == nil && m.Result == nil && m.Value == nil && m.Error == ""
+	default:
+		return false
+	}
 }
 
 type Run func(context.Context, string, Job, Broker) (Result, error)

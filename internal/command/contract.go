@@ -231,7 +231,7 @@ func (o Outcome) Validate() error {
 	}
 	seen := map[string]bool{}
 	for _, r := range o.Items {
-		if r.ID == "" || seen[r.ID] || !ValidLabel(r.ID, 128) || r.Title == "" || !ValidLabel(r.Title, 512) || !ValidLabel(r.Subtitle, 1024) || !ValidLabel(r.Group, 128) {
+		if r.ID == "" || seen[r.ID] || !ValidLabel(r.ID, 128) || r.Title == "" || !ValidLabel(r.Title, 512) || !ValidLabel(r.Subtitle, 1024) || !ValidLabel(r.Group, 128) || !ValidLabel(r.Icon, 128) {
 			return ErrInvalid
 		}
 		seen[r.ID] = true

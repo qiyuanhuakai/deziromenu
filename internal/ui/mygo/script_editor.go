@@ -13,6 +13,8 @@ import (
 )
 
 type scriptDraft struct {
+	sourceVersion                                      uint64
+	sourceAtLoad                                       string
 	name, aliases, kind, symbol, source, schema, input *ui.Signal[string]
 	cli                                                *ui.Signal[bool]
 	permissions                                        map[string]*ui.Signal[bool]
@@ -32,7 +34,7 @@ func newScriptDraft(s *appcore.ExtensionSheet) *scriptDraft {
 		b, _ := json.Marshal(cmd.Args)
 		schema = string(b)
 	}
-	d := &scriptDraft{name: ui.NewSignal(m.Name), aliases: ui.NewSignal(strings.Join(cmd.Aliases, ", ")), kind: ui.NewSignal(cmd.Kind), symbol: ui.NewSignal(symbol), source: ui.NewSignal(s.Code), schema: ui.NewSignal(schema), input: ui.NewSignal("{}"), cli: ui.NewSignal(slices.Contains(cmd.Expose, command.CLI)), permissions: map[string]*ui.Signal[bool]{}}
+	d := &scriptDraft{sourceVersion: s.SourceVersion, name: ui.NewSignal(m.Name), aliases: ui.NewSignal(strings.Join(cmd.Aliases, ", ")), kind: ui.NewSignal(cmd.Kind), symbol: ui.NewSignal(symbol), source: ui.NewSignal(s.Code), schema: ui.NewSignal(schema), input: ui.NewSignal("{}"), cli: ui.NewSignal(slices.Contains(cmd.Expose, command.CLI)), permissions: map[string]*ui.Signal[bool]{}}
 	for _, cap := range scriptCapabilities {
 		d.permissions[cap] = ui.NewSignal(slices.Contains(m.PermissionNames(), cap))
 	}
@@ -41,8 +43,19 @@ func newScriptDraft(s *appcore.ExtensionSheet) *scriptDraft {
 
 func (v extView) editor() {
 	d := v.draft.script
+	if d.sourceVersion != v.s.SourceVersion {
+		d.sourceVersion = v.s.SourceVersion
+		if d.source.Peek() == d.sourceAtLoad {
+			d.source.Set(v.s.Code)
+			v.draft.warning.Set("")
+			v.draft.tab.Set(0)
+		} else {
+			v.draft.warning.Set("ext.draftChanged")
+		}
+		d.sourceAtLoad = ""
+	}
 	v.row(func() {
-		for tab, key := range []string{"Lua", "ext.details", "ext.permissions"} {
+		for tab, key := range []string{"Lua", "ext.details", "ext.permissions", "ext.externalEdit"} {
 			keyName := key
 			if key != "Lua" {
 				keyName = v.t(key)
@@ -88,6 +101,25 @@ func (v extView) editor() {
 				v.uk.SettingsLabel(v.c, v.t("ext.schema"))
 				v.uk.TextArea(v.c, d.schema, v.t("ext.schema")).Placeholder(`[{"name":"text","type":"text"}]`).Style(style.Width(style.Percent(100)), style.Height(74))
 				renderThemedCheckbox(v.c, d.cli, v.t("ext.expose"))
+			})
+		case 3:
+			v.note(v.t("ext.externalHint"))
+			v.row(func() {
+				v.button("script-export", v.t("ext.saveCopy"), func() {
+					v.l.saveFile(v.t("ext.saveCopy"), "command.lua", func(path string) {
+						if v.l.extensionDraft == v.draft {
+							v.send(appcore.ExtensionAction{Op: "export_source", Code: d.source.Peek(), Path: path})
+						}
+					})
+				})
+				v.button("script-reread", v.t("ext.reload"), func() {
+					v.l.pickFile(v.t("ext.reload"), func(path string) {
+						if v.l.extensionDraft == v.draft {
+							d.sourceAtLoad = d.source.Peek()
+							v.send(appcore.ExtensionAction{Op: "load_source", Path: path})
+						}
+					})
+				})
 			})
 		case 2:
 			v.scroll("script-permissions", 252, func() {

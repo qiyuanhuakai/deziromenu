@@ -12,6 +12,8 @@ import (
 )
 
 type templateDraft struct {
+	icon                                         *ui.Signal[string]
+	usage                                        *ui.Signal[bool]
 	url, body, args, description, group, warning *ui.Signal[string]
 	sensitive                                    *ui.Signal[bool]
 	values                                       map[string]*ui.Signal[string]
@@ -20,7 +22,11 @@ type templateDraft struct {
 
 func newTemplateDraft(s *appcore.LibrarySheet) *templateDraft {
 	e := s.Entry
-	t := &templateDraft{url: ui.NewSignal(e.Template), args: ui.NewSignal(library.ArgSpec(e.Args)), body: ui.NewSignal(s.Body), description: ui.NewSignal(e.Description), group: ui.NewSignal(e.Group), warning: ui.NewSignal(""), sensitive: ui.NewSignal(e.Sensitive), loaded: s.BodyLoaded, values: map[string]*ui.Signal[string]{}}
+	icon := e.IconRef
+	if icon == "" {
+		icon = "link"
+	}
+	t := &templateDraft{icon: ui.NewSignal(icon), usage: ui.NewSignal(e.RecordHistory), url: ui.NewSignal(e.Template), args: ui.NewSignal(library.ArgSpec(e.Args)), body: ui.NewSignal(s.Body), description: ui.NewSignal(e.Description), group: ui.NewSignal(e.Group), warning: ui.NewSignal(""), sensitive: ui.NewSignal(e.Sensitive), loaded: s.BodyLoaded, values: map[string]*ui.Signal[string]{}}
 	for _, a := range e.Args {
 		v, _ := a.Default.(string)
 		if supplied, ok := s.Input[a.Name].(string); ok {
@@ -40,6 +46,20 @@ func (l *LauncherUI) templateEditor(c *ui.Context, uk uikit.Kit, loc i18n.Locali
 			}
 		})
 		renderUIKitLabeledTextField(c, uk, t.description, loc.T("tpl.note"), "")
+		ui.Row().Style(style.Width(style.Percent(100)), style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+			uk.SettingsLabel(c, loc.T("ext.symbol"))
+			renderThemedSelect(c, uk, t.icon, loc.T("ext.symbol"), []uikit.SelectOption{
+				{Value: "link", Label: loc.T("lib.quicklink")},
+				{Value: "search", Label: loc.T("tpl.searchIcon")},
+				{Value: "apps", Label: loc.T("search.scope.apps")},
+				{Value: "command", Label: loc.T("cmd.title")},
+			}, 180, false)
+		})
+		ui.Dynamic(func() {
+			if !strings.Contains(t.args.Get(), "!") && !e.Sensitive {
+				renderThemedCheckbox(c, t.usage, loc.T("tpl.rank"))
+			}
+		})
 	} else {
 		renderUIKitLabeledTextField(c, uk, t.group, loc.T("tpl.group"), "")
 		if e.ID != "" && !s.BodyLoaded {
@@ -77,6 +97,8 @@ func prepareTemplateDraft(t *templateDraft, e *library.Entry) bool {
 	source := t.url.Peek()
 	if e.Kind == library.Quicklink {
 		e.Description = t.description.Peek()
+		e.IconRef = t.icon.Peek()
+		e.RecordHistory = t.usage.Peek() && !e.Private()
 	} else {
 		if e.ID != "" && !t.loaded {
 			return false

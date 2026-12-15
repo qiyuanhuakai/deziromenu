@@ -756,6 +756,15 @@ func (l *LauncherUI) Render() {
 		l.registerActionShortcuts()
 	})
 
+	// Do not consume a form's page keys or change the search behind
+	// a dialog. When unbound, MyGo routes paging to the text editor.
+	ui.Dynamic(func() {
+		vm := l.vm.Get()
+		if vm != nil && vm.ActiveView == appcore.ViewLauncher && vm.Modal == appcore.ModalNone && vm.Launchpad.OpenFolderID == "" && !l.aliasModalOpen.Get() && !l.contextMenuSignal("actions").Get() {
+			l.registerPagingShortcuts()
+		}
+	})
+
 	// Register only while this shortcut owns Tab. With no handler MyGo
 	// retains its normal focus traversal, including dialogs and settings.
 	ui.Dynamic(func() {
@@ -1355,6 +1364,45 @@ func (l *LauncherUI) focusSearchAndSelect() {
 	}
 }
 
+func (l *LauncherUI) registerPagingShortcuts() {
+	// Launchpad instant paging via Left/Right/PageUp/PageDown + Search PageUp/PageDown
+	ui.Shortcut(0, ui.KeyPageUp, func() {
+		vm := l.vm.Peek()
+		if vm == nil || l.composing.Load() || l.dialogDepth.Load() > 0 || l.HasOpenContextMenu() {
+			return
+		}
+		if vm.Surface == model.SurfaceLaunchpad {
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPage, MoveDelta: -1})
+		} else if vm.ActiveView == appcore.ViewLauncher && len(vm.FlatResults) > 0 {
+			l.keyboardScrollPending.Store(true)
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionMoveSelection, MoveDelta: -6})
+		}
+	})
+	ui.Shortcut(0, ui.KeyPageDown, func() {
+		vm := l.vm.Peek()
+		if vm == nil || l.composing.Load() || l.dialogDepth.Load() > 0 || l.HasOpenContextMenu() {
+			return
+		}
+		if vm.Surface == model.SurfaceLaunchpad {
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPage, MoveDelta: 1})
+		} else if vm.ActiveView == appcore.ViewLauncher && len(vm.FlatResults) > 0 {
+			l.keyboardScrollPending.Store(true)
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionMoveSelection, MoveDelta: 6})
+		}
+	})
+	ui.Shortcut(0, ui.KeyLeft, func() {
+		if !l.composing.Load() && l.dialogDepth.Load() == 0 && !l.HasOpenContextMenu() && l.vm.Peek().Surface == model.SurfaceLaunchpad && strings.TrimSpace(l.lpFilterText.Peek()) == "" {
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPage, MoveDelta: -1})
+		}
+	})
+	ui.Shortcut(0, ui.KeyRight, func() {
+		if !l.composing.Load() && l.dialogDepth.Load() == 0 && !l.HasOpenContextMenu() && l.vm.Peek().Surface == model.SurfaceLaunchpad && strings.TrimSpace(l.lpFilterText.Peek()) == "" {
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPage, MoveDelta: 1})
+		}
+	})
+
+}
+
 func (l *LauncherUI) registerShortcuts() {
 	// In-window combo recording fallback (Linux/Wayland & headless tests)
 	for _, pair := range []struct {
@@ -1381,43 +1429,11 @@ func (l *LauncherUI) registerShortcuts() {
 		if l.tryCaptureRecordedCombo(ui.Ctrl|ui.Shift, ui.KeyTab) {
 			return
 		}
+		vm := l.vm.Peek()
+		if vm == nil || vm.Modal != appcore.ModalNone || vm.ActiveView != appcore.ViewLauncher || vm.Surface != model.SurfaceSearch || l.composing.Load() || l.HasOpenContextMenu() || l.aliasModalOpen.Peek() || l.dialogDepth.Load() > 0 {
+			return
+		}
 		l.core.Dispatch(appcore.Action{Type: appcore.ActionCycleScope, CycleDelta: -1})
-	})
-
-	// Launchpad instant paging via Left/Right/PageUp/PageDown + Search PageUp/PageDown
-	ui.Shortcut(0, ui.KeyPageUp, func() {
-		vm := l.vm.Peek()
-		if vm == nil {
-			return
-		}
-		if vm.Surface == model.SurfaceLaunchpad {
-			l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPage, MoveDelta: -1})
-		} else if vm.ActiveView == appcore.ViewLauncher && len(vm.FlatResults) > 0 {
-			l.keyboardScrollPending.Store(true)
-			l.core.Dispatch(appcore.Action{Type: appcore.ActionMoveSelection, MoveDelta: -6})
-		}
-	})
-	ui.Shortcut(0, ui.KeyPageDown, func() {
-		vm := l.vm.Peek()
-		if vm == nil {
-			return
-		}
-		if vm.Surface == model.SurfaceLaunchpad {
-			l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPage, MoveDelta: 1})
-		} else if vm.ActiveView == appcore.ViewLauncher && len(vm.FlatResults) > 0 {
-			l.keyboardScrollPending.Store(true)
-			l.core.Dispatch(appcore.Action{Type: appcore.ActionMoveSelection, MoveDelta: 6})
-		}
-	})
-	ui.Shortcut(0, ui.KeyLeft, func() {
-		if l.vm.Peek().Surface == model.SurfaceLaunchpad && l.vm.Peek().ActiveView == appcore.ViewLauncher && strings.TrimSpace(l.lpFilterText.Peek()) == "" {
-			l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPage, MoveDelta: -1})
-		}
-	})
-	ui.Shortcut(0, ui.KeyRight, func() {
-		if l.vm.Peek().Surface == model.SurfaceLaunchpad && l.vm.Peek().ActiveView == appcore.ViewLauncher && strings.TrimSpace(l.lpFilterText.Peek()) == "" {
-			l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPage, MoveDelta: 1})
-		}
 	})
 
 	// Escape: cancel live hotkey/shortcut capture / alias modal / context menu / IME first / modal / secondary view / hide panel

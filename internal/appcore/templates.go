@@ -13,10 +13,12 @@ import (
 )
 
 type templateReply struct {
-	paste    *pendingPaste
-	sheet    *LibrarySheet
-	op, text string
-	seq      uint64
+	search     *library.BodySearch
+	paste      *pendingPaste
+	sheet      *LibrarySheet
+	op, text   string
+	seq        uint64
+	usageEpoch uint64
 }
 
 func (c *Core) clearTemplateLocked() {
@@ -28,6 +30,34 @@ func (c *Core) clearTemplateLocked() {
 	c.resolvedText = ""
 	c.vm.TemplateBusy = false
 }
+
+// Share the lifetime of template work so hiding, changing pages or
+// closing the dialog cancels the scan and discards late results.
+func (c *Core) searchSnippetBodiesLocked(a Action) error {
+	vm := &c.vm
+	s := vm.LibrarySheet
+	if s == nil || vm.Modal != ModalLibrary || s.Page != "list" || s != a.LibraryFrom {
+		return command.ErrStale
+	}
+	if vm.LibraryBusy || vm.TemplateBusy {
+		return command.ErrLimit
+	}
+	if strings.TrimSpace(a.Query) == "" || !command.ValidText(a.Query, 512) {
+		return command.ErrInvalid
+	}
+	c.clearTemplateLocked()
+	ctx, cancel := context.WithTimeout(c.loopCtx, 5*time.Second)
+	c.templateCancel = cancel
+	vm.TemplateBusy = true
+	catalog, seq := vm.Library, c.templateSeq
+	go func() {
+		defer cancel()
+		found, err := catalog.SearchBodies(ctx, c.opts.Paths.StateDir, a.Query)
+		c.emitInternal(internalEvent{kind: evTemplate, template: &templateReply{op: "search_bodies", sheet: s, search: found, seq: seq}, err: err})
+	}()
+	return nil
+}
+
 func (c *Core) startTemplateLocked(e library.Entry, req command.Request) error {
 	c.showLibraryLocked("invoke", e, "")
 	c.vm.LibrarySheet.Input = req.Args
@@ -101,6 +131,10 @@ func (c *Core) templateActionLocked(a Action, e library.Entry) error {
 	c.vm.TemplateBusy = true
 	seq := c.templateSeq
 	now := c.opts.Now()
+	var usageEpoch uint64
+	if op == "visit" && e.RecordHistory && !e.Private() && c.config.History.Enabled && !c.vm.Incognito {
+		usageEpoch = c.history.Epoch()
+	}
 	port, _ := c.desktop.(desktop.TextActions)
 	paste, _ := c.desktop.(desktop.PastePort)
 	var target desktop.PasteTarget
@@ -109,7 +143,7 @@ func (c *Core) templateActionLocked(a Action, e library.Entry) error {
 	}
 	go func() {
 		defer cancel()
-		result := &templateReply{sheet: s, op: op, seq: seq}
+		result := &templateReply{sheet: s, op: op, seq: seq, usageEpoch: usageEpoch}
 		var err error
 		switch op {
 		case "body", "expand":
@@ -168,6 +202,14 @@ func (c *Core) finishTemplateLocked(ev internalEvent) {
 	}
 	cp := *t.sheet
 	cp.Error = ""
+	if t.op == "search_bodies" {
+		cp.BodySearch = t.search
+		if ev.err != nil {
+			cp.Error = "tpl.bodyFailed"
+		}
+		c.vm.LibrarySheet = &cp
+		return
+	}
 	if ev.err != nil {
 		cp.Error = "tpl.failed"
 		if errors.Is(ev.err, library.ErrClipboard) {
@@ -190,6 +232,11 @@ func (c *Core) finishTemplateLocked(ev internalEvent) {
 		key := "tpl.copied"
 		if t.op == "visit" {
 			key = "tpl.opened"
+			if t.usageEpoch != 0 && c.config.History.Enabled && !c.vm.Incognito {
+				// Store only the local entry ID and the bounded usage counter.
+				// Never send a URL, title or argument through query history.
+				_, _ = c.history.RecordUsage(t.usageEpoch, "quicklink:"+cp.Entry.ID, c.opts.Now())
+			}
 		}
 		if t.op == "paste" {
 			key = "tpl.manualPaste"

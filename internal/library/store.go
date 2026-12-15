@@ -348,3 +348,54 @@ func ReadBody(root string, e Entry) (string, error) {
 	}
 	return string(b), nil
 }
+
+// BodySearch is an ephemeral, explicit search of the local snippet store.
+// Return only matching revisions. Never expand variables, copy text into
+// the catalog, or send snippet data to a file index or external provider.
+type BodySearch struct {
+	query   string
+	hits    map[string]string
+	Skipped bool
+}
+
+func (e Entry) SearchableBody() bool {
+	return e.Kind == Snippet && e.Enabled && !e.Private()
+}
+func (b *BodySearch) For(query string) bool {
+	return b != nil && b.query == strings.ToLower(strings.TrimSpace(query))
+}
+func (b *BodySearch) Matches(e Entry) bool {
+	return b != nil && e.SearchableBody() && e.Revision != "" && b.hits[e.ID] == e.Revision
+}
+func (c *Catalog) SearchBodies(ctx context.Context, root, query string) (*BodySearch, error) {
+	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" || !command.ValidText(q, 512) {
+		return nil, command.ErrInvalid
+	}
+	if c == nil || c.ReadOnly {
+		return nil, ErrUnavailable
+	}
+	result := &BodySearch{query: q, hits: map[string]string{}}
+	remaining := MaxBodies
+	for _, e := range c.Entries {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if !e.SearchableBody() {
+			continue
+		}
+		if e.BodyBytes < 0 || e.BodyBytes > MaxBody || e.BodyBytes > remaining {
+			return nil, command.ErrLimit
+		}
+		remaining -= e.BodyBytes
+		body, err := ReadBody(root, e)
+		if err != nil {
+			result.Skipped = true
+			continue
+		}
+		if strings.Contains(strings.ToLower(body), q) {
+			result.hits[e.ID] = e.Revision
+		}
+	}
+	return result, ctx.Err()
+}

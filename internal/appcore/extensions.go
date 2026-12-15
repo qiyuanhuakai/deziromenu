@@ -29,6 +29,7 @@ type ExtensionSheet struct {
 	Plugin         extension.Installed
 	Descriptor     command.Descriptor
 	Code           string
+	SourceVersion  uint64
 	Args           map[string]any
 	Result         command.Outcome
 	Error, Note    string
@@ -314,6 +315,34 @@ func (c *Core) extensionActionLocked(a ExtensionAction) error {
 				return nil, e
 			}
 			return &ExtensionSheet{Page: "edit", Plugin: i, Code: src, parent: s}, nil
+		})
+	case "export_source", "load_source":
+		if s.Page != "edit" || !i.User {
+			return command.ErrDenied
+		}
+		c.extensionJobLocked(func(ctx context.Context) (*ExtensionSheet, error) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			next := *s
+			next.Error = ""
+			next.Result = command.Outcome{}
+			if a.Op == "export_source" {
+				next.Note = "ext.written"
+				if extension.ExportSource(a.Path, a.Code) != nil {
+					next.Note = "ext.writeFailed"
+				}
+			} else {
+				code, err := extension.ImportSource(a.Path)
+				if err != nil {
+					next.Note = "ext.loadFailed"
+				} else {
+					next.Code = code
+					next.SourceVersion++
+					next.Note = "ext.loaded"
+				}
+			}
+			return &next, nil
 		})
 	case "check", "test", "save":
 		if s.Page != "edit" || !i.User || i.Manifest.ID != a.Manifest.ID {

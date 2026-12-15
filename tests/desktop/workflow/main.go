@@ -165,7 +165,9 @@ func exercise(ctx context.Context, c *appcore.Core, view *mygoui.LauncherUI, w *
 		data, e := w.CapturePage()
 		check(e)
 		assert(len(data) > 1024, "empty capture")
-		check(os.WriteFile(filepath.Join(out, name+".png"), data, 0600))
+		// Synthetic captures are published as CI artifacts by the runner,
+		// which has a different UID than the unprivileged GTK process.
+		check(os.WriteFile(filepath.Join(out, name+".png"), data, 0644))
 		fmt.Println("PASS", name)
 	}
 	do(appcore.Action{Type: appcore.ActionOpenSearch})

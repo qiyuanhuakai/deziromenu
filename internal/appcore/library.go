@@ -25,6 +25,7 @@ const (
 )
 
 type LibrarySheet struct {
+	BodySearch    *library.BodySearch   `json:"-"`
 	Bookmarks     *library.BookmarkPlan `json:"-"`
 	Preview, Body string                `json:"-"`
 	BodyLoaded    bool
@@ -58,7 +59,18 @@ func (c *Core) libraryCommands() []command.Descriptor {
 		d := command.Descriptor{ID: e.ID, Title: e.Title, Subtitle: label, Kind: command.Action, Source: "library", Expose: []string{command.UI, command.CLI}, Revision: e.Revision, Pinned: e.Pinned, Aliases: slices.Clone(e.Aliases), Keywords: []string{label}}
 		d.Private = e.Private()
 		d.Args = slices.Clone(e.Args)
-		d.Icon = e.IconRef
+		switch e.Kind {
+		case library.Quicklink:
+			d.Icon = "symbol:link"
+			switch e.IconRef {
+			case "command", "search", "apps", "text", "file", "settings", "copy":
+				d.Icon = "symbol:" + e.IconRef
+			}
+		case library.Snippet:
+			d.Icon = "symbol:text"
+		default:
+			d.Icon = e.IconRef
+		}
 		if e.Group != "" {
 			d.Keywords = append(d.Keywords, e.Group)
 			d.Subtitle += " · " + e.Group
@@ -152,6 +164,8 @@ func (c *Core) libraryActionLocked(a Action) (err error) {
 	case "list", "":
 		c.showLibraryLocked("list", library.Entry{}, "")
 		return nil
+	case "search_bodies":
+		return c.searchSnippetBodiesLocked(a)
 	case "review_bookmarks", "import_bookmarks":
 		return c.bookmarksLocked(a)
 	case "new_link", "new_snippet":
@@ -169,6 +183,7 @@ func (c *Core) libraryActionLocked(a Action) (err error) {
 		}
 		entry.ID, entry.Revision = "", ""
 		entry.Pinned = false
+		entry.RecordHistory = false
 		entry.Aliases = nil
 		c.showLibraryLocked("edit", entry, "")
 		return nil

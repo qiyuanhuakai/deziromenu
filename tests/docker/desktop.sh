@@ -39,4 +39,9 @@ DEZIROMENU_SMOKE_DRAG=1 ARTIFACTS="$out" timeout -k 3s 55s "$BIN_DIR/workflow"
 for file in 24-preview-text.png 25-preview-image.png 26-jump.png 27-reopen.png 28-quicklink.png 29-snippet.png 30-bookmarks.png 31-script.png; do
   test "$(stat -c %s "$out/$file")" -gt 1024
 done
+# Check only synthetic captures, not application profiles or sources.
+# The archive uploader on the host runs with a different UID.
+for capture in "$out"/*.png; do
+  [[ $(( 8#$(stat -c %a "$capture") & 4 )) -ne 0 ]] || { echo "Capture inaccessible to archive uploader: $capture" >&2; exit 1; }
+done
 if [[ $GDK_BACKEND == x11 ]];then bash tests/docker/transfer.sh;fi

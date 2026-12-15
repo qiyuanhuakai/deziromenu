@@ -147,3 +147,62 @@ func TestTemplateInteractionsAndPrivacy(t *testing.T) {
 		t.Fatal("retained private state")
 	}
 }
+
+func TestQuicklinkUsageOptIn(t *testing.T) {
+	d := &fakeText{mockDesktop: newMockDesktop()}
+	root := t.TempDir()
+	c, err := New(CoreOptions{Desktop: d, Paths: persistence.Paths{StateDir: root, HistoryStateFile: filepath.Join(root, "history.json")}, DisableReconnectLoop: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Start(t.Context())
+	defer c.Close()
+	do := func(a Action) {
+		t.Helper()
+		if err := c.DispatchSync(a); err != nil {
+			t.Fatal(a.LibraryOp, err)
+		}
+		waitUntil(t, 3*time.Second, func() bool { v := c.Snapshot(); return !v.TemplateBusy && !v.LibraryBusy })
+	}
+	do(Action{Type: ActionOpenSearch})
+	do(Action{Type: ActionSetHistoryEnabled, Enabled: true})
+	for i := range 3 {
+		do(Action{Type: ActionLibrary, LibraryOp: "new_link"})
+		e := c.Snapshot().LibrarySheet.Entry
+		e.Title = []string{"No stats", "Private", "ZZZ Recent"}[i]
+		e.IconRef = "search"
+		e.RecordHistory = i != 0
+		e.Sensitive = i == 1
+		e.Template = "https://example.org/?q={q}"
+		do(Action{Type: ActionLibrary, LibraryOp: "save", Entry: e})
+		e = c.Snapshot().Library.Entries[i]
+		if e.RecordHistory != (i == 2) {
+			t.Fatal("privacy setting ignored", e)
+		}
+		do(Action{Type: ActionLibrary, LibraryOp: "run", Entry: e})
+		do(Action{Type: ActionLibrary, LibraryOp: "expand", Entry: e, Input: map[string]any{"q": "sensitive-value"}})
+		if len(c.history.Snapshot(nil).RankingStats) != 0 {
+			t.Fatal("recorded disabled, private, or unsubmitted link")
+		}
+		do(Action{Type: ActionLibrary, LibraryOp: "visit", Entry: e})
+	}
+	v := c.Snapshot()
+	link := v.Library.Entries[2]
+	stat := c.history.Snapshot(nil)
+	b, _ := json.Marshal(stat)
+	if len(stat.RankingStats) != 1 || stat.RankingStats["quicklink:"+link.ID].UseCount != 1 || strings.Contains(string(b), "example.org") || strings.Contains(string(b), "sensitive-value") || strings.Contains(string(b), link.Title) {
+		t.Fatal("unexpected quicklink history", stat)
+	}
+	do(Action{Type: ActionSetQuery, Query: "> "})
+	results := c.Snapshot().CommandResults
+	if len(results) < 1 || results[0].DisplayName != link.Title || results[0].IconRef != "symbol:search" {
+		t.Fatal("did not rank opted in link", results)
+	}
+	do(Action{Type: ActionSetIncognito, Enabled: true})
+	do(Action{Type: ActionLibrary, LibraryOp: "run", Entry: link})
+	do(Action{Type: ActionLibrary, LibraryOp: "expand", Entry: link, Input: map[string]any{"q": "sensitive-value"}})
+	do(Action{Type: ActionLibrary, LibraryOp: "visit", Entry: link})
+	if c.history.Snapshot(nil).RankingStats["quicklink:"+link.ID].UseCount != 1 {
+		t.Fatal("private session recorded")
+	}
+}

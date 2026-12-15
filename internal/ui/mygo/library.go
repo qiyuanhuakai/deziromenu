@@ -2,6 +2,7 @@ package mygoui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/style"
@@ -90,12 +91,38 @@ func (l *LauncherUI) libraryDialog(c *ui.Context, uk uikit.Kit, loc i18n.Localiz
 					note(loc.T("lib.empty"))
 					return
 				}
-				uk.TextField(c, f.filter, loc.T("lib.filter")).Placeholder(loc.T("lib.filter")).Style(style.Width(style.Percent(100)))
+				ui.Row().Style(style.Width(style.Percent(100)), style.Gap(6), style.Align(style.Center)).Children(func() {
+					ui.Box().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+						uk.TextField(c, f.filter, loc.T("lib.filter")).Placeholder(loc.T("lib.filter")).Style(style.Width(style.Percent(100)))
+					})
+					if slices.ContainsFunc(vm.Library.Entries, library.Entry.SearchableBody) {
+						ui.Dynamic(func() {
+							query := strings.TrimSpace(f.filter.Get())
+							renderSecondaryButton(c, uk, loc.T("tpl.searchBodies"), 31, vm.LibraryBusy || vm.TemplateBusy || query == "").Key("search-snippet-bodies").OnClick(func() {
+								f.offset.Set(0)
+								l.core.Dispatch(appcore.Action{Type: appcore.ActionLibrary, LibraryOp: "search_bodies", LibraryFrom: sheet, Query: query})
+							})
+						})
+					}
+				})
 				ui.Dynamic(func() {
 					q := strings.ToLower(strings.TrimSpace(f.filter.Get()))
+					body := sheet.BodySearch
+					if !body.For(q) {
+						body = nil
+					}
+					if vm.TemplateBusy {
+						note(loc.T("tpl.bodySearching"))
+					} else if body != nil {
+						if body.Skipped {
+							note(loc.T("tpl.bodySkipped"))
+						} else {
+							note(loc.T("tpl.bodyIncluded"))
+						}
+					}
 					rows := make([]library.Entry, 0, 24)
 					for _, item := range vm.Library.Entries {
-						if q == "" || strings.Contains(strings.ToLower(item.Title+" "+item.Group+" "+strings.Join(item.Aliases, " ")), q) {
+						if q == "" || body.Matches(item) || strings.Contains(strings.ToLower(item.Title+" "+item.Group+" "+strings.Join(item.Aliases, " ")), q) {
 							rows = append(rows, item)
 						}
 					}
@@ -118,6 +145,9 @@ func (l *LauncherUI) libraryDialog(c *ui.Context, uk uikit.Kit, loc i18n.Localiz
 								ui.Row().Key(item.ID).Style(style.Align(style.Center), style.Height(52), style.Gap(6), style.Width(style.Percent(100))).Children(func() {
 									ui.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
 										caption := loc.T("lib." + item.Kind)
+										if body.Matches(item) {
+											caption += " · " + loc.T("tpl.body")
+										}
 										if item.Group != "" {
 											caption += " · " + item.Group
 										}

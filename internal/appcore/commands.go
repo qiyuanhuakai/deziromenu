@@ -3,11 +3,14 @@ package appcore
 import (
 	"context"
 	"errors"
-	"github.com/qiyuanhuakai/deziromenu/internal/command"
-	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
-	"github.com/qiyuanhuakai/deziromenu/internal/model"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/qiyuanhuakai/deziromenu/internal/command"
+	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
+	"github.com/qiyuanhuakai/deziromenu/internal/library"
+	"github.com/qiyuanhuakai/deziromenu/internal/model"
 )
 
 func builtinCommands(lang model.Language) []command.Descriptor {
@@ -101,6 +104,9 @@ func (c *Core) searchCommandsLocked() (string, bool) {
 		vm.CommandAmbiguous = len(entries) > 1
 	} else {
 		entries = reg.SearchCommands(command.UI, route.Text, 0)
+		if strings.TrimSpace(route.Text) == "" && vm.Library != nil && c.config.History.Enabled && !vm.Incognito {
+			c.rankRecentLinksLocked(entries)
+		}
 	}
 	n := int64(len(entries))
 	vm.CommandResults = commandItems(entries[:min(maxUIResultCap, len(entries))])
@@ -109,6 +115,37 @@ func (c *Core) searchCommandsLocked() (string, bool) {
 	c.rebuildFlatResultsLocked()
 	return "", true
 }
+
+// Only re-order the empty command catalog, within each pin group.
+func (c *Core) rankRecentLinksLocked(entries []command.Descriptor) {
+	var last map[string]time.Time
+	var stats map[string]model.RankingStat
+	for _, e := range c.vm.Library.Entries {
+		if e.Kind != library.Quicklink || !e.Enabled || !e.RecordHistory || e.Private() {
+			continue
+		}
+		if stats == nil {
+			stats = c.history.Snapshot(nil).RankingStats
+			last = make(map[string]time.Time)
+		}
+		if use, ok := stats["quicklink:"+e.ID]; ok {
+			last[e.ID] = use.LastUsedAt
+		}
+	}
+	if len(last) == 0 {
+		return
+	}
+	slices.SortStableFunc(entries, func(a, b command.Descriptor) int {
+		if a.Pinned != b.Pinned {
+			if a.Pinned {
+				return -1
+			}
+			return 1
+		}
+		return last[b.ID].Compare(last[a.ID])
+	})
+}
+
 func commandItems(entries []command.Descriptor) []model.SearchItem {
 	out := make([]model.SearchItem, 0, len(entries))
 	for _, d := range entries {

@@ -1,6 +1,7 @@
 package mygoui
 
 import (
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -26,7 +27,8 @@ func TestExtensionEditorAndNavigation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l := NewLauncherUI(core, HostHooks{PickDirectory: func(string) (string, bool) { return example, true }})
+	draftPath := filepath.Join(t.TempDir(), "编辑.lua")
+	l := NewLauncherUI(core, HostHooks{SaveFile: func(string, string) (string, bool) { return draftPath, true }, PickFile: func(string) (string, bool) { return draftPath, true }, PickDirectory: func(string) (string, bool) { return example, true }})
 	t.Cleanup(l.Close)
 	tt := ui.NewTester(l.Render, 920, 640)
 	t.Cleanup(tt.Close)
@@ -69,11 +71,27 @@ func TestExtensionEditorAndNavigation(t *testing.T) {
 		t.Fatal("details tab")
 	}
 	l.extensionDraft.script.name.Set("演示项目")
-	l.extensionDraft.script.source.Set(`local m=require("deziromenu")
+	click("ext.externalEdit")
+	click("ext.saveCopy")
+	wait("edit", func(s *appcore.ExtensionSheet) bool { return s.Note == "ext.written" })
+	if data, e := os.ReadFile(draftPath); e != nil || string(data) != l.extensionDraft.script.source.Peek() {
+		t.Fatal("did not export current draft", e)
+	}
+	click("ext.saveCopy")
+	wait("edit", func(s *appcore.ExtensionSheet) bool { return s.Note == "ext.writeFailed" })
+	const updated = `local m=require("deziromenu")
  function run(args)
  if m.context().action_id=="go" then return m.result.detail(m.context().item_id) end
  return m.result.list{items={{id="one",title="第一项",actions={{id="go",title="Go"}}},{id="two",title="第二项",actions={{id="go",title="Go"}}}}}
- end`)
+ end`
+	if err := os.WriteFile(draftPath, []byte(updated), 0600); err != nil {
+		t.Fatal(err)
+	}
+	click("ext.reload")
+	wait("edit", func(s *appcore.ExtensionSheet) bool { return s.Note == "ext.loaded" })
+	if l.extensionDraft.script.source.Peek() != updated || l.extensionDraft.script.name.Peek() != "演示项目" || len(core.Snapshot().Extensions.Public()) != 0 {
+		t.Fatal("lost external draft, changed metadata or executed it")
+	}
 	click("ext.check")
 	wait("edit", func(s *appcore.ExtensionSheet) bool { return s.Note == "ext.valid" })
 	click("ext.test")
@@ -94,6 +112,44 @@ func TestExtensionEditorAndNavigation(t *testing.T) {
 	})
 	click("ext.run")
 	wait("invoke", nil)
+	// Select the parameter field by traversing focus just like the user.
+	for range 12 {
+		if active, disabled := tt.TextInputActive(); active && !disabled {
+			break
+		}
+		tt.KeyPress(0, ui.KeyTab)
+		tt.KeyRelease(0, ui.KeyTab)
+	}
+	if active, disabled := tt.TextInputActive(); !active || disabled {
+		t.Fatal("cannot focus the command argument")
+	}
+	tt.Compose("zhong", 5)
+	if _, active := tt.TextInputState().Client.MarkedRange(); !active {
+		t.Fatal("no IME composition in focused parameter")
+	}
+	// Tester.Key passes through the platform IME filter. KeyPress alone
+	// bypasses that filter and is appropriate only for raw shortcut tests.
+	tt.Key(0, ui.KeyEnter)
+	tt.Key(0, ui.KeyEscape)
+	if s := core.Snapshot(); s.ExtensionBusy || s.ExtensionSheet == nil || s.ExtensionSheet.Page != "invoke" || l.extensionDraft.values["text"].Peek() != "" {
+		t.Fatal("submitted unfinished composition")
+	}
+	tt.Type("中")
+	tt.Frame()
+	if got := l.extensionDraft.values["text"].Peek(); got != "中" {
+		t.Fatalf("committed text %q", got)
+	}
+	previous := core.Snapshot()
+	tt.KeyPress(ui.Ctrl|ui.Shift, ui.KeyTab)
+	tt.KeyRelease(ui.Ctrl|ui.Shift, ui.KeyTab)
+	tt.KeyPress(0, ui.KeyPageDown)
+	tt.KeyRelease(0, ui.KeyPageDown)
+	if e := core.DispatchSync(appcore.Action{Type: appcore.ActionPanelShown}); e != nil {
+		t.Fatal(e)
+	}
+	if s := core.Snapshot(); s.Scope != previous.Scope || s.SelectedResultID != previous.SelectedResultID || s.Modal != appcore.ModalExtensions {
+		t.Fatalf("form changed background selection or scope: %s -> %s", previous.Scope, s.Scope)
+	}
 	tt.KeyPress(0, ui.KeyTab)
 	tt.Frame()
 	if core.Snapshot().Surface != model.SurfaceSearch {

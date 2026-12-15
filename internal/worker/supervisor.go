@@ -248,7 +248,9 @@ func (s *Supervisor) Run(parent context.Context, method string, j Job, broker Br
 			if m.Error != "" {
 				return out, errors.New(m.Error)
 			}
-			if m.Result == nil {
+			// Session IDs belong to the host. A Lua result cannot inject a
+			// session or smuggle a second, unvalidated preview payload.
+			if m.Result == nil || m.Result.Outcome.Session != "" || (m.Result.Preview != nil) != (method == "preview") {
 				return out, command.ErrInvalid
 			}
 			if method == "preview" {

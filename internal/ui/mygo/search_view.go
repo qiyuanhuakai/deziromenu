@@ -38,6 +38,10 @@ func (l *LauncherUI) renderSearchView(c *ui.Context, uk uikit.Kit, kit controls.
 			if vm == nil {
 				return
 			}
+			if vm.CommandMode {
+				l.renderCommandTools(c, sem, loc, *vm)
+				return
+			}
 			if !vm.CompactCollapsed() {
 				l.renderScopeTabsAndStatus(c, palette, sem, loc, *vm)
 				l.directoryChip(c, uk, loc, vm)
@@ -113,29 +117,62 @@ func (l *LauncherUI) renderSearchView(c *ui.Context, uk uikit.Kit, kit controls.
 }
 
 func (l *LauncherUI) renderSearchInputRow(c *ui.Context, uk uikit.Kit, sem SemanticColors, loc i18n.Localizer) {
-	ui.Box().Key("search-field-wrap").Style(style.Width(style.Percent(100)), style.Shrink(0)).Children(func() {
-		uk.ClipboardSearch(c, uikit.HeaderOptions{
-			Query:       l.queryText,
-			Placeholder: loc.T("search.placeholder"),
-			FocusQuery:  l.focusSearch,
-			OnQueryEdit: func(composing bool) {
-				l.composing.Store(composing)
-				if composing || l.syncingQuery {
-					return
-				}
-				next := l.queryText.Peek()
-				if next == l.vm.Peek().RawQuery {
-					return
-				}
-				l.core.Dispatch(appcore.Action{
-					Type:  appcore.ActionSetQuery,
-					Query: next,
+	page := l.vm.Peek().CommandPage
+	placeholder := loc.T("search.placeholder")
+	if page {
+		placeholder = loc.T("cmd.filter")
+	}
+	ui.Row().Key("search-field-wrap").Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Shrink(0), style.Gap(8)).Children(func() {
+		frame := ui.Column().Style(style.Grow(1), style.MinWidth(0))
+		appearance := uk.ClipboardSearchAppearance(c)
+		appearance.Frame(frame)
+		frame.Children(func() {
+			l.searchInput = controls.SearchField(l.queryText, controls.SearchFieldOptions{
+				Label: placeholder, Placeholder: placeholder, Focus: l.focusSearch, OnKey: l.handleSearchTextKey,
+				OnEdit: func(composing bool) {
+					l.composing.Store(composing)
+					vm := l.vm.Peek()
+					if composing || l.syncingQuery || vm == nil || vm.CommandPage != page || vm.ActiveView != appcore.ViewLauncher || vm.Surface != model.SurfaceSearch {
+						return
+					}
+					next := l.queryText.Peek()
+					if page {
+						next = "> " + next
+					}
+					if next != vm.RawQuery {
+						l.core.Dispatch(appcore.Action{Type: appcore.ActionSetQuery, Query: next})
+					}
+				},
+			}, appearance.Field)
+		})
+		ui.Dynamic(func() {
+			if vm := l.vm.Get(); vm != nil && vm.CompactCollapsed() {
+				renderIconBtn("search-expand", svgChevronDown, loc.T("cmd.expand"), 32, c.Theme(), sem, false, false, false, func() {
+					l.core.Dispatch(appcore.Action{Type: appcore.ActionExpandSearch, Enabled: true})
 				})
-			},
-			OnQueryKey: l.handleSearchTextKey,
+			}
 		})
 	})
-	_ = sem
+}
+
+func (l *LauncherUI) renderCommandTools(c *ui.Context, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
+	p := c.Theme()
+	ui.Row().Role(ui.RoleToolbar).Label(loc.T("cmd.title")).Key("command-actions").Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Wrap(true), style.Gap(7), style.Shrink(0)).Children(func() {
+		for _, action := range []struct{ label, op string }{
+			{"ext.new", "new"}, {"ext.title", ""}, {"builtin.title", "builtins"}, {"guide.title", "guide"},
+		} {
+			secondary(c, loc.T(action.label), vm.CommandBusy).Key("cmd-" + action.label).OnClick(func() {
+				l.extensionOp(nil, appcore.ExtensionAction{Op: action.op})
+			})
+		}
+		ui.Box().Style(style.Grow(1))
+		if vm.CommandBusy {
+			l.renderMiniTag(loc.T("cmd.busy"), sem.AccentSoft, p.Accent)
+		}
+		if vm.CommandAmbiguous {
+			l.renderMiniTag(loc.T("cmd.alias"), sem.WarningSoft, sem.Warning)
+		}
+	})
 }
 
 func (l *LauncherUI) renderScopeTabsAndStatus(c *ui.Context, palette *ui.Theme, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
@@ -151,16 +188,13 @@ func (l *LauncherUI) renderScopeTabsAndStatus(c *ui.Context, palette *ui.Theme, 
 			Children(func() {
 				for _, sm := range scopes {
 					sm := sm
-					active := !vm.CommandMode && vm.Scope == sm.Scope
+					active := vm.Scope == sm.Scope
 					lbl := sm.Label
 					if sm.Scope == model.ScopeAll {
 						// Spec §3.1: ScopeAll explicitly shows "应用与文件名" / "Apps & Filenames"
 						lbl = sm.Label + " · " + sm.Subtitle
 					}
 					l.renderFlatPill("scope-"+string(sm.Scope), lbl, active, palette, sem, func() {
-						if vm.CommandMode {
-							l.core.Dispatch(appcore.Action{Type: appcore.ActionCommandMode})
-						}
 						l.core.Dispatch(appcore.Action{
 							Type:  appcore.ActionSetScope,
 							Scope: sm.Scope,
@@ -168,23 +202,11 @@ func (l *LauncherUI) renderScopeTabsAndStatus(c *ui.Context, palette *ui.Theme, 
 					})
 				}
 
-				l.renderFlatPill("scope-command", "> "+loc.T("cmd.title"), vm.CommandMode, palette, sem, func() {
-					l.core.Dispatch(appcore.Action{Type: appcore.ActionCommandMode})
-					l.focusSearch.Set(true)
-					if l.searchInput != nil {
-						l.searchInput.Focus()
-					}
-				})
-				l.renderFlatPill("scope-library", loc.T("lib.title"), vm.Modal == appcore.ModalLibrary, palette, sem, func() { l.core.Dispatch(appcore.Action{Type: appcore.ActionLibrary}) })
 				ui.Box().Style(style.Grow(1))
-				if vm.CommandMode {
-					if vm.CommandBusy {
-						l.renderMiniTag(loc.T("cmd.busy"), sem.AccentSoft, palette.Accent)
-					}
-					if vm.CommandAmbiguous {
-						l.renderMiniTag(loc.T("cmd.alias"), sem.WarningSoft, sem.Warning)
-					}
-					return
+				if (!vm.IsEmptyInput || !vm.FilterChips.IsEmpty()) && vm.QueryError == nil {
+					l.renderCompactChip("save-search", loc.T("lib.saveQuery"), false, palette, sem, func() {
+						l.core.Dispatch(appcore.Action{Type: appcore.ActionLibrary, LibraryOp: "save_query"})
+					})
 				}
 				if vm.Scope != model.ScopeApps {
 					if !vm.FileSelectMode && slices.ContainsFunc(vm.FlatResults, func(it model.SearchItem) bool { return fileResult(it.Kind) }) {
@@ -538,7 +560,7 @@ func (l *LauncherUI) renderIncompatibleBanner(c *ui.Context, uk uikit.Kit, palet
 			style.FontSize(12),
 			style.MaxLines(2),
 		)
-		uk.CompactSettingsAction(c, loc.T("search.filter.clear"), false).OnClick(func() {
+		secondary(c, loc.T("search.filter.clear"), false).OnClick(func() {
 			l.core.Dispatch(appcore.Action{Type: appcore.ActionClearIncompatibleFilter})
 		})
 		_ = palette
@@ -564,7 +586,7 @@ func (l *LauncherUI) renderStatusBanner(c *ui.Context, uk uikit.Kit, palette *ui
 			style.MaxLines(2),
 		)
 		if banner.ActionLabel != "" {
-			uk.CompactSettingsAction(c, banner.ActionLabel, false).OnClick(func() {
+			secondary(c, banner.ActionLabel, false).OnClick(func() {
 				switch banner.ActionKind {
 				case model.ActionRetrySource:
 					l.core.Dispatch(appcore.Action{Type: appcore.ActionResumeIndex, SourceID: banner.SourceID})
@@ -724,10 +746,7 @@ func (l *LauncherUI) renderContentEmptyState(c *ui.Context, uk uikit.Kit, sem Se
 				style.TextColor(palette.TextMuted),
 				style.FontSize(12),
 			)
-			uk.Button(c, uikit.ButtonOptions{
-				Label:   loc.T("search.content.unconfigured.cta"),
-				Primary: true,
-			}).OnClick(func() {
+			primary(c, loc.T("search.content.unconfigured.cta"), false).OnClick(func() {
 				l.SetSettingsTab("sources")
 				l.core.Dispatch(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewSettings})
 			})
@@ -1024,7 +1043,14 @@ func (l *LauncherUI) renderResultRowCard(c *ui.Context, uk uikit.Kit, kit contro
 
 					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 						ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(6)).Children(func() {
-							l.renderResultKind(item.Kind, loc, palette, sem)
+							switch {
+							case item.Kind == model.ItemKindCommand && item.Provider == "library":
+								l.renderMiniTag(loc.T("lib.title"), sem.WarningSoft, sem.Warning)
+							case item.Kind == model.ItemKindCommand && item.Provider == "plugin":
+								l.renderMiniTag(loc.T("ext.title"), sem.SuccessSoft, sem.Success)
+							default:
+								l.renderResultKind(item.Kind, loc, palette, sem)
+							}
 							ui.Text(item.DisplayName).Style(
 								style.MinWidth(0), style.Shrink(1),
 								style.TextColor(palette.Text),
@@ -1082,66 +1108,84 @@ func (l *LauncherUI) renderResultRowCard(c *ui.Context, uk uikit.Kit, kit contro
 						}
 					}
 
-					// Uniform 28x28 theme action icon buttons shown on HOVER or KEYBOARD SELECTION (Fix #4)!
-					// Every action has its own distinct custom 24x24 SVG icon — ZERO duplicates, ZERO mixed borders!
-					ui.Dynamic(func() {
-						sel := isSelected()
-						hov := l.hoveredResultID.Get() == item.ResultID
-						pinned := l.isAppPinned(item.AppID)
-						ui.Row().Style(style.Align(style.Center), style.Gap(2), style.Shrink(0)).Children(func() {
-							if (hov || sel) && !l.vm.Get().FileSelectMode {
-								for _, act := range item.AvailableActions {
-									act := act
-									lbl := ActionLabelLoc(loc, act)
-									if act == model.ActionPin && pinned {
-										lbl = loc.T("action.unpin")
+					// Keep the menu anchor and selected row actions mounted as the
+					// pointer moves in. Rebuilding them on hover loses the first click.
+					ui.Row().Style(style.Align(style.Center), style.Gap(2), style.Shrink(0)).Children(func() {
+						ui.Show(func() bool {
+							vm := l.vm.Get()
+							return vm != nil && !vm.FileSelectMode && (isSelected() || l.hoveredResultID.Get() == item.ResultID)
+						}, func() {
+							pinned := l.isAppPinned(item.AppID)
+							if item.Kind == model.ItemKindCommand || fileResult(item.Kind) {
+								renderStar := func(saved bool, label string) {
+									renderIconBtn("favorite-"+item.ResultID, svgStar, loc.T(label), 28, palette, sem, saved, false,
+										item.Stale || item.Offline || item.Unavailable, func() {
+											l.core.Dispatch(appcore.Action{Type: appcore.ActionLibrary, LibraryOp: "favorite", ResultID: item.ResultID})
+										})
+								}
+								// A stable virtual row can outlive the editor that saved it.
+								// Recheck the target only when the immutable catalog changes.
+								last := l.vm.Peek().Library
+								_, saved := l.vm.Peek().FavoriteForResult(item)
+								ui.Show(func() bool {
+									if vm := l.vm.Get(); vm != nil && last != vm.Library {
+										last = vm.Library
+										_, saved = vm.FavoriteForResult(item)
 									}
-									active := act == model.ActionPin && pinned
-									danger := act == model.ActionHide || act == model.ActionDeleteManual
-									renderIconBtn(
-										"act-"+item.ResultID+"-"+string(act),
-										actionIconSVG(act, pinned),
-										lbl,
-										28,
-										palette,
-										sem,
-										active,
-										danger,
-										false,
-										func() {
-											l.dispatchItemAction(item, act, pinned)
-										},
-									)
-								}
-								if item.Kind == model.ItemKindApp && item.AppID != "" {
-									renderIconBtn(
-										"act-"+item.ResultID+"-alias",
-										svgTags,
-										loc.T("action.set_alias"),
-										28,
-										palette,
-										sem,
-										false,
-										false,
-										false,
-										func() {
-											l.openAliasModal(item.AppID, item.DisplayName)
-										},
-									)
-								}
+									return saved
+								}, func() { renderStar(true, "lib.edit") }, func() { renderStar(false, "lib.add") })
 							}
-							// Anchored "..." More menu (v0.1.5 REG-034: ui.MenuBase anchors directly to clicked "..." button!)
-							renderAnchoredMoreMenu(
-								"act-"+item.ResultID+"-more",
-								loc.T("context.menu.more"),
-								moreMenuOpen,
-								palette,
-								mat,
-								func() []uikit.MenuAction {
-									return l.buildItemContextActions(loc, item, l.isAppPinned(item.AppID))
-								},
-							)
+							for _, act := range item.AvailableActions {
+								act := act
+								lbl := ActionLabelLoc(loc, act)
+								if act == model.ActionPin && pinned {
+									lbl = loc.T("action.unpin")
+								}
+								active := act == model.ActionPin && pinned
+								danger := act == model.ActionHide || act == model.ActionDeleteManual
+								renderIconBtn(
+									"act-"+item.ResultID+"-"+string(act),
+									actionIconSVG(act, pinned),
+									lbl,
+									28,
+									palette,
+									sem,
+									active,
+									danger,
+									false,
+									func() {
+										l.dispatchItemAction(item, act, pinned)
+									},
+								)
+							}
+							if item.Kind == model.ItemKindApp && item.AppID != "" {
+								renderIconBtn(
+									"act-"+item.ResultID+"-alias",
+									svgTags,
+									loc.T("action.set_alias"),
+									28,
+									palette,
+									sem,
+									false,
+									false,
+									false,
+									func() {
+										l.openAliasModal(item.AppID, item.DisplayName)
+									},
+								)
+							}
 						})
+						// Anchored "..." More menu (v0.1.5 REG-034: ui.MenuBase anchors directly to clicked "..." button!)
+						renderAnchoredMoreMenu(
+							"act-"+item.ResultID+"-more",
+							loc.T("context.menu.more"),
+							moreMenuOpen,
+							palette,
+							mat,
+							func() []uikit.MenuAction {
+								return l.buildItemContextActions(loc, item, l.isAppPinned(item.AppID))
+							},
+						)
 					})
 				})
 
@@ -1261,11 +1305,13 @@ func (l *LauncherUI) renderSearchFooter(palette *ui.Theme, sem SemanticColors, m
 			style.Shrink(0),
 		).Children(func() {
 		hints := []string{loc.T("shortcut.hint.enter")}
-		if !vm.CommandMode {
+		if vm.CommandMode {
+			hints = append(hints, loc.T("cmd.hint"))
+		} else {
 			hints = append(hints, loc.T("shortcut.hint.reveal"))
 		}
 		hints = append(hints, vm.ActionShortcuts[model.ShortcutActions].Combo+" "+loc.T("cmd.actions"), loc.T("shortcut.hint.esc"))
-		ui.Text(strings.Join(hints, " · ")).Style(style.TextColor(palette.TextMuted), style.FontSize(float32(max(10, mat.Tokens.FontSize-2))))
+		ui.Text(strings.Join(hints, " · ")).Style(style.MaxLines(1), style.MinWidth(0), style.Ellipsis("…"), style.TextColor(palette.TextMuted), style.FontSize(float32(max(10, mat.Tokens.FontSize-2))))
 		ui.Box().Style(style.Grow(1))
 		// Leaf scan/content telemetry summary in footer (reads ONLY l.scanStatusSig / l.contentStatusSig!)
 		ui.Dynamic(func() {

@@ -64,7 +64,7 @@ func (l *LauncherUI) templateEditor(c *ui.Context, uk uikit.Kit, loc i18n.Locali
 		renderUIKitLabeledTextField(c, uk, t.group, loc.T("tpl.group"), "")
 		if e.ID != "" && !s.BodyLoaded {
 			if e.Private() {
-				renderSecondaryButton(c, uk, loc.T("tpl.show"), 30, false).Key("template-load").OnClick(func() { l.libraryOp("body", e) })
+				secondary(c, loc.T("tpl.show"), false).Key("template-load").OnClick(func() { l.libraryOp("body", e) })
 			} else {
 				note(loc.T("prv.busy"))
 			}
@@ -151,28 +151,28 @@ func (l *LauncherUI) templateInvoke(c *ui.Context, uk uikit.Kit, loc i18n.Locali
 			uk.SettingsLabel(c, label)
 			uk.TextField(c, t.values[field.Name], label).Password(field.Sensitive).OnSubmit(submit).Style(style.Width(style.Percent(100)))
 		}
-		uk.Button(c, uikit.ButtonOptions{Label: loc.T("tpl.expand"), Primary: true}).Key("template-expand").OnClick(submit)
+		primary(c, loc.T("tpl.expand"), false).Key("template-expand").OnClick(submit)
 		return
 	}
 	if e.Private() && s.Preview == "" {
-		renderSecondaryButton(c, uk, loc.T("tpl.show"), 30, false).Key("template-reveal").OnClick(func() { l.libraryOp("reveal", e) })
+		secondary(c, loc.T("tpl.show"), false).Key("template-reveal").OnClick(func() { l.libraryOp("reveal", e) })
 	} else {
 		// Display literal text in a read-only editor. No rich content, link or HTML renderer.
 		uk.TextArea(c, ui.NewSignal(s.Preview), loc.T("shortcut.preview")).ReadOnly(true).Style(style.Width(style.Percent(100)), style.Height(134))
 	}
 	ui.Row().Style(style.Gap(6), style.Width(style.Percent(100)), style.Wrap(true)).Children(func() {
 		if len(e.Args) > 0 || e.UsesClipboard {
-			renderSecondaryButton(c, uk, loc.T("tpl.editArgs"), 31, vm.TemplateBusy).OnClick(func() { l.libraryOp("back", e) })
+			secondary(c, loc.T("tpl.editArgs"), vm.TemplateBusy).OnClick(func() { l.libraryOp("back", e) })
 		}
 		ui.Box().Style(style.Grow(1))
 		if link {
-			renderSecondaryButton(c, uk, loc.T("tpl.copyURL"), 31, vm.TemplateBusy).OnClick(func() { l.libraryOp("copy", e) })
-			uk.Button(c, uikit.ButtonOptions{Label: loc.T("action.open"), Primary: true}).Key("template-open").OnClick(func() { l.libraryOp("visit", e) })
+			secondary(c, loc.T("tpl.copyURL"), vm.TemplateBusy).OnClick(func() { l.libraryOp("copy", e) })
+			primary(c, loc.T("action.open"), false).Key("template-open").OnClick(func() { l.libraryOp("visit", e) })
 		} else {
 			if vm.Config.Startup.AllowPaste {
-				renderSecondaryButton(c, uk, loc.T("tpl.paste"), 31, vm.TemplateBusy).Key("template-paste").OnClick(func() { l.libraryOp("paste", e) })
+				secondary(c, loc.T("tpl.paste"), vm.TemplateBusy).Key("template-paste").OnClick(func() { l.libraryOp("paste", e) })
 			}
-			uk.Button(c, uikit.ButtonOptions{Label: loc.T("tpl.copy"), Primary: true}).Key("template-copy").OnClick(func() { l.libraryOp("copy", e) })
+			primary(c, loc.T("tpl.copy"), false).Key("template-copy").OnClick(func() { l.libraryOp("copy", e) })
 		}
 	})
 }

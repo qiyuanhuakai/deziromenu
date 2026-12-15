@@ -26,6 +26,7 @@ type ExtensionSheet struct {
 	Confirm        command.Choice
 	pending        *ExtensionAction
 	ID, Page       string
+	ProjectPath    string
 	Plugin         extension.Installed
 	Descriptor     command.Descriptor
 	Code           string
@@ -54,6 +55,8 @@ type extensionReply struct {
 	note string
 }
 type extensionJob func(context.Context) (*ExtensionSheet, error)
+
+func (s *ExtensionSheet) CanGoBack() bool { return s != nil && s.parent != nil }
 
 func (c *Core) loadExtensionsLocked() {
 	state := c.opts.Paths.StateDir
@@ -218,6 +221,13 @@ func (c *Core) extensionActionLocked(a ExtensionAction) error {
 		return command.ErrDenied
 	}
 	switch a.Op {
+	case "builtins", "guide":
+		page := &ExtensionSheet{Page: a.Op}
+		if s != nil && a.Sheet != "" && (s.Page == "list" || s.Page == "guide") && s.Page != a.Op {
+			page.parent = s
+		}
+		c.showExtensionLocked(page)
+		return nil
 	case "access":
 		c.showExtensionLocked(&ExtensionSheet{Page: "access", AccessChoices: c.accessChoicesLocked()})
 		return nil
@@ -244,6 +254,9 @@ func (c *Core) extensionActionLocked(a ExtensionAction) error {
 	case "new":
 		n := editor(extension.NewScript(), extension.ExampleCode)
 		n.parent = &ExtensionSheet{Page: "list"}
+		if s != nil && s.Page == "guide" {
+			n.parent = s
+		}
 		c.showExtensionLocked(n)
 		return nil
 	case "import":
@@ -265,7 +278,11 @@ func (c *Core) extensionActionLocked(a ExtensionAction) error {
 		if !ok {
 			return command.ErrStale
 		}
-		c.showExtensionLocked(&ExtensionSheet{Page: "manage", Plugin: i, parent: &ExtensionSheet{Page: "list"}})
+		parent := &ExtensionSheet{Page: "list"}
+		if s != nil && s.Page == "builtins" {
+			parent = s
+		}
+		c.showExtensionLocked(&ExtensionSheet{Page: "manage", Plugin: i, parent: parent})
 		return nil
 	}
 	if s == nil || c.vm.Modal != ModalExtensions || a.Sheet == "" {
@@ -273,12 +290,36 @@ func (c *Core) extensionActionLocked(a ExtensionAction) error {
 	}
 	i := s.Plugin
 	switch a.Op {
-	case "inspect":
-		if s.Page != "list" && (s.Page != "manage" || i.User) {
+	case "create_project":
+		if s.Page != "guide" {
 			return command.ErrDenied
 		}
 		c.extensionJobLocked(func(ctx context.Context) (*ExtensionSheet, error) {
-			v, e := extension.Inspect(ctx, a.Path, a.Development, c.workers)
+			path, err := extension.CreateStarter(ctx, a.Path)
+			if err != nil {
+				return nil, err
+			}
+			return &ExtensionSheet{Page: "project", ProjectPath: path, parent: s}, nil
+		})
+	case "inspect", "inspect_builtin":
+		if a.Op == "inspect_builtin" {
+			if s.Page != "builtins" {
+				return command.ErrDenied
+			}
+		} else if s.Page != "list" && s.Page != "project" && (s.Page != "manage" || i.User) {
+			return command.ErrDenied
+		}
+		c.extensionJobLocked(func(ctx context.Context) (*ExtensionSheet, error) {
+			var v extension.Version
+			var e error
+			switch {
+			case a.Op == "inspect_builtin":
+				v, e = extension.InspectBuiltin(ctx, a.ID, c.workers)
+			case s.Page == "project":
+				v, e = extension.Inspect(ctx, s.ProjectPath, false, c.workers)
+			default:
+				v, e = extension.Inspect(ctx, a.Path, a.Development, c.workers)
+			}
 			if e != nil {
 				return nil, e
 			}

@@ -31,7 +31,7 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/updater"
 )
 
-// Permanent CI Historical Regression Suite (REG-001 .. REG-058).
+// Permanent CI Historical Regression Suite (REG-001 .. REG-062).
 // Every real bug fixed from v0.0.1 through v0.1.6 (and all future releases) MUST have a
 // numbered regression test here executed automatically by CI on Windows and Ubuntu Linux.
 
@@ -581,9 +581,15 @@ func TestREG_026_LiquidGlassPaletteAndZeroFlatWhiteButtons(t *testing.T) {
 			t.Errorf("REG-026 REGRESSION: theme.go missing %q for translucent Liquid Glass palette", tok)
 		}
 	}
-	iconsSrc := readRepoSource(t, "internal", "ui", "mygo", "custom_icons.go")
-	if !strings.Contains(iconsSrc, "func renderSecondaryButton(") || !strings.Contains(iconsSrc, "uk.SettingsDataAction(") {
-		t.Errorf("REG-026 REGRESSION: custom_icons.go must route secondary buttons through uk.SettingsDataAction")
+	// All button variants now share a renderer. Check the material and
+	// geometry contract, not the old data-export widget's function name.
+	// TestLiquidGlassControlsRetainTintAndGeometry also samples the actual
+	// composited pixels over two backgrounds at three configured sizes.
+	buttons := readRepoSource(t, "internal", "ui", "mygo", "controls.go")
+	for _, token := range []string{"p.Surface", "p.SurfaceHover", "style.Background(bg)", "style.Height(controlHeight(p))", "style.FontSize(p.FontSize)"} {
+		if !strings.Contains(buttons, token) {
+			t.Errorf("REG-026: missing material or size binding %q", token)
+		}
 	}
 
 	// Scan every non-test Go file under internal/ui/mygo/ for hardcoded opaque #ffffff background fills.
@@ -1579,3 +1585,8 @@ func TestREG_046_WindowsForegroundZOrderBringWindowToFront(t *testing.T) {
 // REG-056: internal/engine/seekfs TestDirectoryAccessIsPerRequest, TestBoundedLocalSortPages and TestCancelBlockedServiceCall.
 // REG-057: internal/engine/core TestLinuxReadyAfterPublication, internal/appcore TestRefreshProvisionalContentOnceWhileVisible.
 // REG-058: internal/ui/mygo TestLauncherUIViewsSeparatedSurfacesI18nAndIMEGuard and TestZeroPercentOpacityAlphaAndNoMinimizeButton.
+
+// REG-059: internal/ui/mygo TestLaunchpadDynamicRowsAndLastPageAlignment measures the bottom gap and last page origin.
+// REG-060: internal/appcore TestLayoutCommandsLeaveCommandMode and internal/ui/mygo TestPrimaryTabsCommandInputAndLayout.
+// REG-061: internal/ui/mygo TestFavoritesGuidedCreationAndPin and TestPluginGuideAndBuiltinsThroughControls.
+// REG-062: internal/ui/mygo TestHistoryActionColumnTracksLocalizedLabels and TestLiquidGlassControlsRetainTintAndGeometry.

@@ -54,25 +54,13 @@ func (v extView) editor() {
 		}
 		d.sourceAtLoad = ""
 	}
-	v.row(func() {
-		for tab, key := range []string{"Lua", "ext.details", "ext.permissions", "ext.externalEdit"} {
-			keyName := key
-			if key != "Lua" {
-				keyName = v.t(key)
-			}
-			ui.Dynamic(func() {
-				move := func() { v.draft.tab.Set(tab) }
-				if tab == v.draft.tab.Get() {
-					v.primary("active-"+key, keyName, move)
-				} else {
-					v.button("switch-"+key, keyName, move)
-				}
-			})
-		}
-	})
+	v.tabs("Lua", "ext.details", "ext.permissions", "ext.externalEdit")
 	ui.Dynamic(func() {
 		switch v.draft.tab.Get() {
 		case 0:
+			if v.s.Plugin.Revision == "" {
+				v.note(v.t("guide.lua.2") + " " + v.t("guide.lua.3"))
+			}
 			v.uk.TextArea(v.c, d.source, "Lua").Style(style.Width(style.Percent(100)), style.Height(178))
 			renderUIKitLabeledTextField(v.c, v.uk, d.input, v.t("ext.testArgs"), `{"text":"Hello"}`)
 			if v.s.Note == "ext.tested" {

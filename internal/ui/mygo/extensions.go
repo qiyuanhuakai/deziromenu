@@ -7,7 +7,6 @@ import (
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/controls"
 	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/uikit"
 	"github.com/qiyuanhuakai/deziromenu/internal/appcore"
 	"github.com/qiyuanhuakai/deziromenu/internal/command"
@@ -92,20 +91,37 @@ func (v extView) change(op string) {
 	v.send(appcore.ExtensionAction{Op: "change", Change: extension.Change{Operation: op}})
 }
 func (v extView) note(text string) {
-	if text != "" {
-		ui.Text(text).Tooltip(text).Style(style.Width(style.Percent(100)), style.MaxLines(3), style.Ellipsis("…"), style.FontSize(13), style.TextColor(v.palette.TextMuted))
-	}
+	helperText(v.palette, text)
 }
 func (v extView) row(children func()) {
 	ui.Row().Style(style.Gap(6), style.Wrap(true), style.Align(style.Center), style.Width(style.Percent(100))).Children(children)
 }
+func (v extView) section(children func()) {
+	ui.Column().Style(style.Width(style.Percent(100)), style.Padding(12), style.Gap(9), style.Background(v.palette.Surface), style.BorderWidth(1), style.BorderColor(v.palette.Border), style.Radius(11)).Children(children)
+}
+
+func (v extView) tabs(keys ...string) {
+	ui.Row().Role(ui.RoleToolbar).FocusGroup(ui.Horizontal).Style(style.Width(style.Percent(100)), style.Wrap(true), style.Gap(4), style.Padding(4), style.Radius(10), style.Background(DeriveSemanticColors(v.palette.Dark, v.palette).SurfaceAlt)).Children(func() {
+		for i, key := range keys {
+			title := key
+			if key != "Lua" {
+				title = v.t(key)
+			}
+			ui.Dynamic(func() {
+				selected := v.draft.tab.Get() == i
+				textButton(v.c, title, v.busy, selected, false).AccessSelected(selected).Key("tab-"+key).Style(style.Grow(1), style.Padding(0, 10)).OnClick(func() { v.draft.tab.Set(i) })
+			})
+		}
+	})
+}
+
 func (v extView) scroll(key string, height float32, children func()) {
 	ui.ScrollView().Key(key).Style(style.Height(height), style.Width(style.Percent(100))).Children(func() {
 		ui.Column().Style(style.Width(style.Percent(100)), style.Gap(8), style.Padding(1, 6, 5, 1)).Children(children)
 	})
 }
 func (v extView) button(key, label string, click func()) {
-	renderSecondaryButton(v.c, v.uk, label, 31, v.busy).Key(key).OnClick(func() {
+	secondary(v.c, label, v.busy).Key(key).OnClick(func() {
 		if !v.busy {
 			click()
 		}
@@ -116,7 +132,7 @@ func (v extView) primary(key, label string, click func()) {
 		v.button(key, label, click)
 		return
 	}
-	v.uk.Button(v.c, uikit.ButtonOptions{Label: label, Primary: true}).Key(key).OnClick(click)
+	primary(v.c, label, false).Key(key).OnClick(click)
 }
 func (v extView) selectValue(sig *ui.Signal[string], label string, keys []string, labels []string) {
 	options := make([]uikit.SelectOption, 0, len(keys))
@@ -157,6 +173,12 @@ func (l *LauncherUI) extensionDialog(c *ui.Context, uk uikit.Kit, loc i18n.Local
 	v := extView{palette: c.Theme(), l: l, c: c, uk: uk, loc: loc, s: s, draft: l.extensionDraft, busy: vm.ExtensionBusy}
 	title := loc.T("ext.title")
 	switch s.Page {
+	case "builtins":
+		title = loc.T("builtin.title")
+	case "guide":
+		title = loc.T("guide.title")
+	case "project":
+		title = loc.T("guide.created")
 	case "edit":
 		title = loc.T("ext.new")
 		if s.Plugin.Revision != "" {
@@ -177,124 +199,123 @@ func (l *LauncherUI) extensionDialog(c *ui.Context, uk uikit.Kit, loc i18n.Local
 	case "invoke":
 		title = loc.T("ext.run")
 	}
-	controls.DialogView(open, controls.DialogOptions{Title: title}, func(backdrop, panel ui.Element) {
+	opt := panelOptions{key: "ext-" + s.ID, title: title, closeLabel: loc.T("nav.close"), backLabel: loc.T("nav.back"),
+		close: func() { l.core.Dispatch(appcore.Action{Type: appcore.ActionCloseModal}) }}
+	if s.CanGoBack() {
+		opt.back = func() { v.op("back") }
+	}
+	l.dialog(c, open, opt, func(backdrop ui.Element) {
 		v.backdrop = backdrop
-		bg := style.RGBA(247, 249, 253, 1)
-		if v.palette.Dark {
-			bg = style.RGBA(27, 30, 39, 1)
+		if s.Page == "privileged" {
+			v.note(v.t("ext.elevated"))
+			return
 		}
-		backdrop.Style(style.Background(style.RGBA(13, 22, 40, 0.32)))
-		panel.Style(style.Width(func() float32 { return max(0, min(c.Size().Get().Width-24, 570)) }), style.Radius(17), style.Padding(19, 20),
-			style.Gap(12), style.Background(bg), style.BorderWidth(1), style.BorderColor(v.palette.Border),
-			style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 24, Color: style.RGBA(0, 0, 0, 0.18)}))
-		ui.Row().Style(style.Align(style.Center), style.Width(style.Percent(100))).Children(func() {
-			ui.Text(title).Style(style.Grow(1), style.MinWidth(0), style.MaxLines(1), style.Ellipsis("…"), style.TextColor(v.palette.Text), style.FontSize(18), style.FontWeight(style.Weight(700)))
-			renderSecondaryButton(c, uk, "×", 28, false).Key("ext-close").Label(loc.T("nav.close")).OnClick(func() { l.core.Dispatch(appcore.Action{Type: appcore.ActionCloseModal}) })
-		})
-		ui.ScrollView().Key("ext-body-"+s.ID).Style(style.Width(style.Percent(100)), style.MaxHeight(func() float32 { return max(100, c.Size().Get().Height-112) })).Children(func() {
-			ui.Column().Key("ext-"+s.ID).Style(style.Width(style.Percent(100)), style.Gap(8)).Children(func() {
-				if s.Page == "privileged" {
-					v.note(v.t("ext.elevated"))
-					return
-				}
-				if s.Page != "access" && (vm.Extensions == nil || vm.Extensions.ReadOnly) {
-					v.note(v.t("ext.readonly"))
-					return
-				}
-				if s.Page != "list" {
-					v.row(func() {
-						renderSecondaryButton(c, uk, "‹ "+v.t("nav.back"), 28, false).Key("ext-back").OnClick(func() { v.op("back") })
-						if s.Page != "edit" && s.Page != "access" && s.Plugin.Manifest.ID != "" {
-							label := s.Plugin.Manifest.Name + "  ·  " + s.Plugin.Manifest.Version
-							if s.Page == "invoke" || s.Page == "result" || s.Page == "query" {
-								label = s.Descriptor.Title + "  ·  " + s.Plugin.Manifest.ID
-							}
-							ui.Text(label).Tooltip(label).Style(style.Grow(1), style.MinWidth(0), style.MaxLines(1), style.Ellipsis("…"), style.FontWeight(style.Weight(600)))
-						}
-						if v.busy {
-							renderSecondaryButton(c, uk, v.t("modal.cancel"), 28, false).OnClick(func() { v.op("cancel") })
-						}
-					})
-				}
-				if s.Error != "" {
-					text := s.Error
-					if text == "TOOL_UNAVAILABLE" {
-						text = v.t("ext.toolMissing")
+		if s.Page != "access" && (vm.Extensions == nil || vm.Extensions.ReadOnly) {
+			v.note(v.t("ext.readonly"))
+			return
+		}
+		if v.busy || s.Plugin.Manifest.ID != "" && s.Page != "edit" {
+			v.row(func() {
+				if s.Page != "edit" && s.Page != "access" && s.Plugin.Manifest.ID != "" {
+					label := s.Plugin.Manifest.Name + "  ·  " + s.Plugin.Manifest.Version
+					if s.Page == "invoke" || s.Page == "result" || s.Page == "query" {
+						label = s.Descriptor.Title + "  ·  " + s.Plugin.Manifest.ID
 					}
-					if text == command.ErrDenied.Error() {
-						text += " · " + v.t("ext.permissions")
-					}
-					ui.Text(text).Tooltip(text).Style(style.Width(style.Percent(100)), style.MaxLines(2), style.Ellipsis("…"), style.TextColor(v.palette.Accent))
+					ui.Text(label).Tooltip(label).Style(style.Grow(1), style.MinWidth(0), style.MaxLines(1), style.Ellipsis("…"), style.FontWeight(style.Weight(600)))
 				}
-				ui.Dynamic(func() {
-					if warning := v.draft.warning.Get(); warning != "" {
-						v.note(v.t(warning))
-					}
-				})
-				if s.Note != "" && s.Page != "approve" {
-					v.note(v.t(s.Note))
-				}
-				switch s.Page {
-				case "list":
-					v.list(vm.Extensions)
-				case "access":
-					v.access(vm)
-				case "shortcut":
-					v.note(s.Descriptor.Title + "  ·  " + s.Descriptor.ID)
-					v.note(v.t("ext.shortcutHint"))
-					v.uk.TextField(v.c, v.draft.path, "Ctrl+Alt+P").Style(style.Width(style.Percent(100)))
-					if vm.ShortcutConflicts[s.Descriptor.ID] {
-						v.note(v.t("ext.shortcutBusy"))
-						v.note(`deziromenu --query "> ` + s.Descriptor.ID + `"`)
-					}
-					v.row(func() {
-						save := func(combo string) {
-							v.send(appcore.ExtensionAction{Op: "change", Change: extension.Change{Operation: "shortcut", Shortcut: extension.Shortcut{Combo: combo}}})
-						}
-						v.button("clear-key", v.t("action.delete"), func() { save("") })
-						v.primary("save-key", v.t("modal.save"), func() { save(v.draft.path.Peek()) })
-					})
-				case "review":
-					v.review()
-				case "edit":
-					v.editor()
-				case "manage":
-					v.manage()
-				case "permissions":
-					v.permissions()
-				case "approve":
-					v.approval()
-				case "confirm_action":
-					v.note(s.Plugin.Manifest.ID)
-					v.note(v.t("ext.verifyAction"))
-					ui.Text(s.Confirm.Kind).Style(style.FontWeight(style.Weight(600)), style.TextColor(v.palette.Accent))
-					target := s.Confirm.Target
-					if s.Confirm.Kind == "clipboard.write_text" {
-						target = s.Confirm.Text
-					}
-					v.uk.TextArea(v.c, ui.NewSignal(target), v.t("ext.scope")).ReadOnly(true).Style(style.Width(style.Percent(100)), style.Height(132))
-					v.row(func() {
-						v.button("decline", v.t("modal.cancel"), func() { v.op("back") })
-						v.primary("accept", v.t("ext.run"), func() { v.op("accept_action") })
-					})
-				case "remove_prompt":
-					v.note(v.t("ext.remove"))
-					renderThemedCheckbox(c, v.draft.keep, v.t("ext.keep"))
-					v.primary("remove", v.t("action.delete"), func() {
-						v.send(appcore.ExtensionAction{Op: "change", Change: extension.Change{Operation: "remove", KeepData: v.draft.keep.Peek()}})
-					})
-				case "query":
-					v.queryPage()
-				case "invoke", "settings", "result":
-					v.renderPage()
+				if v.busy {
+					secondary(c, v.t("modal.cancel"), false).OnClick(func() { v.op("cancel") })
 				}
 			})
+		}
+		if s.Error != "" {
+			text := s.Error
+			if text == "TOOL_UNAVAILABLE" {
+				text = v.t("ext.toolMissing")
+			}
+			if text == command.ErrDenied.Error() {
+				text += " · " + v.t("ext.permissions")
+			}
+			ui.Text(text).Style(style.Width(style.Percent(100)), style.TextColor(v.palette.Danger))
+		}
+		ui.Dynamic(func() {
+			if warning := v.draft.warning.Get(); warning != "" {
+				v.note(v.t(warning))
+			}
 		})
+		if s.Note != "" && s.Page != "approve" {
+			v.note(v.t(s.Note))
+		}
+		switch s.Page {
+		case "builtins":
+			v.builtins(vm.Extensions)
+		case "guide":
+			v.guide()
+		case "project":
+			v.project()
+		case "list":
+			v.list(vm.Extensions)
+		case "access":
+			v.access(vm)
+		case "shortcut":
+			v.note(s.Descriptor.Title + "  ·  " + s.Descriptor.ID)
+			v.note(v.t("ext.shortcutHint"))
+			v.uk.TextField(v.c, v.draft.path, "Ctrl+Alt+P").Style(style.Width(style.Percent(100)))
+			if vm.ShortcutConflicts[s.Descriptor.ID] {
+				v.note(v.t("ext.shortcutBusy"))
+				v.note(`deziromenu --query "> ` + s.Descriptor.ID + `"`)
+			}
+			v.row(func() {
+				save := func(combo string) {
+					v.send(appcore.ExtensionAction{Op: "change", Change: extension.Change{Operation: "shortcut", Shortcut: extension.Shortcut{Combo: combo}}})
+				}
+				v.button("clear-key", v.t("action.delete"), func() { save("") })
+				v.primary("save-key", v.t("modal.save"), func() { save(v.draft.path.Peek()) })
+			})
+		case "review":
+			v.review()
+		case "edit":
+			v.editor()
+		case "manage":
+			v.manage()
+		case "permissions":
+			v.permissions()
+		case "approve":
+			v.approval()
+		case "confirm_action":
+			v.note(s.Plugin.Manifest.ID)
+			v.note(v.t("ext.verifyAction"))
+			ui.Text(s.Confirm.Kind).Style(style.FontWeight(style.Weight(600)), style.TextColor(v.palette.Accent))
+			target := s.Confirm.Target
+			if s.Confirm.Kind == "clipboard.write_text" {
+				target = s.Confirm.Text
+			}
+			v.uk.TextArea(v.c, ui.NewSignal(target), v.t("ext.scope")).ReadOnly(true).Style(style.Width(style.Percent(100)), style.Height(132))
+			v.row(func() {
+				v.button("decline", v.t("modal.cancel"), func() { v.op("back") })
+				v.primary("accept", v.t("ext.run"), func() { v.op("accept_action") })
+			})
+		case "remove_prompt":
+			v.note(v.t("ext.remove"))
+			renderThemedCheckbox(c, v.draft.keep, v.t("ext.keep"))
+			v.primary("remove", v.t("action.delete"), func() {
+				v.send(appcore.ExtensionAction{Op: "change", Change: extension.Change{Operation: "remove", KeepData: v.draft.keep.Peek()}})
+			})
+		case "query":
+			v.queryPage()
+		case "invoke", "settings", "result":
+			v.renderPage()
+		}
 	})
 }
 func (v extView) list(catalog *extension.Catalog) {
 	v.row(func() {
 		v.primary("ext-new", v.t("ext.new"), func() { v.op("new") })
+		v.button("ext-builtin", v.t("builtin.title"), func() { v.op("builtins") })
+		v.button("ext-guide", v.t("guide.title"), func() { v.op("guide") })
+	})
+	v.row(func() {
+		v.packageActions()
 		v.button("ext-import", v.t("ext.import"), func() {
 			v.l.pickFile(v.t("ext.import"), func(path string) {
 				if v.l.extensionDraft == v.draft && path != "" {
@@ -303,7 +324,7 @@ func (v extView) list(catalog *extension.Catalog) {
 			})
 		})
 	})
-	v.packageButtons()
+	ui.Text(v.t("ext.installed")).Style(style.FontSize(v.palette.FontSize+1), style.FontWeight(style.Weight(600)), style.TextColor(v.palette.Text))
 	if len(catalog.Items) == 0 {
 		v.note(v.t("ext.empty"))
 		return

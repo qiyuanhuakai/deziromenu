@@ -14,7 +14,8 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 )
 
-func TestExtensionEditorAndNavigation(t *testing.T) {
+func testExtensionWorker(t *testing.T) string {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "deziromenu-worker")
 	if runtime.GOOS == "windows" {
 		path += ".exe"
@@ -22,7 +23,11 @@ func TestExtensionEditorAndNavigation(t *testing.T) {
 	if out, e := exec.Command("go", "build", "-tags", "moeluanojit", "-o", path, "../../../cmd/deziromenu-worker").CombinedOutput(); e != nil {
 		t.Fatal(e, string(out))
 	}
-	core := newCoreWithWorker(t, path)
+	return path
+}
+
+func TestExtensionEditorAndNavigation(t *testing.T) {
+	core := newCoreWithWorker(t, testExtensionWorker(t))
 	example, err := filepath.Abs("../../../docs/plugin-sdk/examples/projects")
 	if err != nil {
 		t.Fatal(err)
@@ -190,4 +195,91 @@ func TestExtensionEditorAndNavigation(t *testing.T) {
 	})
 	tt.KeyPress(0, ui.KeyEscape)
 	wait("manage", nil)
+}
+
+func TestPluginGuideAndBuiltinsThroughControls(t *testing.T) {
+	dir := t.TempDir()
+	core := newCoreWithWorker(t, testExtensionWorker(t))
+	l := NewLauncherUI(core, HostHooks{PickDirectory: func(string) (string, bool) { return dir, true }})
+	t.Cleanup(l.Close)
+	tt := ui.NewTester(l.Render, 920, 640)
+	t.Cleanup(tt.Close)
+	for _, a := range []appcore.Action{{Type: appcore.ActionCompleteOnboarding, Onboarding: &appcore.OnboardingInput{}}, {Type: appcore.ActionOpenSearch}, {Type: appcore.ActionCommandMode}} {
+		if err := core.DispatchSync(a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tr := func(k string) string { return i18n.T(core.Snapshot().ActiveLocale, k) }
+	click := func(k string) {
+		t.Helper()
+		if e := tt.Click(tr(k)); e != nil {
+			t.Fatalf("click %s: %v", k, e)
+		}
+		tt.Frame()
+	}
+	wait := func(page string) *appcore.ExtensionSheet {
+		t.Helper()
+		waitForCond(t, tt, page, func() bool {
+			s := l.vm.Peek()
+			if s.ExtensionSheet != nil && !s.ExtensionBusy && s.ExtensionSheet.Error != "" {
+				t.Fatalf("%s: %s", s.ExtensionSheet.Page, s.ExtensionSheet.Error)
+			}
+			return !s.ExtensionBusy && s.ExtensionSheet != nil && s.ExtensionSheet.Page == page
+		})
+		tt.Frame()
+		return l.vm.Peek().ExtensionSheet
+	}
+	waitForCond(t, tt, "command page", func() bool { return l.vm.Peek().CommandPage })
+	click("guide.title")
+	wait("guide")
+	click("guide.plugin")
+	click("guide.create")
+	project := wait("project")
+	if filepath.Dir(project.ProjectPath) != dir || len(core.Snapshot().Extensions.Items) != 0 {
+		t.Fatal("created outside chosen parent or auto-installed")
+	}
+	click("guide.review")
+	s := wait("review")
+	if s.Plugin.Manifest.Name != "Hello Deziro" || s.Plugin.Dev || len(s.Plugin.Manifest.Permissions) != 0 {
+		t.Fatal("unexpected project review")
+	}
+	click("ext.install")
+	s = wait("manage")
+	if s.Plugin.Enabled || len(s.Plugin.Grants) != 0 {
+		t.Fatal("auto-enabled")
+	}
+	click("lib.enable")
+	waitForCond(t, tt, "explicitly enabled", func() bool { return l.vm.Peek().ExtensionSheet.Plugin.Enabled })
+	click("nav.close")
+	waitForCond(t, tt, "commands after close", func() bool { return l.vm.Peek().Modal == appcore.ModalNone })
+	click("builtin.title")
+	wait("builtins")
+	click("builtin.inspect")
+	s = wait("review")
+	if s.Plugin.Source != "builtin:local-text" {
+		t.Fatal(s.Plugin.Source)
+	}
+	click("modal.cancel")
+	wait("builtins")
+	if len(core.Snapshot().Extensions.Items) != 1 {
+		t.Fatal("installed on decline")
+	}
+	click("builtin.inspect")
+	wait("review")
+	click("ext.install")
+	s = wait("manage")
+	if s.Plugin.Enabled || len(s.Plugin.Grants) > 0 || s.Plugin.Manifest.ID != "example.local-text" {
+		t.Fatal("unexpected built-in state")
+	}
+	click("nav.close")
+	waitForCond(t, tt, "commands", func() bool { return l.vm.Peek().Modal == appcore.ModalNone })
+	click("builtin.title")
+	wait("builtins")
+	click("builtin.manage")
+	s = wait("manage")
+	if s.Plugin.Manifest.ID != "example.local-text" {
+		t.Fatal(s.Plugin.Manifest.ID)
+	}
+	click("nav.back")
+	wait("builtins")
 }

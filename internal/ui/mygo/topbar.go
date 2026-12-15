@@ -41,12 +41,14 @@ func (l *LauncherUI) renderDezirclipTopBar(c *ui.Context, uk uikit.Kit, mat Mate
 			style.Shrink(0),
 		).Children(func() {
 		// Left cluster: Brand + Unified Tabs (on Launcher) OR Back + Title (on Settings/Onboarding)
-		if vm.ActiveView == appcore.ViewLauncher {
+		if vm.ActiveView == appcore.ViewLauncher || vm.ActiveView == appcore.ViewLibrary {
+			launcher := vm.ActiveView == appcore.ViewLauncher
+			search := launcher && vm.Surface != model.SurfaceLaunchpad
 			if l.logoBitmap != nil {
 				ui.Image(l.logoBitmap).Style(style.Width(22), style.Height(22), style.Shrink(0))
 			}
 
-			// Unified Search | Launchpad segmented tab switcher (single unified window!)
+			// Commands and Favorites are destinations, not file search scopes.
 			groupRole, _ := surfaceSwitchRoles()
 			ui.Row().Key("unified-surface-tabs").
 				Role(groupRole).
@@ -67,10 +69,15 @@ func (l *LauncherUI) renderDezirclipTopBar(c *ui.Context, uk uikit.Kit, mat Mate
 					svgSearch,
 					loc.T("surface.search"),
 					FormatHotkeyBindingLoc(loc, vm.SearchHotkey),
-					vm.Surface != model.SurfaceLaunchpad,
+					search && !vm.CommandMode,
 					palette, sem,
 					func() {
-						l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenSearch})
+						action := appcore.ActionOpenSearch
+						if vm.CommandMode {
+							action = appcore.ActionCommandMode
+						}
+						l.focusSearch.Set(true)
+						l.core.Dispatch(appcore.Action{Type: action})
 					},
 				)
 				l.renderSurfaceTab(
@@ -78,18 +85,31 @@ func (l *LauncherUI) renderDezirclipTopBar(c *ui.Context, uk uikit.Kit, mat Mate
 					svgLaunchpad,
 					loc.T("surface.launchpad"),
 					FormatHotkeyBindingLoc(loc, vm.LaunchpadHotkey),
-					vm.Surface == model.SurfaceLaunchpad,
+					launcher && vm.Surface == model.SurfaceLaunchpad,
 					palette, sem,
 					func() {
 						l.focusLP.Set(true)
 						l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenLaunchpad})
 					},
 				)
+				l.renderSurfaceTab("tab-favorites", svgStar, loc.T("lib.title"), loc.T("lib.filter"), vm.ActiveView == appcore.ViewLibrary, palette, sem, func() {
+					if vm.ActiveView != appcore.ViewLibrary {
+						l.core.Dispatch(appcore.Action{Type: appcore.ActionLibrary})
+					}
+				})
+				l.renderSurfaceTab("tab-commands", svgCommand, loc.T("cmd.title"), loc.T("cmd.hint"), search && vm.CommandMode, palette, sem, func() {
+					action := appcore.ActionCommandMode
+					if vm.CommandMode {
+						action = appcore.ActionOpenSearch
+					}
+					l.focusSearch.Set(true)
+					l.core.Dispatch(appcore.Action{Type: action})
+				})
 			})
 		} else {
 			if vm.ActiveView != appcore.ViewOnboarding {
 				uk.IconButton(c, "back", loc.T("nav.back"), false, false).Key("topbar-back").OnClick(func() {
-					l.core.Dispatch(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewLauncher})
+					l.core.Dispatch(appcore.Action{Type: appcore.ActionViewBack})
 				})
 			}
 			if l.logoBitmap != nil {
@@ -139,7 +159,7 @@ func (l *LauncherUI) renderDezirclipTopBar(c *ui.Context, uk uikit.Kit, mat Mate
 			// Settings Icon Button (authentic deziro-ui uikit.IconButton)
 			uk.IconButton(c, "settings", loc.T("nav.settings"), vm.ActiveView == appcore.ViewSettings, false).Key("topbar-settings").OnClick(func() {
 				if vm.ActiveView == appcore.ViewSettings {
-					l.core.Dispatch(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewLauncher})
+					l.core.Dispatch(appcore.Action{Type: appcore.ActionViewBack})
 				} else {
 					l.core.Dispatch(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewSettings})
 				}
@@ -199,7 +219,7 @@ func (l *LauncherUI) renderSurfaceTab(key string, icon *ui.SVG, label, tooltip s
 		ui.Icon(icon).Style(style.Width(13), style.Height(13)).PassThrough(true)
 		ui.Text(label).Style(
 			style.TextColor(fg),
-			style.FontSize(float32(max(10, l.vm.Peek().Config.Appearance.FontSize-1))),
+			style.FontSize(min(16, max(11, palette.FontSize-1))),
 			style.FontWeight(style.Weight(600)),
 		).PassThrough(true)
 	})

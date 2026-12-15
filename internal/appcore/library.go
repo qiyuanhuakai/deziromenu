@@ -29,6 +29,8 @@ type LibrarySheet struct {
 	Bookmarks     *library.BookmarkPlan `json:"-"`
 	Preview, Body string                `json:"-"`
 	BodyLoaded    bool
+	OpenPinned    bool
+	fromResults   bool
 	Input         map[string]any `json:"-"`
 	Page          string
 	Entry         library.Entry
@@ -88,8 +90,28 @@ func (c *Core) libraryCommands() []command.Descriptor {
 
 func (c *Core) showLibraryLocked(page string, e library.Entry, errKey string) {
 	c.clearTemplateLocked()
-	c.vm.Modal = ModalLibrary
+	if page == "list" {
+		if c.vm.ActiveView != ViewLibrary {
+			c.leaveSearchLocked()
+			c.vm.Launchpad.OpenFolderID = ""
+		}
+		c.vm.ActiveView, c.vm.Modal = ViewLibrary, ModalNone
+	} else {
+		c.vm.Modal = ModalLibrary
+	}
 	c.vm.LibrarySheet = &LibrarySheet{Page: page, Entry: e, Error: errKey}
+}
+
+// Both the primary page and a dialog can own an asynchronous request.
+// The original sheet identity must still match when it completes.
+func (vm *ViewModel) ownsLibrarySheet(s *LibrarySheet) bool {
+	if s == nil || s != vm.LibrarySheet {
+		return false
+	}
+	if s.Page == "list" {
+		return vm.ActiveView == ViewLibrary && vm.Modal == ModalNone
+	}
+	return vm.Modal == ModalLibrary
 }
 
 func sourceKeys(vm *ViewModel, scope model.SearchScope) []string {
@@ -117,6 +139,7 @@ func (c *Core) savePresetLocked() error {
 		title = i18n.T(vm.ActiveLocale, "lib.search")
 	}
 	c.showLibraryLocked("edit", library.Entry{Kind: library.Search, Title: title, Preset: &p, Enabled: true}, "")
+	vm.LibrarySheet.fromResults = true
 	return nil
 }
 func (c *Core) restorePresetLocked(e library.Entry) error {
@@ -138,6 +161,37 @@ func (c *Core) restorePresetLocked(e library.Entry) error {
 	c.recomputeQueryLocked()
 	return nil
 }
+
+// FavoriteForResult uses the same target matching for the result star
+// and its editor. Distinct file and folder targets stay independent.
+func (vm *ViewModel) FavoriteForResult(item model.SearchItem) (library.Entry, bool) {
+	if vm.Library == nil {
+		return library.Entry{}, false
+	}
+	kind, path := library.File, ""
+	switch item.Kind {
+	case model.ItemKindCommand:
+		if item.Provider == "library" {
+			return vm.Library.Find(item.TargetRef.OpaqueTargetID)
+		}
+		kind, path = library.Favorite, item.TargetRef.OpaqueTargetID
+	default:
+		if item.Kind == model.ItemKindFolder {
+			kind = library.Folder
+		}
+		path = itemPath(item)
+	}
+	if path != "" {
+		for i := range vm.Library.Entries {
+			e := &vm.Library.Entries[i]
+			if e.Kind == kind && e.Target == path {
+				return *e, true
+			}
+		}
+	}
+	return library.Entry{}, false
+}
+
 func (c *Core) libraryActionLocked(a Action) (err error) {
 	defer func() {
 		if err != nil {
@@ -161,8 +215,9 @@ func (c *Core) libraryActionLocked(a Action) (err error) {
 		entry = cur
 	}
 	switch a.LibraryOp {
-	case "list", "":
+	case "list", "", "pinned":
 		c.showLibraryLocked("list", library.Entry{}, "")
+		vm.LibrarySheet.OpenPinned = a.LibraryOp == "pinned"
 		return nil
 	case "search_bodies":
 		return c.searchSnippetBodiesLocked(a)
@@ -215,13 +270,11 @@ func (c *Core) libraryActionLocked(a Action) (err error) {
 				entry.Kind = library.Folder
 			}
 		}
-		for _, v := range vm.Library.Entries {
-			if v.Kind == entry.Kind && v.Target != "" && v.Target == entry.Target {
-				entry = v
-				break
-			}
+		if saved, ok := vm.FavoriteForResult(item); ok {
+			entry = saved
 		}
 		c.showLibraryLocked("edit", entry, "")
+		vm.LibrarySheet.fromResults = true
 		if entry.Kind == library.Snippet && !entry.Private() {
 			return c.templateActionLocked(Action{LibraryOp: "body"}, entry)
 		}
@@ -252,7 +305,8 @@ func (c *Core) libraryActionLocked(a Action) (err error) {
 	if vm.LibraryBusy {
 		return command.ErrLimit
 	}
-	if vm.Modal != ModalLibrary || vm.LibrarySheet == nil || vm.Library.ReadOnly {
+	pinFromList := a.LibraryOp == "pin" && vm.ownsLibrarySheet(a.LibraryFrom) && a.LibraryFrom.Page == "list"
+	if (!pinFromList && vm.Modal != ModalLibrary) || vm.LibrarySheet == nil || vm.Library == nil || vm.Library.ReadOnly {
 		return library.ErrUnavailable
 	}
 	sheet := vm.LibrarySheet
@@ -339,7 +393,7 @@ func (c *Core) saveLibraryLocked(sheet *LibrarySheet, m library.Mutation) {
 func (c *Core) bookmarksLocked(a Action) error {
 	vm := &c.vm
 	sheet := vm.LibrarySheet
-	if vm.Modal != ModalLibrary || sheet == nil || a.LibraryFrom != sheet {
+	if !vm.ownsLibrarySheet(a.LibraryFrom) {
 		return command.ErrStale
 	}
 	if vm.LibraryBusy {
@@ -378,10 +432,11 @@ func (c *Core) finishLibraryLocked(ev internalEvent) {
 	r := ev.library
 	if r.review {
 		// A dismissed or replaced file picker must not open a new modal.
-		if c.vm.Modal != ModalLibrary || c.vm.LibrarySheet != r.sheet {
+		if !c.vm.ownsLibrarySheet(r.sheet) {
 			return
 		}
 		if ev.err == nil {
+			c.vm.Modal = ModalLibrary
 			c.vm.LibrarySheet = &LibrarySheet{Page: "bookmarks", Bookmarks: r.bookmarks}
 			return
 		}
@@ -397,7 +452,7 @@ func (c *Core) finishLibraryLocked(ev internalEvent) {
 		if errors.Is(ev.err, library.ErrUnavailable) {
 			key = "lib.readonly"
 		}
-		if c.vm.LibrarySheet == r.sheet && c.vm.Modal == ModalLibrary {
+		if c.vm.ownsLibrarySheet(r.sheet) {
 			cp := *r.sheet
 			cp.Error = key
 			c.vm.LibrarySheet = &cp
@@ -407,14 +462,26 @@ func (c *Core) finishLibraryLocked(ev internalEvent) {
 	}
 	c.vm.Library = r.catalog
 	c.rebuildCommandsLocked()
-	if c.vm.Modal == ModalLibrary && c.vm.LibrarySheet == r.sheet {
-		c.showLibraryLocked("list", library.Entry{}, "")
-	}
 	if c.vm.CommandMode && !c.registry.Load().Route(c.vm.RawQuery).Command {
+		// Editing the active alias must not send its parameters to file search.
 		c.vm.RawQuery = "> "
 	}
-	if c.vm.Surface == model.SurfaceSearch && !c.panelHidden && c.vm.RawQuery != "" {
-		c.recomputeQueryLocked()
+	if c.vm.Modal == ModalLibrary && c.vm.LibrarySheet == r.sheet {
+		if r.sheet.fromResults && c.vm.ActiveView == ViewLauncher {
+			c.vm.Modal = ModalNone
+		} else {
+			c.showLibraryLocked("list", library.Entry{}, "")
+		}
+	}
+	// Keep the selection, scroll position and file query. Only local command
+	// results and stars need to refresh after saving a favorite.
+	if c.vm.ActiveView == ViewLauncher && c.vm.Surface == model.SurfaceSearch && !c.panelHidden {
+		if c.vm.CommandMode {
+			c.searchCommandsLocked()
+		} else if len(c.vm.CommandResults) > 0 {
+			c.vm.CommandResults = commandItems(c.uiCommandMatches(c.vm.RawQuery, 3))
+			c.rebuildFlatResultsLocked()
+		}
 	}
 	c.setToastLocked("success", i18n.T(c.vm.ActiveLocale, "lib.saved"))
 }

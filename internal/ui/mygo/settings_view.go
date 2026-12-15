@@ -447,7 +447,7 @@ func (l *LauncherUI) settingsLabel(c *ui.Context, uk uikit.Kit, label string) {
 func (l *LauncherUI) settingsField(c *ui.Context, uk uikit.Kit) ui.Element {
 	row := uk.SettingsField(c, uikit.SettingsFieldOptions{})
 	if l.vm.Peek().Config.Appearance.Density == "compact" {
-		row.Style(style.MinHeight(30), style.Padding(1, 0), style.GapY(2))
+		row.Style(style.MinHeight(32), style.Padding(3, 0), style.GapY(4))
 	}
 	return row
 }
@@ -658,7 +658,7 @@ func (l *LauncherUI) renderInAppShortcutsSection(c *ui.Context, uk uikit.Kit, lo
 
 		uk.SettingsField(c, uikit.SettingsFieldOptions{Last: true}).Children(func() {
 			ui.Box().Style(style.Grow(1))
-			renderSecondaryButton(c, uk, loc.T("settings.hotkeys.reset_defaults"), 32, false).Key("shortcuts-reset-defaults-btn").OnClick(func() {
+			secondary(c, loc.T("settings.hotkeys.reset_defaults"), false).Key("shortcuts-reset-defaults-btn").OnClick(func() {
 				l.core.Dispatch(appcore.Action{Type: appcore.ActionResetActionShortcuts})
 			})
 		})
@@ -803,7 +803,7 @@ func (l *LauncherUI) renderSettingsSources(c *ui.Context, uk uikit.Kit, mat Mate
 				if !available {
 					uk.SettingsField(c, uikit.SettingsFieldOptions{Stacked: true}).Children(func() {
 						ui.Text(loc.T("settings.indexing.ntfs_instructions")).Style(style.TextColor(palette.TextMuted), style.FontSize(12), style.Wrap(true))
-						uk.Button(c, uikit.ButtonOptions{Label: loc.T("settings.indexing.ntfs_launch_admin"), Primary: true}).Key("ntfs-launch-admin-btn").Style(style.Height(34)).OnClick(func() {
+						primary(c, loc.T("settings.indexing.ntfs_launch_admin"), false).Key("ntfs-launch-admin-btn").OnClick(func() {
 							l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchNTFSHelperElevated})
 						})
 					})
@@ -830,7 +830,7 @@ func (l *LauncherUI) renderSettingsSources(c *ui.Context, uk uikit.Kit, mat Mate
 			ui.Dynamic(func() {
 				l.settingsLabel(c, uk, loc.Tf("settings.indexing.folder_count", len(l.vm.Get().Sources)))
 			})
-			uk.CompactSettingsAction(c, "+ "+loc.T("settings.indexing.add_source"), false).OnClick(func() {
+			secondary(c, "+ "+loc.T("settings.indexing.add_source"), false).OnClick(func() {
 				l.pickDirectory(loc.T("settings.indexing.add_source"), func(picked string) {
 					np := model.NamePolicy{Enabled: true}
 					m := l.vm.Peek().Config.Indexing.DefaultMode
@@ -914,7 +914,7 @@ func (l *LauncherUI) renderSettingsSources(c *ui.Context, uk uikit.Kit, mat Mate
 						renderIconBtn("src-rebuild-"+src.SourceID, svgRefresh, loc.T("settings.indexing.rebuild"), 26, palette, sem, false, false, false, func() {
 							l.core.Dispatch(appcore.Action{Type: appcore.ActionRebuildIndex, SourceID: src.SourceID, RebuildScope: "all"})
 						})
-						uk.SettingsRemoveButton(c, loc.T("action.delete"), true, false).OnClick(func() {
+						destructive(c, loc.T("action.delete"), false).OnClick(func() {
 							l.core.Dispatch(appcore.Action{Type: appcore.ActionRemoveSource, SourceID: src.SourceID})
 						})
 					})
@@ -932,7 +932,7 @@ func (l *LauncherUI) renderSettingsSources(c *ui.Context, uk uikit.Kit, mat Mate
 				for _, dir := range appcore.ContentFolders(src) {
 					l.settingsField(c, uk).Children(func() {
 						uk.SettingsFieldLabel(c, dir, "", loc.T("settings.indexing.content_folders"))
-						uk.SettingsRemoveButton(c, loc.T("action.delete"), true, false).OnClick(func() {
+						destructive(c, loc.T("action.delete"), false).OnClick(func() {
 							cp := src.ContentPolicy
 							cp.IncludePaths = slices.DeleteFunc(appcore.ContentFolders(src), func(p string) bool { return p == dir })
 							cp.Enabled = cp.Enabled && len(cp.IncludePaths) > 0
@@ -980,10 +980,10 @@ func (l *LauncherUI) renderSettingsSources(c *ui.Context, uk uikit.Kit, mat Mate
 		uk.SettingsField(c, uikit.SettingsFieldOptions{Last: true}).Children(func() {
 			l.settingsLabel(c, uk, loc.T("settings.indexing.content_clear"))
 			ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Shrink(0)).Children(func() {
-				uk.CompactSettingsAction(c, "+ "+loc.T("settings.indexing.add_source"), false).Key("content-add-folder-btn").OnClick(func() {
+				secondary(c, "+ "+loc.T("settings.indexing.add_source"), false).Key("content-add-folder-btn").OnClick(func() {
 					l.chooseContentFolder(loc.T("settings.indexing.content_folders"))
 				})
-				uk.CompactSettingsAction(c, loc.T("settings.indexing.rebuild"), false).Key("content-rebuild-btn").OnClick(func() {
+				secondary(c, loc.T("settings.indexing.rebuild"), false).Key("content-rebuild-btn").OnClick(func() {
 					for _, src := range l.vm.Peek().Sources {
 						if !src.ContentPolicy.Enabled {
 							continue
@@ -995,7 +995,7 @@ func (l *LauncherUI) renderSettingsSources(c *ui.Context, uk uikit.Kit, mat Mate
 						})
 					}
 				})
-				uk.SettingsRemoveButton(c, loc.T("settings.indexing.content_clear"), false, false).Key("content-clear-btn").OnClick(func() {
+				destructive(c, loc.T("settings.indexing.content_clear"), false).Key("content-clear-btn").OnClick(func() {
 					l.core.Dispatch(appcore.Action{Type: appcore.ActionClearContentIndex})
 				})
 			})
@@ -1065,7 +1065,7 @@ func (l *LauncherUI) renderSettingsPerformance(c *ui.Context, uk uikit.Kit, sem 
 			}
 			uk.SettingsField(c, uikit.SettingsFieldOptions{Last: true}).Children(func() {
 				uk.SettingsFieldLabel(c, loc.T("performance.manual"), "", "")
-				renderSecondaryButton(c, uk, loc.T("settings.low_memory.trim_now"), 32, false).Key("trim-engine-memory-now-btn").OnClick(func() {
+				secondary(c, loc.T("settings.low_memory.trim_now"), false).Key("trim-engine-memory-now-btn").OnClick(func() {
 					l.core.Dispatch(appcore.Action{Type: appcore.ActionTrimEngineMemoryNow})
 				})
 			})
@@ -1079,20 +1079,34 @@ func (l *LauncherUI) renderSettingsPerformance(c *ui.Context, uk uikit.Kit, sem 
 // -----------------------------------------------------------------------------
 func (l *LauncherUI) renderSettingsHistory(c *ui.Context, uk uikit.Kit, sem SemanticColors, loc i18n.Localizer) {
 	uk.SettingsSectionCard(c, loc.T("settings.group.history"), nil, func() {
-		l.settingsField(c, uk).Children(func() {
-			uk.SettingsToggleField(c, l.setHistEnabledSig, loc.T("settings.history.enabled"), "", "", nil)
-		})
-		l.settingsField(c, uk).Children(func() {
-			uk.SettingsToggleField(c, l.setIncogSig, loc.T("settings.history.incognito"), "", "", nil)
-		})
-		l.settingsField(c, uk).Children(func() {
-			uk.SettingsDataAction(c, loc.T("mcp.title"), "settings", false).Key("mcp-access").OnClick(func() { l.extensionOp(nil, appcore.ExtensionAction{Op: "access"}) })
-		})
+		// Share the width of the longest translated action. Only grow after
+		// layout so a narrow window wraps the group rather than truncating it.
+		width := ui.NewSignal(max(119, c.Theme().FontSize*9))
+		align := func(b ui.Element) ui.Element {
+			ui.Watch(b.Size().Get, func(next, _ ui.Size) {
+				if next.Width > width.Peek() {
+					width.Set(next.Width)
+				}
+			})
+			return b.Style(style.MinWidth(width.Get))
+		}
+		action := func(key string) ui.Element {
+			return align(secondary(c, loc.T(key), false))
+		}
+		toggle := func(sig *ui.Signal[bool], key string) {
+			l.settingsField(c, uk).Children(func() {
+				label := loc.T(key)
+				ui.Box().Style(style.Grow(1), style.MinWidth(0)).Children(func() { l.settingsLabel(c, uk, label) })
+				settingsSwitch(c, sig, label)
+			})
+		}
+		toggle(l.setHistEnabledSig, "settings.history.enabled")
+		toggle(l.setIncogSig, "settings.history.incognito")
 		l.settingsField(c, uk).Children(func() {
 			ui.Box().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
 				renderThemedCheckbox(c, l.resetRankingChk, loc.T("settings.history.reset_ranking"))
 			})
-			uk.SettingsRemoveButton(c, loc.T("settings.history.clear"), false, false).OnClick(func() {
+			align(destructive(c, loc.T("settings.history.clear"), false)).OnClick(func() {
 				l.core.Dispatch(appcore.Action{
 					Type:              appcore.ActionClearHistory,
 					ResetUsageRanking: l.resetRankingChk.Peek(),
@@ -1100,13 +1114,16 @@ func (l *LauncherUI) renderSettingsHistory(c *ui.Context, uk uikit.Kit, sem Sema
 			})
 		})
 
-		// Hidden Apps Manager button (opens searchable/multi-select Hidden Apps Manager modal!)
+		l.settingsField(c, uk).Children(func() {
+			l.settingsLabel(c, uk, loc.T("mcp.title"))
+			action("settings.mcp.manage").Key("mcp-access").OnClick(func() { l.extensionOp(nil, appcore.ExtensionAction{Op: "access"}) })
+		})
 		l.settingsField(c, uk).Children(func() {
 			ui.Dynamic(func() {
 				cnt := len(l.vm.Get().HiddenApps)
-				l.settingsLabel(c, uk, fmt.Sprintf("%s (%d)", loc.T("hidden.title"), cnt))
+				l.settingsLabel(c, uk, loc.Tf("settings.hidden.count", cnt))
 			})
-			uk.CompactSettingsAction(c, loc.T("hidden.title"), false).OnClick(func() {
+			action("settings.hidden.manage").OnClick(func() {
 				l.hiddenFilterText.Set("")
 				l.hiddenOriginFilt.Set("")
 				empty := make(map[string]bool)
@@ -1115,24 +1132,29 @@ func (l *LauncherUI) renderSettingsHistory(c *ui.Context, uk uikit.Kit, sem Sema
 			})
 		})
 
-		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
-			renderSecondaryButton(c, uk, loc.T("diag.title"), 32, false).Key("settings-diagnostics").OnClick(func() {
+		l.settingsField(c, uk).Children(func() {
+			l.settingsLabel(c, uk, loc.T("diag.title"))
+			action("settings.diag.show").Key("settings-diagnostics").OnClick(func() {
 				l.core.Dispatch(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewDiagnostics})
 			})
 		})
-		uk.SettingsField(c, uikit.SettingsFieldOptions{Last: true, Stacked: true}).Children(func() {
-			uk.SettingsDataActions(c, func() {
-				uk.SettingsDataAction(c, loc.T("settings.data.export_diagnostics"), "export", false).OnClick(func() {
-					l.saveFile(loc.T("settings.data.export_diagnostics"), "deziromenu-diagnostics.json", func(path string) {
-						l.core.Dispatch(appcore.Action{Type: appcore.ActionExportDiagnosticsJSON, ExportPath: path})
-					})
+		l.settingsField(c, uk).Children(func() {
+			l.settingsLabel(c, uk, loc.T("settings.data.report"))
+			action("settings.history.exportJSON").OnClick(func() {
+				l.saveFile(loc.T("settings.data.export_diagnostics"), "deziromenu-diagnostics.json", func(path string) {
+					l.core.Dispatch(appcore.Action{Type: appcore.ActionExportDiagnosticsJSON, ExportPath: path})
 				})
-				uk.SettingsDataAction(c, loc.T("settings.history.export"), "export", false).OnClick(func() {
+			})
+		})
+		uk.SettingsField(c, uikit.SettingsFieldOptions{Last: true}).Children(func() {
+			l.settingsLabel(c, uk, loc.T("settings.data.config"))
+			ui.Row().Style(style.Grow(1), style.Basis(func() float32 { return 2*width.Get() + 7 }), style.MinWidth(0), style.MaxWidth(style.Percent(100)), style.Gap(7), style.Wrap(true), style.Justify(style.End)).Children(func() {
+				action("settings.history.export").OnClick(func() {
 					l.saveFile(loc.T("settings.history.export"), "deziromenu-config.toml", func(path string) {
 						l.core.Dispatch(appcore.Action{Type: appcore.ActionExportConfig, ExportPath: path})
 					})
 				})
-				uk.SettingsDataAction(c, loc.T("settings.history.import"), "import", false).OnClick(func() {
+				action("settings.history.import").OnClick(func() {
 					l.pickFile(loc.T("settings.history.import"), func(path string) {
 						l.core.Dispatch(appcore.Action{
 							Type:       appcore.ActionImportConfig,
@@ -1201,26 +1223,22 @@ func (l *LauncherUI) renderSettingsUpdates(c *ui.Context, uk uikit.Kit, sem Sema
 			}
 
 			uk.UpdateActions(c, func() {
-				uk.UpdateAction(c, uikit.UpdateCheck, loc.T("update.check_now"), us.State == model.UpdateStateChecking).OnClick(func() {
+				secondary(c, loc.T("update.check_now"), us.State == model.UpdateStateChecking).OnClick(func() {
 					l.core.Dispatch(appcore.Action{Type: appcore.ActionCheckUpdates, ManualCheck: true})
 				})
 				if us.State == model.UpdateStateAvailable && us.Available != nil {
-					uk.UpdateAction(c, uikit.UpdateInstall, loc.T("update.install_now"), false).OnClick(func() {
+					primary(c, loc.T("update.install_now"), false).OnClick(func() {
 						l.core.Dispatch(appcore.Action{Type: appcore.ActionInstallUpdate})
 					})
-					uk.CompactSettingsAction(c, loc.T("update.skip_version"), false).OnClick(func() {
+					secondary(c, loc.T("update.skip_version"), false).OnClick(func() {
 						l.core.Dispatch(appcore.Action{Type: appcore.ActionSkipUpdate})
 					})
 				}
 			})
 		})
 
-		uk.SettingsField(c, uikit.SettingsFieldOptions{}).Children(func() {
-			uk.SettingsToggleField(c, l.setPreviewChannelSig, loc.T("update.preview_channel"), "", loc.T("update.preview_channel.desc"), nil)
-		})
-		uk.SettingsField(c, uikit.SettingsFieldOptions{Last: true}).Children(func() {
-			uk.SettingsToggleField(c, l.setAutoUpdateSig, loc.T("update.auto_check"), "", "", nil)
-		})
+		uk.SettingsToggleField(c, l.setPreviewChannelSig, loc.T("update.preview_channel"), "", loc.T("update.preview_channel.desc"), nil)
+		uk.SettingsToggleField(c, l.setAutoUpdateSig, loc.T("update.auto_check"), "", "", nil)
 	})
 }
 

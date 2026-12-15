@@ -9,6 +9,8 @@ import (
 // Crisp custom vector SVG icons (24x24 viewBox, 1.85px round stroke) rendered natively via MyGo ui.Icon,
 // inheriting theme text color automatically in Light/Dark & all 4 Deziro materials.
 var (
+	svgStar         = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 2 15 8.5 22 9.5 17 14.6 18.2 22 12 18.5 5.8 22 7 14.6 2 9.5 9 8.5Z"/></svg>`)
+	svgGuide        = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 6Q7 3 2 5V19Q7 17 12 20 17 17 22 19V5Q17 3 12 6V20"/></svg>`)
 	svgSearch       = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg>`)
 	svgLaunchpad    = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="3.5" width="6.5" height="6.5" rx="1.6"/><rect x="14" y="3.5" width="6.5" height="6.5" rx="1.6"/><rect x="3.5" y="14" width="6.5" height="6.5" rx="1.6"/><rect x="14" y="14" width="6.5" height="6.5" rx="1.6"/></svg>`)
 	svgSettings     = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`)
@@ -114,20 +116,6 @@ func renderIconBtn(key string, icon *ui.SVG, label string, size float32, palette
 		ui.Icon(icon).Style(style.Width(iconSize), style.Height(iconSize)).PassThrough(true)
 	})
 	return btn
-}
-
-// renderSecondaryButton renders an authentic deziro-ui Liquid Glass / material secondary action button
-// using uikit.SettingsDataAction (which preserves FillRange, BorderRange, Shadows & BackdropBlur — ZERO flat opaque white box!).
-func renderSecondaryButton(c *ui.Context, uk uikit.Kit, label string, height float32, disabled bool) ui.Element {
-	if height <= 0 {
-		height = 32
-	}
-	return uk.SettingsDataAction(c, label, "", disabled).Style(
-		style.Height(height),
-		style.Padding(0, 12),
-		style.Justify(style.Center),
-		style.Align(style.Center),
-	)
 }
 
 // renderThemedSelect renders an authentic deziro-ui uikit.SearchSelect using the active theme's exact
@@ -294,7 +282,8 @@ func renderThemedCheckbox(c *ui.Context, checked *ui.Signal[bool], label string)
 		ui.Text(label).Style(
 			style.Grow(1),
 			style.TextColor(palette.Text),
-			style.FontSize(13),
+			style.FontSize(palette.FontSize),
+			style.MinWidth(0), style.Wrap(true),
 		).PassThrough(true)
 	})
 	return row

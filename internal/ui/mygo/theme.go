@@ -448,6 +448,7 @@ func ApplyMaterialPalette(pal *ui.Theme, mat MaterialSpec) {
 	if pal == nil {
 		return
 	}
+	pal.FontSize, pal.Spacing = float32(mat.Tokens.FontSize), float32(mat.Tokens.Gap)
 	if mat.FontStack != "" {
 		pal.Font = mat.FontStack
 	}
@@ -490,15 +491,15 @@ func ApplyMaterialPalette(pal *ui.Theme, mat MaterialSpec) {
 	}
 }
 
-// A folder sits above other icons. Leave a translucent tint for label
-// contrast and let the active material supply its own refraction or blur.
+// Text and icons underneath a dialog must not be readable through it.
+// A stronger tint substitutes for blur when reduced effects are enabled.
 func (m MaterialSpec) OverlayCardBg() style.Color {
 	if m.Material == model.MaterialFlat {
-		return m.RowBg
+		return m.CanvasBase.Alpha(1)
 	}
-	alpha := float32(0.46 + 0.34*max(0, min(1, m.Opacity)))
-	if m.Material == model.MaterialLiquidGlass {
-		alpha -= 0.14
+	alpha := float32(.81 + .13*max(0, min(1, m.Opacity)))
+	if !m.UseGlass && !m.UseFrostBlur {
+		alpha = max(alpha, .94)
 	}
 	return m.CanvasBase.Alpha(alpha)
 }

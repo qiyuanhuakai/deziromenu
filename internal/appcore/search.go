@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/qiyuanhuakai/deziromenu/internal/command"
 	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 	"github.com/qiyuanhuakai/deziromenu/internal/protocol"
@@ -204,6 +203,10 @@ func (c *Core) cancelInFlightSearchLocked() {
 // recomputeQueryLocked parses the query, updates query_sequence, cancels previous tasks,
 // executes immediate local app matching (0ms), and schedules debounced file/content RPCs (Spec QRY-001..005).
 func (c *Core) recomputeQueryLocked() {
+	// A backend event must not restart a suspended search behind Favorites.
+	if c.vm.ActiveView == ViewLibrary {
+		return
+	}
 	c.clearFileSelectionLocked()
 	c.cancelCommandLocked()
 	c.cancelInFlightSearchLocked()
@@ -292,7 +295,7 @@ func (c *Core) recomputeQueryLocked() {
 	if c.vm.Scope == model.ScopeAll || c.vm.Scope == model.ScopeApps {
 		c.runLocalAppSearchLocked()
 		if c.vm.Scope == model.ScopeAll && merged.Filters.IsEmpty() && queryText == c.vm.RawQuery && len([]rune(strings.TrimSpace(queryText))) >= 2 {
-			c.vm.CommandResults = commandItems(c.registry.Load().SearchCommands(command.UI, queryText, 3))
+			c.vm.CommandResults = commandItems(c.uiCommandMatches(queryText, 3))
 		}
 		c.rebuildFlatResultsLocked()
 	}

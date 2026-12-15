@@ -171,6 +171,9 @@ type subscriber struct {
 // Core is the UI-agnostic single-writer business state machine for DeziroMenu (Spec §11.2-11.3).
 // It MUST NOT import MyGo or deziro-ui packages and is 100% headlessly testable.
 type Core struct {
+	settingsParent, diagnosticsParent ViewKind
+	commandReturn                     *savedSearchInput
+
 	paste           pasteState
 	templateSeq     uint64
 	templateCancel  context.CancelFunc
@@ -710,9 +713,17 @@ func (c *Core) publishLocked(structural bool) {
 	if c.vm.Modal != ModalExtensions && c.vm.ExtensionSheet != nil {
 		c.closeExtensionsLocked()
 	}
-	if c.vm.Modal != ModalLibrary && c.vm.LibrarySheet != nil {
-		c.vm.LibrarySheet = nil
-		c.clearTemplateLocked()
+	if c.vm.Modal != ModalLibrary {
+		// The library itself is a page. Only editors, previews and confirmations
+		// get a modal. Never retain a private editor or body match after leaving.
+		list := c.vm.ActiveView == ViewLibrary && c.vm.Modal == ModalNone && !c.panelHidden
+		if sheet := c.vm.LibrarySheet; sheet != nil && (!list || sheet.Page != "list") {
+			c.vm.LibrarySheet = nil
+			c.clearTemplateLocked()
+		}
+		if list && c.vm.LibrarySheet == nil {
+			c.vm.LibrarySheet = &LibrarySheet{Page: "list"}
+		}
 	}
 	c.syncPreviewLocked()
 	if structural {
@@ -793,10 +804,14 @@ func (c *Core) handleActionLocked(a Action) error {
 		return nil
 
 	case ActionPanelHidden:
+		if c.vm.ActiveView == ViewLibrary {
+			c.vm.ActiveView = ViewLauncher
+		}
 		if c.vm.Modal == ModalFolderTools {
 			c.vm.Modal = ModalNone
 		}
 		c.deliverPasteLocked()
+		c.commandReturn, c.vm.CommandPage = nil, false
 		if c.vm.CommandMode {
 			c.vm.RawQuery = ""
 			c.vm.CommandMode = false
@@ -852,7 +867,8 @@ func (c *Core) handleActionLocked(a Action) error {
 
 	case ActionOpenSearch:
 		c.vm.Launchpad.OpenFolderID = ""
-		refresh := c.panelHidden || c.vm.Surface != model.SurfaceSearch
+		refresh := c.panelHidden || c.vm.Surface != model.SurfaceSearch || c.vm.ActiveView == ViewLibrary
+		c.vm.ActiveView = ViewLauncher
 		c.panelHidden = false
 		c.syncScanProgressPollerLocked()
 		c.cancelIdleGCLocked()
@@ -863,7 +879,6 @@ func (c *Core) handleActionLocked(a Action) error {
 		} else if refresh {
 			c.recomputeQueryLocked()
 		}
-		c.vm.ActiveView = ViewLauncher
 		c.vm.PanelVisible = true
 		c.checkModifiedLocked()
 		c.vm.ResolvedTheme = resolveColorScheme(c.config.Appearance.ColorScheme, c.desktop.SystemTheme(c.loopCtx))
@@ -871,16 +886,7 @@ func (c *Core) handleActionLocked(a Action) error {
 		return nil
 
 	case ActionOpenLaunchpad:
-		c.clearFileSelectionLocked()
-		c.cancelCommandLocked()
-		if c.recentCancel != nil {
-			c.resetRecentsLocked()
-		}
-		if c.vm.Surface == model.SurfaceSearch {
-			c.cancelInFlightSearchLocked()
-			c.querySeq++
-			c.vm.QuerySequence = c.querySeq
-		}
+		c.leaveSearchLocked()
 		c.panelHidden = false
 		c.syncScanProgressPollerLocked()
 		c.cancelIdleGCLocked()
@@ -1077,8 +1083,39 @@ func (c *Core) handleActionLocked(a Action) error {
 		c.vm.Launchpad.OpenFolderID = a.FolderID
 		return nil
 
+	case ActionViewBack:
+		switch c.vm.ActiveView {
+		case ViewLibrary:
+			target := ActionOpenSearch
+			if c.vm.Surface == model.SurfaceLaunchpad {
+				target = ActionOpenLaunchpad
+			}
+			return c.handleActionLocked(Action{Type: target})
+		case ViewSettings:
+			a.View = c.settingsParent
+		case ViewDiagnostics:
+			a.View = c.diagnosticsParent
+		}
+		if a.View == "" {
+			a.View = ViewLauncher
+		}
+		fallthrough
 	case ActionSetView:
 		c.cancelCommandLocked()
+		if a.View == ViewLibrary {
+			return c.libraryActionLocked(Action{Type: ActionLibrary})
+		}
+		if a.Type == ActionSetView && a.View != c.vm.ActiveView {
+			switch a.View {
+			case ViewSettings:
+				c.settingsParent = ViewLauncher
+				if c.vm.ActiveView == ViewLibrary {
+					c.settingsParent = ViewLibrary
+				}
+			case ViewDiagnostics:
+				c.diagnosticsParent = c.vm.ActiveView
+			}
+		}
 		c.vm.ActiveView = a.View
 		if a.View == ViewDiagnostics {
 			c.spawnDiagnosticsRefresh(a.IncludeUnsanitize)
@@ -1152,16 +1189,13 @@ func (c *Core) handleActionLocked(a Action) error {
 	case ActionSearchDirectory:
 		return c.searchDirectoryLocked(a.NativeRoot, a.Query, a.Scope)
 	case ActionCommandMode:
-		c.setDirectoryLocked("")
-		c.vm.Scope = model.ScopeAll
-		c.vm.ScopeSubtitle = c.scopeSubtitleLocked(model.ScopeAll)
-		if c.vm.CommandMode {
-			a.Query = ""
-		} else {
-			a.Query = "> "
-		}
-		fallthrough
+		return c.switchCommandPageLocked()
 	case ActionSetQuery:
+		// An explicit query (including CLI activation) starts a search.
+		// Refreshes from the index still stay suspended behind Favorites.
+		if c.vm.ActiveView == ViewLibrary {
+			c.vm.ActiveView, c.vm.Surface = ViewLauncher, model.SurfaceSearch
+		}
 		c.vm.CompactExpanded = false
 		c.vm.RawQuery = a.Query
 		c.userMovedSelect = false
@@ -2348,4 +2382,19 @@ func fileExistsQuick(p string) bool {
 	}
 	_, err := os.Stat(p)
 	return err == nil
+}
+
+// Pause outstanding requests without losing the user's search when
+// moving to a different primary page.
+func (c *Core) leaveSearchLocked() {
+	c.clearFileSelectionLocked()
+	c.cancelCommandLocked()
+	if c.recentCancel != nil {
+		c.resetRecentsLocked()
+	}
+	if c.vm.Surface == model.SurfaceSearch {
+		c.cancelInFlightSearchLocked()
+		c.querySeq++
+		c.vm.QuerySequence = c.querySeq
+	}
 }

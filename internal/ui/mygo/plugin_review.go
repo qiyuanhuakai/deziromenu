@@ -7,23 +7,22 @@ import (
 )
 
 // Package selection and the confirmation buttons always belong to the host.
-func (v extView) packageButtons() {
-	v.row(func() {
-		for _, kind := range []string{"archive", "directory", "development"} {
-			label := v.t("ext." + kind)
-			v.button("ext-"+kind, label, func() {
-				pick := v.l.pickDirectory
-				if kind == "archive" {
-					pick = v.l.pickFile
+func (v extView) packageButtons() { v.row(v.packageActions) }
+func (v extView) packageActions() {
+	for _, kind := range []string{"archive", "directory", "development"} {
+		label := v.t("ext." + kind)
+		v.button("ext-"+kind, label, func() {
+			pick := v.l.pickDirectory
+			if kind == "archive" {
+				pick = v.l.pickFile
+			}
+			pick(label, func(path string) {
+				if path != "" && v.draft == v.l.extensionDraft {
+					v.send(appcore.ExtensionAction{Op: "inspect", Path: path, Development: kind == "development"})
 				}
-				pick(label, func(path string) {
-					if path != "" && v.draft == v.l.extensionDraft {
-						v.send(appcore.ExtensionAction{Op: "inspect", Path: path, Development: kind == "development"})
-					}
-				})
 			})
-		}
-	})
+		})
+	}
 }
 func (v extView) review() {
 	i := v.s.Plugin

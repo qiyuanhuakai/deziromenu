@@ -1,11 +1,22 @@
 # DeziroMenu 插件 SDK v1
 
-Windows 在安装目录的 `docs\plugin-sdk` 查看这些文件，Linux 在 `/usr/share/doc/deziromenu/docs/plugin-sdk`。示例只作为文件分发，安装应用不会自动加载插件。
+Windows 在安装目录的 `docs\plugin-sdk` 查看这些文件，Linux 在 `/usr/share/doc/deziromenu/docs/plugin-sdk`。这五个示例也内置在程序中。安装应用不会自动安装、启用或执行插件。
+
+## 在应用中创建插件
+
+1. 以普通权限打开「命令 → 创建指南 → 插件」。点击「创建插件项目」，选择父目录。应用在新子目录生成 `plugin.toml` 和 `main.lua`，保留父目录中已有文件。
+2. 在 `plugin.toml` 设置唯一 ID、名称、命令标题和别名。在 `main.lua` 编辑 `run(args)`。清单的 `handler` 必须匹配函数名。模板只显示传入的文字，无需系统权限。
+3. 选择「检查此项目」，或在「命令 → 脚本与插件 → 从目录安装」中选择这个子目录。检查后如有改动，请重新检查。确认来源和权限，安装，再单独启用。
+4. 在命令页输入 `demo Hello` 后按 Enter，确认参数并运行。若改了别名，请把 `demo` 换成新别名。更新时保持 ID 不变，递增版本，重新安装和授权。
+
+## 使用内置插件
+
+进入「命令 → 内置插件」。点击「查看并安装」核对来源、版本、摘要和权限。内置包来自当前应用的构建，安装后默认停用。已安装包的内容与内置版本一致时，可直接「管理」。相同 ID 对应不同内容时，需要先审查替换。已有本地目录或归档也可从「脚本与插件」安装。
 
 ## 从示例开始
 
 1. 在本目录执行 `deziromenuctl plugins validate ./examples/local-text --json`。也可传入本地 `.dzplugin`。这个命令不需要菜单运行，校验包内容并用配套 worker 编译语法，不执行入口脚本。
-2. 普通权限打开菜单，进入「收藏 → 脚本与插件 → 从目录安装」，选中 `examples/local-text`。核对来源、ID、版本、摘要和权限，然后安装。相同 ID 会进入更新确认。
+2. 普通权限打开菜单，进入「命令 → 脚本与插件 → 从目录安装」，选中 `examples/local-text`。核对来源、ID、版本、摘要和权限，然后安装。相同 ID 会进入更新确认。
 3. 在插件管理页启用。综合搜索输入 `> trim`，按 Enter，输入两端带空格的文本，提交后可以看到处理结果。
 4. 用 `deziromenuctl plugins list --json` 查看菜单管理的插件。可执行命令由 `deziromenuctl commands list --query trim --json` 列出。只有显式开放给 CLI 的命令可以从终端调用。菜单未启动会返回 `MENU_UNAVAILABLE`，需要时可加全局选项 `--start-menu`。
 5. 在 Bash 或 PowerShell 7 中运行 `deziromenuctl plugins invoke plugin.example.local-text.trim --args-json '{"text":"  你好  "}' --json`。也可使用同一 ID 和参数调用 `commands invoke`。

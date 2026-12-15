@@ -132,6 +132,10 @@ func (c *Core) searchDirectoryLocked(path, text string, scope model.SearchScope)
 	if !slices.Contains([]model.SearchScope{model.ScopeFiles, model.ScopeContent}, scope) {
 		scope = model.ScopeFiles
 	}
+	// A directory request may come from a shortcut or the CLI while
+	// Favorites is active. Resume the search pane before validation.
+	c.vm.ActiveView, c.vm.Surface = ViewLauncher, model.SurfaceSearch
+	c.vm.Launchpad.OpenFolderID = ""
 	c.vm.Scope = scope
 	c.vm.ScopeSubtitle = c.scopeSubtitleLocked(scope)
 	c.vm.RawQuery = text

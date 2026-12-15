@@ -64,7 +64,7 @@ func (l *LauncherUI) renderActions(c *ui.Context, uk uikit.Kit, loc i18n.Localiz
 	}
 	item, actions := l.actionsForTarget(&vm, loc)
 	palette := c.Theme()
-	uk.DialogView(c, open, uikit.DialogViewOptions{Title: loc.T("cmd.actions"), CloseLabel: loc.T("nav.close"), Layout: uikit.EditorDialog}, func() {
+	l.editorPanel(c, open, uikit.DialogViewOptions{Title: loc.T("cmd.actions"), CloseLabel: loc.T("nav.close"), Layout: uikit.EditorDialog}, func() {
 		ui.Column().Style(style.Width(style.Percent(100)), style.Gap(6)).Children(func() {
 			if len(actions) == 0 {
 				ui.Text(loc.T("cmd.changed")).Style(style.TextColor(palette.TextMuted))
@@ -97,7 +97,7 @@ func (l *LauncherUI) renderActions(c *ui.Context, uk uikit.Kit, loc i18n.Localiz
 					if act.Run == nil {
 						continue
 					}
-					uk.Button(c, uikit.ButtonOptions{Label: act.Label, Primary: idx == l.actionIndex.Get()}).Style(style.Width(style.Percent(100)), style.Height(32)).OnClick(func() {
+					textButton(c, act.Label, false, idx == l.actionIndex.Get(), false).Style(style.Width(style.Percent(100))).OnClick(func() {
 						open.Set(false)
 						act.Run()
 					})

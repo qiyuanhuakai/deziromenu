@@ -76,8 +76,42 @@ func (c *Core) executeCommand(ctx context.Context, d command.Descriptor, r comma
 	return command.Outcome{Type: "navigate"}, nil
 }
 
+// Only store the previous search input, never command parameters or result
+// payloads. Re-run it against the current sources on return. A typed ">" or
+// alias still uses the regular search field and can be erased normally.
+type savedSearchInput struct {
+	query, directory string
+	scope            model.SearchScope
+	filters          model.QueryFilters
+}
+
+func (c *Core) switchCommandPageLocked() error {
+	vm := &c.vm
+	vm.ActiveView, vm.Surface = ViewLauncher, model.SurfaceSearch
+	vm.Launchpad.OpenFolderID = ""
+	q := "> "
+	if vm.CommandMode {
+		q = ""
+		if old := c.commandReturn; old != nil {
+			q, vm.Scope, vm.FilterChips = old.query, old.scope, old.filters
+			c.setDirectoryLocked(old.directory)
+		}
+		c.commandReturn = nil
+	} else {
+		c.commandReturn = &savedSearchInput{vm.RawQuery, vm.Directory, vm.Scope, vm.FilterChips}
+		c.setDirectoryLocked("")
+		vm.Scope, vm.FilterChips = model.ScopeAll, model.QueryFilters{}
+	}
+	vm.ScopeSubtitle = c.scopeSubtitleLocked(vm.Scope)
+	return c.handleActionLocked(Action{Type: ActionSetQuery, Query: q})
+}
+
 func (c *Core) searchCommandsLocked() (string, bool) {
 	vm := &c.vm
+	if vm.Scope != model.ScopeAll || !strings.HasPrefix(vm.RawQuery, "> ") {
+		c.commandReturn = nil
+	}
+	vm.CommandPage = c.commandReturn != nil
 	vm.CommandMode = false
 	vm.CommandResults = nil
 	vm.CommandAmbiguous = false
@@ -103,7 +137,7 @@ func (c *Core) searchCommandsLocked() (string, bool) {
 		}
 		vm.CommandAmbiguous = len(entries) > 1
 	} else {
-		entries = reg.SearchCommands(command.UI, route.Text, 0)
+		entries = c.uiCommandMatches(route.Text, 0)
 		if strings.TrimSpace(route.Text) == "" && vm.Library != nil && c.config.History.Enabled && !vm.Incognito {
 			c.rankRecentLinksLocked(entries)
 		}
@@ -114,6 +148,44 @@ func (c *Core) searchCommandsLocked() (string, bool) {
 	vm.Coverage = model.Coverage{Complete: true, State: model.CoverageComplete}
 	c.rebuildFlatResultsLocked()
 	return "", true
+}
+
+// Keep a starred command in its pinned position without showing a second
+// identical row. Retain the real command ID, arguments and permissions. A
+// renamed favorite or an explicit alias remains independently addressable.
+func (c *Core) uiCommandMatches(q string, limit int) []command.Descriptor {
+	entries := c.registry.Load().SearchCommands(command.UI, q, limit)
+	if len(entries) < 2 || c.vm.Library == nil {
+		return entries
+	}
+	var pos map[string]int
+	for i := range c.vm.Library.Entries {
+		e := &c.vm.Library.Entries[i]
+		if e.Kind != library.Favorite || !e.Enabled {
+			continue
+		}
+		if pos == nil {
+			pos = make(map[string]int, len(entries))
+			for j := range entries {
+				pos[entries[j].ID] = j
+			}
+		}
+		a, found := pos[e.ID]
+		b, matched := pos[e.Target]
+		if !found || !matched || entries[b].Revision != e.Identity || entries[b].Source == "library" || entries[b].Title != e.Title {
+			continue
+		}
+		original := entries[b]
+		original.Pinned = original.Pinned || e.Pinned
+		original.Aliases = append(original.Aliases, e.Aliases...)
+		entries[min(a, b)] = original
+		entries[max(a, b)] = command.Descriptor{}
+		pos[e.Target] = min(a, b)
+	}
+	if pos != nil {
+		entries = slices.DeleteFunc(entries, func(d command.Descriptor) bool { return d.ID == "" })
+	}
+	return entries
 }
 
 // Only re-order the empty command catalog, within each pin group.
@@ -151,10 +223,11 @@ func commandItems(entries []command.Descriptor) []model.SearchItem {
 	for _, d := range entries {
 		sub := d.Subtitle
 		if len(d.Aliases) > 0 {
-			sub = strings.Join(d.Aliases, " / ") + " · " + sub
-		}
-		if d.Source != "builtin" {
-			sub += " · " + d.Source
+			prefix := strings.Join(d.Aliases, " / ")
+			if sub != "" {
+				prefix += " · "
+			}
+			sub = prefix + sub
 		}
 		out = append(out, model.SearchItem{
 			ResultID: "command:" + d.ID + ":" + d.Revision, Provider: d.Source, Kind: model.ItemKindCommand,
@@ -279,11 +352,22 @@ func (c *Core) finishCommandLocked(reply commandReply, err error) {
 	case "core.sources.add":
 		a = Action{Type: ActionOpenModal, Modal: ModalAddSource}
 	case "core.layout.compact", "core.layout.full":
-		a = Action{Type: ActionCompactMode, Enabled: d.ID == "core.layout.compact"}
-	case "core.search.files", "core.search.apps", "core.search.content":
-		c.vm.RawQuery = ""
+		// The query naming the command is consumed. Merely saving the
+		// preference leaves the command list visible, preventing collapse.
+		// A settings toggle, in contrast, preserves a real search.
+		c.vm.Surface, c.vm.ActiveView = model.SurfaceSearch, ViewLauncher
+		c.vm.Launchpad.OpenFolderID = ""
+		c.setDirectoryLocked("")
 		c.vm.FilterChips = model.QueryFilters{}
-		a = Action{Type: ActionSetScope, Scope: model.SearchScope(strings.TrimPrefix(d.ID, "core.search."))}
+		_ = c.handleActionLocked(Action{Type: ActionCompactMode, Enabled: d.ID == "core.layout.compact"})
+		a = Action{Type: ActionSetQuery}
+	case "core.search.files", "core.search.apps", "core.search.content":
+		c.vm.Surface, c.vm.ActiveView = model.SurfaceSearch, ViewLauncher
+		c.setDirectoryLocked("")
+		c.vm.FilterChips = model.QueryFilters{}
+		c.vm.Scope = model.SearchScope(strings.TrimPrefix(d.ID, "core.search."))
+		c.vm.ScopeSubtitle = c.scopeSubtitleLocked(c.vm.Scope)
+		a = Action{Type: ActionSetQuery}
 	default:
 		return
 	}

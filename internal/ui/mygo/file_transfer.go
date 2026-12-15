@@ -41,10 +41,10 @@ func (l *LauncherUI) selectionToolbar(c *ui.Context, uk uikit.Kit, vm *appcore.V
 		ui.Box().Style(style.Grow(1))
 		if len(vm.SelectedFiles) > 0 {
 			for _, act := range l.fileActions(loc, "") {
-				renderSecondaryButton(c, uk, act.Label, 28, false).OnClick(act.Run)
+				secondary(c, act.Label, false).OnClick(act.Run)
 			}
 		}
-		uk.Button(c, uikit.ButtonOptions{Label: loc.T("files.done"), Primary: true}).OnClick(func() { l.core.Dispatch(appcore.Action{Type: appcore.ActionFileMode}) })
+		primary(c, loc.T("files.done"), false).OnClick(func() { l.core.Dispatch(appcore.Action{Type: appcore.ActionFileMode}) })
 	})
 }
 

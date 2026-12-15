@@ -17,6 +17,7 @@ type ViewKind string
 
 const (
 	ViewLauncher    ViewKind = "launcher"
+	ViewLibrary     ViewKind = "library"
 	ViewOnboarding  ViewKind = "onboarding"
 	ViewSettings    ViewKind = "settings"
 	ViewDiagnostics ViewKind = "diagnostics"
@@ -112,6 +113,7 @@ type ViewModel struct {
 	// Launchpad Surface State (macOS / tablet-style paged app grid, v0.1.0)
 	Launchpad LaunchpadViewModel `json:"launchpad"`
 
+	CommandPage      bool               `json:"-"` // opened from the primary Commands tab
 	CommandMode      bool               `json:"command_mode,omitempty"`
 	CommandBusy      bool               `json:"command_busy,omitempty"`
 	CommandAmbiguous bool               `json:"command_ambiguous,omitempty"`
@@ -242,6 +244,7 @@ const (
 	ActionOpenLaunchpad ActionType = "open_launchpad"
 	ActionToggleSurface ActionType = "toggle_surface"
 	ActionSetView       ActionType = "set_view"
+	ActionViewBack      ActionType = "view_back"
 	ActionOpenModal     ActionType = "open_modal"
 	ActionCloseModal    ActionType = "close_modal"
 	ActionDismissToast  ActionType = "dismiss_toast"

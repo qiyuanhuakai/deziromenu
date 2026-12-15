@@ -1,7 +1,6 @@
 package mygoui
 
 import (
-	"fmt"
 	"strconv"
 	"strings"
 
@@ -39,28 +38,23 @@ func (v extView) access(vm appcore.ViewModel) {
 	}
 	ui.Dynamic(func() {
 		tab := v.draft.tab.Get()
-		v.row(func() {
-			for i, label := range []string{"mcp.scope", "mcp.menu", "mcp.grants"} {
-				f := v.button
-				if i == tab {
-					f = v.primary
-				}
-				f(label, v.t(label), func() { v.draft.tab.Set(i) })
-			}
-		})
+		v.tabs("mcp.scope", "mcp.menu", "mcp.grants")
 		switch tab {
 		case 0:
-			v.note(v.t("mcp.directory"))
-			v.picker(v.draft.path, true)
-			v.row(func() {
-				v.selectValue(d.mode, v.t("mcp.scope"), []string{"files", "content", "both"}, []string{v.t("mcp.files"), v.t("mcp.content"), v.t("mcp.both")})
-				v.primary("grant-root", v.t("mcp.allow"), func() {
-					mode := d.mode.Peek()
-					v.grant(appcore.AccessChange{Op: "root", Path: v.draft.path.Peek(), Files: mode == "files" || mode == "both", Content: mode == "content" || mode == "both"})
+			v.section(func() {
+				v.note(v.t("mcp.directory"))
+				v.picker(v.draft.path, true)
+				v.row(func() {
+					v.selectValue(d.mode, v.t("mcp.scope"), []string{"files", "content", "both"}, []string{v.t("mcp.files"), v.t("mcp.content"), v.t("mcp.both")})
+					ui.Box().Style(style.Grow(1))
+					v.primary("grant-root", v.t("mcp.allow"), func() {
+						mode := d.mode.Peek()
+						v.grant(appcore.AccessChange{Op: "root", Path: v.draft.path.Peek(), Files: mode == "files" || mode == "both", Content: mode == "content" || mode == "both"})
+					})
 				})
 			})
 			v.row(func() {
-				v.uk.SettingsLabel(v.c, v.t("mcp.limit"))
+				ui.Text(v.t("mcp.limit")).Style(style.Grow(1), style.MinWidth(0), style.TextColor(v.palette.Text), style.FontSize(v.palette.FontSize))
 				v.uk.TextField(v.c, d.limit, "1–50").Style(style.Width(78))
 				v.button("save-limit", v.t("modal.save"), func() {
 					n, e := strconv.Atoi(d.limit.Peek())
@@ -173,7 +167,7 @@ func (v extView) accessToggle(op, key string, on bool) {
 func (v extView) accessRow(id, title, detail string, actions func()) {
 	ui.Row().Key("row-"+id).Style(style.Width(style.Percent(100)), style.Gap(6), style.Align(style.Center)).Children(func() {
 		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
-			ui.Text(title).Tooltip(fmt.Sprintf("%s %s", title, detail)).Style(style.MaxLines(1), style.Ellipsis("…"), style.FontWeight(style.Weight(600)))
+			ui.Text(title).Style(style.FontSize(v.palette.FontSize), style.TextColor(v.palette.Text), style.FontWeight(style.Weight(550)))
 			if detail != "" {
 				v.note(detail)
 			}

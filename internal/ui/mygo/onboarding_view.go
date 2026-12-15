@@ -55,7 +55,7 @@ func (l *LauncherUI) renderOnboardingView(c *ui.Context, uk uikit.Kit, kit contr
 							renderThemedCheckbox(c, sig, sr.Label)
 						}
 					})
-					uk.CompactSettingsAction(c, "+ "+loc.T("settings.indexing.add_source"), false).OnClick(func() {
+					secondary(c, "+ "+loc.T("settings.indexing.add_source"), false).OnClick(func() {
 						l.pickDirectory(loc.T("settings.indexing.add_source"), func(p string) {
 							cur := slices.Clone(*l.onboardingRoots.Peek())
 							if !slices.Contains(cur, p) {
@@ -107,13 +107,13 @@ func (l *LauncherUI) renderOnboardingView(c *ui.Context, uk uikit.Kit, kit contr
 
 				// Bottom CTA actions
 				ui.Row().Style(style.Width(style.Percent(100)), style.Justify(style.End), style.Gap(8), style.Padding(6, 0)).Children(func() {
-					renderSecondaryButton(c, uk, loc.T("onboarding.skip"), 32, false).OnClick(func() {
+					secondary(c, loc.T("onboarding.skip"), false).OnClick(func() {
 						l.core.Dispatch(appcore.Action{
 							Type:       appcore.ActionCompleteOnboarding,
 							Onboarding: &appcore.OnboardingInput{},
 						})
 					})
-					uk.Button(c, uikit.ButtonOptions{Label: loc.T("onboarding.finish"), Primary: true}).OnClick(func() {
+					primary(c, loc.T("onboarding.finish"), false).OnClick(func() {
 						roots := slices.Clone(*l.onboardingRoots.Peek())
 						cRoots := slices.Clone(*l.onboardingCRoots.Peek())
 						fmts := slices.Clone(*l.onboardingFmts.Peek())

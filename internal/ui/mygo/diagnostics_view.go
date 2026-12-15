@@ -31,10 +31,7 @@ func (l *LauncherUI) renderDiagnosticsView(c *ui.Context, uk uikit.Kit, kit cont
 					renderIconBtn("diag-refresh", svgRefresh, loc.T("diag.refresh"), 30, palette, sem, false, false, false, func() {
 						l.core.Dispatch(appcore.Action{Type: appcore.ActionRefreshDiagnostics})
 					})
-					uk.Button(c, uikit.ButtonOptions{
-						Label:   loc.T("diag.copy_sanitized"),
-						Primary: true,
-					}).OnClick(func() {
+					primary(c, loc.T("diag.copy_sanitized"), false).OnClick(func() {
 						l.core.Dispatch(appcore.Action{Type: appcore.ActionCopyDiagnostics})
 					})
 				})

@@ -40,10 +40,14 @@ func libraryResult(t *testing.T, c *Core) ViewModel {
 	}
 }
 
-func committedEntry(t *testing.T, c *Core) library.Entry {
+func committedEntry(t *testing.T, c *Core, want ViewKind) library.Entry {
 	t.Helper()
 	vm := libraryResult(t, c)
-	if vm.LibrarySheet == nil || vm.LibrarySheet.Page != "list" || vm.LibrarySheet.Error != "" || len(vm.Library.Entries) != 1 {
+	closed := vm.LibrarySheet == nil
+	if want == ViewLibrary {
+		closed = vm.LibrarySheet != nil && vm.LibrarySheet.Page == "list" && vm.LibrarySheet.Error == ""
+	}
+	if vm.ActiveView != want || vm.Modal != ModalNone || !closed || len(vm.Library.Entries) != 1 {
 		var key string
 		if vm.LibrarySheet != nil {
 			key = vm.LibrarySheet.Error
@@ -88,7 +92,7 @@ func TestLibrarySaveFailureKeepsDraft(t *testing.T) {
 	if err := c.DispatchSync(save); err != nil {
 		t.Fatal(err)
 	}
-	if got := committedEntry(t, c); got.Template != draft.Template || got.Title != draft.Title {
+	if got := committedEntry(t, c, ViewLibrary); got.Template != draft.Template || got.Title != draft.Title {
 		t.Fatal("retry lost draft")
 	}
 }
@@ -116,12 +120,16 @@ func TestLibraryFavoriteAndRelocation(t *testing.T) {
 	do(Action{Type: ActionSetScope, Scope: model.ScopeFiles})
 	do(Action{Type: ActionSetQuery, Query: "报告"})
 	waitUntil(t, 2*time.Second, func() bool { return len(c.Snapshot().FlatResults) == 1 })
+	before := c.Snapshot()
 	do(Action{Type: ActionLibrary, LibraryOp: "favorite", ResultID: item.ResultID})
 	draft := c.Snapshot().LibrarySheet.Entry
 	draft.Aliases = []string{"baogao"}
 	draft.Pinned = true
 	do(Action{Type: ActionLibrary, LibraryOp: "save", Entry: draft})
-	saved := committedEntry(t, c)
+	saved := committedEntry(t, c, ViewLauncher)
+	if after := c.Snapshot(); after.QuerySequence != before.QuerySequence || after.RawQuery != before.RawQuery || after.SelectedResultID != item.ResultID {
+		t.Fatal("starring a file restarted its search or lost selection")
+	}
 	if !saved.Pinned || saved.Target != path || saved.Identity == "" {
 		t.Fatal(saved)
 	}
@@ -136,7 +144,7 @@ func TestLibraryFavoriteAndRelocation(t *testing.T) {
 		t.Fatal("replacement did not require relocation")
 	}
 	do(Action{Type: ActionLibrary, LibraryOp: "save", Entry: saved, NativeRoot: path + ".old"})
-	next := committedEntry(t, c)
+	next := committedEntry(t, c, ViewLibrary)
 	if next.ID != saved.ID || next.Revision == saved.Revision || next.Target != path+".old" || next.Identity != saved.Identity {
 		t.Fatal(next)
 	}
@@ -167,7 +175,7 @@ func TestSavedSearchScopeAndOptions(t *testing.T) {
 	dispatch(Action{Type: ActionLibrary, LibraryOp: "save_query"})
 	draft := c.Snapshot().LibrarySheet.Entry
 	dispatch(Action{Type: ActionLibrary, LibraryOp: "save", Entry: draft})
-	entry := committedEntry(t, c)
+	entry := committedEntry(t, c, ViewLauncher)
 	dispatch(Action{Type: ActionCloseModal})
 	dispatch(Action{Type: ActionSetQuery, Query: "other"})
 	dispatch(Action{Type: ActionLibrary, LibraryOp: "run", Entry: entry})

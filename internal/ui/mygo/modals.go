@@ -13,9 +13,6 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 )
 
-// renderModals renders ALL secondary modals using 100% authentic deziro-ui uikit controls
-// (uikit.DialogView, uikit.TextField, uikit.SearchField, uikit.Button, uikit.IconButton,
-// uikit.Select, uikit.Checkbox, uikit.SettingsDisclosure, uikit.SettingsRemoveButton — ZERO raw unstyled widgets!).
 func (l *LauncherUI) renderModals(c *ui.Context, uk uikit.Kit, kit controls.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
 	if vm.Modal == appcore.ModalNone {
 		return
@@ -36,32 +33,29 @@ func (l *LauncherUI) renderModals(c *ui.Context, uk uikit.Kit, kit controls.Kit,
 		}
 	})
 
-	// Keep modal panels crisp & legible even when main launcher uses translucent Liquid Glass / low opacity.
-	modalUK := uk.WithSurfaceOpacity(100)
-
 	switch vm.Modal {
 	case appcore.ModalExtensions:
-		l.extensionDialog(c, modalUK, loc, openSig, vm)
+		l.extensionDialog(c, uk, loc, openSig, vm)
 	case appcore.ModalLibrary:
-		l.libraryDialog(c, modalUK, loc, openSig, vm)
+		l.libraryDialog(c, uk, loc, openSig, vm)
 	case appcore.ModalOpenFiles:
-		modalUK.Confirmation(c, openSig, uikit.ConfirmationOptions{DialogViewOptions: uikit.DialogViewOptions{Title: loc.T("files.open"), CloseLabel: loc.T("nav.close"), Layout: uikit.ConfirmationDialog},
+		l.confirmation(c, openSig, uikit.ConfirmationOptions{DialogViewOptions: uikit.DialogViewOptions{Title: loc.T("files.open"), CloseLabel: loc.T("nav.close"), Layout: uikit.ConfirmationDialog},
 			Message: loc.Tf("files.confirm", len(vm.SelectedFiles)), CancelLabel: loc.T("modal.cancel"), ConfirmLabel: loc.T("action.open"),
 			Confirm: func() { l.core.Dispatch(appcore.Action{Type: appcore.ActionConfirmOpenFiles}) }})
 	case appcore.ModalFolderTools:
-		l.folderDialog(c, modalUK, loc, openSig, vm)
+		l.folderDialog(c, uk, loc, openSig, vm)
 	case appcore.ModalAddSource:
-		l.sourceDialog(c, modalUK, loc, openSig, vm)
+		l.sourceDialog(c, uk, loc, openSig, vm)
 	case appcore.ModalRemoveApp:
 		if app := vm.EditingApp; app != nil && app.SourceKind == model.AppSourceManual {
-			modalUK.Confirmation(c, openSig, uikit.ConfirmationOptions{
+			l.confirmation(c, openSig, uikit.ConfirmationOptions{
 				DialogViewOptions: uikit.DialogViewOptions{Title: loc.T("manual.remove"), CloseLabel: loc.T("nav.close"), Layout: uikit.ConfirmationDialog},
 				Message:           loc.Tf("manual.prompt", app.DisplayName), CancelLabel: loc.T("modal.cancel"), ConfirmLabel: loc.T("manual.confirm"),
 				Confirm: func() { l.core.Dispatch(appcore.Action{Type: appcore.ActionDeleteManualApp, AppID: app.AppID}) },
 			})
 		}
 	case appcore.ModalNTFSConsent:
-		modalUK.Confirmation(c, openSig, uikit.ConfirmationOptions{
+		l.confirmation(c, openSig, uikit.ConfirmationOptions{
 			DialogViewOptions: uikit.DialogViewOptions{Title: loc.T("ntfs.consent.title"), CloseLabel: loc.T("nav.close"), Layout: uikit.ConfirmationDialog},
 			Message:           loc.T("ntfs.consent.message"),
 			CancelLabel:       loc.T("ntfs.consent.no"), ConfirmLabel: loc.T("ntfs.consent.yes"),
@@ -73,39 +67,39 @@ func (l *LauncherUI) renderModals(c *ui.Context, uk uikit.Kit, kit controls.Kit,
 		if vm.Modal == appcore.ModalEditApp {
 			title = loc.T("modal.manual_app.edit")
 		}
-		modalUK.DialogView(c, openSig, uikit.DialogViewOptions{
+		l.editorPanel(c, openSig, uikit.DialogViewOptions{
 			Title:      title,
 			CloseLabel: loc.T("nav.close"),
 			Layout:     uikit.EditorDialog,
 		}, func() {
-			l.renderManualAppForm(c, modalUK, mat, sem, loc, vm)
+			l.renderManualAppForm(c, uk, mat, sem, loc, vm)
 		}, nil)
 
 	case appcore.ModalHiddenApps:
-		modalUK.DialogView(c, openSig, uikit.DialogViewOptions{
+		l.editorPanel(c, openSig, uikit.DialogViewOptions{
 			Title:      loc.T("hidden.title"),
 			CloseLabel: loc.T("nav.close"),
 			Layout:     uikit.EditorDialog,
 		}, func() {
-			l.renderHiddenAppsManager(c, modalUK, sem, loc, vm)
+			l.renderHiddenAppsManager(c, uk, sem, loc, vm)
 		}, nil)
 
 	case appcore.ModalManageCategories:
-		modalUK.DialogView(c, openSig, uikit.DialogViewOptions{
+		l.editorPanel(c, openSig, uikit.DialogViewOptions{
 			Title:      loc.T("launchpad.manage_categories"),
 			CloseLabel: loc.T("nav.close"),
 			Layout:     uikit.EditorDialog,
 		}, func() {
-			l.renderCategoryManager(c, modalUK, sem, loc, vm)
+			l.renderCategoryManager(c, uk, sem, loc, vm)
 		}, nil)
 
 	case appcore.ModalContentSetup:
-		modalUK.DialogView(c, openSig, uikit.DialogViewOptions{
+		l.editorPanel(c, openSig, uikit.DialogViewOptions{
 			Title:      loc.T("settings.indexing.content_toggle"),
 			CloseLabel: loc.T("nav.close"),
 			Layout:     uikit.EditorDialog,
 		}, func() {
-			l.renderContentSetupModal(c, modalUK, sem, loc)
+			l.renderContentSetupModal(c, uk, sem, loc)
 		}, nil)
 	}
 	_ = kit
@@ -126,10 +120,7 @@ func (l *LauncherUI) renderManualAppForm(c *ui.Context, uk uikit.Kit, mat Materi
 	ui.Column().Style(style.Width(style.Percent(100)), style.Gap(10)).Children(func() {
 		// Prominent 1-click native file picker for portable apps (.exe / .lnk / scripts)
 		ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(8)).Children(func() {
-			uk.Button(c, uikit.ButtonOptions{
-				Label:   loc.T("modal.manual_app.choose_file"),
-				Primary: true,
-			}).Key("modal-pick-app-file").OnClick(func() {
+			primary(c, loc.T("modal.manual_app.choose_file"), false).Key("modal-pick-app-file").OnClick(func() {
 				l.pickFile(loc.T("modal.manual_app.choose_file"), func(picked string) {
 					l.appFormPath.Set(picked)
 					if strings.TrimSpace(l.appFormName.Peek()) == "" {
@@ -175,10 +166,10 @@ func (l *LauncherUI) renderManualAppForm(c *ui.Context, uk uikit.Kit, mat Materi
 		})
 
 		ui.Row().Style(style.Width(style.Percent(100)), style.Justify(style.End), style.Gap(8), style.Padding(6, 0, 0, 0)).Children(func() {
-			renderSecondaryButton(c, uk, loc.T("modal.cancel"), 32, false).OnClick(func() {
+			secondary(c, loc.T("modal.cancel"), false).OnClick(func() {
 				l.core.Dispatch(appcore.Action{Type: appcore.ActionCloseModal})
 			})
-			uk.Button(c, uikit.ButtonOptions{Label: loc.T("modal.save"), Primary: true}).OnClick(func() {
+			primary(c, loc.T("modal.save"), false).OnClick(func() {
 				name := strings.TrimSpace(l.appFormName.Peek())
 				pathVal := strings.TrimSpace(l.appFormPath.Peek())
 				if name == "" || pathVal == "" {
@@ -313,16 +304,13 @@ func (l *LauncherUI) renderHiddenAppsManager(c *ui.Context, uk uikit.Kit, sem Se
 
 			selCount := len(selMap)
 			ui.Row().Style(style.Width(style.Percent(100)), style.Justify(style.End), style.Gap(8), style.Padding(6, 0, 0, 0)).Children(func() {
-				renderSecondaryButton(c, uk, loc.T("hidden.restore_all"), 32, len(vm.HiddenApps) == 0).OnClick(func() {
+				secondary(c, loc.T("hidden.restore_all"), len(vm.HiddenApps) == 0).OnClick(func() {
 					l.core.Dispatch(appcore.Action{Type: appcore.ActionBatchRestoreApps})
 					empty := make(map[string]bool)
 					l.hiddenSelectedIDs.Set(&empty)
 				})
 				if selCount > 0 {
-					uk.Button(c, uikit.ButtonOptions{
-						Label:   loc.Tf("hidden.restore_selected", selCount),
-						Primary: true,
-					}).Style(style.Height(32)).OnClick(func() {
+					primary(c, loc.Tf("hidden.restore_selected", selCount), false).OnClick(func() {
 						ids := make([]string, 0, selCount)
 						for id, ok := range selMap {
 							if ok {
@@ -336,7 +324,7 @@ func (l *LauncherUI) renderHiddenAppsManager(c *ui.Context, uk uikit.Kit, sem Se
 						l.hiddenSelectedIDs.Set(&empty)
 					})
 				} else {
-					renderSecondaryButton(c, uk, loc.Tf("hidden.restore_selected", selCount), 32, true)
+					secondary(c, loc.Tf("hidden.restore_selected", selCount), true)
 				}
 			})
 		})
@@ -348,7 +336,7 @@ func (l *LauncherUI) renderAliasModal(c *ui.Context, uk uikit.Kit, kit controls.
 	if !l.aliasModalOpen.Get() {
 		return
 	}
-	uk.DialogView(c, l.aliasModalOpen, uikit.DialogViewOptions{
+	l.editorPanel(c, l.aliasModalOpen, uikit.DialogViewOptions{
 		Title:      loc.T("modal.alias.title"),
 		CloseLabel: loc.T("nav.close"),
 		Layout:     uikit.EditorDialog,
@@ -362,10 +350,10 @@ func (l *LauncherUI) renderAliasModal(c *ui.Context, uk uikit.Kit, kit controls.
 			)
 			renderUIKitLabeledTextField(c, uk, l.aliasModalInput, loc.T("modal.alias.label"), loc.T("modal.alias.placeholder"))
 			ui.Row().Style(style.Width(style.Percent(100)), style.Justify(style.End), style.Gap(8), style.Padding(4, 0, 0, 0)).Children(func() {
-				renderSecondaryButton(c, uk, loc.T("modal.cancel"), 32, false).OnClick(func() {
+				secondary(c, loc.T("modal.cancel"), false).OnClick(func() {
 					l.aliasModalOpen.Set(false)
 				})
-				uk.Button(c, uikit.ButtonOptions{Label: loc.T("modal.save"), Primary: true}).OnClick(func() {
+				primary(c, loc.T("modal.save"), false).OnClick(func() {
 					appID := l.aliasModalAppID.Peek()
 					if appID != "" {
 						l.core.Dispatch(appcore.Action{
@@ -419,7 +407,7 @@ func (l *LauncherUI) renderCategoryManager(c *ui.Context, uk uikit.Kit, sem Sema
 							style.Gap(8),
 						).Children(func() {
 							ui.Text(cat.Name).Style(style.Grow(1), style.TextColor(palette.Text), style.FontSize(13))
-							uk.SettingsRemoveButton(c, loc.T("action.delete"), true, false).OnClick(func() {
+							destructive(c, loc.T("action.delete"), false).OnClick(func() {
 								l.core.Dispatch(appcore.Action{Type: appcore.ActionDeleteCategory, CategoryID: cat.ID})
 							})
 						})

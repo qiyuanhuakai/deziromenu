@@ -904,11 +904,28 @@ func TestLaunchpadDynamicRowsAndLastPageAlignment(t *testing.T) {
 	waitForCond(t, tt, "page size 24 synced", func() bool {
 		return core.Snapshot().Launchpad.PageSize == 24 && core.Snapshot().Launchpad.TotalPages == 2
 	})
+	var top, bottom ui.Rect
+	waitForCond(t, tt, "full launchpad rendered", func() bool {
+		var first, last bool
+		top, first = tt.Find("GridApp 00")
+		bottom, last = tt.Find("GridApp 23")
+		return first && last && bottom.Y > top.Y
+	})
+	// The end of the last row must meet the pager, even when the spare
+	// height is just a few pixels short of fitting a further row.
+	if gap := 640 - bottom.Y - bottom.H; gap < 40 || gap > 66 || bottom.H != top.H {
+		t.Fatalf("unbalanced row layout: top=%v, bottom=%v, bottom margin=%v", top, bottom, gap)
+	}
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionLaunchpadSetPage, Page: 1})
 	waitForCond(t, tt, "partial last page renders 5 items", func() bool {
 		return core.Snapshot().Launchpad.Page == 1 && len(core.Snapshot().Launchpad.PageApps) == 5
 	})
 	tt.Frame()
+
+	waitForCond(t, tt, "partial page retains first row position", func() bool {
+		tile, ok := tt.Find("GridApp 24")
+		return ok && tile.X == top.X && tile.Y == top.Y && tile.H == top.H
+	})
 
 	// Resize taller to 920x960 -> PageSize grows dynamically to cols*rows960 (>= 36)!
 	lui.SetWindowSize(920, 960)

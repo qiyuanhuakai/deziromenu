@@ -2,6 +2,7 @@ package extension
 
 import (
 	"context"
+	"strings"
 
 	"github.com/qiyuanhuakai/deziromenu/internal/command"
 	"github.com/qiyuanhuakai/deziromenu/internal/worker"
@@ -13,11 +14,14 @@ func Inspect(ctx context.Context, path string, dev bool, workers *worker.Supervi
 	if err != nil {
 		return Version{}, err
 	}
+	return inspectPackage(ctx, p, workers)
+}
+func inspectPackage(ctx context.Context, p *Package, workers *worker.Supervisor) (Version, error) {
 	v := Version{Manifest: p.Manifest, Source: p.source, Digest: p.Digest, Dev: p.dev}
 	if !validVersion(v) {
 		return Version{}, ErrManifest
 	}
-	if err = p.Validate(ctx, workers); err != nil {
+	if err := p.Validate(ctx, workers); err != nil {
 		return Version{}, err
 	}
 	return v, nil
@@ -29,7 +33,13 @@ func (m *Manager) Accept(ctx context.Context, v Version, revision string) error 
 	if v.User || !validVersion(v) {
 		return ErrManifest
 	}
-	p, err := Load(ctx, v.Source, v.Dev)
+	var p *Package
+	var err error
+	if key, ok := strings.CutPrefix(v.Source, builtinPrefix); ok && !v.Dev {
+		p, err = loadBuiltin(ctx, key)
+	} else {
+		p, err = Load(ctx, v.Source, v.Dev)
+	}
 	if err != nil {
 		return err
 	}

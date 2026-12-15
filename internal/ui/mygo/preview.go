@@ -25,7 +25,7 @@ func (l *LauncherUI) previewPane(c *ui.Context, uk uikit.Kit, loc i18n.Localizer
 		ui.Column().Key("preview").Style(style.Width(style.Percent(43)), style.MinWidth(0), style.Height(style.Percent(100)), style.Gap(6), style.Padding(6, 10), style.Shrink(0), style.Overflow(style.Clip)).Children(func() {
 			ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(5)).Children(func() {
 				ui.Text(filepath.Base(v.Path)).Tooltip(v.Path).Style(style.TextColor(p.Text), style.FontSize(15), style.FontWeight(style.Weight(600)), style.Grow(1), style.MinWidth(0), style.MaxLines(1), style.Ellipsis("…"))
-				renderSecondaryButton(c, uk, loc.T("action.open"), 28, false).OnClick(func() {
+				secondary(c, loc.T("action.open"), false).OnClick(func() {
 					l.core.Dispatch(appcore.Action{Type: appcore.ActionInvokeItem, ResultID: v.Target, ItemAction: model.ActionOpen})
 				})
 				uk.IconButton(c, "hide", loc.T("nav.close"), false, false).Key("preview-close").OnClick(func() { l.core.Dispatch(appcore.Action{Type: appcore.ActionPreview}) })
@@ -36,7 +36,7 @@ func (l *LauncherUI) previewPane(c *ui.Context, uk uikit.Kit, loc i18n.Localizer
 			meta(v.Path)
 			if v.Plugin != "" {
 				meta(v.Plugin)
-				renderSecondaryButton(c, uk, loc.T("ext.nativePreview"), 28, false).Key("native-preview").OnClick(func() {
+				secondary(c, loc.T("ext.nativePreview"), false).Key("native-preview").OnClick(func() {
 					l.core.Dispatch(appcore.Action{Type: appcore.ActionPreview, Enabled: true, ResultID: v.Target})
 				})
 			}
@@ -73,7 +73,7 @@ func (l *LauncherUI) previewPane(c *ui.Context, uk uikit.Kit, loc i18n.Localizer
 				ui.Text(loc.T("prv.limit")).Style(style.FontSize(12), style.TextColor(p.Accent))
 			}
 			if v.Folder && d.Kind == "metadata" {
-				renderSecondaryButton(c, uk, loc.T("prv.more"), 30, false).Key("preview-list").OnClick(func() {
+				secondary(c, loc.T("prv.more"), false).Key("preview-list").OnClick(func() {
 					l.core.Dispatch(appcore.Action{Type: appcore.ActionPreview, Enabled: true, ResultID: v.Target, ItemAction: model.ActionOpen})
 				})
 				return
@@ -103,9 +103,9 @@ func previewText(c *ui.Context, uk uikit.Kit, text string, numbers bool) {
 		i := index.Get()
 		if len(pages) > 1 {
 			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Shrink(0)).Children(func() {
-				renderSecondaryButton(c, uk, "‹", 25, i == 0).OnClick(func() { index.Set(max(0, i-1)) })
+				secondary(c, "‹", i == 0).OnClick(func() { index.Set(max(0, i-1)) })
 				ui.Text(fmt.Sprintf("%d / %d", i+1, len(pages))).Style(style.TextColor(p.TextMuted), style.FontSize(12))
-				renderSecondaryButton(c, uk, "›", 25, i+1 == len(pages)).OnClick(func() { index.Set(min(len(pages)-1, i+1)) })
+				secondary(c, "›", i+1 == len(pages)).OnClick(func() { index.Set(min(len(pages)-1, i+1)) })
 			})
 		}
 		ui.ScrollView().Key(fmt.Sprintf("preview-page-%d", i)).Style(style.Grow(1), style.Width(style.Percent(100)), style.MinHeight(0)).Children(func() {

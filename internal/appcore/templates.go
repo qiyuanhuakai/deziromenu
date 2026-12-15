@@ -36,7 +36,7 @@ func (c *Core) clearTemplateLocked() {
 func (c *Core) searchSnippetBodiesLocked(a Action) error {
 	vm := &c.vm
 	s := vm.LibrarySheet
-	if s == nil || vm.Modal != ModalLibrary || s.Page != "list" || s != a.LibraryFrom {
+	if !vm.ownsLibrarySheet(a.LibraryFrom) || s.Page != "list" {
 		return command.ErrStale
 	}
 	if vm.LibraryBusy || vm.TemplateBusy {
@@ -197,7 +197,7 @@ func (c *Core) finishTemplateLocked(ev internalEvent) {
 	}
 	c.vm.TemplateBusy = false
 	c.templateCancel = nil
-	if c.vm.Modal != ModalLibrary || t.sheet != c.vm.LibrarySheet {
+	if !c.vm.ownsLibrarySheet(t.sheet) {
 		return
 	}
 	cp := *t.sheet

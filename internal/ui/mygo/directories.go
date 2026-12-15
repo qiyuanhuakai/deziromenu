@@ -19,12 +19,12 @@ func (l *LauncherUI) directoryChip(c *ui.Context, uk uikit.Kit, loc i18n.Localiz
 		ui.Text(loc.T("dir.chip")).Style(style.FontSize(12), style.TextColor(p.TextMuted))
 		ui.Text(vm.Directory).Tooltip(vm.Directory).Style(style.FontSize(13), style.Grow(1), style.MinWidth(0), style.TextColor(p.Text), style.MaxLines(1), style.Ellipsis("…"))
 		if vm.DirectoryState == appcore.LocationOutside || vm.DirectoryState == appcore.LocationOffline {
-			renderSecondaryButton(c, uk, loc.T("folder.browse"), 28, false).Key("dir-browse").OnClick(func() {
+			secondary(c, loc.T("folder.browse"), false).Key("dir-browse").OnClick(func() {
 				l.core.Dispatch(appcore.Action{Type: appcore.ActionFolderTools, FolderOp: "browse", NativeRoot: vm.Directory})
 			})
 		}
 		if vm.DirectoryState == appcore.LocationOutside {
-			renderSecondaryButton(c, uk, loc.T("settings.indexing.add_source"), 28, false).Key("dir-index").OnClick(func() {
+			secondary(c, loc.T("settings.indexing.add_source"), false).Key("dir-index").OnClick(func() {
 				l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenModal, Modal: appcore.ModalAddSource, NativeRoot: vm.Directory})
 			})
 		}
@@ -36,13 +36,13 @@ func (l *LauncherUI) directoryChip(c *ui.Context, uk uikit.Kit, loc i18n.Localiz
 func (l *LauncherUI) sourceDialog(c *ui.Context, uk uikit.Kit, loc i18n.Localizer, open *ui.Signal[bool], vm appcore.ViewModel) {
 	path := vm.SourceCandidate
 	palette := c.Theme()
-	uk.DialogView(c, open, uikit.DialogViewOptions{Title: loc.T("settings.indexing.add_source"), CloseLabel: loc.T("nav.close"), Layout: uikit.EditorDialog}, func() {
+	l.editorPanel(c, open, uikit.DialogViewOptions{Title: loc.T("settings.indexing.add_source"), CloseLabel: loc.T("nav.close"), Layout: uikit.EditorDialog}, func() {
 		ui.Column().Style(style.Width(style.Percent(100)), style.Gap(10)).Children(func() {
 			ui.Text(loc.T("dir.confirm")).Style(style.TextColor(palette.TextMuted), style.FontSize(13), style.MaxLines(3))
 			if path != "" {
 				ui.Text(path).Tooltip(path).Style(style.TextColor(palette.Text), style.MaxLines(3), style.Ellipsis("…"))
 			}
-			renderSecondaryButton(c, uk, loc.T("dir.pick"), 32, false).Key("source-choose").OnClick(func() {
+			secondary(c, loc.T("dir.pick"), false).Key("source-choose").OnClick(func() {
 				l.pickDirectory(loc.T("dir.pick"), func(picked string) {
 					if l.vm.Peek().Modal == appcore.ModalAddSource {
 						l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenModal, Modal: appcore.ModalAddSource, NativeRoot: picked})
@@ -77,8 +77,8 @@ func (l *LauncherUI) sourceDialog(c *ui.Context, uk uikit.Kit, loc i18n.Localize
 				l.core.Dispatch(op)
 				l.core.Dispatch(appcore.Action{Type: appcore.ActionCloseModal})
 			}
-			uk.Button(c, uikit.ButtonOptions{Label: loc.T("dir.indexNames"), Primary: true}).Key("source-add-names").OnClick(func() { add(false) })
-			renderSecondaryButton(c, uk, loc.T("dir.indexText"), 32, false).Key("source-add-content").OnClick(func() { add(true) })
+			primary(c, loc.T("dir.indexNames"), false).Key("source-add-names").OnClick(func() { add(false) })
+			secondary(c, loc.T("dir.indexText"), false).Key("source-add-content").OnClick(func() { add(true) })
 		})
 	}, nil)
 }
@@ -96,7 +96,7 @@ func (l *LauncherUI) folderDialog(c *ui.Context, uk uikit.Kit, loc i18n.Localize
 	act := func(op, target string) {
 		l.core.Dispatch(appcore.Action{Type: appcore.ActionFolderTools, FolderFrom: s, FolderOp: op, NativeRoot: target})
 	}
-	uk.DialogView(c, open, uikit.DialogViewOptions{Title: title, CloseLabel: loc.T("nav.close"), Layout: uikit.EditorDialog}, func() {
+	l.editorPanel(c, open, uikit.DialogViewOptions{Title: title, CloseLabel: loc.T("nav.close"), Layout: uikit.EditorDialog}, func() {
 		ui.Column().Style(style.Width(style.Percent(100)), style.Gap(10)).Children(func() {
 			note := func(text string) {
 				ui.Text(text).Tooltip(text).Style(style.TextColor(p.TextMuted), style.Width(style.Percent(100)), style.FontSize(13), style.MaxLines(4), style.Ellipsis("…"))
@@ -113,8 +113,8 @@ func (l *LauncherUI) folderDialog(c *ui.Context, uk uikit.Kit, loc i18n.Localize
 			if s.Jump {
 				note(loc.T("folder.reason"))
 				ui.Row().Style(style.Gap(8), style.Wrap(true)).Children(func() {
-					uk.Button(c, uikit.ButtonOptions{Label: loc.T("folder.copy"), Primary: true}).Key("jump-copy").OnClick(func() { act("copy", s.Path) })
-					renderSecondaryButton(c, uk, loc.T("folder.open"), 32, false).Key("jump-open").OnClick(func() { act("open", s.Path) })
+					primary(c, loc.T("folder.copy"), false).Key("jump-copy").OnClick(func() { act("copy", s.Path) })
+					secondary(c, loc.T("folder.open"), false).Key("jump-open").OnClick(func() { act("open", s.Path) })
 				})
 				return
 			}
@@ -136,8 +136,8 @@ func (l *LauncherUI) folderDialog(c *ui.Context, uk uikit.Kit, loc i18n.Localize
 							}
 							ui.Text(label).Style(style.FontSize(12), style.TextColor(p.TextMuted))
 							ui.Text(entry.Name).Tooltip(entry.Name).Style(style.Grow(1), style.MinWidth(0), style.MaxLines(1), style.Ellipsis("…"), style.TextColor(p.Text))
-							renderSecondaryButton(c, uk, loc.T("action.copy_path"), 28, false).OnClick(func() { act("copy", entry.Path) })
-							renderSecondaryButton(c, uk, loc.T("action.open"), 28, false).OnClick(func() { act("open", entry.Path) })
+							secondary(c, loc.T("action.copy_path"), false).OnClick(func() { act("copy", entry.Path) })
+							secondary(c, loc.T("action.open"), false).OnClick(func() { act("open", entry.Path) })
 						})
 					}
 				})

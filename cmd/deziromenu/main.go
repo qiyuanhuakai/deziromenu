@@ -1313,7 +1313,16 @@ func runSmokeCapture(outDir string, win *mygo.Window, core *appcore.Core, uiCtrl
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetScope, Scope: model.ScopeAll})
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetQuery, Query: ""})
 	capture("00-search-home.png")
-	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionCompactMode, Enabled: true})
+	// Use the same command path as Enter on a search result. A preference
+	// toggle alone cannot catch a command left in the query field.
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetQuery, Query: "> core.layout.compact"})
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionExecuteSelected, ItemAction: model.ActionOpen})
+	for until := time.Now().Add(3 * time.Second); core.Snapshot().CommandBusy && time.Now().Before(until); {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if vm := core.Snapshot(); !vm.CompactCollapsed() {
+		log.Print("smoke-capture compact command failed")
+	}
 	capture("11-compact.png")
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionCommandMode})
 	capture("12-commands.png")
@@ -1334,6 +1343,13 @@ func runSmokeCapture(outDir string, win *mygo.Window, core *appcore.Core, uiCtrl
 	capture("17-new-snippet.png")
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionExtension})
 	capture("18-extensions.png")
+	for _, page := range []string{"guide", "builtins"} {
+		_ = core.DispatchSync(appcore.Action{Type: appcore.ActionExtension, Extension: appcore.ExtensionAction{Op: page}})
+		capture("18-" + page + ".png")
+		if s := core.Snapshot().ExtensionSheet; s == nil || s.Page != page {
+			log.Print("smoke-capture " + page + " failed")
+		}
+	}
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionExtension, Extension: appcore.ExtensionAction{Op: "new"}})
 	capture("19-script.png")
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionCloseModal})
@@ -1351,6 +1367,10 @@ func runSmokeCapture(outDir string, win *mygo.Window, core *appcore.Core, uiCtrl
 		_ = os.WriteFile(export, []byte(data), 0600)
 		_ = os.Mkdir(filepath.Join(dir, "近期项目"), 0700)
 		_ = core.DispatchSync(appcore.Action{Type: appcore.ActionLibrary, LibraryOp: "list"})
+		capture("21-favorites.png")
+		if snap := core.Snapshot(); snap.ActiveView != appcore.ViewLibrary || snap.Modal != appcore.ModalNone {
+			log.Print("smoke-capture favorites page failed")
+		}
 		_ = core.DispatchSync(appcore.Action{Type: appcore.ActionLibrary, LibraryOp: "review_bookmarks", ImportPath: export, LibraryFrom: core.Snapshot().LibrarySheet})
 		capture("21-bookmarks.png")
 		if sheet := core.Snapshot().LibrarySheet; sheet == nil || sheet.Bookmarks == nil || sheet.Bookmarks.Added != 2 {
@@ -1375,6 +1395,9 @@ func runSmokeCapture(outDir string, win *mygo.Window, core *appcore.Core, uiCtrl
 	capture("01b-glass-transparent.png")
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetTheme, ColorScheme: model.ColorSchemeDark})
 	capture("01c-glass-dark.png")
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionExtension, Extension: appcore.ExtensionAction{Op: "access"}})
+	capture("20-access-dark.png")
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionCloseModal})
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetOpacity, Opacity: prevOpacity})
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetTheme, ColorScheme: model.ColorSchemeLight})
 	uiCtrl.SetHoveredResultID("")
@@ -1435,6 +1458,8 @@ func runSmokeCapture(outDir string, win *mygo.Window, core *appcore.Core, uiCtrl
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewSettings})
 	uiCtrl.SetSettingsTab("appearance")
 	capture("06-settings-v016-authentic-themed-selects.png")
+	uiCtrl.SetSettingsTab("history")
+	capture("06-settings-history.png")
 
 	// 7. Settings — Startup & Hotkeys (Native Taskbar Residency + Left/Center position + authentic themed selects!)
 	uiCtrl.SetSettingsTab("startup")

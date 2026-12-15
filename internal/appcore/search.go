@@ -37,6 +37,9 @@ func (c *Core) setScopeLocked(scope model.SearchScope) {
 	}
 	// Spec §3.1 + v0.1.3: Preserve RawQuery on scope switch while clearing strictly incompatible filter chips
 	// so the filter bar stays conflict-free (no file chips on Apps, no folders/media on Content).
+	if scope == model.ScopeApps || scope == model.ScopeAll {
+		c.setDirectoryLocked("")
+	}
 	c.vm.Scope = scope
 	c.vm.ScopeSubtitle = c.scopeSubtitleLocked(scope)
 	c.vm.FilterChips = sanitizeFilterChips(c.vm.FilterChips, c.vm.FilterChips, scope)
@@ -200,6 +203,7 @@ func (c *Core) cancelInFlightSearchLocked() {
 // recomputeQueryLocked parses the query, updates query_sequence, cancels previous tasks,
 // executes immediate local app matching (0ms), and schedules debounced file/content RPCs (Spec QRY-001..005).
 func (c *Core) recomputeQueryLocked() {
+	c.clearFileSelectionLocked()
 	c.cancelCommandLocked()
 	c.cancelInFlightSearchLocked()
 	c.querySeq++
@@ -250,12 +254,21 @@ func (c *Core) recomputeQueryLocked() {
 	c.vm.QueryError = nil
 
 	merged := query.MergeFilters(parsed, c.vm.FilterChips)
+	wasEmpty := merged.IsEmpty()
+	if !c.constrainDirectoryLocked(&merged) {
+		return
+	}
 	incompatible := query.CheckScopeCompatibility(merged, c.vm.Scope)
 	merged.ScopeIncompatible = incompatible
 	c.vm.ParsedQuery = merged
 	c.vm.EffectiveFilters = merged.Filters
 	c.vm.ScopeIncompatible = incompatible
 
+	if c.vm.Directory != "" && wasEmpty {
+		c.vm.IsEmptyInput = false
+		c.vm.SelectedResultID = ""
+		return
+	}
 	// Empty input guard (Spec §3.1): NEVER send empty full-DB enumeration to file/content backend!
 	if strings.TrimSpace(c.vm.RawQuery) == "" && merged.Filters.IsEmpty() {
 		c.vm.IsEmptyInput = true
@@ -366,7 +379,7 @@ func (c *Core) dispatchEngineSearchLocked(
 	enableFuzzy bool,
 	isLoadMore bool,
 ) {
-	if c.engine == nil || !c.vm.BackendConnected {
+	if c.engine == nil || !c.vm.BackendConnected || c.vm.CommandMode {
 		return
 	}
 	c.requestSeq++

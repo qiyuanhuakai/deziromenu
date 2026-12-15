@@ -40,6 +40,8 @@ func (l *LauncherUI) renderSearchView(c *ui.Context, uk uikit.Kit, kit controls.
 			}
 			if !vm.CompactCollapsed() {
 				l.renderScopeTabsAndStatus(c, palette, sem, loc, *vm)
+				l.directoryChip(c, uk, loc, vm)
+				l.selectionToolbar(c, uk, vm, loc)
 			}
 		})
 
@@ -70,28 +72,31 @@ func (l *LauncherUI) renderSearchView(c *ui.Context, uk uikit.Kit, kit controls.
 		})
 
 		// 5. Main content: Clean minimal Empty State OR STABLE VirtualList (NO "加载更多结果", NO "显示所有应用"!)
-		ui.Column().Key("search-results-area").Hidden(func() bool { return l.vm.Get().CompactCollapsed() }).
+		ui.Row().Key("search-results-area").Hidden(func() bool { return l.vm.Get().CompactCollapsed() }).
 			Style(
 				style.Grow(1),
 				style.Width(style.Percent(100)),
 				style.MinHeight(0),
 				style.Overflow(style.Clip),
 			).Children(func() {
-			ui.Show(func() bool {
-				vm := l.vm.Get()
-				return vm != nil && vm.IsEmptyInput
-			}, func() {
-				ui.Dynamic(func() {
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0), style.Height(style.Percent(100)), style.Overflow(style.Clip)).Children(func() {
+				ui.Show(func() bool {
 					vm := l.vm.Get()
-					if vm == nil {
-						return
-					}
-					l.renderSearchEmptyState(c, uk, mat, sem, loc, *vm)
+					return vm != nil && vm.IsEmptyInput
+				}, func() {
+					ui.Dynamic(func() {
+						vm := l.vm.Get()
+						if vm == nil {
+							return
+						}
+						l.renderSearchEmptyState(c, uk, mat, sem, loc, *vm)
+					})
 				})
-			})
 
-			// Reuse the same keyboard navigation and actions for recents and matches.
-			l.renderStableVirtualResultsList(c, uk, kit, mat, sem, loc)
+				// Reuse the same keyboard navigation and actions for recents and matches.
+				l.renderStableVirtualResultsList(c, uk, kit, mat, sem, loc)
+			})
+			l.previewPane(c, uk, loc)
 		})
 
 		// 6. Subtle bottom keyboard hints + resolved material & clean hotkey keycap
@@ -181,6 +186,9 @@ func (l *LauncherUI) renderScopeTabsAndStatus(c *ui.Context, palette *ui.Theme, 
 					return
 				}
 				if vm.Scope != model.ScopeApps {
+					if !vm.FileSelectMode && slices.ContainsFunc(vm.FlatResults, func(it model.SearchItem) bool { return fileResult(it.Kind) }) {
+						l.renderCompactChip("file-select-mode", loc.T("files.multi"), false, palette, sem, func() { l.core.Dispatch(appcore.Action{Type: appcore.ActionFileMode, Enabled: true}) })
+					}
 					expanded := l.filtersExpanded.Get()
 					filtered := !vm.FilterChips.IsEmpty() || vm.Sort != "" && vm.Sort != model.SortRelevance
 					label := loc.T("search.filters")
@@ -789,6 +797,10 @@ func (l *LauncherUI) renderStableVirtualResultsList(c *ui.Context, uk uikit.Kit,
 					}
 					title, detail := loc.T("search.no_results.title"), loc.T("search.no_results.subtitle")
 					switch {
+					case vm.Directory != "" && vm.DirectoryState == appcore.LocationReady && vm.RawQuery == "" && vm.FilterChips.IsEmpty():
+						title, detail = loc.T("dir.enter"), ""
+					case vm.Directory != "" && vm.DirectoryState != appcore.LocationReady && vm.QueryError == nil:
+						title, detail = loc.T("dir."+vm.DirectoryState), ""
 					case vm.QueryError != nil:
 						title, detail = loc.T("search.invalid"), vm.QueryError.Message
 					case vm.ResultError != nil && vm.ResultError.Code == model.ErrContentNotConfigured:
@@ -876,11 +888,12 @@ func (l *LauncherUI) isAppPinned(appID string) bool {
 }
 
 func (l *LauncherUI) renderResultRowCard(c *ui.Context, uk uikit.Kit, kit controls.Kit, palette *ui.Theme, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, item model.SearchItem) {
+	var pressMods ui.Modifiers
 	rightClickOpen := l.contextMenuSignal("rc:" + item.ResultID)
 	moreMenuOpen := l.contextMenuSignal("more:" + item.ResultID)
 	isSelected := func() bool {
 		vm := l.vm.Get()
-		return vm != nil && vm.SelectedResultID == item.ResultID
+		return vm != nil && ((!vm.FileSelectMode && vm.SelectedResultID == item.ResultID) || slices.Contains(vm.SelectedFiles, item.ResultID))
 	}
 
 	ui.Box().Key("row-wrap-"+item.ResultID).
@@ -931,6 +944,12 @@ func (l *LauncherUI) renderResultRowCard(c *ui.Context, uk uikit.Kit, kit contro
 				}).
 				OnClick(func() {
 					vm := l.vm.Peek()
+					mods := pressMods
+					pressMods = 0
+					if vm != nil && (vm.FileSelectMode || mods&(ui.Ctrl|ui.Shift) != 0) && fileResult(item.Kind) {
+						l.core.Dispatch(appcore.Action{Type: appcore.ActionFileSelect, ResultID: item.ResultID, Range: mods&ui.Shift != 0, Additive: mods&ui.Ctrl != 0})
+						return
+					}
 					if vm != nil && vm.SelectedResultID == item.ResultID {
 						act := model.ActionOpen
 						if item.Kind == model.ItemKindApp {
@@ -949,6 +968,7 @@ func (l *LauncherUI) renderResultRowCard(c *ui.Context, uk uikit.Kit, kit contro
 					}
 				})
 
+			l.bindFileGesture(rowEl, item, &pressMods)
 			uk.AttachContextMenu(c, rowEl, rightClickOpen, func() []uikit.MenuAction {
 				return l.buildItemContextActions(loc, item, l.isAppPinned(item.AppID))
 			})
@@ -957,6 +977,14 @@ func (l *LauncherUI) renderResultRowCard(c *ui.Context, uk uikit.Kit, kit contro
 				ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(10)).Children(func() {
 					ui.Box().Style(style.Width(32), style.Height(32), style.Justify(style.Center), style.Align(style.Center), style.Shrink(0)).Children(func() {
 						ui.Dynamic(func() {
+							if current := l.vm.Get(); current.FileSelectMode && fileResult(item.Kind) {
+								mark := "○"
+								if isSelected() {
+									mark = "✓"
+								}
+								ui.Text(mark).Style(style.TextColor(palette.Accent), style.FontWeight(style.Weight(700)), style.FontSize(19))
+								return
+							}
 							_ = l.iconRev.Get()
 							if bmp := l.resolveItemIcon(item, 36); bmp != nil {
 								ui.Image(bmp).Style(style.Width(30), style.Height(30))
@@ -1044,7 +1072,7 @@ func (l *LauncherUI) renderResultRowCard(c *ui.Context, uk uikit.Kit, kit contro
 						hov := l.hoveredResultID.Get() == item.ResultID
 						pinned := l.isAppPinned(item.AppID)
 						ui.Row().Style(style.Align(style.Center), style.Gap(2), style.Shrink(0)).Children(func() {
-							if hov || sel {
+							if (hov || sel) && !l.vm.Get().FileSelectMode {
 								for _, act := range item.AvailableActions {
 									act := act
 									lbl := ActionLabelLoc(loc, act)

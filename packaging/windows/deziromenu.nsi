@@ -152,7 +152,34 @@ Section /o "Start DeziroMenu at sign-in" SecAutostart
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "DeziroMenu" '"$INSTDIR\deziromenu.exe" --background'
 SectionEnd
 
+Section /o "Explorer - Search in this folder" SecSearchHere
+  WriteRegStr HKCU "Software\Classes\Directory\shell\DeziroMenu.Search" "" "Search in DeziroMenu"
+  WriteRegStr HKCU "Software\Classes\Directory\shell\DeziroMenu.Search" "Icon" '"$INSTDIR\deziromenu.exe",0'
+  WriteRegStr HKCU "Software\Classes\Directory\shell\DeziroMenu.Search\command" "" '"$INSTDIR\deziromenu.exe" --search --in "%1\."'
+  WriteRegStr HKCU "Software\Classes\Directory\Background\shell\DeziroMenu.Search" "" "Search in DeziroMenu"
+  WriteRegStr HKCU "Software\Classes\Directory\Background\shell\DeziroMenu.Search" "Icon" '"$INSTDIR\deziromenu.exe",0'
+  WriteRegStr HKCU "Software\Classes\Directory\Background\shell\DeziroMenu.Search\command" "" '"$INSTDIR\deziromenu.exe" --search --in "%V\."'
+SectionEnd
+
+Function .onInit
+  ReadRegStr $0 HKCU "Software\Classes\Directory\shell\DeziroMenu.Search\command" ""
+  ${If} $0 != ""
+    SectionSetFlags ${SecSearchHere} 1
+  ${EndIf}
+FunctionEnd
+
+Section -ExplorerCleanup
+  SectionGetFlags ${SecSearchHere} $0
+  IntOp $0 $0 & 1
+  ${If} $0 == 0
+    DeleteRegKey HKCU "Software\Classes\Directory\shell\DeziroMenu.Search"
+    DeleteRegKey HKCU "Software\Classes\Directory\Background\shell\DeziroMenu.Search"
+  ${EndIf}
+SectionEnd
+
 Section "Uninstall"
+  DeleteRegKey HKCU "Software\Classes\Directory\shell\DeziroMenu.Search"
+  DeleteRegKey HKCU "Software\Classes\Directory\Background\shell\DeziroMenu.Search"
   !insertmacro CloseLauncher
   ; Remove binaries, shortcuts, and autostart ONLY.
   ; Preserves %LOCALAPPDATA%\DeziroMenu user data by default and NEVER touches indexed user files (Spec §14.3).

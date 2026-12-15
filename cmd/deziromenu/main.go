@@ -4,7 +4,6 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"github.com/qiyuanhuakai/deziromenu/internal/menuapi"
 	"log"
 	"os"
 	"os/exec"
@@ -22,8 +21,10 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/desktop/native"
 	"github.com/qiyuanhuakai/deziromenu/internal/desktop/taskbar"
 	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
+	"github.com/qiyuanhuakai/deziromenu/internal/menuapi"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 	"github.com/qiyuanhuakai/deziromenu/internal/persistence"
+	"github.com/qiyuanhuakai/deziromenu/internal/query"
 	mygoui "github.com/qiyuanhuakai/deziromenu/internal/ui/mygo"
 	"github.com/qiyuanhuakai/deziromenu/internal/updater"
 )
@@ -36,6 +37,7 @@ const (
 )
 
 type cliFlags struct {
+	directory        string
 	search           bool
 	quitInstallation string
 	background       bool
@@ -51,7 +53,8 @@ type cliFlags struct {
 	smokeCapture     string
 }
 
-func parseFlags(args []string) (cliFlags, error) {
+func parseFlags(args []string) (cliFlags, error) { return parseAt(args, "") }
+func parseAt(args []string, cwd string) (cliFlags, error) {
 	var f cliFlags
 	fs := flag.NewFlagSet("deziromenu", flag.ContinueOnError)
 	fs.BoolVar(&f.search, "search", false, "open and focus the unified window on the Search tab")
@@ -60,6 +63,7 @@ func parseFlags(args []string) (cliFlags, error) {
 	fs.BoolVar(&f.background, "background", false, "start in the tray without showing the panel")
 	fs.BoolVar(&f.show, "show", false, "show and focus the unified DeziroMenu window")
 	fs.BoolVar(&f.toggle, "toggle", false, "toggle window visibility")
+	fs.StringVar(&f.directory, "in", "", "search inside a local directory or file URI")
 	fs.StringVar(&f.query, "query", "", "prefill search query and show the Search tab")
 	fs.BoolVar(&f.portable, "portable", false, "use isolated .\\data directory next to executable (dev/testing)")
 	fs.StringVar(&f.portableDir, "portable-dir", "", "explicit isolated writable data directory (dev/testing)")
@@ -69,6 +73,22 @@ func parseFlags(args []string) (cliFlags, error) {
 	fs.StringVar(&f.smokeCapture, "smoke-capture", "", "capture live UI verification screenshots into dir and exit")
 	if err := fs.Parse(args); err != nil {
 		return f, err
+	}
+	hasDirectory := false
+	fs.Visit(func(v *flag.Flag) {
+		if v.Name == "in" {
+			hasDirectory = true
+		}
+	})
+	if hasDirectory {
+		dir, err := query.ResolveDirectory(f.directory, cwd)
+		if err != nil {
+			return f, err
+		}
+		f.directory = dir
+		f.search = true
+		f.launchpad = false
+		f.toggle = false
 	}
 	if f.show || f.launchpad || f.search || f.query != "" || f.toggle || f.smokeCapture != "" {
 		f.background = false
@@ -455,7 +475,7 @@ func main() {
 			return
 		}
 		snap := core.Snapshot()
-		if snap.LowMemory.Enabled && snap.LowMemory.DestroyWindowOnHide && flags.smokeCapture == "" && !snap.WindowPinned && !(snap.TaskbarResident && residentIcon.Native()) {
+		if !launcherUI.FileDragActive() && snap.LowMemory.Enabled && snap.LowMemory.DestroyWindowOnHide && flags.smokeCapture == "" && !snap.WindowPinned && !(snap.TaskbarResident && residentIcon.Native()) {
 			// Low-Memory Mode (#168): hide immediately, unsubscribe & detach UI signals, then destroy
 			// oldWin cleanly AFTER the current Win32 event callback unwinds. OnWindowAllClosed keeps the
 			// main process + system tray + global hotkey hook 100% ALIVE (ZERO process exit)!
@@ -943,8 +963,8 @@ func main() {
 
 	// Forwarded second-instance arguments (--search, --launchpad, --show, --toggle, --query).
 	// CRITICAL (AC-UX-06): Show/Focus runs synchronously inside OnSecondInstance before async AppCore dispatch!
-	mygo.App.OnSecondInstance(func(args []string, _ string) {
-		parsed, parseErr := parseFlags(args)
+	mygo.App.OnSecondInstance(func(args []string, cwd string) {
+		parsed, parseErr := parseAt(args, cwd)
 		if parseErr != nil {
 			showPanelSync()
 			return
@@ -974,7 +994,9 @@ func main() {
 			} else {
 				showPanelSync()
 				core.Dispatch(appcore.Action{Type: appcore.ActionOpenSearch})
-				if parsed.query != "" {
+				if parsed.directory != "" {
+					core.Dispatch(appcore.Action{Type: appcore.ActionSearchDirectory, NativeRoot: parsed.directory, Query: parsed.query})
+				} else if parsed.query != "" {
 					core.Dispatch(appcore.Action{Type: appcore.ActionSetQuery, Query: parsed.query})
 				}
 			}
@@ -1065,7 +1087,9 @@ func main() {
 			core.Dispatch(appcore.Action{Type: appcore.ActionOpenLaunchpad})
 		} else if flags.search || flags.query != "" {
 			core.Dispatch(appcore.Action{Type: appcore.ActionOpenSearch})
-			if flags.query != "" {
+			if flags.directory != "" {
+				core.Dispatch(appcore.Action{Type: appcore.ActionSearchDirectory, NativeRoot: flags.directory, Query: flags.query})
+			} else if flags.query != "" {
 				core.Dispatch(appcore.Action{Type: appcore.ActionSetQuery, Query: flags.query})
 			}
 		}
@@ -1315,6 +1339,9 @@ func runSmokeCapture(outDir string, win *mygo.Window, core *appcore.Core, uiCtrl
 	// 8. Settings — Sources (Authentic themed NTFS mode select + uniform 34px Liquid Glass buttons + content progress!)
 	uiCtrl.SetSettingsTab("sources")
 	capture("08-settings-v016-sources-themed-select.png")
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenModal, Modal: appcore.ModalAddSource, NativeRoot: outDir})
+	capture("14-add-location.png")
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionCloseModal})
 
 	// 9. Settings — Appearance in Acrylic theme (proving uk.SearchSelect adopts Acrylic recipe dynamically!)
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetMaterial, Material: model.MaterialAcrylic})

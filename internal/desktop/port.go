@@ -227,3 +227,11 @@ type DesktopPort interface {
 	// DispatchMain schedules fn to execute on the desktop main thread when applicable (non-blocking).
 	DispatchMain(fn func())
 }
+
+// FileTransferPort is optional on headless and test ports. Paths have already
+// been checked by AppCore. Native implementations never read file contents.
+type FileTransferCapabilities struct{ Clipboard, Drag bool }
+type FileTransferPort interface {
+	CopyFiles(context.Context, []string) error
+	FileTransferCapabilities() FileTransferCapabilities
+}

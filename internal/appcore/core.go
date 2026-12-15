@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/qiyuanhuakai/deziromenu/internal/command"
+	"github.com/qiyuanhuakai/deziromenu/internal/worker"
 	"os"
 	"runtime/debug"
 	"strings"
@@ -21,6 +22,7 @@ import (
 
 // CoreOptions configures AppCore construction and dependency injection.
 type CoreOptions struct {
+	WorkerPath                string
 	CheckUpdatesOnShow        bool
 	StartHidden               bool
 	NeedsNTFSConsent          func(context.Context) bool
@@ -55,6 +57,8 @@ type internalEventKind int
 const (
 	evAppsDiscovered internalEventKind = iota + 1
 	evCommand
+	evDirectory
+	evPreview
 	evSearchBatch
 	evRecentFiles
 	evRecentModified
@@ -80,9 +84,13 @@ const (
 )
 
 type internalEvent struct {
-	command  commandReply
-	modified []model.SearchItem
-	kind     internalEventKind
+	previewSeq     uint64
+	previewData    *worker.Preview
+	directorySeq   uint64
+	directoryValid bool
+	command        commandReply
+	modified       []model.SearchItem
+	kind           internalEventKind
 
 	// App discovery
 	discoveredApps []model.AppEntry
@@ -151,27 +159,36 @@ type subscriber struct {
 // Core is the UI-agnostic single-writer business state machine for DeziroMenu (Spec §11.2-11.3).
 // It MUST NOT import MyGo or deziro-ui packages and is 100% headlessly testable.
 type Core struct {
-	registry       atomic.Pointer[command.Registry]
-	commandSeq     uint64
-	commandCancel  context.CancelFunc
-	ownerReads     chan access
-	catalogReady   chan struct{}
-	catalogOnce    sync.Once
-	indexWriteDone <-chan struct{}
-	modifiedReadAt time.Time
-	modifiedFiles  []model.SearchItem
-	opts           CoreOptions
-	desktop        desktop.DesktopPort
-	engine         EngineClient
-	updater        *updater.Client
-	catalog        *AppCatalog
-	history        *persistence.HistoryStore
-	recentCancel   context.CancelFunc
-	systemRecent   []desktop.RecentFile
-	recentReadAt   time.Time
-	recentSequence uint64
-	recentAfter    int64
-	config         persistence.Config
+	workers         *worker.Supervisor
+	preview         previewState
+	probes          chan struct{}
+	selectionAnchor string
+	pendingOpen     []model.SearchItem
+	transferCancel  context.CancelFunc
+	directorySeq    uint64
+	directoryStop   context.CancelFunc
+	directoryValid  bool
+	registry        atomic.Pointer[command.Registry]
+	commandSeq      uint64
+	commandCancel   context.CancelFunc
+	ownerReads      chan access
+	catalogReady    chan struct{}
+	catalogOnce     sync.Once
+	indexWriteDone  <-chan struct{}
+	modifiedReadAt  time.Time
+	modifiedFiles   []model.SearchItem
+	opts            CoreOptions
+	desktop         desktop.DesktopPort
+	engine          EngineClient
+	updater         *updater.Client
+	catalog         *AppCatalog
+	history         *persistence.HistoryStore
+	recentCancel    context.CancelFunc
+	systemRecent    []desktop.RecentFile
+	recentReadAt    time.Time
+	recentSequence  uint64
+	recentAfter     int64
+	config          persistence.Config
 
 	// Single-writer event loop channels
 	actionCh chan actionEnvelope
@@ -286,6 +303,7 @@ func New(opts CoreOptions) (*Core, error) {
 	}
 	upd.SetPreview(cfg.AutoUpdate.Channel == "preview")
 	c := &Core{
+		workers: worker.New(opts.WorkerPath), probes: make(chan struct{}, 4),
 		opts:       opts,
 		desktop:    opts.Desktop,
 		engine:     opts.Engine,
@@ -407,6 +425,7 @@ func (c *Core) Close() {
 		if c.loopCtx != nil {
 			<-c.doneCh
 		}
+		c.workers.Close()
 		c.subMu.Lock()
 		subs := make([]*subscriber, 0, len(c.subscribers))
 		for _, s := range c.subscribers {
@@ -602,6 +621,7 @@ func (c *Core) run() {
 }
 
 func (c *Core) cleanupTimersLocked() {
+	c.cancelPreviewLocked()
 	c.cancelCommandLocked()
 	c.resetRecentsLocked()
 	if c.iconWarmCancel != nil {
@@ -646,6 +666,10 @@ func (c *Core) emitInternal(ev internalEvent) {
 }
 
 func (c *Core) publishLocked(structural bool) {
+	c.syncPreviewLocked()
+	if structural {
+		c.pruneSelectionLocked()
+	}
 	c.vm.Revision++
 	if structural {
 		c.vm.StructuralRevision++
@@ -697,6 +721,9 @@ func (c *Core) handleActionLocked(a Action) error {
 				c.showRecentFilesLocked()
 				c.loadRecentFilesLocked()
 			} else if resume {
+				if c.vm.Directory != "" {
+					c.setDirectoryLocked(c.vm.Directory)
+				}
 				c.recomputeQueryLocked()
 			}
 		}
@@ -708,6 +735,7 @@ func (c *Core) handleActionLocked(a Action) error {
 		return nil
 
 	case ActionPanelHidden:
+		c.clearFileSelectionLocked()
 		c.vm.CompactExpanded = false
 		c.cancelCommandLocked()
 		if c.panelHidden {
@@ -765,6 +793,7 @@ func (c *Core) handleActionLocked(a Action) error {
 		return nil
 
 	case ActionOpenLaunchpad:
+		c.clearFileSelectionLocked()
 		c.cancelCommandLocked()
 		if c.recentCancel != nil {
 			c.resetRecentsLocked()
@@ -979,6 +1008,7 @@ func (c *Core) handleActionLocked(a Action) error {
 		return nil
 
 	case ActionOpenModal:
+		c.vm.SourceCandidate = a.NativeRoot
 		c.vm.Modal = a.Modal
 		c.vm.EditingApp = nil
 		c.vm.EditingAppOverride = nil
@@ -1000,6 +1030,8 @@ func (c *Core) handleActionLocked(a Action) error {
 		return nil
 
 	case ActionCloseModal:
+		c.pendingOpen = nil
+		c.vm.SourceCandidate = ""
 		c.vm.Modal = ModalNone
 		c.vm.EditingApp = nil
 		c.vm.EditingAppOverride = nil
@@ -1021,7 +1053,20 @@ func (c *Core) handleActionLocked(a Action) error {
 		c.vm.CompactExpanded = false
 		c.persistConfigLocked()
 		return nil
+	case ActionPreview:
+		return c.openPreviewLocked(a)
+	case ActionFileTransfer, ActionConfirmOpenFiles:
+		return c.transferLocked(a)
+	case ActionFileSelect:
+		return c.selectFilesLocked(a)
+	case ActionFileMode:
+		c.clearFileSelectionLocked()
+		c.vm.FileSelectMode = a.Enabled
+		return nil
+	case ActionSearchDirectory:
+		return c.searchDirectoryLocked(a.NativeRoot, a.Query, a.Scope)
 	case ActionCommandMode:
+		c.setDirectoryLocked("")
 		c.vm.Scope = model.ScopeAll
 		c.vm.ScopeSubtitle = c.scopeSubtitleLocked(model.ScopeAll)
 		if c.vm.CommandMode {
@@ -1094,6 +1139,12 @@ func (c *Core) handleActionLocked(a Action) error {
 
 	// Execution & Actions
 	case ActionExecuteSelected:
+		if len(c.vm.SelectedFiles) > 0 {
+			if a.ItemAction != model.ActionCopyFiles && a.ItemAction != model.ActionCopyPath && a.ItemAction != model.ActionOpen {
+				return model.NewError(model.ErrActionUnsupported, "invalid multi-selection action")
+			}
+			return c.transferLocked(a)
+		}
 		return c.executeSelectedLocked(a.ItemAction)
 
 	case ActionInvokeItem:
@@ -1518,6 +1569,18 @@ func (c *Core) handleActionLocked(a Action) error {
 
 func (c *Core) handleInternalEventLocked(ev internalEvent) bool {
 	switch ev.kind {
+	case evPreview:
+		return c.finishPreviewLocked(ev)
+	case evDirectory:
+		if ev.directorySeq != c.directorySeq {
+			return false
+		}
+		c.directoryStop = nil
+		c.directoryValid = ev.directoryValid
+		if !c.panelHidden {
+			c.recomputeQueryLocked()
+		}
+		return true
 	case evCommand:
 		c.finishCommandLocked(ev.command, ev.err)
 		return true
@@ -2169,6 +2232,7 @@ func (c *Core) applyHistoryQueryLocked(entryID string) error {
 	histSnap := c.history.Snapshot(c.catalog.HiddenAppIDs())
 	for _, q := range histSnap.Queries {
 		if q.ID == entryID {
+			c.setDirectoryLocked("")
 			c.vm.Scope = q.Scope
 			c.vm.ScopeSubtitle = c.scopeSubtitleLocked(q.Scope)
 			c.vm.RawQuery = q.RawQuery

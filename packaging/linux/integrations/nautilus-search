@@ -1,0 +1,12 @@
+#!/bin/sh
+# Nautilus passes each local selection as a separate argument, relative to cwd.
+# Never parse the ambiguous newline-separated path variable.
+set -eu
+case $# in
+    0) [ -z "${NAUTILUS_SCRIPT_SELECTED_URIS:-}" ] || exit 2
+       directory="${NAUTILUS_SCRIPT_CURRENT_URI:?missing local directory}" ;;
+    1) [ -d "$1" ] || exit 2
+       directory=$1 ;;
+    *) exit 2 ;;
+esac
+exec deziromenu --search --in "$directory"

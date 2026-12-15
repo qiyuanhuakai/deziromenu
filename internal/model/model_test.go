@@ -233,8 +233,8 @@ func TestDefaultsAndAppError(t *testing.T) {
 	// Verify v0.1.5 DefaultActionShortcuts & NormalizeActionShortcuts.
 	order := model.ActionShortcutOrder()
 	defs := model.DefaultActionShortcuts()
-	if len(order) != 11 || len(defs) != 11 || defs[model.ShortcutActions].Combo != "Ctrl+K" {
-		t.Fatalf("expected 11 default action shortcuts, got order=%d defs=%d", len(order), len(defs))
+	if len(order) != 12 || len(defs) != 12 || defs[model.ShortcutActions].Combo != "Ctrl+K" {
+		t.Fatalf("expected 12 default action shortcuts, got order=%d defs=%d", len(order), len(defs))
 	}
 	for _, id := range order {
 		b, ok := defs[id]

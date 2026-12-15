@@ -27,6 +27,19 @@ func EffectiveNameMembership(
 	if nativePath == "" || platform.IsVirtualOrExcludedMount(nativePath) {
 		return nil
 	}
+	return EffectiveNameMembershipForLocalPath(nativePath, sources, globalNameExcludeGlobs, protectedPaths)
+}
+
+// EffectiveNameMembershipForLocalPath omits mount probes. Callers must validate the mount first.
+func EffectiveNameMembershipForLocalPath(
+	nativePath string,
+	sources []model.Source,
+	globalNameExcludeGlobs []string,
+	protectedPaths []string,
+) []string {
+	if nativePath == "" {
+		return nil
+	}
 	for _, prot := range protectedPaths {
 		if prot != "" && platform.PathUnderRoot(nativePath, prot, platform.DefaultCaseSensitive()) {
 			return nil
@@ -72,6 +85,19 @@ func EffectiveContentScope(
 	protectedPaths []string,
 ) ContentEffectiveMatch {
 	if nativePath == "" || platform.IsVirtualOrExcludedMount(nativePath) {
+		return ContentEffectiveMatch{}
+	}
+	return EffectiveContentScopeForLocalPath(nativePath, sources, globalContentExcludeGlobs, protectedPaths)
+}
+
+// EffectiveContentScopeForLocalPath omits mount probes. Callers must validate the mount first.
+func EffectiveContentScopeForLocalPath(
+	nativePath string,
+	sources []model.Source,
+	globalContentExcludeGlobs []string,
+	protectedPaths []string,
+) ContentEffectiveMatch {
+	if nativePath == "" {
 		return ContentEffectiveMatch{}
 	}
 	for _, prot := range protectedPaths {

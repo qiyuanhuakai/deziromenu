@@ -149,6 +149,7 @@ const (
 	ShortcutScopeFiles   = "scope_files"
 	ShortcutScopeContent = "scope_content"
 	ShortcutRevealItem   = "reveal_item"
+	ShortcutPreview      = "preview"
 	ShortcutCopyPath     = "copy_path"
 	ShortcutOpenSettings = "open_settings"
 	ShortcutTogglePin    = "toggle_pin"
@@ -160,6 +161,7 @@ func ActionShortcutOrder() []string {
 	return []string{
 		ShortcutFocusSearch,
 		ShortcutActions,
+		ShortcutPreview,
 		ShortcutScopeAll,
 		ShortcutScopeApps,
 		ShortcutScopeFiles,
@@ -180,6 +182,7 @@ func DefaultActionShortcuts() map[string]HotkeyBinding {
 	return map[string]HotkeyBinding{
 		ShortcutFocusSearch:  combo("Ctrl+L"),
 		ShortcutActions:      combo("Ctrl+K"),
+		ShortcutPreview:      combo("Alt+P"),
 		ShortcutScopeAll:     combo("Ctrl+1"),
 		ShortcutScopeApps:    combo("Ctrl+2"),
 		ShortcutScopeFiles:   combo("Ctrl+3"),
@@ -208,20 +211,29 @@ func NormalizeActionShortcuts(in map[string]HotkeyBinding) map[string]HotkeyBind
 		}
 	}
 	// Preserve existing shortcuts when a new default is introduced.
-	if _, configured := in[ShortcutActions]; !configured {
+	for _, id := range []string{ShortcutActions, ShortcutPreview} {
+		if _, configured := in[id]; configured {
+			continue
+		}
 		used := map[string]bool{}
-		for id, b := range out {
-			if id != ShortcutActions {
+		for k, b := range out {
+			if k != id {
 				used[strings.ToLower(b.Combo)] = true
 			}
 		}
-		for _, candidate := range []string{"Ctrl+K", "Ctrl+Shift+K", "Alt+K", "Ctrl+Alt+K", "Ctrl+Shift+J", "Alt+J", "Ctrl+Alt+J", "Alt+M", "Ctrl+Alt+M", "Ctrl+Shift+M", "Ctrl+Alt+H", "Ctrl+Shift+H"} {
+		candidates := []string{out[id].Combo}
+		if id == ShortcutPreview {
+			candidates = append(candidates, "Ctrl+Alt+P", "Alt+V")
+		}
+		candidates = append(candidates, "Ctrl+Shift+K", "Alt+K", "Ctrl+Alt+K", "Ctrl+Shift+J", "Alt+J", "Ctrl+Alt+J", "Alt+M", "Ctrl+Alt+M", "Ctrl+Shift+M", "Ctrl+Alt+H", "Ctrl+Shift+H")
+		for _, candidate := range candidates {
 			if !used[strings.ToLower(candidate)] {
-				out[ShortcutActions] = HotkeyBinding{Trigger: HotkeyTriggerCombo, Combo: candidate}
+				out[id] = HotkeyBinding{Trigger: HotkeyTriggerCombo, Combo: candidate}
 				break
 			}
 		}
 	}
+
 	return out
 }
 

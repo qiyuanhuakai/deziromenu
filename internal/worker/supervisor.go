@@ -23,14 +23,15 @@ type Stats struct {
 	LastError  string `json:"last_error"`
 }
 type Supervisor struct {
-	Path  string
-	mu    sync.Mutex
-	stats Stats
-	slots [2]chan struct{}
-	queue chan struct{}
-	wg    sync.WaitGroup
-	ctx   context.Context
-	stop  context.CancelFunc
+	Path      string
+	mu        sync.Mutex
+	stats     Stats
+	slots     [2]chan struct{}
+	queue     chan struct{}
+	callbacks chan struct{}
+	wg        sync.WaitGroup
+	ctx       context.Context
+	stop      context.CancelFunc
 }
 
 func New(path string) *Supervisor {
@@ -43,7 +44,7 @@ func New(path string) *Supervisor {
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Supervisor{Path: path, slots: [2]chan struct{}{make(chan struct{}, 1), make(chan struct{}, 1)}, queue: make(chan struct{}, 8), ctx: ctx, stop: cancel}
+	return &Supervisor{Path: path, slots: [2]chan struct{}{make(chan struct{}, 1), make(chan struct{}, 1)}, queue: make(chan struct{}, 8), callbacks: make(chan struct{}, 2), ctx: ctx, stop: cancel}
 }
 func (s *Supervisor) Stats() Stats { s.mu.Lock(); defer s.mu.Unlock(); return s.stats }
 func (s *Supervisor) Close() {
@@ -216,7 +217,11 @@ func (s *Supervisor) Run(parent context.Context, method string, j Job, broker Br
 			if m.Result == nil {
 				return out, command.ErrInvalid
 			}
-			if method != "preview" {
+			if method == "preview" {
+				if e = m.Result.Preview.Validate(j); e != nil {
+					return out, e
+				}
+			} else {
 				if e = m.Result.Outcome.Validate(); e != nil {
 					return out, e
 				}
@@ -230,7 +235,7 @@ func (s *Supervisor) Run(parent context.Context, method string, j Job, broker Br
 		reply := message{ID: id, Method: "host_result", Seq: seq}
 		e = command.ErrDenied
 		if broker != nil {
-			reply.Value, e = broker(ctx, *m.Call)
+			reply.Value, e = s.boundedCall(ctx, broker, *m.Call)
 		}
 		if e != nil {
 			reply.Value = nil
@@ -241,4 +246,34 @@ func (s *Supervisor) Run(parent context.Context, method string, j Job, broker Br
 		}
 	}
 	return out, command.ErrLimit
+}
+
+// An uninterruptible OS call must not block cancellation of a worker or
+// create an unbounded number of orphaned goroutines. The broker also checks
+// the invocation context before committing any externally visible operation.
+func (s *Supervisor) boundedCall(ctx context.Context, broker Broker, call Call) (any, error) {
+	select {
+	case s.callbacks <- struct{}{}:
+	default:
+		return nil, command.ErrLimit
+	}
+	type answer struct {
+		v any
+		e error
+	}
+	ch := make(chan answer, 1)
+	go func() {
+		defer func() { <-s.callbacks }()
+		if ctx.Err() != nil {
+			return
+		}
+		v, e := broker(ctx, call)
+		ch <- answer{v, e}
+	}()
+	select {
+	case a := <-ch:
+		return a.v, a.e
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }

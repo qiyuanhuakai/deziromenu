@@ -1496,3 +1496,16 @@ func writeWindowsClipboardUTF16(text string) error {
 	}
 	return nil
 }
+
+func (p *Port) FileTransferCapabilities() desktop.FileTransferCapabilities {
+	return desktop.FileTransferCapabilities{Clipboard: p.opts.UseMyGoRuntime, Drag: p.opts.UseMyGoRuntime}
+}
+func (p *Port) CopyFiles(ctx context.Context, paths []string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !p.opts.UseMyGoRuntime || len(paths) == 0 || len(paths) > 200 {
+		return fmt.Errorf("native transfer unavailable")
+	}
+	return mygo.Clipboard.WriteFiles(paths...)
+}

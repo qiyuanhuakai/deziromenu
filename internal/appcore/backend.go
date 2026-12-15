@@ -203,6 +203,10 @@ func (c *Core) handleBackendSourcesLoadedLocked(ev internalEvent) bool {
 	c.refreshIndexingProgressLocked()
 	c.refreshStatusBannerLocked()
 	c.checkModifiedLocked()
+	if ev.sourcesRes != nil && !c.panelHidden && c.vm.Directory != "" && c.vm.DirectoryState != LocationConflict && c.directoryCoverageLocked() != c.vm.DirectoryState {
+		c.recomputeQueryLocked()
+		return true
+	}
 	if c.refreshProvisionalSearchLocked(wasBuilding) {
 		return true
 	}

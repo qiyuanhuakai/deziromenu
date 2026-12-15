@@ -250,6 +250,7 @@ func cmdSearch(cfg cliConfig, args []string) int {
 	fs := flag.NewFlagSet("search", flag.ContinueOnError)
 	fs.SetOutput(cfg.stderr)
 	scopeStr := fs.String("scope", string(model.ScopeFiles), "search scope: apps, files, content, or all")
+	dir := fs.String("in", "", "structural directory constraint")
 	rawQuery := fs.String("query", "", "search query string")
 	sortStr := fs.String("sort", string(model.SortRelevance), "sort order")
 	limit := fs.Int("limit", protocol.DefaultBatchLimit, "maximum results per page (1..200)")
@@ -261,12 +262,24 @@ func cmdSearch(cfg cliConfig, args []string) int {
 	if err := fs.Parse(args); err != nil {
 		return ExitInvalidArgs
 	}
+	hasDirectory := false
+	fs.Visit(func(v *flag.Flag) {
+		if v.Name == "in" {
+			hasDirectory = true
+		}
+	})
+	if hasDirectory && *dir == "" {
+		return menuFailure(cfg, command.ErrInvalid)
+	}
 	qStr := *rawQuery
 	if qStr == "" && fs.NArg() > 0 {
 		qStr = strings.Join(fs.Args(), " ")
 	}
 	scope := model.SearchScope(strings.ToLower(strings.TrimSpace(*scopeStr)))
 	if scope == model.ScopeApps {
+		if *dir != "" {
+			return menuFailure(cfg, command.ErrInvalid)
+		}
 		offset := 0
 		if *cursor != "" {
 			var err error
@@ -285,6 +298,16 @@ func cmdSearch(cfg cliConfig, args []string) int {
 	}
 
 	ast, err := query.Parse(qStr)
+	if err == nil && *dir != "" {
+		path, e := query.ResolveDirectory(*dir, "")
+		if e != nil {
+			return menuFailure(cfg, command.ErrInvalid)
+		}
+		if info, e := os.Stat(path); e != nil || !info.IsDir() {
+			return menuFailure(cfg, command.ErrInvalid)
+		}
+		ast, err = query.WithinDirectory(ast, path)
+	}
 	if err != nil {
 		return handleCLIError(cfg, err)
 	}

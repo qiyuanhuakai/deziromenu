@@ -76,6 +76,7 @@ type toastState struct {
 // LauncherUI owns all MyGo reactive UI state and renders DeziroMenu using authentic deziro-ui uikit + presets.
 // It ONLY talks to appcore.Core (ViewModel snapshots + Action dispatch) and desktop.DesktopPort.
 type LauncherUI struct {
+	fileDrag atomic.Bool
 	core     *appcore.Core
 	hooks    HostHooks
 	textures *TextureCache
@@ -85,6 +86,7 @@ type LauncherUI struct {
 
 	// MyGo reactive signals (written ONLY on the UI thread)
 	vm           *ui.Signal[*appcore.ViewModel]
+	previewSig   *ui.Signal[*appcore.PreviewPanel]
 	shellKey     *ui.Signal[string] // structural key: ONLY changes on view/theme/locale/material changes (prevents Settings ScrollView reset!)
 	queryText    *ui.Signal[string]
 	lpFilterText *ui.Signal[string]
@@ -317,6 +319,7 @@ func NewLauncherUI(core *appcore.Core, hooks HostHooks) *LauncherUI {
 		textures:            NewTextureCache(budget),
 		logoBitmap:          logoBmp,
 		vm:                  ui.NewSignal(&initial),
+		previewSig:          ui.NewSignal(initial.Preview),
 		shellKey:            ui.NewSignal(""),
 		queryText:           ui.NewSignal(initial.RawQuery),
 		lpFilterText:        ui.NewSignal(initial.Launchpad.FilterQuery),
@@ -602,6 +605,9 @@ func (l *LauncherUI) StructuralRebuildCount() uint64 {
 // HasActiveOverlay reports whether a modal, native file picker, context menu, hotkey recorder, window pin, or IME is active
 // so click-outside-hide will NOT prematurely dismiss the launcher panel (Spec §2.2).
 func (l *LauncherUI) HasActiveOverlay() bool {
+	if l.FileDragActive() {
+		return true
+	}
 	if l.dialogDepth.Load() > 0 || l.composing.Load() || l.HasOpenContextMenu() || l.aliasModalOpen.Peek() {
 		return true
 	}
@@ -1151,6 +1157,7 @@ func (l *LauncherUI) applySnapshotOnUI(snap appcore.ViewModel) {
 	}
 
 	cp := snap
+	l.previewSig.Set(cp.Preview)
 	l.vm.Set(&cp)
 	l.vmStructuralSets.Add(1)
 	l.updateShellKey(cp, l.systemDark.Peek())
@@ -1410,6 +1417,10 @@ func (l *LauncherUI) dispatchConfiguredShortcut(shortcutID string) {
 		return
 	}
 	switch shortcutID {
+	case model.ShortcutPreview:
+		if vm.ActiveView == appcore.ViewLauncher && vm.Surface == model.SurfaceSearch && vm.Modal == appcore.ModalNone && !l.HasOpenContextMenu() {
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionPreview, Enabled: vm.Preview == nil})
+		}
 	case model.ShortcutActions:
 		if vm.ActiveView != appcore.ViewLauncher || vm.Surface != model.SurfaceSearch || vm.Modal != appcore.ModalNone || l.aliasModalOpen.Peek() {
 			return
@@ -1953,12 +1964,20 @@ func (l *LauncherUI) handleEscape() {
 		return
 	}
 	snap := l.vm.Peek()
+	if snap.Preview != nil && snap.Modal == appcore.ModalNone {
+		l.core.Dispatch(appcore.Action{Type: appcore.ActionPreview})
+		return
+	}
 	if snap.Config.Appearance.CompactSearch && snap.CompactExpanded && snap.ActiveView == appcore.ViewLauncher && snap.Modal == appcore.ModalNone && snap.Surface == model.SurfaceSearch {
 		l.core.Dispatch(appcore.Action{Type: appcore.ActionExpandSearch})
 		return
 	}
 	if snap.Modal != appcore.ModalNone {
 		l.core.Dispatch(appcore.Action{Type: appcore.ActionCloseModal})
+		return
+	}
+	if snap.FileSelectMode && snap.ActiveView == appcore.ViewLauncher {
+		l.core.Dispatch(appcore.Action{Type: appcore.ActionFileMode})
 		return
 	}
 	if snap.Launchpad.OpenFolderID != "" {
@@ -2005,6 +2024,9 @@ func (l *LauncherUI) executeSelectedCopy() {
 
 // buildItemContextActions constructs localized uikit.MenuAction entries for a Search result row right-click menu.
 func (l *LauncherUI) buildItemContextActions(loc i18n.Localizer, item model.SearchItem, isPinned bool) []uikit.MenuAction {
+	if vm := l.vm.Peek(); vm != nil && slices.Contains(vm.SelectedFiles, item.ResultID) {
+		return l.fileActions(loc, item.ResultID)
+	}
 	var actions []uikit.MenuAction
 	for _, act := range item.AvailableActions {
 		act := act
@@ -2018,6 +2040,17 @@ func (l *LauncherUI) buildItemContextActions(loc i18n.Localizer, item model.Sear
 				l.dispatchItemAction(item, act, isPinned)
 			},
 		})
+	}
+	if item.Kind == model.ItemKindFile || item.Kind == model.ItemKindFolder || item.Kind == model.ItemKindContentHit {
+		actions = append(actions, uikit.MenuAction{Label: loc.T("shortcut.preview"), Run: func() {
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionPreview, Enabled: true, ResultID: item.ResultID})
+		}})
+		actions = append(actions, uikit.MenuAction{Label: loc.T("files.copy"), Run: func() { l.dispatchItemAction(item, model.ActionCopyFiles, false) }})
+		label := loc.T("dir.parent")
+		if item.Kind == model.ItemKindFolder {
+			label = loc.T("dir.inside")
+		}
+		actions = append(actions, uikit.MenuAction{Label: label, Run: func() { l.dispatchItemAction(item, model.ActionSearchInside, false) }})
 	}
 	if item.Kind == model.ItemKindApp && item.AppID != "" {
 		actions = append(actions, uikit.MenuAction{

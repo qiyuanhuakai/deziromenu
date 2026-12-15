@@ -36,17 +36,20 @@ type Call struct {
 type Broker func(context.Context, Call) (any, error)
 
 type Preview struct {
-	Kind      string `json:"kind"`
-	Name      string `json:"name"`
-	Size      int64  `json:"size"`
-	Modified  int64  `json:"modified"`
-	Revision  string `json:"source_revision"`
-	Text      string `json:"text,omitempty"`
-	Image     []byte `json:"image,omitempty"`
-	Width     int    `json:"width,omitempty"`
-	Height    int    `json:"height,omitempty"`
-	Truncated bool   `json:"truncated,omitempty"`
-	Error     string `json:"error_code,omitempty"`
+	Encoding       string `json:"encoding,omitempty"`
+	OriginalWidth  int    `json:"original_width,omitempty"`
+	OriginalHeight int    `json:"original_height,omitempty"`
+	Kind           string `json:"kind"`
+	Name           string `json:"name"`
+	Size           int64  `json:"size"`
+	Modified       int64  `json:"modified"`
+	Revision       string `json:"source_revision"`
+	Text           string `json:"text,omitempty"`
+	Image          []byte `json:"image,omitempty"`
+	Width          int    `json:"width,omitempty"`
+	Height         int    `json:"height,omitempty"`
+	Truncated      bool   `json:"truncated,omitempty"`
+	Error          string `json:"error_code,omitempty"`
 }
 type Result struct {
 	Outcome command.Outcome `json:"outcome"`

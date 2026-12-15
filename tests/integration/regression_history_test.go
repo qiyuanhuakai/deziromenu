@@ -1010,8 +1010,8 @@ func TestREG_032_AutoUpdaterFullHookOrderAndNSISTaskkill(t *testing.T) {
 // REG-033: In-app shortcuts hardcoded instead of configurable with live recording & reset defaults.
 func TestREG_033_ConfigurableActionShortcutsDispatchAndReset(t *testing.T) {
 	order := model.ActionShortcutOrder()
-	if len(order) != 11 {
-		t.Fatalf("REG-033 REGRESSION: expected 11 configurable shortcuts, got %d", len(order))
+	if len(order) != 12 {
+		t.Fatalf("REG-033 REGRESSION: expected 12 configurable shortcuts, got %d", len(order))
 	}
 
 	paths := makeTestPaths(t)

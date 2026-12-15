@@ -45,6 +45,7 @@ CloseApplications=no
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
+Name: "searchhere"; Description: "Explorer - Search in this folder"; Flags: unchecked
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional shortcuts:"; Flags: unchecked
 Name: "autostart"; Description: "Start DeziroMenu at sign-in (single user-level entry)"; GroupDescription: "Startup:"; Flags: unchecked
 
@@ -67,6 +68,10 @@ Name: "{autoprograms}\{#MyAppName} Launchpad"; Filename: "{app}\{#MyAppExeName}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--search"; IconFilename: "{app}\deziromenu.ico"; Tasks: desktopicon
 
 [Registry]
+Root: HKCU; Subkey: "Software\Classes\Directory\shell\DeziroMenu.Search"; ValueType: string; ValueData: "Search in DeziroMenu"; Flags: uninsdeletekey; Tasks: searchhere
+Root: HKCU; Subkey: "Software\Classes\Directory\shell\DeziroMenu.Search\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" --search --in ""%1\."""; Tasks: searchhere
+Root: HKCU; Subkey: "Software\Classes\Directory\Background\shell\DeziroMenu.Search"; ValueType: string; ValueData: "Search in DeziroMenu"; Flags: uninsdeletekey; Tasks: searchhere
+Root: HKCU; Subkey: "Software\Classes\Directory\Background\shell\DeziroMenu.Search\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" --search --in ""%V\."""; Tasks: searchhere
 Root: HKCU; Subkey: "Software\DeziroMenu"; ValueType: string; ValueName: "NumericVersion"; ValueData: "{#MyNumericVersion}"; Flags: uninsdeletevalue uninsdeletekeyifempty
 Root: HKCU; Subkey: "Software\DeziroMenu"; ValueType: string; ValueName: "InstallDir"; ValueData: "{app}"; Flags: uninsdeletevalue uninsdeletekeyifempty
 ; Single user-level autostart entry (Spec §17.2)

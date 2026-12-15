@@ -78,9 +78,15 @@ type SourceModeView struct {
 // ViewModel is the immutable state snapshot published by AppCore's single-writer reducer to the UI (Spec §11.3).
 // UI components read ViewModel snapshots and dispatch Actions; they never mutate ViewModel fields.
 type ViewModel struct {
-	ShowingModified    bool   `json:"showing_modified,omitempty"`
-	Revision           uint64 `json:"revision"`
-	StructuralRevision uint64 `json:"structural_revision"` // Increments ONLY on structural UI changes (not live scan/content telemetry ticks, v0.1.6)
+	Preview            *PreviewPanel `json:"-"`
+	FileSelectMode     bool          `json:"file_select_mode,omitempty"`
+	SelectedFiles      []string      `json:"selected_files,omitempty"`
+	SourceCandidate    string        `json:"-"`
+	Directory          string        `json:"directory,omitempty"`
+	DirectoryState     string        `json:"directory_state,omitempty"`
+	ShowingModified    bool          `json:"showing_modified,omitempty"`
+	Revision           uint64        `json:"revision"`
+	StructuralRevision uint64        `json:"structural_revision"` // Increments ONLY on structural UI changes (not live scan/content telemetry ticks, v0.1.6)
 
 	// Navigation & Surface State (v0.1.0 separated Search vs Launchpad)
 	Surface            model.SurfaceMode  `json:"surface"`
@@ -208,6 +214,8 @@ type ViewModel struct {
 
 // ActionType enumerates all UI -> AppCore commands (Spec §11.3).
 type ActionType string
+
+const ActionSearchDirectory ActionType = "search_directory"
 
 const (
 	// Lifecycle, Surface Separation (v0.1.0), & Navigation
@@ -361,7 +369,8 @@ type OnboardingInput struct {
 
 // Action is a UI or external command dispatched into AppCore's single-writer event loop.
 type Action struct {
-	Type ActionType
+	Range, Additive bool
+	Type            ActionType
 
 	// Navigation, Surface, Folders & Modal
 	Surface               model.SurfaceMode
@@ -455,6 +464,7 @@ func (vm *ViewModel) Clone() ViewModel {
 		return ViewModel{}
 	}
 	out := *vm
+	out.SelectedFiles = append([]string(nil), vm.SelectedFiles...)
 
 	if vm.EditingApp != nil {
 		cp := *vm.EditingApp

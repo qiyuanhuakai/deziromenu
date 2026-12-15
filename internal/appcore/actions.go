@@ -37,6 +37,12 @@ func (c *Core) invokeItemActionLocked(resultID string, act model.ActionKind) err
 		c.setErrorToastLocked(err)
 		return err
 	}
+	if act == model.ActionCopyFiles {
+		return c.transferLocked(Action{Type: ActionFileTransfer, ItemAction: act, ResultID: resultID})
+	}
+	if act == model.ActionSearchInside {
+		return c.searchInsideLocked(item)
+	}
 	if item.Kind == model.ItemKindCommand {
 		return c.invokeCommandLocked(item, act)
 	}

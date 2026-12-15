@@ -39,6 +39,9 @@ const (
 // ActionKind defines stable action identifiers dispatched by UI to AppCore (Spec §8 ACT-001..002).
 type ActionKind string
 
+const ActionCopyFiles ActionKind = "copy_files"
+const ActionSearchInside ActionKind = "search_inside"
+
 const (
 	ActionLaunch         ActionKind = "launch"
 	ActionOpen           ActionKind = "open"

@@ -360,7 +360,11 @@ func (c *Core) runLibraryLocked(e library.Entry, r command.Request) error {
 			c.showLibraryLocked("edit", e, "lib.changed")
 			return command.ErrStale
 		}
-		c.beginCommandLocked(command.Request{ID: d.ID, Revision: d.Revision, Caller: command.UI})
+		req := command.Request{ID: d.ID, Revision: d.Revision, Caller: command.UI}
+		if d.Source == "plugin" {
+			return c.openPluginLocked(d, req, nil)
+		}
+		c.beginCommandLocked(req)
 		return nil
 	case library.File, library.Folder:
 		c.beginCommandLocked(r)

@@ -1,0 +1,104 @@
+package mygoui
+
+import (
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/qiyuanhuakai/deziromenu/internal/appcore"
+	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
+	"github.com/qiyuanhuakai/deziromenu/internal/model"
+)
+
+func TestExtensionEditorAndNavigation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "deziromenu-worker")
+	if runtime.GOOS == "windows" {
+		path += ".exe"
+	}
+	if out, e := exec.Command("go", "build", "-tags", "moeluanojit", "-o", path, "../../../cmd/deziromenu-worker").CombinedOutput(); e != nil {
+		t.Fatal(e, string(out))
+	}
+	core := newCoreWithWorker(t, path)
+	l := NewLauncherUI(core, HostHooks{})
+	t.Cleanup(l.Close)
+	tt := ui.NewTester(l.Render, 920, 640)
+	t.Cleanup(tt.Close)
+	for _, a := range []appcore.Action{{Type: appcore.ActionCompleteOnboarding, Onboarding: &appcore.OnboardingInput{}}, {Type: appcore.ActionOpenSearch}, {Type: appcore.ActionExtension}} {
+		if e := core.DispatchSync(a); e != nil {
+			t.Fatal(e)
+		}
+	}
+	wait := func(page string, pred func(*appcore.ExtensionSheet) bool) {
+		t.Helper()
+		deadline := time.Now().Add(7 * time.Second)
+		for time.Now().Before(deadline) {
+			tt.Frame()
+			vm := l.vm.Peek()
+			if s := vm.ExtensionSheet; s != nil && s.Page == page && !vm.ExtensionBusy && (pred == nil || pred(s)) {
+				tt.Frame()
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if s := core.Snapshot().ExtensionSheet; s != nil {
+			t.Fatalf("expected %s got %s note=%q err=%q", page, s.Page, s.Note, s.Error)
+		}
+		t.Fatalf("expected %s was closed", page)
+	}
+	click := func(k string) {
+		t.Helper()
+		label := i18n.T(core.Snapshot().ActiveLocale, k)
+		if e := tt.Click(label); e != nil {
+			t.Fatalf("click %q: %v", label, e)
+		}
+		tt.Frame()
+	}
+	wait("list", nil)
+	click("ext.new")
+	wait("edit", nil)
+	click("ext.details")
+	tt.Frame()
+	if l.extensionDraft.tab.Peek() != 1 {
+		t.Fatal("details tab")
+	}
+	l.extensionDraft.script.name.Set("演示项目")
+	l.extensionDraft.script.source.Set(`local m=require("deziromenu")
+ function run(args)
+ if m.context().action_id=="go" then return m.result.detail(m.context().item_id) end
+ return m.result.list{items={{id="one",title="第一项",actions={{id="go",title="Go"}}},{id="two",title="第二项",actions={{id="go",title="Go"}}}}}
+ end`)
+	click("ext.check")
+	wait("edit", func(s *appcore.ExtensionSheet) bool { return s.Note == "ext.valid" })
+	click("ext.test")
+	wait("edit", func(s *appcore.ExtensionSheet) bool { return s.Note == "ext.tested" && len(s.Result.Items) == 2 })
+	click("modal.save")
+	wait("manage", nil)
+	if core.Snapshot().ExtensionSheet.Plugin.Manifest.Name != "演示项目" {
+		t.Fatal("lost draft")
+	}
+	click("lib.enable")
+	wait("manage", func(s *appcore.ExtensionSheet) bool { return s.Plugin.Enabled })
+	click("ext.run")
+	wait("invoke", nil)
+	tt.KeyPress(0, ui.KeyTab)
+	tt.Frame()
+	if core.Snapshot().Surface != model.SurfaceSearch {
+		t.Fatal("tab escaped modal")
+	}
+	click("ext.run")
+	wait("result", func(s *appcore.ExtensionSheet) bool { return s.Result.Type == "list" })
+	tt.KeyPress(0, ui.KeyDown)
+	tt.Frame()
+	if l.extensionDraft.offset.Peek() != 1 {
+		t.Fatal("selection did not move")
+	}
+	tt.KeyPress(0, ui.KeyEnter)
+	wait("result", func(s *appcore.ExtensionSheet) bool { return s.Result.Text == "two" })
+	tt.KeyPress(0, ui.KeyEscape)
+	wait("result", func(s *appcore.ExtensionSheet) bool { return s.Result.Type == "list" })
+	tt.KeyPress(0, ui.KeyEscape)
+	wait("invoke", nil)
+}

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/qiyuanhuakai/deziromenu/internal/desktop"
+	"github.com/qiyuanhuakai/deziromenu/internal/extension"
 	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 	"github.com/qiyuanhuakai/deziromenu/internal/persistence"
@@ -22,6 +23,7 @@ import (
 
 // CoreOptions configures AppCore construction and dependency injection.
 type CoreOptions struct {
+	ElevatedHost              bool
 	WorkerPath                string
 	CheckUpdatesOnShow        bool
 	StartHidden               bool
@@ -60,6 +62,7 @@ const (
 	evDirectory
 	evPreview
 	evLibrary
+	evExtension
 	evTemplate
 	evSearchBatch
 	evRecentFiles
@@ -87,6 +90,7 @@ const (
 
 type internalEvent struct {
 	template       *templateReply
+	extension      *extensionReply
 	library        *libraryReply
 	previewSeq     uint64
 	previewData    *worker.Preview
@@ -167,6 +171,9 @@ type Core struct {
 	templateSeq     uint64
 	templateCancel  context.CancelFunc
 	resolvedText    string
+	extensions      *extension.Manager
+	extCancel       context.CancelFunc
+	extSeq          uint64
 	workers         *worker.Supervisor
 	preview         previewState
 	probes          chan struct{}
@@ -395,6 +402,7 @@ func New(opts CoreOptions) (*Core, error) {
 		},
 	}
 	c.loadLibraryLocked()
+	c.loadExtensionsLocked()
 	c.rebuildCommandsLocked()
 	c.refreshEmptyStateLocked()
 	c.refreshLaunchpadLocked()
@@ -630,6 +638,7 @@ func (c *Core) run() {
 }
 
 func (c *Core) cleanupTimersLocked() {
+	c.closeExtensionsLocked()
 	c.cancelPasteLocked()
 	c.clearTemplateLocked()
 	c.cancelPreviewLocked()
@@ -677,6 +686,9 @@ func (c *Core) emitInternal(ev internalEvent) {
 }
 
 func (c *Core) publishLocked(structural bool) {
+	if c.vm.Modal != ModalExtensions && c.vm.ExtensionSheet != nil {
+		c.closeExtensionsLocked()
+	}
 	if c.vm.Modal != ModalLibrary && c.vm.LibrarySheet != nil {
 		c.vm.LibrarySheet = nil
 		c.clearTemplateLocked()
@@ -770,6 +782,9 @@ func (c *Core) handleActionLocked(a Action) error {
 			c.vm.IsEmptyInput = true
 		}
 		c.clearTemplateLocked()
+		if c.vm.Modal == ModalExtensions {
+			c.closeExtensionsLocked()
+		}
 		if c.vm.Modal == ModalLibrary {
 			c.vm.LibrarySheet = nil
 			c.vm.Modal = ModalNone
@@ -1068,6 +1083,8 @@ func (c *Core) handleActionLocked(a Action) error {
 		}
 		return nil
 
+	case ActionExtension:
+		return c.extensionActionLocked(a.Extension)
 	case ActionLibrary:
 		return c.libraryActionLocked(a)
 	case ActionCloseModal:
@@ -1615,6 +1632,8 @@ func (c *Core) handleInternalEventLocked(ev internalEvent) bool {
 	case evTemplate:
 		c.finishTemplateLocked(ev)
 		return true
+	case evExtension:
+		return c.finishExtensionLocked(ev.extension, ev.err)
 	case evLibrary:
 		c.finishLibraryLocked(ev)
 		return true

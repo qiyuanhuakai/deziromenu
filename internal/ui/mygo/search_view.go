@@ -993,6 +993,20 @@ func (l *LauncherUI) renderResultRowCard(c *ui.Context, uk uikit.Kit, kit contro
 								fallbackSVG := svgFile
 								if item.Kind == model.ItemKindCommand {
 									fallbackSVG = svgCommand
+									switch item.IconRef {
+									case "symbol:search":
+										fallbackSVG = svgSearch
+									case "symbol:apps":
+										fallbackSVG = svgLaunchpad
+									case "symbol:text":
+										fallbackSVG = svgDocText
+									case "symbol:copy":
+										fallbackSVG = svgCopy
+									case "symbol:file":
+										fallbackSVG = svgFile
+									case "symbol:settings":
+										fallbackSVG = svgSettings
+									}
 								}
 								if item.Kind == model.ItemKindApp {
 									fallbackSVG = svgLaunchpad

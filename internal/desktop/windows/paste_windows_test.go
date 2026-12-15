@@ -24,18 +24,45 @@ $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Windows.Forms
 $form=New-Object Windows.Forms.Form
 $form.TopMost=$true
-$box=New-Object Windows.Forms.TextBox
-$form.Controls.Add($box)
-$form.Add_Shown({
- [Windows.Forms.Clipboard]::SetText('Deziro snippet probe')
- $form.Activate()
- $null=$box.Focus()
-})
-$box.Add_TextChanged({
- if($box.Text -eq 'Deziro snippet probe'){
+# A Forms TextBox has a registered WindowsForms10.EDIT.* class name.
+# Test the native EDIT allowlist rather than widening it to arbitrary names.
+Add-Type -TypeDefinition @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public class NativeEditReceiver {
+ [DllImport("user32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+ static extern IntPtr CreateWindowExW(int ex,string name,string title,int flags,int x,int y,int w,int h,IntPtr parent,IntPtr menu,IntPtr instance,IntPtr param);
+ [DllImport("user32.dll")] public static extern IntPtr SetFocus(IntPtr target);
+ [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+ static extern int GetWindowTextW(IntPtr target,StringBuilder text,int length);
+ public static IntPtr Create(IntPtr parent) {
+  return CreateWindowExW(0,"EDIT","",0x50010080,12,12,222,30,parent,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero);
+ }
+ public static string Text(IntPtr target) {
+  var buf=new StringBuilder(128);
+  GetWindowTextW(target,buf,buf.Capacity);
+  return buf.ToString();
+ }
+}
+'@
+$box=[NativeEditReceiver]::Create($form.Handle)
+if($box -eq [IntPtr]::Zero){throw 'Native receiver creation failed'}
+$timer=New-Object Windows.Forms.Timer
+$timer.Interval=60
+$timer.Add_Tick({
+ if([NativeEditReceiver]::Text($box) -eq 'Deziro snippet probe'){
+  $timer.Stop()
   [IO.File]::WriteAllText($env:DEZIRO_RECEIVED,'ok')
   $form.Close()
  }
+})
+$form.Add_Shown({
+ [Windows.Forms.Clipboard]::SetText('Deziro snippet probe')
+ $form.Activate()
+ $null=[NativeEditReceiver]::SetFocus($box)
+ [IO.File]::WriteAllText($env:DEZIRO_RECEIVED+'.ready','ok')
+ $timer.Start()
 })
 [void]$form.ShowDialog()
 `
@@ -67,6 +94,9 @@ $box.Add_TextChanged({
 			t.Fatal("receiver did not accept the expected text")
 		}
 		time.Sleep(70 * time.Millisecond)
+	}
+	if _, err := os.Stat(marker + ".ready"); err != nil {
+		t.Fatal("hosted native EDIT receiver failed to initialize")
 	}
 	t.Skip("no interactive foreground control on this hosted runner")
 }

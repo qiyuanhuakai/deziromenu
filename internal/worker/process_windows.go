@@ -39,3 +39,7 @@ func contain(cmd *exec.Cmd) (func(), func(), error) {
 	}
 	return func() { _ = windows.TerminateJobObject(job, 1) }, closeJob, nil
 }
+
+// ElevatedHost guards the launcher boundary. The NTFS controller is never
+// used for running an extension or its authorized host actions.
+func ElevatedHost() bool { return windows.GetCurrentProcessToken().IsElevated() }

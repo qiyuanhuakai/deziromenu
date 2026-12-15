@@ -138,7 +138,8 @@ func (s *stubDesktop) SystemTheme(context.Context) string   { return "light" }
 func (s *stubDesktop) BringWindowToFront(_ uintptr, _ bool) {}
 func (s *stubDesktop) DispatchMain(fn func())               { fn() }
 
-func newTestCore(t *testing.T) *appcore.Core {
+func newTestCore(t *testing.T) *appcore.Core { t.Helper(); return newCoreWithWorker(t, "") }
+func newCoreWithWorker(t *testing.T, workerPath string) *appcore.Core {
 	t.Helper()
 	dir := t.TempDir()
 	paths, err := persistence.ResolvePaths(persistence.PathOptions{PortableDir: dir})
@@ -172,7 +173,7 @@ func newTestCore(t *testing.T) *appcore.Core {
 			},
 		},
 	}
-	core, err := appcore.New(appcore.CoreOptions{
+	core, err := appcore.New(appcore.CoreOptions{WorkerPath: workerPath,
 		Paths:                paths,
 		Desktop:              desk,
 		DisableReconnectLoop: true,

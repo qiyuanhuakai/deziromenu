@@ -71,6 +71,7 @@ func (l *LauncherUI) libraryDialog(c *ui.Context, uk uikit.Kit, loc i18n.Localiz
 				ui.Row().Style(style.Gap(6), style.Wrap(true), style.Width(style.Percent(100))).Children(func() {
 					renderSecondaryButton(c, uk, loc.T("tpl.newLink"), 31, false).Key("library-new-link").OnClick(func() { l.libraryOp("new_link", library.Entry{}) })
 					renderSecondaryButton(c, uk, loc.T("tpl.newSnippet"), 31, false).Key("library-new-snippet").OnClick(func() { l.libraryOp("new_snippet", library.Entry{}) })
+					renderSecondaryButton(c, uk, loc.T("ext.title"), 31, false).Key("library-extensions").OnClick(func() { l.core.Dispatch(appcore.Action{Type: appcore.ActionExtension}) })
 					if !vm.CommandMode && (!vm.IsEmptyInput || !vm.FilterChips.IsEmpty()) && vm.QueryError == nil {
 						renderSecondaryButton(c, uk, loc.T("lib.saveQuery"), 31, false).Key("library-save-query").OnClick(func() { l.libraryOp("save_query", library.Entry{}) })
 					}

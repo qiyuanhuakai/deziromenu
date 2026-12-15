@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -100,9 +101,18 @@ type Executor func(context.Context, Descriptor, Request) (Outcome, error)
 func ValidText(s string, n int) bool {
 	return len(s) <= n && utf8.ValidString(s) && !strings.ContainsRune(s, 0)
 }
+
+// Labels share the host's navigation and approval surfaces. Keep control
+// characters and bidi overrides out of chrome while preserving normal RTL
+// text, combining characters and emoji joiners. Body text stays multiline.
+func ValidLabel(s string, n int) bool {
+	return ValidText(s, n) && strings.IndexFunc(s, func(r rune) bool {
+		return unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) || r == 0x2028 || r == 0x2029
+	}) < 0
+}
 func ValidID(s string) bool { return len(s) <= 200 && namespace.MatchString(s) }
 func ValidAlias(s string) bool {
-	if s == "" || len(s) > 64 || strings.ContainsAny(s, " \r\n\t:>\"/\\@") || !ValidText(s, 64) {
+	if s == "" || len(s) > 64 || strings.ContainsAny(s, " \r\n\t:>\"/\\@") || !ValidLabel(s, 64) {
 		return false
 	}
 	switch strings.ToLower(s) {
@@ -117,7 +127,7 @@ func ValidateSchema(fields []Arg) error {
 	}
 	seen := map[string]bool{}
 	for _, a := range fields {
-		if !ident.MatchString(a.Name) || seen[a.Name] || !ValidText(a.Title, 256) || len(a.Options) > 64 {
+		if !ident.MatchString(a.Name) || seen[a.Name] || !ValidLabel(a.Title, 256) || len(a.Options) > 64 {
 			return ErrInvalid
 		}
 		seen[a.Name] = true
@@ -131,7 +141,7 @@ func ValidateSchema(fields []Arg) error {
 			return ErrUnsupported
 		}
 		for _, s := range a.Options {
-			if !ValidText(s, 512) {
+			if !ValidLabel(s, 512) {
 				return ErrLimit
 			}
 		}
@@ -195,7 +205,7 @@ func (o Outcome) Validate() error {
 	default:
 		return ErrUnsupported
 	}
-	if len(o.Items) > 50 || len(o.Actions) > 20 || !ValidText(o.Title, 512) || !ValidText(o.Text, 64<<10) {
+	if len(o.Items) > 50 || len(o.Actions) > 20 || !ValidLabel(o.Title, 512) || !ValidText(o.Text, 64<<10) {
 		return ErrLimit
 	}
 	if err := ValidateSchema(o.Fields); err != nil {
@@ -207,7 +217,7 @@ func (o Outcome) Validate() error {
 		}
 		seen := map[string]bool{}
 		for _, a := range choices {
-			if !ident.MatchString(a.ID) || seen[a.ID] || a.Title == "" || !ValidText(a.Title, 256) || !ValidText(a.Text, 64<<10) || !ValidText(a.Target, 4096) {
+			if !ident.MatchString(a.ID) || seen[a.ID] || a.Title == "" || !ValidLabel(a.Title, 256) || !ValidText(a.Text, 64<<10) || !ValidLabel(a.Target, 4096) {
 				return ErrInvalid
 			}
 			switch a.Kind {
@@ -221,7 +231,7 @@ func (o Outcome) Validate() error {
 	}
 	seen := map[string]bool{}
 	for _, r := range o.Items {
-		if r.ID == "" || seen[r.ID] || !ValidText(r.ID, 128) || r.Title == "" || !ValidText(r.Title, 512) || !ValidText(r.Subtitle, 1024) || !ValidText(r.Group, 128) {
+		if r.ID == "" || seen[r.ID] || !ValidLabel(r.ID, 128) || r.Title == "" || !ValidLabel(r.Title, 512) || !ValidLabel(r.Subtitle, 1024) || !ValidLabel(r.Group, 128) {
 			return ErrInvalid
 		}
 		seen[r.ID] = true

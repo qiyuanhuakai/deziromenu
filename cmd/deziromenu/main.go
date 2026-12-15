@@ -27,6 +27,7 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/query"
 	mygoui "github.com/qiyuanhuakai/deziromenu/internal/ui/mygo"
 	"github.com/qiyuanhuakai/deziromenu/internal/updater"
+	"github.com/qiyuanhuakai/deziromenu/internal/worker"
 )
 
 var version = model.AppVersion
@@ -708,6 +709,7 @@ func main() {
 		offerNTFS = needsNTFSConsent
 	}
 	core, err = appcore.New(appcore.CoreOptions{
+		ElevatedHost:         worker.ElevatedHost(),
 		CheckUpdatesOnShow:   flags.smokeCapture == "" && !flags.noDaemon,
 		NeedsNTFSConsent:     offerNTFS,
 		StartHidden:          flags.background,
@@ -1275,6 +1277,10 @@ func runSmokeCapture(outDir string, win *mygo.Window, core *appcore.Core, uiCtrl
 	capture("16-new-link.png")
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionLibrary, LibraryOp: "new_snippet"})
 	capture("17-new-snippet.png")
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionExtension})
+	capture("18-extensions.png")
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionExtension, Extension: appcore.ExtensionAction{Op: "new"}})
+	capture("19-script.png")
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionCloseModal})
 	prevOpacity := core.Snapshot().Opacity
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetOpacity, Opacity: 0})

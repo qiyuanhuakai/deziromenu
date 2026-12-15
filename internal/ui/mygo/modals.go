@@ -28,6 +28,10 @@ func (l *LauncherUI) renderModals(c *ui.Context, uk uikit.Kit, kit controls.Kit,
 			return
 		}
 		if !open {
+			if vm.Modal == appcore.ModalExtensions && vm.ExtensionSheet != nil {
+				l.extensionOp(vm.ExtensionSheet, appcore.ExtensionAction{Op: "back"})
+				return
+			}
 			l.core.Dispatch(appcore.Action{Type: appcore.ActionCloseModal})
 		}
 	})
@@ -36,6 +40,8 @@ func (l *LauncherUI) renderModals(c *ui.Context, uk uikit.Kit, kit controls.Kit,
 	modalUK := uk.WithSurfaceOpacity(100)
 
 	switch vm.Modal {
+	case appcore.ModalExtensions:
+		l.extensionDialog(c, modalUK, loc, openSig, vm)
 	case appcore.ModalLibrary:
 		l.libraryDialog(c, modalUK, loc, openSig, vm)
 	case appcore.ModalOpenFiles:

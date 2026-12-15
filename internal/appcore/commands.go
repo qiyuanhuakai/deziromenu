@@ -13,6 +13,8 @@ import (
 func builtinCommands(lang model.Language) []command.Descriptor {
 	var list []command.Descriptor
 	for _, entry := range []struct{ id, key, terms string }{
+		{"core.extensions", "ext.title", "Lua plugins permissions scripts 插件 命令 扩展 脚本"},
+		{"core.scripts.new", "ext.new", "Lua script 新建 脚本"},
 		{"core.quicklinks.new", "tpl.newLink", "create link url web 链接"},
 		{"core.snippets.new", "tpl.newSnippet", "create text snippet 片段"},
 		{"core.library", "lib.title", "favorites bookmarks saved search 收藏 搜索预设"},
@@ -39,6 +41,7 @@ func builtinCommands(lang model.Language) []command.Descriptor {
 }
 func (c *Core) rebuildCommandsLocked() {
 	entries := append(builtinCommands(c.vm.ActiveLocale), c.libraryCommands()...)
+	entries = append(entries, c.vm.Extensions.Public()...)
 	reg, err := command.New(entries, c.executeCommand)
 	if err != nil {
 		c.setErrorToastLocked(err)
@@ -49,6 +52,9 @@ func (c *Core) rebuildCommandsLocked() {
 func (c *Core) executeCommand(ctx context.Context, d command.Descriptor, r command.Request) (command.Outcome, error) {
 	if err := ctx.Err(); err != nil {
 		return command.Outcome{}, err
+	}
+	if d.Source == "plugin" {
+		return c.externalPlugin(ctx, d, r)
 	}
 	if d.Source == "library" {
 		return c.executeLibrary(ctx, r)
@@ -151,6 +157,9 @@ func (c *Core) invokeCommandLocked(item model.SearchItem, act model.ActionKind) 
 	if route.Parameter != "" && len(d.Args) > 0 {
 		req.Args = map[string]any{d.Args[0].Name: route.Parameter}
 	}
+	if d.Source == "plugin" {
+		return c.openPluginLocked(d, req, nil)
+	}
 	if d.Source == "library" {
 		e, ok := c.vm.Library.Find(req.ID)
 		if !ok {
@@ -204,6 +213,10 @@ func (c *Core) finishCommandLocked(reply commandReply, err error) {
 	}
 	var a Action
 	switch d.ID {
+	case "core.extensions":
+		a = Action{Type: ActionExtension}
+	case "core.scripts.new":
+		a = Action{Type: ActionExtension, Extension: ExtensionAction{Op: "new"}}
 	case "core.quicklinks.new":
 		a = Action{Type: ActionLibrary, LibraryOp: "new_link"}
 	case "core.snippets.new":

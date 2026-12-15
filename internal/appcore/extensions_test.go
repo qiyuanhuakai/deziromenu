@@ -1,0 +1,143 @@
+package appcore
+
+import (
+	"context"
+	"errors"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/qiyuanhuakai/deziromenu/internal/command"
+	"github.com/qiyuanhuakai/deziromenu/internal/extension"
+	"github.com/qiyuanhuakai/deziromenu/internal/menuapi"
+	"github.com/qiyuanhuakai/deziromenu/internal/model"
+	"github.com/qiyuanhuakai/deziromenu/internal/persistence"
+)
+
+func extensionCore(t *testing.T) *Core {
+	t.Helper()
+	exe := filepath.Join(t.TempDir(), "deziromenu-worker")
+	if runtime.GOOS == "windows" {
+		exe += ".exe"
+	}
+	if log, e := exec.Command("go", "build", "-tags", "moeluanojit", "-o", exe, "../../cmd/deziromenu-worker").CombinedOutput(); e != nil {
+		t.Fatal(e, string(log))
+	}
+	c, e := New(CoreOptions{Desktop: newMockDesktop(), WorkerPath: exe, Paths: persistence.Paths{StateDir: t.TempDir()}, DisableReconnectLoop: true})
+	if e != nil {
+		t.Fatal(e)
+	}
+	c.Start(context.Background())
+	t.Cleanup(c.Close)
+	return c
+}
+func TestNativeScriptLifecycle(t *testing.T) {
+	c := extensionCore(t)
+	call := func(a ExtensionAction) *ExtensionSheet {
+		t.Helper()
+		if s := c.Snapshot().ExtensionSheet; s != nil {
+			a.Sheet = s.ID
+		}
+		if err := c.DispatchSync(Action{Type: ActionExtension, Extension: a}); err != nil {
+			t.Fatal(a.Op, err)
+		}
+		waitUntil(t, 8*time.Second, func() bool { return !c.Snapshot().ExtensionBusy })
+		return c.Snapshot().ExtensionSheet
+	}
+	s := call(ExtensionAction{Op: "new"})
+	if s == nil || s.Page != "edit" {
+		t.Fatal(s)
+	}
+	m := s.Plugin.Manifest
+	m.Name = "Examples"
+	m.Commands[0].Title = "表格"
+	m.Commands[0].Aliases = []string{"script"}
+	m.Commands[0].Kind = command.View
+	m.Commands[0].Expose = []string{command.UI, command.CLI}
+	src := `local m=require("deziromenu")
+ function run(a)
+ local ctx=m.context()
+ if ctx.action_id=="send" then return m.result.detail{title="已提交",text=a.name} end
+ if ctx.item_id=="first" then
+ return m.result.form{title="输入",fields={{name="name",type="text",required=true}},actions={{id="send",title="确认",kind="submit"}}}
+ end
+ return m.result.list{items={{id="first",title=a.text or "Test",actions={{id="enter",title="Enter"}}}}}
+ end`
+	bad := call(ExtensionAction{Op: "check", Manifest: m, Code: "function("})
+	if !strings.HasPrefix(bad.Error, "LUA_SYNTAX") {
+		t.Fatalf("syntax: %v", bad.Error)
+	}
+	test := call(ExtensionAction{Op: "test", Manifest: m, Code: src})
+	if test.Error != "" || len(test.Result.Items) != 1 {
+		t.Fatalf("test %s %#v", test.Error, test.Result)
+	}
+	s = call(ExtensionAction{Op: "save", Manifest: m, Code: src})
+	if s.Page != "manage" || s.Plugin.Enabled || s.Error != "" {
+		t.Fatalf("save %+v", s)
+	}
+	id := "plugin." + m.ID + ".run"
+	if _, ok := c.Descriptor(id); ok {
+		t.Fatal("registered before enabling")
+	}
+	s = call(ExtensionAction{Op: "change", Change: extension.Change{Operation: "enable"}})
+	if !s.Plugin.Enabled {
+		t.Fatal(s.Error)
+	}
+	if c.workers.Stats().LuaPID != 0 {
+		t.Fatal("idle worker")
+	}
+	fromCLI, err := c.HandleMenu(t.Context(), menuapi.Request{Method: "commands.invoke", Caller: command.CLI, Command: command.Request{ID: id, Args: map[string]any{"text": "中文"}}})
+	if err != nil || fromCLI.Outcome.Items[0].Title != "中文" || fromCLI.Outcome.Session != "" {
+		t.Fatal(fromCLI, err)
+	}
+	s = call(ExtensionAction{Op: "run", ID: id})
+	if s.Page != "invoke" {
+		t.Fatal(s.Page)
+	}
+	s = call(ExtensionAction{Op: "submit", Args: map[string]any{"text": "中文"}})
+	if s.Error != "" || s.Result.Type != "list" || s.Result.Items[0].Title != "中文" {
+		t.Fatal(s.Error, s.Result)
+	}
+	s = call(ExtensionAction{Op: "event", ItemID: "first", ActionID: "enter"})
+	if s.Error != "" || s.Result.Type != "form" {
+		t.Fatal(s.Error, s.Result)
+	}
+	s = call(ExtensionAction{Op: "event", ActionID: "send"})
+	if !strings.Contains(s.Error, "REQUIRES_INTERACTION") {
+		t.Fatalf("invalid accepted: %v", s.Error)
+	}
+	s = call(ExtensionAction{Op: "event", ActionID: "send", Args: map[string]any{"name": "测试值"}})
+	if s.Error != "" || s.Result.Text != "测试值" {
+		t.Fatal(s.Error, s.Result)
+	}
+	old := s.ID
+	if prev := call(ExtensionAction{Op: "back"}); prev.Result.Type != "form" {
+		t.Fatal(prev)
+	}
+	if err := c.DispatchSync(Action{Type: ActionExtension, Extension: ExtensionAction{Op: "event", Sheet: old}}); !errors.Is(err, command.ErrStale) {
+		t.Fatal("stale page", err)
+	}
+	if err := c.DispatchSync(Action{Type: ActionCloseModal}); err != nil {
+		t.Fatal(err)
+	}
+	vm := c.Snapshot()
+	if vm.Modal != ModalNone || vm.ExtensionSheet != nil || vm.ExtensionBusy || c.workers.Stats().LuaPID != 0 {
+		t.Fatal("orphan page")
+	}
+	// The CLI cannot forge an invocation of an action from a previous page.
+	_, err = c.HandleMenu(t.Context(), menuapi.Request{Method: "commands.invoke", Caller: command.CLI, Command: command.Request{ID: id, Session: old, ActionID: "send"}})
+	if !errors.Is(err, command.ErrDenied) {
+		t.Fatal(err)
+	}
+	call(ExtensionAction{Op: "manage", ID: m.ID})
+	call(ExtensionAction{Op: "change", Change: extension.Change{Operation: "disable"}})
+	if _, ok := c.Descriptor(id); ok {
+		t.Fatal("disabled command registered")
+	}
+	if c.Snapshot().Scope != model.ScopeAll {
+		t.Fatal("scope changed by plugin")
+	}
+}

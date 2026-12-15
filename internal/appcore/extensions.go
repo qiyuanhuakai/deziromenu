@@ -1,0 +1,423 @@
+package appcore
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/qiyuanhuakai/deziromenu/internal/capfs"
+	"github.com/qiyuanhuakai/deziromenu/internal/command"
+	"github.com/qiyuanhuakai/deziromenu/internal/extension"
+	"github.com/qiyuanhuakai/deziromenu/internal/model"
+)
+
+const (
+	ActionExtension ActionType = "extension"
+	ModalExtensions ModalKind  = "extensions"
+)
+
+// ExtensionSheet is a host-owned immutable page. Only the foreground command
+// retains arguments and navigation state. It is excluded from serialization.
+type ExtensionSheet struct {
+	Confirm     command.Choice
+	pending     *ExtensionAction
+	ID, Page    string
+	Plugin      extension.Installed
+	Descriptor  command.Descriptor
+	Code        string
+	Args        map[string]any
+	Result      command.Outcome
+	Error, Note string
+	parent      *ExtensionSheet
+	selected    map[string]any
+}
+type ExtensionAction struct {
+	Op, Sheet, ID, Code, Path string
+	Manifest                  extension.Manifest
+	Change                    extension.Change
+	Args                      map[string]any
+	ItemID, ActionID          string
+}
+type extensionReply struct {
+	seq  uint64
+	next *ExtensionSheet
+	note string
+}
+type extensionJob func(context.Context) (*ExtensionSheet, error)
+
+func (c *Core) loadExtensionsLocked() {
+	state := c.opts.Paths.StateDir
+	if c.opts.ElevatedHost {
+		state = ""
+	}
+	c.extensions = extension.Open(state, capfs.PrivatePaths(c.opts.Paths), c.workers)
+	c.vm.Extensions = c.extensions.Snapshot()
+}
+func (c *Core) cancelExtensionLocked() {
+	c.extSeq++
+	if c.extCancel != nil {
+		c.extCancel()
+		c.extCancel = nil
+	}
+	c.vm.ExtensionBusy = false
+}
+func (c *Core) closeExtensionsLocked() {
+	c.cancelExtensionLocked()
+	c.vm.ExtensionSheet = nil
+	if c.vm.Modal == ModalExtensions {
+		c.vm.Modal = ModalNone
+	}
+}
+func (c *Core) showExtensionLocked(s *ExtensionSheet) {
+	c.cancelExtensionLocked()
+	c.vm.Modal = ModalExtensions
+	if s.Page == "manage" || s.Page == "permissions" {
+		if current, ok := c.extensions.Snapshot().Find(s.Plugin.Manifest.ID); ok {
+			next := *s
+			next.Plugin = current
+			s = &next
+		} else {
+			s = &ExtensionSheet{Page: "list"}
+		}
+	}
+	if s.ID == "" {
+		s.ID = uuid.NewString()
+	}
+	if s.parent != nil && s.parent.ID == "" {
+		p := *s.parent
+		p.ID = uuid.NewString()
+		s.parent = &p
+	}
+	c.vm.ExtensionSheet = s
+}
+func (c *Core) extensionJobLocked(run extensionJob) {
+	c.cancelExtensionLocked()
+	seq := c.extSeq
+	ctx, cancel := context.WithTimeout(c.loopCtx, 8*time.Second)
+	c.extCancel = cancel
+	c.vm.ExtensionBusy = true
+	go func() {
+		defer cancel()
+		next, e := run(ctx)
+		c.emitInternal(internalEvent{kind: evExtension, extension: &extensionReply{seq: seq, next: next}, err: e})
+	}()
+}
+func extensionError(e error) string {
+	if e == nil {
+		return ""
+	}
+	if errors.Is(e, context.DeadlineExceeded) {
+		return "TIMEOUT"
+	}
+	if errors.Is(e, context.Canceled) {
+		return "CANCELLED"
+	}
+	for _, s := range []string{"PERMISSION_REQUIRED", "BUDGET_EXCEEDED", "INVALID_PACKAGE", "INVALID_MANIFEST", "EXTENSIONS_READ_ONLY", "UNSUPPORTED", "INVALID_ARGUMENT", "REQUIRES_INTERACTION", "TARGET_CHANGED", "LUA_SYNTAX", "LUA_ERROR", "LUA_HANDLER_MISSING", "WORKER_UNAVAILABLE", "INDEX_UNAVAILABLE", "LUA_RUNTIME", "PLUGIN_API_MISMATCH"} {
+		if strings.HasPrefix(e.Error(), s) {
+			if s == "LUA_SYNTAX" || s == "LUA_ERROR" || s == "INVALID_ARGUMENT" || s == "REQUIRES_INTERACTION" {
+				return string([]rune(e.Error())[:min(len([]rune(e.Error())), 512)])
+			}
+			return s
+		}
+	}
+	return "ERROR"
+}
+func (c *Core) finishExtensionLocked(r *extensionReply, err error) bool {
+	fresh := c.extensions.Snapshot()
+	changed := c.vm.Extensions != fresh
+	if changed {
+		c.vm.Extensions = fresh
+		c.rebuildCommandsLocked()
+		if c.vm.Surface == model.SurfaceSearch && !c.panelHidden && c.vm.RawQuery != "" {
+			c.recomputeQueryLocked()
+		}
+	}
+	if r == nil || r.seq != c.extSeq || c.vm.ExtensionSheet == nil || c.vm.Modal != ModalExtensions {
+		return changed
+	}
+	c.cancelExtensionLocked()
+	if err != nil {
+		s := *c.vm.ExtensionSheet
+		s.Error = extensionError(err)
+		s.Note = ""
+		if changed && s.Plugin.Manifest.ID != "" {
+			if i, ok := fresh.Find(s.Plugin.Manifest.ID); ok {
+				s = ExtensionSheet{Page: "manage", Plugin: i, Error: s.Error}
+			}
+		}
+		c.showExtensionLocked(&s)
+		return true
+	}
+	if r.next == nil {
+		c.closeExtensionsLocked()
+		return true
+	}
+	c.showExtensionLocked(r.next)
+	return true
+}
+func editor(man extension.Manifest, code string) *ExtensionSheet {
+	return &ExtensionSheet{Page: "edit", Code: code, Plugin: extension.Installed{Version: extension.Version{Manifest: man, User: true}}}
+}
+func (c *Core) extensionActionLocked(a ExtensionAction) error {
+	s := c.vm.ExtensionSheet
+	if a.Sheet != "" && (s == nil || s.ID != a.Sheet) {
+		return command.ErrStale
+	}
+	if a.Op == "back" {
+		if s != nil && s.parent != nil {
+			c.showExtensionLocked(s.parent)
+		} else {
+			c.closeExtensionsLocked()
+		}
+		return nil
+	}
+	if a.Op == "cancel" {
+		c.cancelExtensionLocked()
+		return nil
+	}
+	if c.vm.ExtensionBusy {
+		return command.ErrLimit
+	}
+	mgr := c.extensions
+	if c.opts.ElevatedHost {
+		c.showExtensionLocked(&ExtensionSheet{Page: "privileged"})
+		return command.ErrDenied
+	}
+	switch a.Op {
+	case "", "list":
+		c.showExtensionLocked(&ExtensionSheet{Page: "list"})
+		return nil
+	case "new":
+		n := editor(extension.NewScript(), extension.ExampleCode)
+		n.parent = &ExtensionSheet{Page: "list"}
+		c.showExtensionLocked(n)
+		return nil
+	case "import":
+		if s == nil || s.Page != "list" {
+			return command.ErrDenied
+		}
+		c.extensionJobLocked(func(ctx context.Context) (*ExtensionSheet, error) {
+			source, e := extension.ImportSource(a.Path)
+			if e != nil {
+				return nil, e
+			}
+			n := editor(extension.NewScript(), source)
+			n.parent = s
+			return n, nil
+		})
+		return nil
+	case "manage":
+		i, ok := mgr.Snapshot().Find(a.ID)
+		if !ok {
+			return command.ErrStale
+		}
+		c.showExtensionLocked(&ExtensionSheet{Page: "manage", Plugin: i, parent: &ExtensionSheet{Page: "list"}})
+		return nil
+	}
+	if s == nil || c.vm.Modal != ModalExtensions || a.Sheet == "" {
+		return command.ErrDenied
+	}
+	i := s.Plugin
+	switch a.Op {
+	case "edit":
+		if s.Page != "manage" || !i.User {
+			return command.ErrDenied
+		}
+		c.extensionJobLocked(func(ctx context.Context) (*ExtensionSheet, error) {
+			src, e := mgr.ReadScript(ctx, i)
+			if e != nil {
+				return nil, e
+			}
+			return &ExtensionSheet{Page: "edit", Plugin: i, Code: src, parent: s}, nil
+		})
+	case "check", "test", "save":
+		if s.Page != "edit" || !i.User || i.Manifest.ID != a.Manifest.ID {
+			return command.ErrDenied
+		}
+		c.extensionJobLocked(func(ctx context.Context) (*ExtensionSheet, error) {
+			p, e := extension.Script(a.Manifest, []byte(a.Code))
+			if e != nil {
+				return nil, e
+			}
+			result := *s
+			result.Error = ""
+			result.Note = ""
+			result.Result = command.Outcome{}
+			switch a.Op {
+			case "check":
+				if e = p.Validate(ctx, c.workers); e == nil {
+					result.Note = "ext.valid"
+				}
+			case "test":
+				result.Result, e = p.Test(ctx, c.workers, a.Args)
+				if e == nil {
+					result.Note = "ext.tested"
+				}
+			case "save":
+				if e = mgr.Install(ctx, p, i.Revision); e == nil {
+					return managePage(mgr, i.Manifest.ID, "ext.saved"), nil
+				}
+			}
+			return &result, e
+		})
+	case "remove_prompt", "permissions", "settings", "approve":
+		if s.Page != "manage" && s.Page != "permissions" {
+			return command.ErrDenied
+		}
+		next := &ExtensionSheet{Page: a.Op, Plugin: i, parent: s}
+		if a.Op == "approve" {
+			if !slices.Contains(i.Manifest.PermissionNames(), a.Change.Capability) {
+				return command.ErrDenied
+			}
+			next.Note = a.Change.Capability
+		}
+		c.showExtensionLocked(next)
+	case "change":
+		ch := a.Change
+		ch.ID = i.Manifest.ID
+		ch.Revision = i.Revision
+		switch ch.Operation {
+		case "enable", "disable", "rollback", "revoke":
+			if s.Page != "manage" && s.Page != "permissions" {
+				return command.ErrDenied
+			}
+		case "settings":
+			if s.Page != "settings" {
+				return command.ErrDenied
+			}
+		case "remove":
+			if s.Page != "remove_prompt" {
+				return command.ErrDenied
+			}
+		case "grant":
+			if s.Page != "approve" || ch.Capability != s.Note {
+				return command.ErrDenied
+			}
+		default:
+			return command.ErrInvalid
+		}
+		c.extensionJobLocked(func(ctx context.Context) (*ExtensionSheet, error) {
+			if e := mgr.Change(ctx, ch); e != nil {
+				return nil, e
+			}
+			if ch.Operation == "remove" {
+				return &ExtensionSheet{Page: "list"}, nil
+			}
+			return managePage(mgr, ch.ID, ""), nil
+		})
+	case "run":
+		if s.Page != "manage" {
+			return command.ErrDenied
+		}
+		d, ok := c.Descriptor(a.ID)
+		if !ok || !d.Visible(command.UI) || d.Revision != i.Revision {
+			return command.ErrStale
+		}
+		return c.openPluginLocked(d, command.Request{ID: d.ID, Revision: d.Revision, Caller: command.UI}, s)
+	case "submit", "event":
+		if s.Page != "invoke" && s.Page != "result" {
+			return command.ErrDenied
+		}
+		if (s.Page == "invoke") != (a.Op == "submit") {
+			return command.ErrDenied
+		}
+		if a.Op == "event" {
+			choice, err := extension.Choice(&s.Result, command.Request{Session: s.Result.Session, ItemID: a.ItemID, ActionID: a.ActionID, Caller: command.UI})
+			if err != nil {
+				return err
+			}
+			switch choice.Kind {
+			case "open.file", "open.url", "open.app", "clipboard.write_text":
+				c.showExtensionLocked(&ExtensionSheet{Plugin: s.Plugin, Page: "confirm_action", parent: s, Confirm: choice, pending: &a})
+				return nil
+			}
+		}
+		c.startPluginLocked(s, a)
+	case "accept_action":
+		if s.Page != "confirm_action" || s.parent == nil || s.pending == nil {
+			return command.ErrStale
+		}
+		c.startPluginLocked(s.parent, *s.pending)
+	default:
+		return command.ErrUnsupported
+	}
+	return nil
+}
+func managePage(mgr *extension.Manager, id, note string) *ExtensionSheet {
+	v, ok := mgr.Snapshot().Find(id)
+	if !ok {
+		return &ExtensionSheet{Page: "list"}
+	}
+	return &ExtensionSheet{Page: "manage", Plugin: v, Note: note, parent: &ExtensionSheet{Page: "list"}}
+}
+func (c *Core) openPluginLocked(d command.Descriptor, req command.Request, parent *ExtensionSheet) error {
+	i, _, ok := c.extensions.Snapshot().Lookup(d.ID)
+	if !ok || i.Revision != d.Revision || !d.Visible(command.UI) {
+		return command.ErrStale
+	}
+	c.cancelCommandLocked()
+	s := &ExtensionSheet{Page: "invoke", Plugin: i, Descriptor: d, Args: req.Args, parent: parent}
+	c.showExtensionLocked(s)
+	if len(d.Args) == 0 {
+		c.startPluginLocked(s, ExtensionAction{})
+	}
+	return nil
+}
+func (c *Core) startPluginLocked(s *ExtensionSheet, a ExtensionAction) {
+	loc := string(c.vm.ActiveLocale)
+	req := command.Request{ID: s.Descriptor.ID, Revision: s.Plugin.Revision, Caller: command.UI, Args: a.Args}
+	inv := extension.Invocation{Request: req, Language: loc, Selected: s.selected}
+	if s.Page == "result" {
+		inv.Page = &s.Result
+		inv.Session = s.Result.Session
+		inv.ItemID = a.ItemID
+		inv.ActionID = a.ActionID
+	}
+	c.extensionJobLocked(func(ctx context.Context) (*ExtensionSheet, error) {
+		out, e := c.runPlugin(ctx, inv)
+		if e != nil {
+			return nil, e
+		}
+		if out.Type == "executed" || out.Type == "notification" {
+			if out.Type == "notification" {
+				out.Type = "text"
+			} else {
+				return s.parent, nil
+			}
+		}
+		parent := s
+		if s.Page == "invoke" && len(s.Descriptor.Args) == 0 {
+			parent = s.parent
+		}
+		depth := 0
+		for v := parent; v != nil; v = v.parent {
+			depth++
+		}
+		if depth >= 12 {
+			return nil, command.ErrLimit
+		}
+		return &ExtensionSheet{Page: "result", Plugin: s.Plugin, Descriptor: s.Descriptor, Result: out, parent: parent, selected: s.selected}, nil
+	})
+}
+func (c *Core) externalPlugin(ctx context.Context, d command.Descriptor, r command.Request) (command.Outcome, error) {
+	if r.Caller != command.CLI && r.Caller != command.MCP {
+		return command.Outcome{}, command.ErrDenied
+	}
+	r.Revision = d.Revision
+	loc := ""
+	if snap := c.latestSnap.Load(); snap != nil {
+		loc = string(snap.ActiveLocale)
+	}
+	out, e := c.runPlugin(ctx, extension.Invocation{Request: r, Language: loc})
+	if e != nil {
+		return command.Outcome{}, e
+	}
+	if out.Type == "form" || out.Type == "actions" {
+		return command.Outcome{Type: "requires_interaction"}, nil
+	}
+	out.Session = ""
+	return out, nil
+}

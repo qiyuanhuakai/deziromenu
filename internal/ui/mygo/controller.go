@@ -76,11 +76,12 @@ type toastState struct {
 // LauncherUI owns all MyGo reactive UI state and renders DeziroMenu using authentic deziro-ui uikit + presets.
 // It ONLY talks to appcore.Core (ViewModel snapshots + Action dispatch) and desktop.DesktopPort.
 type LauncherUI struct {
-	libraryDraft *libraryDraft
-	fileDrag     atomic.Bool
-	core         *appcore.Core
-	hooks        HostHooks
-	textures     *TextureCache
+	extensionDraft *extensionDraft
+	libraryDraft   *libraryDraft
+	fileDrag       atomic.Bool
+	core           *appcore.Core
+	hooks          HostHooks
+	textures       *TextureCache
 
 	// Cached DeziroMenu squircle logo bitmap
 	logoBitmap *ui.Bitmap
@@ -1160,6 +1161,9 @@ func (l *LauncherUI) applySnapshotOnUI(snap appcore.ViewModel) {
 	}
 
 	cp := snap
+	if cp.Modal != appcore.ModalExtensions {
+		l.extensionDraft = nil
+	}
 	if cp.Modal != appcore.ModalLibrary {
 		l.libraryDraft = nil
 	}
@@ -1977,6 +1981,10 @@ func (l *LauncherUI) handleEscape() {
 	}
 	if snap.Config.Appearance.CompactSearch && snap.CompactExpanded && snap.ActiveView == appcore.ViewLauncher && snap.Modal == appcore.ModalNone && snap.Surface == model.SurfaceSearch {
 		l.core.Dispatch(appcore.Action{Type: appcore.ActionExpandSearch})
+		return
+	}
+	if snap.Modal == appcore.ModalExtensions && snap.ExtensionSheet != nil {
+		l.extensionOp(snap.ExtensionSheet, appcore.ExtensionAction{Op: "back"})
 		return
 	}
 	if snap.Modal == appcore.ModalLibrary && snap.LibrarySheet != nil && snap.LibrarySheet.Page != "list" {

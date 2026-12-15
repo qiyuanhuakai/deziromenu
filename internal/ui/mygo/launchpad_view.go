@@ -953,7 +953,7 @@ func (l *LauncherUI) renderFolderOverlay(c *ui.Context, uk uikit.Kit, mat Materi
 				style.Right(0),
 				style.Bottom(0),
 				style.Left(0),
-				style.Background(style.RGBA(9, 16, 30, 0.22)),
+				style.Background(mat.dialogBackdrop()),
 				style.Justify(style.Center),
 				style.Align(style.Center),
 				style.ZIndex(80),
@@ -967,7 +967,7 @@ func (l *LauncherUI) renderFolderOverlay(c *ui.Context, uk uikit.Kit, mat Materi
 			size := float32(max(30, min(54, vm.LaunchpadIconSize)))
 			cellH := size + float32(max(40, mat.Tokens.FontSize+26))
 			bodyH := min(float32(max(108, min(380, height-176))), float32((len(active.Apps)+cols-1)/cols)*(cellH+8))
-			card := ui.Column().Key("tablet-folder-card").
+			card := mat.dialogSurface(c).Key("tablet-folder-card").
 				Role(ui.RoleDialog).
 				Label(active.Folder.Name).
 				Style(
@@ -980,7 +980,7 @@ func (l *LauncherUI) renderFolderOverlay(c *ui.Context, uk uikit.Kit, mat Materi
 			})
 
 			card.Children(func() {
-				mat.overlayFace(card, palette, 20)
+
 				// Tablet Folder Top Bar: Clickable Title (inline rename!) + Size pills + Dissolve icon + single Close (×) icon!
 				ui.Row().Key("tablet-folder-header").
 					Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(8)).

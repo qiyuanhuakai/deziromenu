@@ -2,6 +2,9 @@ package mygoui
 
 import (
 	"bytes"
+	"encoding/json"
+	"fmt"
+	"maps"
 	"runtime"
 	"strings"
 	"sync"
@@ -116,11 +119,13 @@ const deziroFontStack = "Segoe UI Variable, Segoe UI, Microsoft YaHei UI, Noto S
 var (
 	compiledOnce   sync.Once
 	compiledThemes map[model.ThemeMaterial]controls.CompiledTheme
+	dialogThemes   map[model.ThemeMaterial]controls.CompiledTheme
 )
 
 func loadCompiledThemes() map[model.ThemeMaterial]controls.CompiledTheme {
 	compiledOnce.Do(func() {
 		compiledThemes = make(map[model.ThemeMaterial]controls.CompiledTheme, 4)
+		dialogThemes = make(map[model.ThemeMaterial]controls.CompiledTheme, 4)
 		mapping := map[model.ThemeMaterial]string{
 			model.MaterialFlat:        "macos",
 			model.MaterialLiquidGlass: "liquid-glass",
@@ -137,9 +142,42 @@ func loadCompiledThemes() map[model.ThemeMaterial]controls.CompiledTheme {
 				continue
 			}
 			compiledThemes[mat] = ct
+			if panel, err := compileDialogSurface(raw); err == nil {
+				dialogThemes[mat] = panel
+			}
 		}
 	})
 	return compiledThemes
+}
+
+// DialogWithClose fixes its width at 448 px. Editors, grids and the
+// extension browser need the same DeziroUI dialog recipe on a resizable
+// surface. Alias that recipe in a private copy of the built-in catalog.
+// DeziroUI still paints the fill, border, rounding, blur and shadow.
+func compileDialogSurface(raw []byte) (controls.CompiledTheme, error) {
+	var catalog map[string]any
+	if err := json.Unmarshal(raw, &catalog); err != nil {
+		return controls.CompiledTheme{}, err
+	}
+	modes, _ := catalog["modes"].(map[string]any)
+	for _, name := range []string{"light", "dark"} {
+		mode, _ := modes[name].(map[string]any)
+		book, _ := mode["recipes"].(map[string]any)
+		dialog, _ := book["dialog"].(map[string]any)
+		normal, _ := dialog["default"].(map[string]any)
+		if normal == nil {
+			return controls.CompiledTheme{}, fmt.Errorf("missing %s dialog", name)
+		}
+		// Unlike the built-in dialog, this surface has a custom heading.
+		paint := maps.Clone(normal)
+		delete(paint, "typography")
+		book["window"] = map[string]any{"default": paint}
+	}
+	data, err := json.Marshal(catalog)
+	if err != nil {
+		return controls.CompiledTheme{}, err
+	}
+	return controls.ReadCompiledTheme(bytes.NewReader(data))
 }
 
 // MaterialSpec holds resolved visual styling helpers for the active Deziro material × Light/Dark mode.
@@ -160,6 +198,7 @@ type MaterialSpec struct {
 	Hairline        style.Color
 	RowRadius       float32
 	GlassTint       style.Color
+	LowPerformance  bool
 	UseGlass        bool
 	UseFrostBlur    bool
 	SurfaceElevated style.BoxShadow
@@ -293,19 +332,23 @@ func BuildDeziroKitWithOpacityReader(prefs AppearancePrefs, systemDark bool, opa
 		kit = controls.NewKit(tokens, dark)
 	}
 	kit = kit.WithInterfaceFont(fontStack).WithSurfaceOpacity(opacityPct)
+	if prefs.LowPerformance {
+		kit = kit.WithOpaqueOverlays()
+	}
 	if prefs.Density == DensityCompact {
 		kit = kit.WithCompactControls()
 	}
 
 	spec := MaterialSpec{
-		Material:     resolvedMat,
-		RequestedMat: prefs.Material,
-		Dark:         dark,
-		Opacity:      opacity,
-		FontStack:    fontStack,
-		Tokens:       tokens,
-		Preset:       preset,
-		RowRadius:    10,
+		Material:       resolvedMat,
+		LowPerformance: prefs.LowPerformance,
+		RequestedMat:   prefs.Material,
+		Dark:           dark,
+		Opacity:        opacity,
+		FontStack:      fontStack,
+		Tokens:         tokens,
+		Preset:         preset,
+		RowRadius:      10,
 	}
 
 	// Row surface opacity keeps cards legible even near 0% window backdrop opacity
@@ -489,19 +532,6 @@ func ApplyMaterialPalette(pal *ui.Theme, mat MaterialSpec) {
 			pal.SurfacePressed = style.RGBA(232, 238, 248, 0.92)
 		}
 	}
-}
-
-// Text and icons underneath a dialog must not be readable through it.
-// A stronger tint substitutes for blur when reduced effects are enabled.
-func (m MaterialSpec) OverlayCardBg() style.Color {
-	if m.Material == model.MaterialFlat {
-		return m.CanvasBase.Alpha(1)
-	}
-	alpha := float32(.81 + .13*max(0, min(1, m.Opacity)))
-	if !m.UseGlass && !m.UseFrostBlur {
-		alpha = max(alpha, .94)
-	}
-	return m.CanvasBase.Alpha(alpha)
 }
 
 type SemanticColors struct {

@@ -39,27 +39,27 @@ func (l *LauncherUI) renderModals(c *ui.Context, uk uikit.Kit, kit controls.Kit,
 	case appcore.ModalLibrary:
 		l.libraryDialog(c, uk, loc, openSig, vm)
 	case appcore.ModalOpenFiles:
-		l.confirmation(c, openSig, uikit.ConfirmationOptions{DialogViewOptions: uikit.DialogViewOptions{Title: loc.T("files.open"), CloseLabel: loc.T("nav.close"), Layout: uikit.ConfirmationDialog},
+		kit.Confirmation(c, openSig, controls.ConfirmationOptions{DialogOptions: controls.DialogOptions{Title: loc.T("files.open")}, CloseLabel: loc.T("nav.close"),
 			Message: loc.Tf("files.confirm", len(vm.SelectedFiles)), CancelLabel: loc.T("modal.cancel"), ConfirmLabel: loc.T("action.open"),
-			Confirm: func() { l.core.Dispatch(appcore.Action{Type: appcore.ActionConfirmOpenFiles}) }})
+			OnConfirm: func() { l.core.Dispatch(appcore.Action{Type: appcore.ActionConfirmOpenFiles}) }})
 	case appcore.ModalFolderTools:
 		l.folderDialog(c, uk, loc, openSig, vm)
 	case appcore.ModalAddSource:
 		l.sourceDialog(c, uk, loc, openSig, vm)
 	case appcore.ModalRemoveApp:
 		if app := vm.EditingApp; app != nil && app.SourceKind == model.AppSourceManual {
-			l.confirmation(c, openSig, uikit.ConfirmationOptions{
-				DialogViewOptions: uikit.DialogViewOptions{Title: loc.T("manual.remove"), CloseLabel: loc.T("nav.close"), Layout: uikit.ConfirmationDialog},
-				Message:           loc.Tf("manual.prompt", app.DisplayName), CancelLabel: loc.T("modal.cancel"), ConfirmLabel: loc.T("manual.confirm"),
-				Confirm: func() { l.core.Dispatch(appcore.Action{Type: appcore.ActionDeleteManualApp, AppID: app.AppID}) },
+			kit.Confirmation(c, openSig, controls.ConfirmationOptions{
+				DialogOptions: controls.DialogOptions{Title: loc.T("manual.remove")}, CloseLabel: loc.T("nav.close"),
+				Message: loc.Tf("manual.prompt", app.DisplayName), CancelLabel: loc.T("modal.cancel"), ConfirmLabel: loc.T("manual.confirm"),
+				OnConfirm: func() { l.core.Dispatch(appcore.Action{Type: appcore.ActionDeleteManualApp, AppID: app.AppID}) },
 			})
 		}
 	case appcore.ModalNTFSConsent:
-		l.confirmation(c, openSig, uikit.ConfirmationOptions{
-			DialogViewOptions: uikit.DialogViewOptions{Title: loc.T("ntfs.consent.title"), CloseLabel: loc.T("nav.close"), Layout: uikit.ConfirmationDialog},
-			Message:           loc.T("ntfs.consent.message"),
-			CancelLabel:       loc.T("ntfs.consent.no"), ConfirmLabel: loc.T("ntfs.consent.yes"),
-			Confirm: func() { l.core.Dispatch(appcore.Action{Type: appcore.ActionConfirmNTFS}) },
+		kit.Confirmation(c, openSig, controls.ConfirmationOptions{
+			DialogOptions: controls.DialogOptions{Title: loc.T("ntfs.consent.title")}, CloseLabel: loc.T("nav.close"),
+			Message:     loc.T("ntfs.consent.message"),
+			CancelLabel: loc.T("ntfs.consent.no"), ConfirmLabel: loc.T("ntfs.consent.yes"),
+			OnConfirm: func() { l.core.Dispatch(appcore.Action{Type: appcore.ActionConfirmNTFS}) },
 		})
 
 	case appcore.ModalAddApp, appcore.ModalEditApp:
@@ -102,8 +102,6 @@ func (l *LauncherUI) renderModals(c *ui.Context, uk uikit.Kit, kit controls.Kit,
 			l.renderContentSetupModal(c, uk, sem, loc)
 		}, nil)
 	}
-	_ = kit
-	_ = mat
 }
 
 func renderUIKitLabeledTextField(c *ui.Context, uk uikit.Kit, value *ui.Signal[string], label, placeholder string) {
@@ -336,7 +334,7 @@ func (l *LauncherUI) renderAliasModal(c *ui.Context, uk uikit.Kit, kit controls.
 	if !l.aliasModalOpen.Get() {
 		return
 	}
-	l.editorPanel(c, l.aliasModalOpen, uikit.DialogViewOptions{
+	uk.DialogView(c, l.aliasModalOpen, uikit.DialogViewOptions{
 		Title:      loc.T("modal.alias.title"),
 		CloseLabel: loc.T("nav.close"),
 		Layout:     uikit.EditorDialog,

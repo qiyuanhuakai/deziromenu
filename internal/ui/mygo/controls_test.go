@@ -68,31 +68,43 @@ func TestLiquidGlassControlsRetainTintAndGeometry(t *testing.T) {
 	}
 }
 
-func TestOverlayFollowsMaterialOpacityAndPerformance(t *testing.T) {
+func TestResizableDialogsUseDeziroUIRecipe(t *testing.T) {
+	loadCompiledThemes()
 	for _, mat := range []model.ThemeMaterial{model.MaterialLiquidGlass, model.MaterialAcrylic, model.MaterialMica, model.MaterialFlat} {
-		for _, scheme := range []model.ColorScheme{model.ColorSchemeLight, model.ColorSchemeDark} {
-			prefs := AppearancePrefs{Material: mat, ThemeMode: scheme, FontSize: 16, OpacitySet: true}
-			_, m := BuildMaterialKit(prefs, false)
-			tint := m.OverlayCardBg()
-			if mat == model.MaterialFlat {
-				if tint.A != 255 {
-					t.Fatal("flat overlay must remain opaque")
+		for _, mode := range []string{"light", "dark"} {
+			if _, err := dialogThemes[mat].Kit(mode); err != nil {
+				t.Fatalf("missing dialog theme %s/%s: %v", mat, mode, err)
+			}
+			for _, low := range []bool{false, true} {
+				prefs := AppearancePrefs{Material: mat, ThemeMode: model.ColorScheme(mode), FontSize: 16, OpacitySet: true, LowPerformance: low}
+				uk, _, m := BuildDeziroKit(prefs, false)
+				if m.LowPerformance != low || low && (m.UseGlass || m.UseFrostBlur) {
+					t.Fatal("low performance dialog")
 				}
-				continue
-			}
-			if tint.A < 170 || tint.A >= 255 {
-				t.Fatalf("unreadable or opaque %s overlay: %v", mat, tint)
-			}
-			if m.UseGlass || m.UseFrostBlur {
-				m.Opacity = 1
-				if m.OverlayCardBg().A <= tint.A {
-					t.Fatal("panel tint did not track opacity")
+				tt := ui.NewTester(func() {
+					c := ui.Current()
+					uk.Apply(c)
+					ui.Row().Style(style.Width(400)).Children(func() {
+						for _, rgb := range []string{"#ee2000", "#0020ee"} {
+							ui.Box().Style(style.Background(style.Hex(rgb)), style.Width(200), style.Height(100)).Children(func() {
+								m.dialogSurface(c).Style(style.Width(200), style.Height(100))
+							})
+						}
+					})
+				}, 400, 100)
+				tt.Frame()
+				im := tt.Image()
+				a, b := im.RGBAAt(100, 50), im.RGBAAt(300, 50)
+				tt.Close()
+				if low && a != b {
+					t.Fatalf("%s/%s reduced transparency leaked background: %v %v", mat, mode, a, b)
 				}
-			}
-			prefs.LowPerformance = true
-			_, low := BuildMaterialKit(prefs, false)
-			if low.UseGlass || low.UseFrostBlur || low.OverlayCardBg().A < tint.A {
-				t.Fatal("low performance overlay")
+				if !low && mat == model.MaterialLiquidGlass && (a.R <= b.R+15 || b.B <= a.B+15) {
+					t.Fatalf("missing glass tint %s: %v %v", mode, a, b)
+				}
+				if m.Dark && a.G > 110 || !m.Dark && a.G < 130 {
+					t.Fatalf("wrong dialog palette %s/%s: %v", mat, mode, a)
+				}
 			}
 		}
 	}

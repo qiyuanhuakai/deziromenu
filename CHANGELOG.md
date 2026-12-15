@@ -2,6 +2,16 @@
 
 All notable changes to DeziroMenu are documented in this file.
 
+## [0.2.0-rc.4] - 2026-12-16
+
+[Fourth release candidate](docs/preview/rc.4.md). The stable channel remains on v0.1.10.
+
+- Browse the launchpad, folders, search results and Favorites with the arrow keys. Space opens the DeziroUI viewer and closes it again. Text input preserves multi-word queries and IME composition.
+- Favorites uses the settings sidebar and search list. Dialogs inherit the selected theme and editors respect the configured type size. Keep settings controls mounted and reuse the save timer during a slider drag.
+- Preview application details, folder entries, document text, source files, image thumbnails and ZIP names. The bundled Full Preview example delegates to the host viewer without requesting file access.
+- Keep usable NTFS snapshots searchable while recovering from a gap in the USN journal. Show progress and surface real failures, including a blocked index replacement. Avoid concurrent access to mutable recovery counters during searches.
+- Clear keyboard focus on hidden Windows panels so a caret timer stops waking the UI. Preserve the existing memory and search service policies.
+
 ## [0.2.0-rc.3] - 2026-12-15
 
 [Third release candidate](docs/preview/rc.3.md). The stable channel remains on v0.1.10.

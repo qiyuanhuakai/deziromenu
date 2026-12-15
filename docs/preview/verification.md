@@ -12,7 +12,8 @@
 | Beta | 冻结功能和权限，复测升级、收藏保存、索引回退与资源回收 | [Beta.4](beta.4.md) · [构建](https://github.com/qiyuanhuakai/deziromenu/actions/runs/49524418294) |
 | RC | 升级自 v0.1.10 或 Beta.4，复验签名、安装内容和多选文件拖放 | [RC.1](rc.1.md) · [构建](https://github.com/qiyuanhuakai/deziromenu/actions/runs/49532165710) |
 | RC | 升级自 v0.1.10 或 RC.1，复验启动台间距、收藏、命令、主题和创建指南 | [RC.2](rc.2.md) · [构建](https://github.com/qiyuanhuakai/deziromenu/actions/runs/49557429349) |
-| RC | 升级自 v0.1.10 或 RC.2，复验 Windows 主进程静置和重新唤起 | [RC.3](rc.3.md) · [标签构建](https://github.com/qiyuanhuakai/deziromenu/actions/workflows/ci.yml?query=branch%3Av0.2.0-rc.3) |
+| RC | 升级自 v0.1.10 或 RC.2，复验 Windows 主进程静置和重新唤起 | [RC.3](rc.3.md) · [构建](https://github.com/qiyuanhuakai/deziromenu/actions/runs/49567753076) |
+| RC | 升级自 v0.1.10 或 RC.3，复验索引恢复、键盘预览、收藏和主题 | [RC.4](rc.4.md) · [标签构建](https://github.com/qiyuanhuakai/deziromenu/actions/workflows/ci.yml?query=branch%3Av0.2.0-rc.4) |
 
 ## 如何阅读
 
@@ -169,3 +170,13 @@
 - **两次缺页的区别**　在独立测试进程中用 Windows 的 [GetWsChangesEx](https://learn.microsoft.com/windows/win32/api/psapi/nf-psapi-getwschangesex) 记录触发缺页的指令所属模块。RC.2 关闭引擎时，两分钟峰值中捕获的 1,502 条记录里有 1,482 条来自主程序，多处位于 Go 的 `spanSet.reset`、`tryDeferToSpanScan` 和 `scanblock`。峰值有丢样，不能据此推算所有缺页的比例。RC.3 在启动约 300 秒后仍有一次较小波动。只在后台启动、打开后隐藏、接入搜索并常驻任务栏这三组都能观察到，捕获的指令集中在 Windows 库。后两组的私有驻留在这段时间各增加约 0.7 MiB。单靠缺页无法判断是否发生了跨进程通信。
 - **回收边界**　只对 Windows 主窗口进程执行。按原策略清理一次后，用 Go 管理的内存加 8 到 16 MiB 余量作为临时软上限，受原有上限约束。发生内存压力仍会自动回收。唤起、还原或退出时恢复原有设置。高级档关闭「隐藏后主动裁剪工作集」时不进入该策略。Windows 仍可能重新载入系统库，工作集总量包含共享页，和私有驻留不同。
 - **回归**　`TestHiddenLimit`、`TestIdleHeapResumeAndReopenDuringCollection`、`TestIdleHeapPreservesExplicitRuntimeSettings` 和 `TestIdleHeapStillCollectsOnAllocationPressure` 检查重复隐藏、重新打开、退出、内存压力和自定义上限。另在独立桌面连做 8 轮快速开关，再在隐藏时执行 36 次版本命令。分档复测方法见 [Windows 启动台静置复测](../../tests/release/README.md#windows-启动台静置复测)。本次数据不代表长期整盘 NTFS 负载或多显示器实机结果。
+
+### [RC.4 候选版](rc.4.md)
+
+- **版本与升级**　Windows 资源版本 `0.2.0.40004`，DEB 和 RPM 使用 `0.2.0~rc.4`，Arch 使用 `0.2.0rc4`。升级来源为 v0.1.10 和 RC.3。配置和索引格式不变。
+- **NTFS 日志恢复**　`TestDeziroMenuRecovery` 在临时目录建立映射索引，用模拟卷推进日志起点，验证旧索引仍可搜、恢复成功后能搜到新内容。注入写入失败并在 Windows 上实际占用旧索引文件，验证替换失败后旧索引可重新打开，状态显示错误。`TestIndexingNTFSSnapshotRecovery` 和 `TestPublishedVolumeRecovery` 验证恢复进度、旧条数与错误提示。另在 Windows 对服务运行带并发检测的 `TestDeziroMenuActiveSearchSnapshot`，在写入状态的同时查询。没有重置真实系统卷的 USN 日志。
+- **光标与内存**　独立 Windows 桌面中，隐藏窗口后原先约每 530 毫秒会收到一次光标计时消息。释放隐藏窗口持有的键盘焦点后，26 秒观察期间这组消息从 52 至 53 次减少至 0 次。`TestReleaseHiddenFocus` 检查隐藏与重新聚焦。不会因此停止全局快捷键或搜索进程。系统仍可能重新载入共享页。
+- **键盘和焦点**　`TestLaunchpadKeyboardViewer`、`TestGridNavigationAcrossSpansAndPages`、`TestFolderKeyboardViewer`、`TestSearchKeyboardViewer`、`TestFavoriteKeyboardViewer` 检查选中项、跨页、文件夹、关闭后原位置和工具栏。`TestViewerTextInputAndIME` 检查输入法、空格、快速输入和关闭预览后继续打字。分别覆盖 Windows 按键后收到字符和 GTK 输入法直接提交文字的情况。
+- **预览边界**　`TestIsolatedPreview` 检查文本、文档提取、图片尺寸、压缩包目录、加密与损坏文件。`TestFavoritePreviewUsesSavedRevisionAndHonorsPrivacy` 检查条目修订和私密内容。`TestNativePreviewerIsDeclarative` 验证宿主预览不能调用 Lua。使用 RC.3 内置插件原件做更新演练，确认需要批准替换，更新后旧授权清除、旧入口失效且保留回滚版本。
+- **主题与收藏**　`TestResizableDialogsUseDeziroUIRecipe` 检查明暗主题、液态玻璃、云母、亚克力和低性能模式。收藏复用设置侧栏、搜索框和虚拟列表行。`TestFavoritesGuidedCreationAndPin` 检查创建、固定、编辑与保留筛选内容。Linux X11 独立桌面另测 760 × 540、22 像素字号和中英文界面。实机透明度受桌面合成器影响。
+- **滑杆交互**　Linux amd64 的并发检查中，原来的 `TestSlidersRapidDragNoFreeze` 曾两次超过 50 毫秒。改用固定标签、独立数值和每次拖动一个计时器后，在同一容器环境分别运行 18 轮计时测试。每轮模拟 100 次连续调整，原实现用时 23.3 至 33.3 毫秒，新实现用时 15.1 至 20.6 毫秒。此项衡量状态更新耗时，不含屏幕合成。`TestSliderSavesFinalValueAndStopsOnClose` 通过模拟时间验证各自的最终值和退出取消。

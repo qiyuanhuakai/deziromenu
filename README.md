@@ -6,7 +6,9 @@ Windows 11 和 Linux 上的原生启动台、文件名与正文搜索。支持 a
 
 ## v0.2.0 候选版
 
-[下载 v0.2.0-rc.2](https://github.com/qiyuanhuakai/deziromenu/releases/tag/v0.2.0-rc.2) · [候选版说明](docs/preview/rc.2.md) · [各平台验收记录](docs/preview/verification.md) · [升级验证步骤](tests/release/README.md)
+[下载 v0.2.0-rc.3](https://github.com/qiyuanhuakai/deziromenu/releases/tag/v0.2.0-rc.3) · [候选版说明](docs/preview/rc.3.md) · [各平台验收记录](docs/preview/verification.md) · [升级验证步骤](tests/release/README.md)
+
+本版减少 Windows 启动台隐藏几分钟后重新占用的物理内存。打开面板后立即恢复常规回收策略。复测方法见 [Windows 静置检查](tests/release/README.md#windows-启动台静置复测)。
 
 顶栏可切换「搜索」「启动台」「收藏」「命令」。在综合搜索输入 `>` 也能查找命令。按 Ctrl+K 打开当前结果的操作菜单。选择「紧凑搜索」会立即收起面板，按 ↓ 或点击右侧箭头展开。详情见 [命令指南](docs/commands.md) 和 [预览升级与权限边界](docs/adr/008-command-service-and-release.md)。预览是自愿安装，v0.1.10 用户首次加入需要手动下载并核实完整标签对应的构建证明。关闭预览通道不会自动降级。若 GitHub 限制请求，请在设置中提示的本地时间后重试。应用运行期间请避免替换配置文件，恢复备份前先退出。
 

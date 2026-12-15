@@ -2,6 +2,14 @@
 
 All notable changes to DeziroMenu are documented in this file.
 
+## [0.2.0-rc.3] - 2026-12-15
+
+[Third release candidate](docs/preview/rc.3.md). The stable channel remains on v0.1.10.
+
+- On Windows, an idle garbage collection could bring thousands of pages back into the launcher's working set about two minutes after hiding it. A hidden panel now collects in response to memory use after its normal cleanup. Opening the panel restores the previous settings.
+- The change follows the existing working-set setting. It leaves the search service, index format, Linux memory policy and user configuration unchanged.
+- Added a read-only Windows sampler and tests for quick reopen, repeated requests, memory pressure and restoration of custom runtime settings.
+
 ## [0.2.0-rc.2] - 2026-12-15
 
 [Second release candidate](docs/preview/rc.2.md). The stable channel remains on v0.1.10.

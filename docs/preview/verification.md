@@ -11,7 +11,8 @@
 | E5、E6 | CLI、MCP、选择器、手动导入书签、目录工具、诊断和安装升级 | [Alpha.11](alpha.11.md) · [构建](https://github.com/qiyuanhuakai/deziromenu/actions/runs/49508605458) |
 | Beta | 冻结功能和权限，复测升级、收藏保存、索引回退与资源回收 | [Beta.4](beta.4.md) · [构建](https://github.com/qiyuanhuakai/deziromenu/actions/runs/49524418294) |
 | RC | 升级自 v0.1.10 或 Beta.4，复验签名、安装内容和多选文件拖放 | [RC.1](rc.1.md) · [构建](https://github.com/qiyuanhuakai/deziromenu/actions/runs/49532165710) |
-| RC | 升级自 v0.1.10 或 RC.1，复验启动台间距、收藏、命令、主题和创建指南 | [RC.2](rc.2.md) · [标签构建](https://github.com/qiyuanhuakai/deziromenu/actions/workflows/ci.yml?query=branch%3Av0.2.0-rc.2) |
+| RC | 升级自 v0.1.10 或 RC.1，复验启动台间距、收藏、命令、主题和创建指南 | [RC.2](rc.2.md) · [构建](https://github.com/qiyuanhuakai/deziromenu/actions/runs/49557429349) |
+| RC | 升级自 v0.1.10 或 RC.2，复验 Windows 主进程静置和重新唤起 | [RC.3](rc.3.md) · [标签构建](https://github.com/qiyuanhuakai/deziromenu/actions/workflows/ci.yml?query=branch%3Av0.2.0-rc.3) |
 
 ## 如何阅读
 
@@ -158,3 +159,13 @@
 - **交互**　`TestPrimaryTabsCommandInputAndLayout` 实际点击顶栏、星标、更多菜单与展开箭头，验证保存、取消、逐字输入及恢复搜索。保存后星标和菜单都应显示「编辑收藏」，按 Esc 只关闭菜单。独立桌面另做 10 轮切换，每次收起都为 1382 × 114 像素，展开为 1382 × 960。一次初始窗口宽度为 1381 像素，首次切换后差异没有累积。`TestLibraryFavoriteAndRelocation` 检查收藏时保留当前查询和选中项，原文件被替换时需重新定位。`TestFavoriteCommandKeepsOneRowAndRoute` 检查原命令和同名收藏合并显示，关键词仍指向收藏。
 - **创建与权限**　`TestFavoritesGuidedCreationAndPin` 从指南填入链接和片段、固定、按关键词查找并展开预览。`TestPluginGuideAndBuiltinsThroughControls` 覆盖创建示例项目与内置插件的审查、安装和启用。`TestLiquidGlassControlsRetainTintAndGeometry` 在浅色和深色下分别用 11、16、22 号字、两种已知背景检查按钮像素、尺寸及禁用状态。`TestHistoryActionColumnTracksLocalizedLabels` 以中文、英文和世界语检查操作列宽度、窄窗口换行和无痕开关。
 - **桌面验证**　在临时用户数据目录运行 Windows amd64 原生程序及 Ubuntu 24.04 amd64 容器里的 X11 和嵌套 Weston。图形流程包括设置、权限、内置插件、收藏、预览、书签、脚本与目录跳转。该环境无法代替实际桌面上的多显示器、输入法和 ARM64 硬件测试。
+
+### [RC.3 候选版](rc.3.md)
+
+- **版本与升级**　Windows 资源版本 `0.2.0.40003`，DEB 和 RPM 使用 `0.2.0~rc.3`，Arch 使用 `0.2.0rc3`。升级来源为 v0.1.10 和 RC.2。沿用 RC.2 的收藏、权限和索引格式。
+- **定位**　在 Windows amd64 独立桌面，用临时用户目录启动、唤起再隐藏启动台。RC.2 安装包即使带 `--no-daemon` 也能复现，隐藏后第 121 秒，私有驻留从 3.06 MiB 增至 16.27 MiB。内存回涨与 Go 1.27.5 的定时回收相符，`GODEBUG=gctrace=1` 记录的空闲回收时刻与缺页峰值一致。当时私有提交量变化很小，进程没有成比例的文件读取。缺页计数包含软缺页。
+- **有搜索服务的对照**　在同一机器使用高级档、15 秒引擎清理延迟、保留工作进程、启用任务栏常驻和隐藏后裁剪。普通目录中放入 24 个临时文件，确认按文件名和正文均能搜索，隐藏后再写入一个。关闭诊断日志，分别比较 RC.2 安装包与应用本次修复后的本地构建。RC.2 主进程相邻两次采样中，私有驻留从 5.29 MiB 升到 19.91 MiB，增加 3,986 次缺页，进程读写字节没有增加。修复版在对应时段约 5 MiB。实际数字随应用数量、系统组件、时间和桌面配置而异。
+- **较长静置**　另一轮开启回收日志，按高级档隐藏并等待引擎清理，接着观察 950 秒。结束时主进程私有驻留 6.69 MiB，总工作集 17.06 MiB，观察期间该进程的读取和写入字节增量均为零。日志中下一次定时回收出现在唤起时。SeekFS 在结束时私有驻留 4.39 MiB。两次搜索由独立命令行发起，原进程返回已有文件和新增文件共用 156 毫秒。该轮使用相同的 24 个临时文件，没有打开任务栏常驻。
+- **两次缺页的区别**　在独立测试进程中用 Windows 的 [GetWsChangesEx](https://learn.microsoft.com/windows/win32/api/psapi/nf-psapi-getwschangesex) 记录触发缺页的指令所属模块。RC.2 关闭引擎时，两分钟峰值中捕获的 1,502 条记录里有 1,482 条来自主程序，多处位于 Go 的 `spanSet.reset`、`tryDeferToSpanScan` 和 `scanblock`。峰值有丢样，不能据此推算所有缺页的比例。RC.3 在启动约 300 秒后仍有一次较小波动。只在后台启动、打开后隐藏、接入搜索并常驻任务栏这三组都能观察到，捕获的指令集中在 Windows 库。后两组的私有驻留在这段时间各增加约 0.7 MiB。单靠缺页无法判断是否发生了跨进程通信。
+- **回收边界**　只对 Windows 主窗口进程执行。按原策略清理一次后，用 Go 管理的内存加 8 到 16 MiB 余量作为临时软上限，受原有上限约束。发生内存压力仍会自动回收。唤起、还原或退出时恢复原有设置。高级档关闭「隐藏后主动裁剪工作集」时不进入该策略。Windows 仍可能重新载入系统库，工作集总量包含共享页，和私有驻留不同。
+- **回归**　`TestHiddenLimit`、`TestIdleHeapResumeAndReopenDuringCollection`、`TestIdleHeapPreservesExplicitRuntimeSettings` 和 `TestIdleHeapStillCollectsOnAllocationPressure` 检查重复隐藏、重新打开、退出、内存压力和自定义上限。另在独立桌面连做 8 轮快速开关，再在隐藏时执行 36 次版本命令。分档复测方法见 [Windows 启动台静置复测](../../tests/release/README.md#windows-启动台静置复测)。本次数据不代表长期整盘 NTFS 负载或多显示器实机结果。

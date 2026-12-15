@@ -45,7 +45,8 @@ $version = Read-Host '版本号（不含 v）'
 $file = "deziromenu-$version-windows-amd64-setup.exe"
 $bundle = "deziromenu-$version.sigstore.json"
 foreach ($asset in @('SHA256SUMS.txt', $file)) {
-    gh attestation verify $asset --repo qiyuanhuakai/deziromenu --source-ref "refs/tags/v$version" --bundle $bundle
+    gh attestation verify $asset --repo qiyuanhuakai/deziromenu --source-ref "refs/tags/v$version" `
+        --signer-workflow qiyuanhuakai/deziromenu/.github/workflows/ci.yml --deny-self-hosted-runners --bundle $bundle
     if ($LASTEXITCODE) { throw "构建证明验证失败 $asset" }
 }
 $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
@@ -73,7 +74,27 @@ GitHub Actions 的 `v*` 标签构建要求标签匹配版本，签署全部发�
 
 ## Linux
 
-需要 GTK 4.14 以上。Debian、Ubuntu 和 Linux Mint 可选择 `amd64` 或 `arm64` 的 deb。安装后提供 `deziromenu`、`deziromenuctl`、`deziromenud`、正文提取进程 `deziromenu-extractor` 和预览及脚本进程 `deziromenu-worker`。使用已下载的包时，先核对构建证明和摘要，再由系统包管理器安装。以下命令适用于从源码构建的场景。
+需要 GTK 4.14 以上。Debian、Ubuntu 和 Linux Mint 可选择 `amd64` 或 `arm64` 的 deb。安装后提供 `deziromenu`、`deziromenuctl`、`deziromenud`、正文提取进程 `deziromenu-extractor` 和预览及脚本进程 `deziromenu-worker`。使用发布包时，先下载对应的安装包、`SHA256SUMS.txt` 和 `deziromenu-<版本>.sigstore.json` 到同一目录。
+
+下面以 amd64 的 DEB 为例。在该目录运行，按提示输入不含 `v` 的完整版本号。其他架构、RPM 或 Arch 配方请把 `file` 改成发布页中对应的完整文件名。需要 GitHub CLI 和 `sha256sum`。验证失败时请停止安装。
+
+```sh
+(
+  set -eu
+  printf '版本号（不含 v） '
+  read -r version
+  file="deziromenu_${version}_amd64.deb"
+  repo=qiyuanhuakai/deziromenu
+  for asset in SHA256SUMS.txt "$file"; do
+    gh attestation verify "$asset" --repo "$repo" --source-ref "refs/tags/v$version" \
+      --signer-workflow "$repo/.github/workflows/ci.yml" --deny-self-hosted-runners \
+      --bundle "deziromenu-$version.sigstore.json"
+  done
+  awk -v file="$file" '$2 == file {print}' SHA256SUMS.txt | sha256sum -c -
+)
+```
+
+确认所选文件校验通过后再用系统包管理器安装。需要从源码自行构建 DEB 时，在仓库根目录执行以下命令。
 
 ```sh
 ARCH=amd64 bash packaging/linux/build-deb.sh

@@ -9,11 +9,13 @@
 | E3 | 快捷链接、片段、模板和显式插入 | [Alpha.3](alpha.3.md) · [构建](https://github.com/qiyuanhuakai/deziromenu/actions/runs/49472365810) |
 | E4 | MoeLua、原生界面、插件、权限和工作进程 | [Alpha.5](alpha.5.md) · [构建](https://github.com/qiyuanhuakai/deziromenu/actions/runs/49480207903) |
 | E5、E6 | CLI、MCP、选择器、手动导入书签、目录工具、诊断和安装升级 | [Alpha.11](alpha.11.md) · [构建](https://github.com/qiyuanhuakai/deziromenu/actions/runs/49508605458) |
+| Beta | 冻结功能和权限，复测升级、收藏保存、索引回退与资源回收 | [Beta.4](beta.4.md) · [构建](https://github.com/qiyuanhuakai/deziromenu/actions/runs/49524418294) |
+| RC | 升级自 v0.1.10 或 Beta.4，复验签名、安装内容和多选文件拖放 | [RC.1](rc.1.md) · [标签构建](https://github.com/qiyuanhuakai/deziromenu/actions/workflows/ci.yml?query=branch%3Av0.2.0-rc.1) |
 
 ## 如何阅读
 
 - 表中的“两端”表示 Windows amd64 和 Ubuntu 24.04 容器 amd64 上的自动测试。代码列的包名相对于 `internal/`，单元测试使用真实函数名。桌面流程见 [workflow](../../tests/desktop/workflow/main.go)，安装和升级步骤见[分发测试](../../tests/release/README.md)。
-- Windows 使用原生 Go 1.27.5 构建、独立桌面及 GitHub 托管测试机。实际安装、卸载、剪贴板与 Win32 文本框只在临时测试机操作。高权限宿主拒绝运行脚本，成功执行路径另在普通权限桌面验证。
+- Windows 使用原生 Go 1.27.5 构建、独立桌面及 GitHub 托管测试机。实际安装、卸载、剪贴板、OLE 拖放与 Win32 文本框只在临时测试机操作。高权限宿主拒绝运行脚本，成功执行路径另在普通权限桌面验证。
 - Windows 任务栏单独启用 `DEZIROMENU_DESKTOP_TEST=1` 运行，只向临时测试按钮发送消息。主屏测试依次核对左、中、右和自定位置，避开现有控件并移除测试按钮。MCP 的普通权限联动另通过 `DEZIROMENU_TEST_BIN` 指向打包目录。
 - Linux 使用 [Docker 测试镜像](../../tests/docker/Dockerfile.linux-test)，在容器文件系统中以非 root 用户、隔离 HOME 和 XDG 目录运行。全量测试包含第二 UID、Xvfb 和独立 D-Bus、Weston headless、带输入席位的嵌套 Weston。测试阶段禁用外网。X11 和 Wayland 分别保留窗口截图与退出码。
 - 只对下表列出的路径给出结论。「降级」为已实现的手动替代操作。「未测」表示当前环境无法判断真实互操作性。Windows 真实整盘特权负载、真实 ARM64 设备和各 Linux 桌面的系统集成不在本轮结果中。
@@ -31,7 +33,7 @@
 | AC2-UX-01 | appcore 和 ui/mygo 共享面板状态，隐藏、重开、启动台切换 | `TestCommandScopeAndNavigation`、`TestTabSwitchesLauncherAndCanRestoreFocusTraversal`、workflow | 两端通过 |
 | AC2-UX-02 | appcore 来源未就绪时仍可输入并先显示本地结果 | `TestMenuWithoutIndex`、`TestCoreEmptyInputScopeSwitchAndStaleQueryIsolation`、`TestContentFirstPageAndPartialPreview` | 两端通过，未用整盘计时 |
 | AC2-FILE-01 | desktop 将含中文、空格和特殊字符的文件及目录交给独立接收进程 | `windows-transfer.ps1`、`tests/desktop/transfer`、workflow | Windows、X11、带席位的 Weston 通过，第三方文件管理器未测 |
-| AC2-FILE-02 | ui/mygo 拖放只发复制请求，取消和接受均保留源与选择，换查询后作废 | `TestFileDragLifetime`、`workflow-drag.sh` | 两端手势通过，X11 跨进程通过，Windows、Wayland 真实外拖未测 |
+| AC2-FILE-02 | ui/mygo 拖放只发复制请求，取消和接受均保留源与选择，换查询后作废 | `TestFileDragLifetime`、`drag_windows.go`、`workflow-drag.sh`、`wayland-drag.sh` | Windows、X11、嵌套 Weston 的跨进程拖放通过。第三方文件管理器未测 |
 | AC2-FILE-03 | appcore 在交接前核对路径、对象和可读性，无效项提示并跳过 | `TestTransferInvalidation`、`TestSelectionBoundedAndStable` | 两端通过 |
 | AC2-DIR-01 | cmd/deziromenuctl 与 appcore 结构化传入路径，目录范围和查询分别处理 | `TestDirectoryIsData`、`TestDirectoryDispatch`、`TestParseFlags`、workflow | 两端通过，Explorer 和 Linux 文件管理器菜单实点未测 |
 | AC2-DIR-02 | appcore 标注未覆盖或失效位置，只经用户操作浏览本层 | `TestBrowseExplicitNonrecursiveAndStale`、`TestDirectoryDispatch` | 两端通过 |
@@ -93,7 +95,7 @@
 | AC2-VER-02 | updater 绑定精确标签、工作流、仓库、证书、文件名及摘要。拒绝校验失败和中途退出预览 | `TestAttestedRelease`、`TestReleaseProvenance`、`TestDownloadIntegrityAndCancellation` | Windows amd64 真实签署文件回放，最后的启动安装器动作由测试接管 |
 | AC2-VER-03 | release 统一 PE、DEB、RPM 与 Arch 元数据 | `TestVersion`、`windows-upgrade.ps1`、`linux-packages.sh`、`check-versions.sh` | 用包管理工具核对版本和内容，实包结果按批次记录 |
 | AC2-LNX-01 | 使用容器内文件、两个 UID 和真实 IPC，拒绝跨用户请求并验证撤权 | `run-linux-tests.sh`、`menu.sh`、`TestService`、`TestStdioIndexProjection`、`TestRealLuaWorker` | Ubuntu 非 root 容器通过 |
-| AC2-LNX-02 | 显式连接 X11 和 Wayland，窗口、选择器、传输、预览和退出出错时返回非零 | `desktop.sh`、workflow、`tests/desktop/transfer` | Xvfb、Weston 通过。剪贴板另在带输入席位的 Weston 测试 |
+| AC2-LNX-02 | 显式连接 X11 和 Wayland，窗口、选择器、传输、预览和退出出错时返回非零 | `desktop.sh`、workflow、`tests/desktop/transfer` | Xvfb、Weston 通过。在嵌套 Weston 另测跨进程复制和拖放 |
 | AC2-LNX-03 | 测试容器安装、升级和卸载 DEB，验证源、条目与用户设置保留 | `linux-packages.sh`、`profile.py` | 每批用签署的 amd64 包验证。RPM、Arch 另用相应工具核对构建和清单 |
 
 ## 性能与兼容性补充
@@ -131,3 +133,19 @@
 - Beta.3 本地 Windows amd64 打包目录中，用临时数据、独立桌面、24 个文本文件运行菜单及其普通权限索引服务。平衡档两次隐藏后同一 SeekFS 进程的工作集分别为 0.48 和 0.47 MiB，私有提交分别为 58.16 和 58.36 MiB。第一次回收后的 4 秒内无新增 CPU 时间或文件写入，出现 3 次缺页。低性能档两次卸载空闲引擎，唤起并查询时能补入新文件。高级档保留卸载选项但关闭内存清理后，两次隐藏均复用原进程。
 - 单测启动台时关闭索引服务。在隔离的 Windows 桌面，平衡档隐藏约 23 秒后工作集 4.67 MiB，私有驻留 1.96 MiB，私有提交 123.86 MiB。隐藏后工作集有回升，同期进程读写字节计数未增长。未测长时间静置。
 - X11 图形测试的强制渲染设置会影响内存测量。[启动台复测](../../tests/release/README.md)提供默认与指定 Cairo 两种方式。嵌套 Weston 在退出时报告图层警告，经确认测试客户端已退出，单独用 Weston 自带的 `weston-simple-shm` 可复现同一警告。
+
+### [Beta.4 公开测试版](https://github.com/qiyuanhuakai/deziromenu/releases/tag/v0.2.0-beta.4)
+
+- Windows 托管测试机分别从 v0.1.10 和 Alpha.11 实装升级，验证启动、菜单通信、拒绝降级、重装和卸载。Ubuntu 24.04 的两个离线容器分别从这两个版本升级 DEB，核对设置、原索引、查询结果和卸载保留。DEB 和 RPM 各检查两种架构。用 makepkg 校验源码、从标签构建 x86_64 包并核对版本与内容。
+- 两个 Windows 安装包的程序、PE 资源、版本、说明、SDK 示例及许可均核对通过。用实际安装包中的 amd64 程序在独立桌面从 Alpha.11 切换到 Beta.4，核对置顶链接、普通与私密片段、插件和授权。六个原文件摘要一致，MCP 只返回一项已授权链接，没有模板、网址或片段正文。Linux 对应的 DEB 升级和卸载保留检查通过。
+- 公开发布后，十个资产的名称、大小和摘要与通过验证的构建一致。用 Alpha.11 标签中的 Windows 更新器匿名发现 Beta.4、跳过已忽略版本、通过 HTTPS 下载，验证工作流、完整标签、证明和摘要，直至锁定安装器交接。测试接管最后的启动动作。稳定通道仍返回 v0.1.10。
+- 在 Windows 独立桌面用签署构建中的 amd64 程序和 24 个临时文件，菜单管理普通目录扫描。平衡档两次隐藏后，同一 SeekFS 进程的工作集为 0.55、0.54 MiB，私有提交为 58.59、58.27 MiB。首次回收后观察 4 秒，CPU 时间、缺页、写入字节数均无增长。唤起后可查询并补入新文件。低性能档两次卸载空闲引擎，二次唤起后首次查询含启动客户端约 0.92 秒。高级档关闭引擎清理后不卸载。单独测平衡档启动台，隐藏 23 秒后工作集 3.68 MiB，私有驻留 1.57 MiB，私有提交 126.87 MiB。
+- Ubuntu 容器中对发布包测两次显示和隐藏，X11 下平衡档和低性能档的文件名与正文索引映射合计从 32 KiB 驻留降至 0，原 DZN2 服务能复用。高级档关闭清理后保留 32 KiB。平衡档两段 4 秒观察均无 CPU 计时、重大缺页和磁盘读写增长，第二段有 20 次轻微缺页。单测低性能档启动台时，第二次隐藏 10 秒后的 RSS 为 75.86 MiB，强制 Cairo 的对照为 148.96 MiB。此处内存是短测快照，不代表所有桌面或整盘工作负载。
+
+### [RC.1 候选版](rc.1.md)
+
+- 延续 Beta.4 功能、权限及数据格式。新增多选文件从应用窗口拖入独立进程的测试，先取消，再核对两条原生路径、源文件和选择。Windows 使用临时托管桌面上的 OLE。Linux 在 Xvfb 和嵌套 Weston 各运行一次。Wayland 的辅助发送窗口等到点击才复制，防止把上一个发送窗口的选择误当成新数据。
+- RC.1 版本资源为 Windows `0.2.0.40001`、DEB/RPM `0.2.0~rc.1` 和 Arch `0.2.0rc1`。本地 Go 1.27.5 的 vet 与竞态检查通过，Windows 有 33 个包运行测试，Linux 容器有 31 个。Ubuntu 24.04、GTK 4.14.5 的完整和快速流程都覆盖 X11 与 Wayland，另以第二个 UID 读取 80 和 71 份测试记录。X11 的双击、粘贴和任务栏检查在 1024×768、1920×1080 各重复两次。
+- Windows amd64 独立桌面运行本地打包目录的程序，检查筛选、多选、预览、书签、片段、Lua、菜单退出和更新替换信号。选择器能区分重名、空行和 Esc。两次普通权限 MCP 实索引检查通过。液态玻璃使用浅色、深色的 0% 不透明度和深色的 100% 对照，面板空白区域取样的 Alpha 为 0、0、255。截图能检验应用绘制的图层，最终桌面合成仍取决于系统。
+- 在独立临时目录用 24 个文件、普通权限 SeekFS 同时建立文件名和正文索引，暂停后新增一份文件。两次试验分别等 4 秒和 9 秒才请求清理。清理后观察 24 秒、38 秒，系统报告 512、480 次缺页，结束时工作集 2448、2528 KiB。进程读写字节增量均为 0，采样未见该目录的索引映射重新驻留。两次都能复用原进程并在唤起后查到新文件。进程启动约 30 秒时主要是系统库页面增加。只休眠的对照程序同期也有少量系统库页面增加。无法据此归因全部缺页，也不能推断长时间或整盘使用的占用。
+- [分支复验](https://github.com/qiyuanhuakai/deziromenu/actions/runs/49528619108)的 Windows 和 Linux 测试均已通过。候选安装包与签署证明只取自完整候选标签对应的工作流。发布前重复两条升级路径、前一预览的数据和授权检查、正常启动与卸载，并核对包内的程序、文档、许可和示例。步骤见[分发复验](../../tests/release/README.md)。本阶段不发布正式版。

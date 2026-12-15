@@ -2,7 +2,9 @@
 
 All notable changes to DeziroMenu are documented in this file.
 
-## [0.2.0 preview]
+## [0.2.0-rc.1] - 2026-12-15
+
+[First release candidate](docs/preview/rc.1.md). Stable installations stay on v0.1.10. This build keeps Beta.4 data formats and permissions. Tests cover native multi-file drag between separate processes on Windows, X11 and nested Weston.
 
 - Switch between compact search and the full launcher, find commands with `>`, and open actions with Ctrl+K. Save searches, favorite stable targets and repair broken paths.
 - Search inside a folder, copy native file references, drag multiple results and preview documents or images in a temporary worker. Open unindexed folders one level at a time.

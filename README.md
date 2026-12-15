@@ -4,9 +4,9 @@ Windows 11 和 Linux 上的原生启动台、文件名与正文搜索。支持 a
 
 [v0.1.10 发布页](https://github.com/qiyuanhuakai/deziromenu/releases/tag/v0.1.10) 提供 GitHub Actions 签署的构建证明和 SHA-256 清单。Windows 安装包没有 Authenticode 发布者签名。打包与签名说明见 [安装指南](packaging/README.md)，更新内容见 [变更日志](CHANGELOG.md)，后端测试方法见 [后端验证记录](docs/backend-verification.md)。
 
-## v0.2.0 预览
+## v0.2.0 候选版
 
-[预览版和稳定版下载](https://github.com/qiyuanhuakai/deziromenu/releases) · [各平台验收记录](docs/preview/verification.md) · [升级验证步骤](tests/release/README.md)
+[下载 v0.2.0-rc.1](https://github.com/qiyuanhuakai/deziromenu/releases/tag/v0.2.0-rc.1) · [候选版说明](docs/preview/rc.1.md) · [各平台验收记录](docs/preview/verification.md) · [升级验证步骤](tests/release/README.md)
 
 在搜索框中输入 `>` 或点击“命令”，按 Ctrl+K 打开当前结果的操作菜单。外观设置可切换紧凑搜索。详情见 [命令指南](docs/commands.md) 和 [预览升级与权限边界](docs/adr/008-command-service-and-release.md)。预览是自愿安装，v0.1.10 用户首次加入需要手动下载并核实完整标签对应的构建证明。关闭预览通道不会自动降级。若 GitHub 限制请求，请在设置中提示的本地时间后重试。应用运行期间请避免替换配置文件，恢复备份前先退出。
 
@@ -97,6 +97,6 @@ docker run --rm --network=none -v "$PWD:/workspace:ro" \
   -e TEST_PROFILE=full -e TEST_DISPLAY=all deziromenu-linux-test:020
 ```
 
-`TEST_PROFILE` 可用 `quick`（默认，Go 短测试）和 `full`。`TEST_DISPLAY` 可用 `x11`（默认）、`wayland` 和 `all`。X11 使用 Xvfb，Wayland 使用 Weston。运行界面检查无需挂载日常桌面、真实的索引目录或用户主目录。容器不能完整复现各桌面的托盘、输入法、系统快捷键授权和文件管理器行为。
+`TEST_PROFILE` 可用 `quick`（默认，Go 短测试）和 `full`。`TEST_DISPLAY` 可用 `x11`（默认）、`wayland` 和 `all`。X11 使用 Xvfb，Wayland 使用 Weston。完整测试在 X11 与嵌套 Weston 中分别核对文件拖放、取消和剪贴板传输。运行界面检查无需挂载日常桌面、真实的索引目录或用户主目录。容器不能完整复现各桌面的托盘、输入法、系统快捷键授权和文件管理器行为。
 
 [历史版本](CHANGELOG.md) · [回归测试索引](docs/ci-regression-policy.md) · [设计记录](docs/adr/) · [早期版本验收记录](docs/verification-report.md) · [基准数据集](docs/benchmarks/manifest.md)

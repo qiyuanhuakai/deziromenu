@@ -8,12 +8,13 @@
 set -eu
 # 示例版本号，复验候选版时分别填入实际的来源版与目标版。
 prev=0.1.10
-cur=0.2.0-alpha.5
+cur=0.2.0-rc.1
 repo=qiyuanhuakai/deziromenu
 for v in "$prev" "$cur"; do
   (cd "bundles/$v"
    gh attestation verify SHA256SUMS.txt --repo "$repo" \
-     --source-ref "refs/tags/v$v" --bundle "deziromenu-$v.sigstore.json"
+     --source-ref "refs/tags/v$v" --signer-workflow "$repo/.github/workflows/ci.yml" \
+     --deny-self-hosted-runners --bundle "deziromenu-$v.sigstore.json"
    sha256sum -c SHA256SUMS.txt)
 done
 curl -fsSL --retry 3 "https://github.com/$repo/archive/refs/tags/v$cur.tar.gz" -o "bundles/$cur.tar.gz"
@@ -32,12 +33,12 @@ docker run --rm --network=none --user root \
 
 ## 预览版收藏、插件和权限
 
-从 Alpha.11 起可额外检查同一存储格式的两个预览版。用上面的流程分别对两个版本验签、核对清单并构建镜像，再在新的离线容器内执行。下面以 Alpha.11 升级到 Beta.4 为例。
+从 Alpha.11 起可额外检查同一存储格式的两个预览版。用上面的流程分别对两个版本验签、核对清单并构建镜像，再在新的离线容器内执行。下面以 Beta.4 升级到 RC.1 为例。
 
 ```sh
 set -eu
-prev=0.2.0-alpha.11
-cur=0.2.0-beta.4
+prev=0.2.0-beta.4
+cur=0.2.0-rc.1
 repo=qiyuanhuakai/deziromenu
 curl -fsSL --retry 3 "https://github.com/$repo/archive/refs/tags/v$prev.tar.gz" -o "bundles/$prev.tar.gz"
 docker run --rm --network=none --user root \

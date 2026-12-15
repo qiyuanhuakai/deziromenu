@@ -2,6 +2,15 @@
 
 All notable changes to DeziroMenu are documented in this file.
 
+## [0.2.0-rc.2] - 2026-12-15
+
+[Second release candidate](docs/preview/rc.2.md). The stable channel remains on v0.1.10.
+
+- Favorites and Commands now have separate top-level tabs. Add a favorite without leaving the current results or restarting a file query. Filter favorites by type or pin them to the launchpad. Returning from the command tab restores the previous search.
+- The compact command collapses the window immediately. The arrow beside the search field expands it. Typing keeps the first character when the panel expands.
+- Launchpad rows share the actual space above the pager. Folder grids center small groups. Settings actions and dialogs use the current theme and font size.
+- An offline creation guide includes quicklink, snippet and Lua examples and a starter plugin project. Five bundled plugins can be reviewed and installed individually. Each starts disabled with no grants.
+
 ## [0.2.0-rc.1] - 2026-12-15
 
 [First release candidate](docs/preview/rc.1.md). Stable installations stay on v0.1.10. This build keeps Beta.4 data formats and permissions. Tests cover native multi-file drag between separate processes on Windows, X11 and nested Weston.

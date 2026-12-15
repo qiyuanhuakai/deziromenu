@@ -6,14 +6,15 @@ Windows 11 和 Linux 上的原生启动台、文件名与正文搜索。支持 a
 
 ## v0.2.0 候选版
 
-[下载 v0.2.0-rc.1](https://github.com/qiyuanhuakai/deziromenu/releases/tag/v0.2.0-rc.1) · [候选版说明](docs/preview/rc.1.md) · [各平台验收记录](docs/preview/verification.md) · [升级验证步骤](tests/release/README.md)
+[下载 v0.2.0-rc.2](https://github.com/qiyuanhuakai/deziromenu/releases/tag/v0.2.0-rc.2) · [候选版说明](docs/preview/rc.2.md) · [各平台验收记录](docs/preview/verification.md) · [升级验证步骤](tests/release/README.md)
 
-在搜索框中输入 `>` 或点击“命令”，按 Ctrl+K 打开当前结果的操作菜单。外观设置可切换紧凑搜索。详情见 [命令指南](docs/commands.md) 和 [预览升级与权限边界](docs/adr/008-command-service-and-release.md)。预览是自愿安装，v0.1.10 用户首次加入需要手动下载并核实完整标签对应的构建证明。关闭预览通道不会自动降级。若 GitHub 限制请求，请在设置中提示的本地时间后重试。应用运行期间请避免替换配置文件，恢复备份前先退出。
+顶栏可切换「搜索」「启动台」「收藏」「命令」。在综合搜索输入 `>` 也能查找命令。按 Ctrl+K 打开当前结果的操作菜单。选择「紧凑搜索」会立即收起面板，按 ↓ 或点击右侧箭头展开。详情见 [命令指南](docs/commands.md) 和 [预览升级与权限边界](docs/adr/008-command-service-and-release.md)。预览是自愿安装，v0.1.10 用户首次加入需要手动下载并核实完整标签对应的构建证明。关闭预览通道不会自动降级。若 GitHub 限制请求，请在设置中提示的本地时间后重试。应用运行期间请避免替换配置文件，恢复备份前先退出。
 
 - [文件操作与目录集成](docs/file-integrations.md)涵盖文件引用、批量选择、预览、临时目录浏览，以及对话框跳转的手动方式。
-- 从「收藏」进入[快捷链接和书签](docs/quicklinks.md)、[文本片段](docs/snippets.md)和[脚本与插件](docs/plugin-sdk/README.md)。示例随包提供，默认不安装和执行。
+- 在「收藏」管理[快捷链接和书签](docs/quicklinks.md)、[文本片段](docs/snippets.md)、保存的搜索、常用文件和命令。星标可以直接收藏选中的结果，图钉将常用项放在启动台顶部。
+- 在「命令」运行常用操作、创建 [Lua 命令](docs/plugin-sdk/lua.md)和管理[脚本与插件](docs/plugin-sdk/README.md)。「创建指南」提供四类示例和插件项目模板。「内置插件」提供五个可选插件，安装后需手动启用。
 - [本地 MCP 服务](docs/mcp.md)按授权公开数据。[独立选择器](docs/selector.md)从标准输入读取一组选项，原样返回所选文字。
-- 在「设置 → 历史与数据 → 系统与引擎诊断」中手动检查索引进程、插件、预览和 MCP 的状态。预览版仍按性能设置决定是否清理或卸载搜索进程。
+- 在「设置 → 历史与数据」选择「查看诊断」，检查索引进程、插件、预览和 MCP 的状态。预览版仍按性能设置决定是否清理或卸载搜索进程。
 
 ## 使用
 

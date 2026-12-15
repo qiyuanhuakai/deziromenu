@@ -8,7 +8,7 @@
 set -eu
 # 示例版本号，复验候选版时分别填入实际的来源版与目标版。
 prev=0.1.10
-cur=0.2.0-rc.1
+cur=0.2.0-rc.2
 repo=qiyuanhuakai/deziromenu
 for v in "$prev" "$cur"; do
   (cd "bundles/$v"
@@ -37,8 +37,8 @@ docker run --rm --network=none --user root \
 
 ```sh
 set -eu
-prev=0.2.0-beta.4
-cur=0.2.0-rc.1
+prev=0.2.0-rc.1
+cur=0.2.0-rc.2
 repo=qiyuanhuakai/deziromenu
 curl -fsSL --retry 3 "https://github.com/$repo/archive/refs/tags/v$prev.tar.gz" -o "bundles/$prev.tar.gz"
 docker run --rm --network=none --user root \

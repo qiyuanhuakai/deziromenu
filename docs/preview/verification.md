@@ -10,7 +10,8 @@
 | E4 | MoeLua、原生界面、插件、权限和工作进程 | [Alpha.5](alpha.5.md) · [构建](https://github.com/qiyuanhuakai/deziromenu/actions/runs/49480207903) |
 | E5、E6 | CLI、MCP、选择器、手动导入书签、目录工具、诊断和安装升级 | [Alpha.11](alpha.11.md) · [构建](https://github.com/qiyuanhuakai/deziromenu/actions/runs/49508605458) |
 | Beta | 冻结功能和权限，复测升级、收藏保存、索引回退与资源回收 | [Beta.4](beta.4.md) · [构建](https://github.com/qiyuanhuakai/deziromenu/actions/runs/49524418294) |
-| RC | 升级自 v0.1.10 或 Beta.4，复验签名、安装内容和多选文件拖放 | [RC.1](rc.1.md) · [标签构建](https://github.com/qiyuanhuakai/deziromenu/actions/workflows/ci.yml?query=branch%3Av0.2.0-rc.1) |
+| RC | 升级自 v0.1.10 或 Beta.4，复验签名、安装内容和多选文件拖放 | [RC.1](rc.1.md) · [构建](https://github.com/qiyuanhuakai/deziromenu/actions/runs/49532165710) |
+| RC | 升级自 v0.1.10 或 RC.1，复验启动台间距、收藏、命令、主题和创建指南 | [RC.2](rc.2.md) · [标签构建](https://github.com/qiyuanhuakai/deziromenu/actions/workflows/ci.yml?query=branch%3Av0.2.0-rc.2) |
 
 ## 如何阅读
 
@@ -149,3 +150,11 @@
 - Windows amd64 独立桌面运行本地打包目录的程序，检查筛选、多选、预览、书签、片段、Lua、菜单退出和更新替换信号。选择器能区分重名、空行和 Esc。两次普通权限 MCP 实索引检查通过。液态玻璃使用浅色、深色的 0% 不透明度和深色的 100% 对照，面板空白区域取样的 Alpha 为 0、0、255。截图能检验应用绘制的图层，最终桌面合成仍取决于系统。
 - 在独立临时目录用 24 个文件、普通权限 SeekFS 同时建立文件名和正文索引，暂停后新增一份文件。两次试验分别等 4 秒和 9 秒才请求清理。清理后观察 24 秒、38 秒，系统报告 512、480 次缺页，结束时工作集 2448、2528 KiB。进程读写字节增量均为 0，采样未见该目录的索引映射重新驻留。两次都能复用原进程并在唤起后查到新文件。进程启动约 30 秒时主要是系统库页面增加。只休眠的对照程序同期也有少量系统库页面增加。无法据此归因全部缺页，也不能推断长时间或整盘使用的占用。
 - [分支复验](https://github.com/qiyuanhuakai/deziromenu/actions/runs/49528619108)的 Windows 和 Linux 测试均已通过。候选安装包与签署证明只取自完整候选标签对应的工作流。发布前重复两条升级路径、前一预览的数据和授权检查、正常启动与卸载，并核对包内的程序、文档、许可和示例。步骤见[分发复验](../../tests/release/README.md)。本阶段不发布正式版。
+
+### [RC.2 候选版](rc.2.md)
+
+- **版本与升级**　Windows 资源版本 `0.2.0.40002`，DEB 和 RPM 使用 `0.2.0~rc.2`，Arch 使用 `0.2.0rc2`。升级来源为 v0.1.10 和 RC.1。签署、证明复核、拒绝降级与卸载的步骤见[分发复验](../../tests/release/README.md)。本次不调整稳定通道。
+- **网格**　`TestLaunchpadDynamicRowsAndLastPageAlignment` 对 920 × 640 的满页核对控件边界。末行控件底部至窗口底边曾有约 139 个逻辑像素，现将这段含翻页器的距离限制在 40 到 66 个逻辑像素之间。另检查不满页时第一项仍在左上方。Windows 独立桌面在 150% 缩放、15 号字下复核了 40 和 64 像素图标，对应 7 列 5 行和 7 列 3 行。
+- **交互**　`TestPrimaryTabsCommandInputAndLayout` 实际点击顶栏、星标与展开箭头，验证保存、取消、逐字输入及恢复搜索。独立桌面另做 10 轮切换，每次收起都为 1382 × 114 像素，展开为 1382 × 960。一次初始窗口宽度为 1381 像素，首次切换后差异没有累积。`TestLibraryFavoriteAndRelocation` 检查收藏时保留当前查询和选中项，原文件被替换时需重新定位。`TestFavoriteCommandKeepsOneRowAndRoute` 检查原命令和同名收藏合并显示，关键词仍指向收藏。
+- **创建与权限**　`TestFavoritesGuidedCreationAndPin` 从指南填入链接和片段、固定、按关键词查找并展开预览。`TestPluginGuideAndBuiltinsThroughControls` 覆盖创建示例项目与内置插件的审查、安装和启用。`TestLiquidGlassControlsRetainTintAndGeometry` 在浅色和深色下分别用 11、16、22 号字、两种已知背景检查按钮像素、尺寸及禁用状态。`TestHistoryActionColumnTracksLocalizedLabels` 以中文、英文和世界语检查操作列宽度、窄窗口换行和无痕开关。
+- **桌面验证**　在临时用户数据目录运行 Windows amd64 原生程序及 Ubuntu 24.04 amd64 容器里的 X11 和嵌套 Weston。图形流程包括设置、权限、内置插件、收藏、预览、书签、脚本与目录跳转。该环境无法代替实际桌面上的多显示器、输入法和 ARM64 硬件测试。

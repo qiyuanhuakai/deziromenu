@@ -14,6 +14,7 @@ import (
 	"reflect"
 	"runtime"
 	"runtime/debug"
+	"runtime/metrics"
 	"slices"
 	"strconv"
 	"strings"
@@ -697,6 +698,114 @@ func TestDeziroMenuOwnsResultsAfterIndexSwap(t *testing.T) {
 			t.Fatalf("stale mapping reference: %q", s)
 		}
 	}
+}
+
+// These tests own the process-wide GC settings and must remain serial.
+func TestDeziroMenuStandbyHeap(t *testing.T) {
+	t.Setenv("DEZIROMENU_SEEKFS_VOLUMES", "")
+	const activeLimit = 512 << 20
+	defer debug.SetMemoryLimit(debug.SetMemoryLimit(activeLimit))
+	defer debug.SetGCPercent(debug.SetGCPercent(73))
+	s := &goSearchService{stop: make(chan struct{})}
+	defer close(s.stop)
+	defer menuCancelRelease()
+	defer menuSetStandby(false)
+	menuSetStandby(false)
+	menuCancelRelease()
+	gc := func() uint64 {
+		samples := []metrics.Sample{{Name: "/gc/gogc:percent"}}
+		metrics.Read(samples)
+		return samples[0].Value.Uint64()
+	}
+	checkActive := func() {
+		t.Helper()
+		if limit := debug.SetMemoryLimit(-1); limit != activeLimit || gc() != 73 {
+			t.Fatalf("foreground tuning lost: GOGC=%d limit=%d", gc(), limit)
+		}
+	}
+	checkIdle := func() {
+		t.Helper()
+		if limit := debug.SetMemoryLimit(-1); limit <= 0 || limit >= activeLimit || gc() != ^uint64(0) {
+			t.Fatalf("standby did not keep a finite pressure limit: GOGC=%d limit=%d", gc(), limit)
+		}
+	}
+	start := func(park bool) uint64 {
+		t.Helper()
+		s.menuInfo(&serviceRequest{MenuStandby: park, MenuIdle: true})
+		menuIdle.Lock()
+		defer menuIdle.Unlock()
+		if menuIdle.timer == nil || !menuIdle.timer.Stop() {
+			t.Fatal("missing release timer")
+		}
+		menuIdle.timer = nil
+		return menuIdle.generation
+	}
+	trims := 0
+	trim := func() error { trims++; return nil }
+	// Manual cleanup and a standby without permission to clear memory
+	// must not change tuning. A resume can race the forced collection.
+	s.menuFinishRelease(start(false), trim)
+	checkActive()
+	s.menuInfo(&serviceRequest{MenuStandby: true})
+	checkActive()
+	gen := start(true)
+	s.menuInfo(&serviceRequest{MenuResume: true})
+	s.menuFinishRelease(gen, trim)
+	checkActive()
+	if trims != 1 {
+		t.Fatal("late release trimmed the foreground worker")
+	}
+	s.menuFinishRelease(start(true), func() error { return windows.ERROR_ACCESS_DENIED })
+	checkActive()
+	s.menuFinishRelease(start(true), trim)
+	checkIdle()
+	s.menuInfo(&serviceRequest{})
+	checkIdle()
+	s.menuInfo(&serviceRequest{MenuResume: true})
+	checkActive()
+	s.menuFinishRelease(start(true), trim)
+	checkIdle()
+	s.menuInfo(&serviceRequest{MenuStandby: true})
+	checkActive()
+	for _, begin := range []func() func(){s.menuReading, s.menuMaintenance} {
+		s.menuFinishRelease(start(true), trim)
+		checkIdle()
+		finish := begin()
+		checkActive()
+		finish()
+		menuIdle.Lock()
+		pending := menuIdle.timer != nil
+		menuIdle.Unlock()
+		if !pending {
+			t.Fatal("late worker lost the pending release")
+		}
+		menuSetStandby(false)
+		checkActive()
+	}
+}
+
+func TestDeziroMenuStandbyPressure(t *testing.T) {
+	defer debug.SetMemoryLimit(debug.SetMemoryLimit(512 << 20))
+	var h menuIdleHeap
+	defer h.resume()
+	debug.FreeOSMemory()
+	h.park()
+	if !h.parked {
+		t.Fatal("failed to enter standby")
+	}
+	cycles := []metrics.Sample{{Name: "/gc/cycles/automatic:gc-cycles"}}
+	metrics.Read(cycles)
+	before := cycles[0].Value.Uint64()
+	for range 96 {
+		b := make([]byte, 1<<20)
+		b[0] = 1
+		runtime.KeepAlive(b)
+		metrics.Read(cycles)
+		if cycles[0].Value.Uint64() > before {
+			return
+		}
+	}
+	t.Fatal("standby allocation pressure did not trigger a collection")
 }
 
 func TestDeziroMenuJournalLease(t *testing.T) {

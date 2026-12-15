@@ -5,6 +5,7 @@ package main
 import (
 	"os"
 	"runtime/debug"
+	"runtime/metrics"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -71,6 +72,10 @@ func menuSetStandby(on bool) {
 	}
 	menuReplay.Lock()
 	defer menuReplay.Unlock()
+	menuSetStandbyLocked(on)
+}
+
+func menuSetStandbyLocked(on bool) {
 	if on {
 		menuRenewReplayLocked(0)
 	}
@@ -113,13 +118,17 @@ func (s *goSearchService) menuInfo(req *serviceRequest) {
 	if !menuPrivate || req == nil {
 		return
 	}
+	// Keep a pause and its release request atomic with respect to a
+	// concurrent search. A late release must not trim the resumed query.
+	menuReplay.Lock()
+	defer menuReplay.Unlock()
 	if req.MenuResume {
-		menuSetStandby(false)
+		menuSetStandbyLocked(false)
 	} else if req.MenuStandby {
-		menuSetStandby(true)
+		menuSetStandbyLocked(true)
 	}
 	if req.MenuIdle {
-		s.menuScheduleRelease()
+		s.menuScheduleRelease(req.MenuStandby && !req.MenuResume)
 	} else if req.MenuStandby {
 		menuCancelRelease()
 	}
@@ -135,6 +144,7 @@ func (s *goSearchService) menuReading() func() {
 		return func() {}
 	}
 	menuReaders.Add(1)
+	s.menuBeforeWork()
 	return func() { menuReaders.Add(-1) }
 }
 
@@ -143,6 +153,7 @@ func (s *goSearchService) menuMaintenance() func() {
 		return func() {}
 	}
 	menuMaintaining.Add(1)
+	s.menuBeforeWork()
 	return func() { menuMaintaining.Add(-1) }
 }
 
@@ -156,30 +167,91 @@ func (s *goSearchService) menuAfterReplay(n int) {
 	}
 }
 
+// A periodic Go collection faults cold pages back in even when no
+// searches arrive. While parked, collect on memory pressure instead.
+// These settings are process-wide and only belong to a private worker.
+type menuIdleHeap struct {
+	parked  bool
+	percent int
+	limit   int64
+}
+
+func (h *menuIdleHeap) park() {
+	if h.parked {
+		return
+	}
+	samples := []metrics.Sample{
+		{Name: "/memory/classes/total:bytes"},
+		{Name: "/memory/classes/heap/released:bytes"},
+	}
+	metrics.Read(samples)
+	used := int64(samples[0].Value.Uint64()) - int64(samples[1].Value.Uint64())
+	h.limit = debug.SetMemoryLimit(-1)
+	// Do not weaken a tighter caller limit or force continuous collection
+	// when the retained heap already approaches it.
+	if h.limit-used < 4<<20 {
+		return
+	}
+	headroom := min(max(used/2, 8<<20), 16<<20)
+	debug.SetMemoryLimit(min(h.limit, used+headroom))
+	h.percent = debug.SetGCPercent(-1)
+	h.parked = true
+}
+
+func (h *menuIdleHeap) resume() {
+	if h.parked {
+		debug.SetMemoryLimit(h.limit)
+		debug.SetGCPercent(h.percent)
+		h.parked = false
+	}
+}
+
 // Only the bridge knows the user's idle delay and cache preference. Do
 // not arm another independent timer after every query or journal update.
 var menuIdle struct {
 	sync.Mutex
 	timer      *time.Timer
 	generation uint64
+	standby    bool
+	heap       menuIdleHeap
 }
 
 func menuCancelRelease() {
 	menuIdle.Lock()
 	defer menuIdle.Unlock()
 	menuIdle.generation++
+	menuIdle.standby = false
+	menuIdle.heap.resume()
 	if menuIdle.timer != nil {
 		menuIdle.timer.Stop()
 		menuIdle.timer = nil
 	}
 }
 
-func (s *goSearchService) menuScheduleRelease() {
+func (s *goSearchService) menuScheduleRelease(standby bool) {
 	menuIdle.Lock()
 	defer menuIdle.Unlock()
+	menuIdle.standby = menuIdle.standby || standby
+	s.menuStartReleaseLocked()
+}
+
+// A builder or a validator may start late, after its volume was loaded.
+// Give it its normal heap budget and defer the requested cleanup until
+// the last active operation finishes.
+func (s *goSearchService) menuBeforeWork() {
+	menuIdle.Lock()
+	defer menuIdle.Unlock()
+	if menuIdle.heap.parked {
+		menuIdle.heap.resume()
+		s.menuStartReleaseLocked()
+	}
+}
+
+func (s *goSearchService) menuStartReleaseLocked() {
 	if menuIdle.timer != nil {
 		return
 	}
+	menuIdle.generation++
 	gen := menuIdle.generation
 	menuIdle.timer = time.AfterFunc(time.Second, func() { s.menuRelease(gen) })
 }
@@ -216,12 +288,35 @@ func (s *goSearchService) menuRelease(gen uint64) {
 	menuIdle.Unlock()
 	serviceReleaseIdleCaches(s)
 	debug.FreeOSMemory()
-	// Let Windows reclaim the cold pages of the mapped index. This doesn't
-	// change the DB, process memory limit, or mappings needed by later reads.
-	if serviceActiveQueries.Load() == 0 {
-		if windows.SetProcessWorkingSetSizeEx(windows.CurrentProcess(), ^uintptr(0), ^uintptr(0), 0) == nil {
-			menuTrimCount.Add(1)
+	s.menuFinishRelease(gen, func() error {
+		return windows.SetProcessWorkingSetSizeEx(windows.CurrentProcess(), ^uintptr(0), ^uintptr(0), 0)
+	})
+}
+
+// Check the same generation again after FreeOSMemory. Never hold either
+// lock over cache eviction or GC. Wake restores tuning before signalling
+// replay and before the first foreground query starts.
+func (s *goSearchService) menuFinishRelease(gen uint64, trim func() error) {
+	menuReplay.Lock()
+	defer menuReplay.Unlock()
+	menuIdle.Lock()
+	defer menuIdle.Unlock()
+	if gen != menuIdle.generation {
+		return
+	}
+	if menuReaders.Load() != 0 || menuMaintaining.Load() != 0 || serviceActiveQueries.Load() != 0 {
+		if menuIdle.standby {
+			s.menuStartReleaseLocked()
 		}
+		return
+	}
+	if menuPrivate && menuIdle.standby && menuReplay.wake != nil {
+		menuIdle.heap.park()
+	}
+	if trim() == nil {
+		menuTrimCount.Add(1)
+	} else {
+		menuIdle.heap.resume()
 	}
 }
 

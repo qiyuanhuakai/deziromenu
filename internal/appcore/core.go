@@ -60,6 +60,7 @@ const (
 	evDirectory
 	evPreview
 	evLibrary
+	evTemplate
 	evSearchBatch
 	evRecentFiles
 	evRecentModified
@@ -85,6 +86,7 @@ const (
 )
 
 type internalEvent struct {
+	template       *templateReply
 	library        *libraryReply
 	previewSeq     uint64
 	previewData    *worker.Preview
@@ -161,6 +163,10 @@ type subscriber struct {
 // Core is the UI-agnostic single-writer business state machine for DeziroMenu (Spec §11.2-11.3).
 // It MUST NOT import MyGo or deziro-ui packages and is 100% headlessly testable.
 type Core struct {
+	paste           pasteState
+	templateSeq     uint64
+	templateCancel  context.CancelFunc
+	resolvedText    string
 	workers         *worker.Supervisor
 	preview         previewState
 	probes          chan struct{}
@@ -624,6 +630,8 @@ func (c *Core) run() {
 }
 
 func (c *Core) cleanupTimersLocked() {
+	c.cancelPasteLocked()
+	c.clearTemplateLocked()
 	c.cancelPreviewLocked()
 	c.cancelCommandLocked()
 	c.resetRecentsLocked()
@@ -669,6 +677,10 @@ func (c *Core) emitInternal(ev internalEvent) {
 }
 
 func (c *Core) publishLocked(structural bool) {
+	if c.vm.Modal != ModalLibrary && c.vm.LibrarySheet != nil {
+		c.vm.LibrarySheet = nil
+		c.clearTemplateLocked()
+	}
 	c.syncPreviewLocked()
 	if structural {
 		c.pruneSelectionLocked()
@@ -708,7 +720,17 @@ func (c *Core) handleActionLocked(a Action) error {
 		}
 	}
 	switch a.Type {
+	case ActionAllowPaste:
+		c.config.Startup.AllowPaste = a.Enabled
+		c.vm.Config = c.config
+		if !a.Enabled {
+			c.cancelPasteLocked()
+			c.takePasteTarget()
+		}
+		c.persistConfigLocked()
+		return nil
 	case ActionPanelShown:
+		c.cancelPasteLocked()
 		if c.opts.CheckUpdatesOnShow && c.config.AutoUpdate.Enabled {
 			ts := c.vm.UpdateStatus.LastCheckedAt
 			if ts == nil || c.opts.Now().Sub(*ts) >= time.Duration(c.config.AutoUpdate.CheckIntervalHours)*time.Hour {
@@ -738,6 +760,16 @@ func (c *Core) handleActionLocked(a Action) error {
 		return nil
 
 	case ActionPanelHidden:
+		c.deliverPasteLocked()
+		if c.vm.CommandMode {
+			c.vm.RawQuery = ""
+			c.vm.CommandMode = false
+			c.vm.CommandResults = nil
+			c.vm.FlatResults = nil
+			c.vm.SelectedResultID = ""
+			c.vm.IsEmptyInput = true
+		}
+		c.clearTemplateLocked()
 		if c.vm.Modal == ModalLibrary {
 			c.vm.LibrarySheet = nil
 			c.vm.Modal = ModalNone
@@ -1039,6 +1071,7 @@ func (c *Core) handleActionLocked(a Action) error {
 	case ActionLibrary:
 		return c.libraryActionLocked(a)
 	case ActionCloseModal:
+		c.clearTemplateLocked()
 		c.vm.LibrarySheet = nil
 		c.pendingOpen = nil
 		c.vm.SourceCandidate = ""
@@ -1579,6 +1612,9 @@ func (c *Core) handleActionLocked(a Action) error {
 
 func (c *Core) handleInternalEventLocked(ev internalEvent) bool {
 	switch ev.kind {
+	case evTemplate:
+		c.finishTemplateLocked(ev)
+		return true
 	case evLibrary:
 		c.finishLibraryLocked(ev)
 		return true

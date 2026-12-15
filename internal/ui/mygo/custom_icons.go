@@ -200,7 +200,7 @@ func renderAnchoredMoreMenu(key, label string, open *ui.Signal[bool], palette *u
 					continue
 				}
 				it := m.Item().
-					Key(key + "-item-" + act.Label).
+					Key(key+"-item-"+act.Label).
 					Label(act.Label).
 					Disabled(act.Disabled).
 					Style(
@@ -238,7 +238,8 @@ func renderAnchoredMoreMenu(key, label string, open *ui.Signal[bool], palette *u
 // solid accent fill behind a crisp white checkmark in BOTH Light and Dark modes (Fix #1 Image 1:
 // eliminates uikit.Checkbox's FillRange grey-on-white bleed AND eliminates the reactive signal warning!).
 func renderThemedCheckbox(c *ui.Context, checked *ui.Signal[bool], label string) ui.Element {
-	palette := c.Theme()
+	// The parent rebuilds these controls when its theme changes. A dialog body may mount outside a signal binding.
+	palette := ui.Untrack(c.Theme)
 	accent := palette.Accent
 	if accent.A == 0 {
 		accent = style.Hex("#006bd6")

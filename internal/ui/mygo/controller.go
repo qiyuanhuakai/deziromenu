@@ -154,6 +154,7 @@ type LauncherUI struct {
 	setLabelMaxCharsSig   *ui.Signal[float64] // 6..28 continuous Launchpad label length slider
 	setFontSizeSig        *ui.Signal[float64]
 	setTabSwitchSig       *ui.Signal[bool]
+	setPasteSig           *ui.Signal[bool]
 	setCompactSig         *ui.Signal[bool]
 	actionTarget          string
 	actionIndex           *ui.Signal[int]
@@ -362,6 +363,7 @@ func NewLauncherUI(core *appcore.Core, hooks HostHooks) *LauncherUI {
 		setIconSizeSig:      ui.NewSignal(float64(iconSz)),
 		setLabelMaxCharsSig: ui.NewSignal(float64(labelMaxChars)),
 		setFontSizeSig:      ui.NewSignal(float64(initial.Config.Appearance.FontSize)),
+		setPasteSig:         ui.NewSignal(initial.Config.Startup.AllowPaste),
 		setCompactSig:       ui.NewSignal(initial.Config.Appearance.CompactSearch), actionIndex: ui.NewSignal(0),
 		setTabSwitchSig:       ui.NewSignal(!initial.Config.Appearance.TabFocusNavigation),
 		setLowPerformanceSig:  ui.NewSignal(initial.Config.Appearance.LowPerformance),
@@ -1243,6 +1245,7 @@ func (l *LauncherUI) syncSettingsSignalsFromVM(vm appcore.ViewModel) {
 	if !l.sliderGuarded("font_size") {
 		setF64(l.setFontSizeSig, float64(vm.Config.Appearance.FontSize))
 	}
+	setBool(l.setPasteSig, vm.Config.Startup.AllowPaste)
 	setBool(l.setCompactSig, vm.Config.Appearance.CompactSearch)
 	setBool(l.setTabSwitchSig, !vm.Config.Appearance.TabFocusNavigation)
 	setBool(l.setLowPerformanceSig, vm.Config.Appearance.LowPerformance)

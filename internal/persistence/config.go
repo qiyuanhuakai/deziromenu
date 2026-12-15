@@ -12,6 +12,7 @@ import (
 
 // StartupConfig maps to Settings Group 2 (Spec §3.4, v0.1.0 gesture hotkeys, v0.1.5 taskbar position & action shortcuts).
 type StartupConfig struct {
+	AllowPaste      bool                           `toml:"allow_snippet_paste,omitempty" json:"allow_snippet_paste,omitempty"`
 	LaunchOnLogin   bool                           `toml:"launch_on_login" json:"launch_on_login"`
 	TaskbarResident bool                           `toml:"taskbar_resident" json:"taskbar_resident"`
 	TaskbarPosition string                         `toml:"taskbar_position" json:"taskbar_position"` // See model.NormalizeTaskbarPosition.

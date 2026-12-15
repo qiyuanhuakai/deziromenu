@@ -249,6 +249,14 @@ func prepareSource(dest, source string) error {
 			{"type serviceRequest struct {", "type serviceRequest struct {\n MenuStandby bool `json:\"menu_standby,omitempty\"`\n MenuResume bool `json:\"menu_resume,omitempty\"`\n MenuIdle bool `json:\"menu_idle,omitempty\"`"},
 		},
 		"service_server.go": {
+			// SeekFS 1.12.1: compact row strings and cursor ranking reference
+			// the current mapping. An idle resume can replace it mid-response.
+			// Keep the same snapshot through cursor generation, then detach
+			// the requested page BEFORE releasing the lock and writing to IPC.
+			{"s.indexMu.RUnlock()\n\t\tif fuzzied && fuzzyCorrection", "if fuzzied && fuzzyCorrection"},
+			{"matches, err = searchAll(s.indexes, opts, req.CountOnly)\n\t\ts.indexMu.RUnlock()", "matches, err = searchAll(s.indexes, opts, req.CountOnly)"},
+			{"trace.publishDiskBudget()\n\tsearchMS := float64(time.Since(searchStart).Nanoseconds()) / 1_000_000\n\tif err != nil {", "trace.publishDiskBudget()\n searchMS:=float64(time.Since(searchStart).Nanoseconds()) / 1_000_000\n if err!=nil{ s.indexMu.RUnlock()"},
+			{"resp.CursorRestarted = v2Restarted", "if !req.CountOnly {matches=menuOwnResults(matches)}\n resp.FuzzyCorrection=strings.Clone(resp.FuzzyCorrection)\n s.indexMu.RUnlock()\n resp.CursorRestarted = v2Restarted"},
 			{"func (s *goSearchService) serviceCommandInfo(w io.Writer, req *serviceRequest) {", "func (s *goSearchService) serviceCommandInfo(w io.Writer, req *serviceRequest) {\n s.menuInfo(req)"},
 			{"info.Memory = vol.residentMemoryInfo()", "if !menuPrivate {info.Memory = vol.residentMemoryInfo()}"},
 			{"func serviceCommandAllowed(command string, caps serviceCapabilities) bool {", "func serviceCommandAllowed(command string, caps serviceCapabilities) bool {\n if menuPrivate && classifyServiceCommand(command)!=serviceCommandReadOnly{return false}"},

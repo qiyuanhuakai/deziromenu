@@ -1,0 +1,149 @@
+package appcore
+
+import (
+	"context"
+	"encoding/json"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/qiyuanhuakai/deziromenu/internal/command"
+	"github.com/qiyuanhuakai/deziromenu/internal/library"
+	"github.com/qiyuanhuakai/deziromenu/internal/menuapi"
+	"github.com/qiyuanhuakai/deziromenu/internal/persistence"
+)
+
+type fakeText struct {
+	*mockDesktop
+	reads, writes, opens atomic.Int32
+	content              atomic.Value
+	private              atomic.Bool
+}
+
+func (p *fakeText) ReadPlainText(context.Context, int) (string, error) {
+	p.reads.Add(1)
+	return "clipboard-secret", nil
+}
+func (p *fakeText) WritePlainText(ctx context.Context, value string, private bool) error {
+	p.content.Store(value)
+	p.private.Store(private)
+	p.writes.Add(1)
+	return ctx.Err()
+}
+func (p *fakeText) OpenWeb(ctx context.Context, s string) error {
+	p.content.Store(s)
+	p.opens.Add(1)
+	return ctx.Err()
+}
+
+func TestTemplateInteractionsAndPrivacy(t *testing.T) {
+	dir := t.TempDir()
+	paths := persistence.Paths{StateDir: dir, ConfigFile: filepath.Join(dir, "config.toml"), AppsStateFile: filepath.Join(dir, "apps.json"), HistoryStateFile: filepath.Join(dir, "history.json")}
+	d := &fakeText{mockDesktop: newMockDesktop()}
+	c, err := New(CoreOptions{Desktop: d, Paths: paths, DisableReconnectLoop: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Start(t.Context())
+	defer c.Close()
+	do := func(a Action) {
+		t.Helper()
+		if err := c.DispatchSync(a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	do(Action{Type: ActionOpenSearch})
+	lib := func(op string, e library.Entry) { t.Helper(); do(Action{Type: ActionLibrary, LibraryOp: op, Entry: e}) }
+	lib("new_snippet", library.Entry{})
+	draft := c.Snapshot().LibrarySheet.Entry
+	draft.Title = "private-letter"
+	draft.Group = "private-group"
+	draft.Aliases = []string{"mail"}
+	draft.Sensitive = true
+	const body = "body-secret {clipboard} {arg:person} {clipboard}"
+	do(Action{Type: ActionLibrary, LibraryOp: "save", Entry: draft, Body: body})
+	waitUntil(t, time.Second, func() bool { return len(c.Snapshot().Library.Entries) == 1 })
+	e := c.Snapshot().Library.Entries[0]
+	do(Action{Type: ActionCloseModal})
+	do(Action{Type: ActionSetQuery, Query: "> private-group"})
+	if len(c.Snapshot().CommandResults) != 1 {
+		t.Fatal("group metadata")
+	}
+	do(Action{Type: ActionSetQuery, Query: "> body-secret"})
+	if len(c.Snapshot().CommandResults) != 0 {
+		t.Fatal("body indexed")
+	}
+	for _, method := range []string{"commands.list", "snippets.list", "favorites.list"} {
+		v, err := c.HandleMenu(t.Context(), menuapi.Request{Method: method, Caller: command.CLI, Limit: 50})
+		b, _ := json.Marshal(v)
+		if err != nil || strings.Contains(string(b), "private-letter") || strings.Contains(string(b), "body-secret") {
+			t.Fatal(method, err)
+		}
+	}
+	dump, _ := json.Marshal(c.Snapshot())
+	if strings.Contains(string(dump), "body-secret") {
+		t.Fatal("query text exposed")
+	}
+	lib("run", e)
+	if d.reads.Load() != 0 {
+		t.Fatal("implicit clipboard read")
+	}
+	if c.DispatchSync(Action{Type: ActionLibrary, LibraryOp: "expand", Entry: e}) == nil || d.reads.Load() != 0 {
+		t.Fatal("expanded without arguments")
+	}
+	do(Action{Type: ActionLibrary, LibraryOp: "expand", Entry: e, Input: map[string]any{"person": "user-secret"}})
+	waitUntil(t, time.Second, func() bool { s := c.Snapshot().LibrarySheet; return s != nil && s.Page == "resolved" })
+	if c.Snapshot().LibrarySheet.Preview != "" || d.reads.Load() != 1 || d.writes.Load() != 0 {
+		t.Fatal("premature disclosure or copy")
+	}
+	lib("reveal", e)
+	expected := c.Snapshot().LibrarySheet.Preview
+	if !strings.Contains(expected, "clipboard-secret") {
+		t.Fatal("bad expansion")
+	}
+	b, _ := json.Marshal(c.Snapshot())
+	for _, v := range []string{"user-secret", "body-secret", "clipboard-secret"} {
+		if strings.Contains(string(b), v) {
+			t.Fatal("serialized template content", v, "query matches", strings.Contains(c.Snapshot().RawQuery, v))
+		}
+	}
+	lib("copy", e)
+	waitUntil(t, time.Second, func() bool { return !c.Snapshot().TemplateBusy })
+	if d.content.Load() != expected || !d.private.Load() || d.reads.Load() != 1 || d.writes.Load() != 1 {
+		t.Fatal("copy changed the preview")
+	}
+	lib("new_link", library.Entry{})
+	l := c.Snapshot().LibrarySheet.Entry
+	l.Title = "Browser"
+	l.Template = "https://example.org/s?q={q}"
+	do(Action{Type: ActionLibrary, LibraryOp: "save", Entry: l})
+	waitUntil(t, time.Second, func() bool { return len(c.Snapshot().Library.Entries) == 2 })
+	link := c.Snapshot().Library.Entries[1]
+	lib("run", link)
+	do(Action{Type: ActionLibrary, LibraryOp: "expand", Entry: link, Input: map[string]any{"q": "你 & #"}})
+	waitUntil(t, time.Second, func() bool { return !c.Snapshot().TemplateBusy })
+	if d.opens.Load() != 0 || c.Snapshot().LibrarySheet.Preview != "https://example.org/s?q=%E4%BD%A0+%26+%23" {
+		t.Fatal("unexpected URL action")
+	}
+	lib("visit", link)
+	waitUntil(t, time.Second, func() bool { return !c.Snapshot().TemplateBusy })
+	if d.opens.Load() != 1 || d.content.Load() != "https://example.org/s?q=%E4%BD%A0+%26+%23" {
+		t.Fatal("did not open exact preview")
+	}
+	lib("run", e)
+	do(Action{Type: ActionLibrary, LibraryOp: "expand", Entry: e, Input: map[string]any{"person": "you"}})
+	waitUntil(t, time.Second, func() bool { return !c.Snapshot().TemplateBusy })
+	seq := c.Snapshot().PanelHideSeq
+	lib("paste", e)
+	waitUntil(t, time.Second, func() bool { return !c.Snapshot().TemplateBusy })
+	if d.writes.Load() != 2 || c.Snapshot().PanelHideSeq != seq {
+		t.Fatal("no target should only copy")
+	}
+	lib("run", e)
+	do(Action{Type: ActionPanelHidden})
+	if c.Snapshot().LibrarySheet != nil {
+		t.Fatal("retained private state")
+	}
+}

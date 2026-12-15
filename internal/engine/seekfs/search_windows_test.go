@@ -1,7 +1,9 @@
 package seekfs
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -77,5 +79,48 @@ func TestDirectoryAccessIsPerRequest(t *testing.T) {
 	}
 	if access.visible(f) || !(directoryAccess{}).visible(f) {
 		t.Fatal("directory decisions must be scoped to the request")
+	}
+}
+
+func TestSeekFSHandoffRetainsOwner(t *testing.T) {
+	pipe := fmt.Sprintf(`\\.\pipe\deziromenu-handoff-%d-%d`, os.Getpid(), time.Now().UnixNano())
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		r, err := (endpoint{pipe: pipe, pid: os.Getpid()}).info(ctx)
+		if err == nil && r.PID != os.Getpid() {
+			err = errors.New("wrong pid")
+		}
+		result <- err
+	}()
+	time.Sleep(12 * time.Millisecond)
+	ln, err := platform.ListenIPC(pipe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	ctxStop := context.AfterFunc(ctx, func() { _ = ln.Close() })
+	defer ctxStop()
+	conn, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := json.NewDecoder(conn).Decode(&request{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.NewEncoder(conn).Encode(response{OK: true, PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+	_ = ln.Close()
+	expired, stop := context.WithTimeout(t.Context(), time.Millisecond)
+	defer stop()
+	if _, err := (endpoint{pipe: pipe, pid: os.Getpid()}).info(expired); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("lost deadline: %v", err)
 	}
 }

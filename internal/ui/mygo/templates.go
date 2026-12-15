@@ -1,0 +1,156 @@
+package mygoui
+
+import (
+	"strings"
+
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/uikit"
+	"github.com/qiyuanhuakai/deziromenu/internal/appcore"
+	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
+	"github.com/qiyuanhuakai/deziromenu/internal/library"
+)
+
+type templateDraft struct {
+	url, body, args, description, group, warning *ui.Signal[string]
+	sensitive                                    *ui.Signal[bool]
+	values                                       map[string]*ui.Signal[string]
+	loaded                                       bool
+}
+
+func newTemplateDraft(s *appcore.LibrarySheet) *templateDraft {
+	e := s.Entry
+	t := &templateDraft{url: ui.NewSignal(e.Template), args: ui.NewSignal(library.ArgSpec(e.Args)), body: ui.NewSignal(s.Body), description: ui.NewSignal(e.Description), group: ui.NewSignal(e.Group), warning: ui.NewSignal(""), sensitive: ui.NewSignal(e.Sensitive), loaded: s.BodyLoaded, values: map[string]*ui.Signal[string]{}}
+	for _, a := range e.Args {
+		v, _ := a.Default.(string)
+		if supplied, ok := s.Input[a.Name].(string); ok {
+			v = supplied
+		}
+		t.values[a.Name] = ui.NewSignal(v)
+	}
+	return t
+}
+func (l *LauncherUI) templateEditor(c *ui.Context, uk uikit.Kit, loc i18n.Localizer, s *appcore.LibrarySheet, t *templateDraft, note func(string)) {
+	e := s.Entry
+	if e.Kind == library.Quicklink {
+		renderUIKitLabeledTextField(c, uk, t.url, loc.T("tpl.url"), "https://example.org/?q={query}")
+		ui.Dynamic(func() {
+			if strings.HasPrefix(t.url.Get(), "http://") {
+				note(loc.T("tpl.http"))
+			}
+		})
+		renderUIKitLabeledTextField(c, uk, t.description, loc.T("tpl.note"), "")
+	} else {
+		renderUIKitLabeledTextField(c, uk, t.group, loc.T("tpl.group"), "")
+		if e.ID != "" && !s.BodyLoaded {
+			if e.Private() {
+				renderSecondaryButton(c, uk, loc.T("tpl.show"), 30, false).Key("template-load").OnClick(func() { l.libraryOp("body", e) })
+			} else {
+				note(loc.T("prv.busy"))
+			}
+		} else {
+			uk.SettingsLabel(c, loc.T("tpl.body"))
+			uk.TextArea(c, t.body, loc.T("tpl.body")).Placeholder("{date}  {arg:name}  {clipboard}").Style(style.Width(style.Percent(100)), style.Height(86))
+		}
+		renderThemedCheckbox(c, t.sensitive, loc.T("tpl.private"))
+		ui.Dynamic(func() {
+			if t.sensitive.Get() {
+				note(loc.T("tpl.warning"))
+			}
+		})
+	}
+	renderUIKitLabeledTextField(c, uk, t.args, loc.T("tpl.args"), "query, lang?=zh, !token")
+	ui.Dynamic(func() {
+		if msg := t.warning.Get(); msg != "" {
+			note(loc.T(msg))
+		}
+	})
+}
+
+func prepareTemplateDraft(t *templateDraft, e *library.Entry) bool {
+	args, err := library.ParseArgs(t.args.Peek())
+	if err != nil {
+		t.warning.Set("tpl.failArgs")
+		return false
+	}
+	e.Args = args
+	source := t.url.Peek()
+	if e.Kind == library.Quicklink {
+		e.Description = t.description.Peek()
+	} else {
+		if e.ID != "" && !t.loaded {
+			return false
+		}
+		e.Sensitive = t.sensitive.Peek()
+		e.Group = t.group.Peek()
+		source = t.body.Peek()
+	}
+	if e.PrepareTemplate(source) != nil {
+		t.warning.Set("tpl.failArgs")
+		return false
+	}
+	t.warning.Set("")
+	return true
+}
+
+func (l *LauncherUI) templateInvoke(c *ui.Context, uk uikit.Kit, loc i18n.Localizer, vm appcore.ViewModel, t *templateDraft, note func(string)) {
+	s := vm.LibrarySheet
+	e := s.Entry
+	link := e.Kind == library.Quicklink
+	note(e.Title)
+	if e.Private() {
+		note(loc.T("tpl.warning"))
+	}
+	if link && strings.HasPrefix(e.Template, "http://") {
+		note(loc.T("tpl.http"))
+	}
+	if s.Page == "invoke" {
+		if link {
+			note(e.Template)
+		}
+		if e.UsesClipboard {
+			note(loc.T("tpl.read"))
+		}
+		submit := func() {
+			if vm.TemplateBusy {
+				return
+			}
+			args := map[string]any{}
+			for k, sig := range t.values {
+				args[k] = sig.Peek()
+			}
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionLibrary, LibraryOp: "expand", Entry: e, Input: args})
+		}
+		for _, field := range e.Args {
+			label := field.Name
+			if field.Required {
+				label += " *"
+			}
+			uk.SettingsLabel(c, label)
+			uk.TextField(c, t.values[field.Name], label).Password(field.Sensitive).OnSubmit(submit).Style(style.Width(style.Percent(100)))
+		}
+		uk.Button(c, uikit.ButtonOptions{Label: loc.T("tpl.expand"), Primary: true}).Key("template-expand").OnClick(submit)
+		return
+	}
+	if e.Private() && s.Preview == "" {
+		renderSecondaryButton(c, uk, loc.T("tpl.show"), 30, false).Key("template-reveal").OnClick(func() { l.libraryOp("reveal", e) })
+	} else {
+		// Display literal text in a read-only editor. No rich content, link or HTML renderer.
+		uk.TextArea(c, ui.NewSignal(s.Preview), loc.T("shortcut.preview")).ReadOnly(true).Style(style.Width(style.Percent(100)), style.Height(134))
+	}
+	ui.Row().Style(style.Gap(6), style.Width(style.Percent(100)), style.Wrap(true)).Children(func() {
+		if len(e.Args) > 0 || e.UsesClipboard {
+			renderSecondaryButton(c, uk, loc.T("tpl.editArgs"), 31, vm.TemplateBusy).OnClick(func() { l.libraryOp("back", e) })
+		}
+		ui.Box().Style(style.Grow(1))
+		if link {
+			renderSecondaryButton(c, uk, loc.T("tpl.copyURL"), 31, vm.TemplateBusy).OnClick(func() { l.libraryOp("copy", e) })
+			uk.Button(c, uikit.ButtonOptions{Label: loc.T("action.open"), Primary: true}).Key("template-open").OnClick(func() { l.libraryOp("visit", e) })
+		} else {
+			if vm.Config.Startup.AllowPaste {
+				renderSecondaryButton(c, uk, loc.T("tpl.paste"), 31, vm.TemplateBusy).Key("template-paste").OnClick(func() { l.libraryOp("paste", e) })
+			}
+			uk.Button(c, uikit.ButtonOptions{Label: loc.T("tpl.copy"), Primary: true}).Key("template-copy").OnClick(func() { l.libraryOp("copy", e) })
+		}
+	})
+}

@@ -1,6 +1,7 @@
 package appcore
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/qiyuanhuakai/deziromenu/internal/desktop"
@@ -79,6 +80,7 @@ type SourceModeView struct {
 // ViewModel is the immutable state snapshot published by AppCore's single-writer reducer to the UI (Spec §11.3).
 // UI components read ViewModel snapshots and dispatch Actions; they never mutate ViewModel fields.
 type ViewModel struct {
+	TemplateBusy       bool             `json:"-"`
 	Library            *library.Catalog `json:"-"`
 	LibrarySheet       *LibrarySheet    `json:"-"`
 	LibraryBusy        bool             `json:"-"`
@@ -373,6 +375,8 @@ type OnboardingInput struct {
 
 // Action is a UI or external command dispatched into AppCore's single-writer event loop.
 type Action struct {
+	Body            string         `json:"-"`
+	Input           map[string]any `json:"-"`
 	LibraryOp       string
 	Entry           library.Entry
 	Range, Additive bool
@@ -554,4 +558,14 @@ func (vm ViewModel) SourceModeFor(sourceID string) SourceModeView {
 		}
 	}
 	return BuildSourceModeView(model.Source{SourceID: sourceID, Mode: model.SourceModeDirectoryWalk}, nil)
+}
+
+// In-process rendering needs the raw editor text. Serialized snapshots must
+// not carry a command line, which can contain private argument values.
+func (vm ViewModel) MarshalJSON() ([]byte, error) {
+	type wire ViewModel
+	if vm.CommandMode {
+		vm.RawQuery = ""
+	}
+	return json.Marshal(wire(vm))
 }

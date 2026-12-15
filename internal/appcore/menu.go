@@ -3,6 +3,7 @@ package appcore
 import (
 	"context"
 	"github.com/qiyuanhuakai/deziromenu/internal/command"
+	"github.com/qiyuanhuakai/deziromenu/internal/library"
 	"github.com/qiyuanhuakai/deziromenu/internal/menuapi"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 	"github.com/qiyuanhuakai/deziromenu/internal/query"
@@ -50,8 +51,26 @@ func (c *Core) HandleMenu(ctx context.Context, q menuapi.Request) (menuapi.Respo
 	}
 	reg := c.registry.Load()
 	switch q.Method {
-	case "commands.list":
+	case "commands.list", "quicklinks.list", "snippets.list", "favorites.list":
 		items := reg.SearchCommands(q.Caller, q.Query, 0)
+		if q.Method != "commands.list" {
+			catalog := c.latestSnap.Load().Library
+			var filtered []command.Descriptor
+			for _, d := range items {
+				if d.Source != "library" {
+					continue
+				}
+				e, ok := catalog.Find(d.ID)
+				if !ok || e.Revision != d.Revision || e.Private() {
+					continue
+				}
+				if q.Method == "quicklinks.list" && e.Kind != library.Quicklink || q.Method == "snippets.list" && e.Kind != library.Snippet {
+					continue
+				}
+				filtered = append(filtered, d)
+			}
+			items = filtered
+		}
 		a, b, next := page(len(items), q.Offset, min(50, q.Limit))
 		out.Commands = items[a:b]
 		out.Next = next

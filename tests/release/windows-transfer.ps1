@@ -20,3 +20,11 @@ try {
     if (!$sender.HasExited) { $sender.Kill() }
     $sender.Dispose()
 }
+
+$env:DEZIROMENU_NATIVE_PASTE_TEST='1'
+try {
+    go test -v -count=1 -tags mygo_nowebview ./internal/desktop/windows -run '^TestHostedWin32Paste$'
+    if ($LASTEXITCODE) { throw 'Win32 paste regression' }
+} finally {
+    Remove-Item Env:DEZIROMENU_NATIVE_PASTE_TEST
+}

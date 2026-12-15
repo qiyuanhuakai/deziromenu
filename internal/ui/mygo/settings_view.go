@@ -148,6 +148,11 @@ func (l *LauncherUI) bindSettingsWatches() {
 			})
 		})
 	})
+	watchBool(l.setPasteSig, func(next bool) {
+		if l.core.Snapshot().Config.Startup.AllowPaste != next {
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionAllowPaste, Enabled: next})
+		}
+	})
 	watchBool(l.setCompactSig, func(next bool) {
 		if l.core.Snapshot().Config.Appearance.CompactSearch != next {
 			l.core.Dispatch(appcore.Action{Type: appcore.ActionCompactMode, Enabled: next})
@@ -583,6 +588,7 @@ func (l *LauncherUI) renderSettingsAppearance(c *ui.Context, uk uikit.Kit, mat M
 func (l *LauncherUI) renderSettingsStartup(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer) {
 	uk.SettingsSectionCard(c, loc.T("settings.group.startup"), nil, func() {
 		uk.SettingsToggleField(c, l.setTabSwitchSig, loc.T("settings.startup.tab_switch"), "", "", nil).Key("tab-switch-toggle")
+		uk.SettingsToggleField(c, l.setPasteSig, loc.T("tpl.allowPaste"), "", loc.T("tpl.pasteHelp"), nil).Key("snippet-paste")
 		uk.SettingsToggleField(c, l.setAutostartSig, loc.T("settings.startup.login"), "", "", nil)
 		uk.SettingsToggleField(c, l.setTaskbarResidentSig, loc.T("settings.startup.taskbar_resident"), "", loc.T("settings.startup.taskbar_resident.desc"), nil).Key("taskbar-resident-toggle")
 

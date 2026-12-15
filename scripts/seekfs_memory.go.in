@@ -4,6 +4,7 @@ package main
 
 import (
 	"runtime/debug"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -172,4 +173,20 @@ func (s *goSearchService) menuRelease(gen uint64) {
 			menuTrimCount.Add(1)
 		}
 	}
+}
+
+// Only the emitted page survives the index lock. Do not mutate a slice
+// that may alias a shared planner cache or keep an entire offset window.
+func menuOwnResults(rows []Entry) []Entry {
+	out := make([]Entry, len(rows))
+	for i, r := range rows {
+		r.Path = strings.Clone(r.Path)
+		r.LowerPath = strings.Clone(r.LowerPath)
+		r.Name = strings.Clone(r.Name)
+		r.LowerName = strings.Clone(r.LowerName)
+		r.IndexSource = strings.Clone(r.IndexSource)
+		r.Snippet = strings.Clone(r.Snippet)
+		out[i] = r
+	}
+	return out
 }

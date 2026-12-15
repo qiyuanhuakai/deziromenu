@@ -82,7 +82,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	subArgs := rest[1:]
 
 	switch cmd {
-	case "commands":
+	case "commands", "quicklinks", "snippets", "favorites":
 		return cmdMenu(cfg, cmd, subArgs)
 	case "mcp":
 		if len(subArgs) != 0 {
@@ -877,6 +877,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, `deziromenuctl - DeziroMenu headless search & index management CLI
 
 Usage:
+  deziromenuctl (quicklinks|snippets|favorites) list [--query TEXT] [--offset N] [--limit N] [--json]
   deziromenuctl commands list [--query TEXT] [--offset N] [--limit N] [--json]
   deziromenuctl commands invoke ID [--args-json OBJECT] [--revision REV] [--json]
   deziromenuctl search --scope apps --query TEXT [--json]

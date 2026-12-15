@@ -24,10 +24,13 @@ const (
 )
 
 type LibrarySheet struct {
-	Page     string
-	Entry    library.Entry
-	original model.SearchItem
-	Error    string
+	Preview, Body string `json:"-"`
+	BodyLoaded    bool
+	Input         map[string]any `json:"-"`
+	Page          string
+	Entry         library.Entry
+	original      model.SearchItem
+	Error         string
 }
 type libraryReply struct {
 	catalog *library.Catalog
@@ -49,12 +52,26 @@ func (c *Core) libraryCommands() []command.Descriptor {
 		}
 		label := i18n.T(c.vm.ActiveLocale, "lib."+e.Kind)
 		d := command.Descriptor{ID: e.ID, Title: e.Title, Subtitle: label, Kind: command.Action, Source: "library", Expose: []string{command.UI, command.CLI}, Revision: e.Revision, Pinned: e.Pinned, Aliases: slices.Clone(e.Aliases), Keywords: []string{label}}
+		d.Private = e.Private()
+		d.Args = slices.Clone(e.Args)
+		d.Icon = e.IconRef
+		if e.Group != "" {
+			d.Keywords = append(d.Keywords, e.Group)
+			d.Subtitle += " · " + e.Group
+		}
+		if e.Description != "" {
+			d.Subtitle += " · " + e.Description
+		}
+		if strings.HasPrefix(e.Template, "http://") {
+			d.Subtitle += " · HTTP"
+		}
 		out = append(out, d)
 	}
 	return out
 }
 
 func (c *Core) showLibraryLocked(page string, e library.Entry, errKey string) {
+	c.clearTemplateLocked()
 	c.vm.Modal = ModalLibrary
 	c.vm.LibrarySheet = &LibrarySheet{Page: page, Entry: e, Error: errKey}
 }
@@ -131,6 +148,24 @@ func (c *Core) libraryActionLocked(a Action) (err error) {
 	case "list", "":
 		c.showLibraryLocked("list", library.Entry{}, "")
 		return nil
+	case "new_link", "new_snippet":
+		kind := library.Quicklink
+		if a.LibraryOp == "new_snippet" {
+			kind = library.Snippet
+		}
+		c.showLibraryLocked("edit", library.Entry{Kind: kind, Enabled: true}, "")
+		return nil
+	case "expand", "copy", "visit", "reveal", "back", "paste", "body":
+		return c.templateActionLocked(a, entry)
+	case "duplicate":
+		if entry.ID == "" || entry.Kind != library.Quicklink {
+			return command.ErrUnsupported
+		}
+		entry.ID, entry.Revision = "", ""
+		entry.Pinned = false
+		entry.Aliases = nil
+		c.showLibraryLocked("edit", entry, "")
+		return nil
 	case "save_query":
 		return c.savePresetLocked()
 	case "favorite":
@@ -166,6 +201,9 @@ func (c *Core) libraryActionLocked(a Action) (err error) {
 			}
 		}
 		c.showLibraryLocked("edit", entry, "")
+		if entry.Kind == library.Snippet && !entry.Private() {
+			return c.templateActionLocked(Action{LibraryOp: "body"}, entry)
+		}
 		if entry.ID == "" && entry.Kind != library.Favorite {
 			c.vm.LibrarySheet.original = item
 		}
@@ -175,6 +213,9 @@ func (c *Core) libraryActionLocked(a Action) (err error) {
 			return command.ErrInvalid
 		}
 		c.showLibraryLocked(a.LibraryOp, entry, "")
+		if a.LibraryOp == "edit" && entry.Kind == library.Snippet && !entry.Private() {
+			return c.templateActionLocked(Action{LibraryOp: "body"}, entry)
+		}
 		return nil
 	case "run":
 		if entry.ID == "" || !entry.Enabled {
@@ -200,6 +241,18 @@ func (c *Core) libraryActionLocked(a Action) (err error) {
 		}
 		entry = sheet.Entry
 		entry.Title, entry.Aliases, entry.Pinned = a.Entry.Title, slices.Clone(a.Entry.Aliases), a.Entry.Pinned
+		if entry.Kind == library.Quicklink || entry.Kind == library.Snippet {
+			if entry.Kind == library.Snippet && entry.ID != "" && !sheet.BodyLoaded {
+				return command.ErrDenied
+			}
+			entry.Template = a.Entry.Template
+			entry.Group = a.Entry.Group
+			entry.Sensitive = a.Entry.Sensitive
+			entry.Description = a.Entry.Description
+			entry.Args = slices.Clone(a.Entry.Args)
+			entry.IconRef = a.Entry.IconRef
+			entry.RecordHistory = a.Entry.RecordHistory
+		}
 		if a.NativeRoot != "" && (entry.Kind == library.File || entry.Kind == library.Folder) {
 			entry.Target = filepath.Clean(a.NativeRoot)
 			entry.Identity = ""
@@ -216,6 +269,9 @@ func (c *Core) libraryActionLocked(a Action) (err error) {
 		entry.Enabled = !entry.Enabled
 	}
 	mutation := library.Mutation{Entry: entry, Delete: a.LibraryOp == "delete"}
+	if entry.Kind == library.Snippet && a.LibraryOp == "save" {
+		mutation.Body = &a.Body
+	}
 	c.saveLibraryLocked(sheet, mutation)
 	return nil
 }
@@ -290,6 +346,8 @@ func (c *Core) finishLibraryLocked(ev internalEvent) {
 }
 func (c *Core) runLibraryLocked(e library.Entry, r command.Request) error {
 	switch e.Kind {
+	case library.Quicklink, library.Snippet:
+		return c.startTemplateLocked(e, r)
 	case library.Search:
 		err := c.restorePresetLocked(e)
 		if err != nil {

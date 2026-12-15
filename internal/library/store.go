@@ -47,17 +47,29 @@ type Preset struct {
 	Sources     []string           `json:"source_ids,omitempty"`
 }
 type Entry struct {
-	ID         string    `json:"id"`
-	Kind       string    `json:"kind"`
-	Title      string    `json:"title"`
-	Aliases    []string  `json:"aliases,omitempty"`
-	Pinned     bool      `json:"pinned"`
-	Enabled    bool      `json:"enabled"`
-	ModifiedAt time.Time `json:"modified_at"`
-	Revision   string    `json:"revision"`
-	Target     string    `json:"target,omitempty"`
-	Identity   string    `json:"identity,omitempty"`
-	Preset     *Preset   `json:"preset,omitempty"`
+	Description   string        `json:"description,omitempty"`
+	Group         string        `json:"group,omitempty"`
+	IconRef       string        `json:"icon_ref,omitempty"`
+	Template      string        `json:"template,omitempty"`
+	Args          []command.Arg `json:"args,omitempty"`
+	RecordHistory bool          `json:"record_history,omitempty"`
+	Sensitive     bool          `json:"sensitive,omitempty"`
+	Format        string        `json:"format,omitempty"`
+	UsesClipboard bool          `json:"uses_clipboard,omitempty"`
+	BodyRef       string        `json:"body_ref,omitempty"`
+	BodyBytes     int           `json:"body_bytes,omitempty"`
+	BodyDigest    string        `json:"body_digest,omitempty"`
+	ID            string        `json:"id"`
+	Kind          string        `json:"kind"`
+	Title         string        `json:"title"`
+	Aliases       []string      `json:"aliases,omitempty"`
+	Pinned        bool          `json:"pinned"`
+	Enabled       bool          `json:"enabled"`
+	ModifiedAt    time.Time     `json:"modified_at"`
+	Revision      string        `json:"revision"`
+	Target        string        `json:"target,omitempty"`
+	Identity      string        `json:"identity,omitempty"`
+	Preset        *Preset       `json:"preset,omitempty"`
 }
 type Catalog struct {
 	Schema   int     `json:"schema_version"`
@@ -87,7 +99,25 @@ func (e Entry) Validate() error {
 	if e.Kind != Search && e.Preset != nil {
 		return command.ErrInvalid
 	}
+	if !command.ValidText(e.Description, 640) || !command.ValidText(e.Group, 128) || !command.ValidText(e.IconRef, 128) || strings.ContainsAny(e.IconRef, "/\\:") || command.ValidateSchema(e.Args) != nil {
+		return command.ErrInvalid
+	}
+	if e.Kind != Snippet && (e.BodyRef != "" || e.BodyBytes != 0 || e.BodyDigest != "" || e.UsesClipboard) {
+		return command.ErrInvalid
+	}
+	if e.Kind != Quicklink && e.Template != "" {
+		return command.ErrInvalid
+	}
 	switch e.Kind {
+	case Quicklink:
+		expected := len(e.Args)
+		if err := e.PrepareTemplate(e.Template); err != nil || len(e.Args) != expected {
+			return command.ErrInvalid
+		}
+	case Snippet:
+		if e.Format != "text" || e.BodyBytes <= 0 || e.BodyBytes > MaxBody || len(e.BodyDigest) != 64 || !validRef(e.BodyRef) {
+			return command.ErrInvalid
+		}
 	case File, Folder:
 		if !filepath.IsAbs(e.Target) || e.Identity == "" {
 			return command.ErrInvalid
@@ -170,16 +200,25 @@ func Load(root string) (*Catalog, error) {
 		return bad, ErrUnavailable
 	}
 	seen := map[string]bool{}
+	total := 0
 	for _, e := range c.Entries {
 		if seen[e.ID] || e.Revision != revision(e) || e.Validate() != nil {
 			return bad, ErrUnavailable
 		}
 		seen[e.ID] = true
+		if e.Kind == Snippet {
+			total += e.BodyBytes
+			if seen[e.BodyRef] || total > MaxBodies {
+				return bad, ErrUnavailable
+			}
+			seen[e.BodyRef] = true
+		}
 	}
 	return &c, nil
 }
 
 type Mutation struct {
+	Body   *string `json:"-"`
 	Entry  Entry
 	Delete bool
 }
@@ -210,6 +249,26 @@ func (c *Catalog) Apply(ctx context.Context, root string, m Mutation) (*Catalog,
 		next.Entries = slices.Delete(next.Entries, i, i+1)
 	} else {
 		e.ModifiedAt = time.Now().UTC()
+		if e.Kind == Snippet {
+			if m.Body == nil {
+				if i < 0 || e.BodyRef != c.Entries[i].BodyRef || e.BodyDigest != c.Entries[i].BodyDigest || e.BodyBytes != c.Entries[i].BodyBytes {
+					return c, e, command.ErrInvalid
+				}
+			} else {
+				e.Format = "text"
+				e.UsesClipboard = false
+				if err := e.PrepareTemplate(*m.Body); err != nil {
+					return c, e, err
+				}
+				e.BodyRef = uuid.NewString()
+				e.BodyBytes = len(*m.Body)
+				e.BodyDigest = bodyDigest(e, *m.Body)
+			}
+		} else if e.Kind == Quicklink {
+			if err := e.PrepareTemplate(e.Template); err != nil {
+				return c, e, err
+			}
+		}
 		if err := e.Validate(); err != nil {
 			return c, e, err
 		}
@@ -230,8 +289,62 @@ func (c *Catalog) Apply(ctx context.Context, root string, m Mutation) (*Catalog,
 	if err = os.MkdirAll(filepath.Dir(path(root)), 0700); err != nil {
 		return c, e, ErrUnavailable
 	}
-	if err = persistence.WriteFileAtomic(path(root), b, 0600); err != nil {
+	created := ""
+	if !m.Delete && m.Body != nil && e.Kind == Snippet {
+		total := 0
+		for _, item := range next.Entries {
+			total += item.BodyBytes
+		}
+		if total > MaxBodies {
+			return c, e, command.ErrLimit
+		}
+		created = bodyPath(root, e.BodyRef)
+		if os.MkdirAll(filepath.Dir(created), 0700) != nil || persistence.WriteFileAtomic(created, []byte(*m.Body), 0600) != nil {
+			return c, e, ErrUnavailable
+		}
+	}
+	if err = ctx.Err(); err == nil {
+		err = persistence.WriteFileAtomic(path(root), b, 0600)
+	}
+	if err != nil {
+		if created != "" {
+			_ = os.Remove(created)
+		}
 		return c, e, ErrUnavailable
 	}
+	if i >= 0 && c.Entries[i].Kind == Snippet && (m.Delete || created != "") {
+		_ = os.Remove(bodyPath(root, c.Entries[i].BodyRef))
+	}
 	return next, e, nil
+}
+
+func validRef(ref string) bool {
+	u, err := uuid.Parse(ref)
+	return err == nil && u.String() == ref
+}
+func bodyPath(root, ref string) string {
+	return filepath.Join(root, "workspace", "snippets", ref+".body")
+}
+func bodyDigest(e Entry, text string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(e.BodyRef+"\x00"+text)))
+}
+func ReadBody(root string, e Entry) (string, error) {
+	if e.Kind != Snippet || !validRef(e.BodyRef) || !filepath.IsAbs(root) {
+		return "", command.ErrInvalid
+	}
+	path := bodyPath(root, e.BodyRef)
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() != int64(e.BodyBytes) {
+		return "", command.ErrStale
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", command.ErrStale
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, MaxBody+1))
+	if err != nil || !command.ValidText(string(b), MaxBody) || bodyDigest(e, string(b)) != e.BodyDigest {
+		return "", command.ErrStale
+	}
+	return string(b), nil
 }

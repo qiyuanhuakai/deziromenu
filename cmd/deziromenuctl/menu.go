@@ -24,7 +24,7 @@ func cmdMenu(cfg cliConfig, namespace string, args []string) int {
 	r := menuapi.Request{Method: namespace + "." + args[0]}
 	args = args[1:]
 	switch r.Method {
-	case "commands.list":
+	case "commands.list", "quicklinks.list", "snippets.list", "favorites.list":
 	case "commands.invoke":
 		if len(args) == 0 || !command.ValidID(args[0]) {
 			return menuFailure(cfg, command.ErrInvalid)

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/qiyuanhuakai/deziromenu/internal/engine/platform"
+	"golang.org/x/sys/windows"
 )
 
 const DefaultPipe = "\\\\.\\pipe\\seekfs-service"
@@ -102,6 +103,17 @@ func exchange(ctx context.Context, pipe string, expectPID int, in, out any) erro
 		return errors.New("invalid local seekfs pipe")
 	}
 	conn, err := platform.DialIPC(ctx, pipe)
+	// seekfs hands off a connected instance and then creates the next one.
+	// A fast reply can close the last instance before the listener runs again.
+	// Retry only the pre-write open on a known process, never a sent request.
+	for delay := 2 * time.Millisecond; expectPID > 0 && errors.Is(err, windows.ERROR_FILE_NOT_FOUND) && delay <= 32*time.Millisecond; delay *= 2 {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+		conn, err = platform.DialIPC(ctx, pipe)
+	}
 	if err != nil {
 		return err
 	}

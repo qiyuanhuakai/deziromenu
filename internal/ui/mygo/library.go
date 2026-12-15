@@ -13,6 +13,7 @@ import (
 )
 
 type libraryDraft struct {
+	template                     *templateDraft
 	page, revision, kind         string
 	title, aliases, path, filter *ui.Signal[string]
 	pin                          *ui.Signal[bool]
@@ -39,8 +40,12 @@ func (l *LauncherUI) libraryDialog(c *ui.Context, uk uikit.Kit, loc i18n.Localiz
 	e := sheet.Entry
 	f := l.libraryDraft
 	if f == nil || f.page != sheet.Page || f.revision != e.Revision || f.kind != e.Kind {
-		f = &libraryDraft{page: sheet.Page, revision: e.Revision, kind: e.Kind, title: ui.NewSignal(e.Title), aliases: ui.NewSignal(strings.Join(e.Aliases, ", ")), path: ui.NewSignal(""), pin: ui.NewSignal(e.Pinned), filter: ui.NewSignal(""), offset: ui.NewSignal(0)}
+		f = &libraryDraft{template: newTemplateDraft(sheet), page: sheet.Page, revision: e.Revision, kind: e.Kind, title: ui.NewSignal(e.Title), aliases: ui.NewSignal(strings.Join(e.Aliases, ", ")), path: ui.NewSignal(""), pin: ui.NewSignal(e.Pinned), filter: ui.NewSignal(""), offset: ui.NewSignal(0)}
 		l.libraryDraft = f
+	}
+	if sheet.BodyLoaded && !f.template.loaded {
+		f.template.body.Set(sheet.Body)
+		f.template.loaded = true
 	}
 	palette := c.Theme()
 	label := loc.T("lib.title")
@@ -60,10 +65,16 @@ func (l *LauncherUI) libraryDialog(c *ui.Context, uk uikit.Kit, loc i18n.Localiz
 				ui.Text(loc.T(sheet.Error)).Style(style.Width(style.Percent(100)), style.TextColor(palette.Accent))
 			}
 			switch sheet.Page {
+			case "invoke", "resolved":
+				l.templateInvoke(c, uk, loc, vm, f.template, note)
 			case "list":
-				if !vm.CommandMode && (!vm.IsEmptyInput || !vm.FilterChips.IsEmpty()) && vm.QueryError == nil {
-					renderSecondaryButton(c, uk, loc.T("lib.saveQuery"), 31, false).Key("library-save-query").OnClick(func() { l.libraryOp("save_query", library.Entry{}) })
-				}
+				ui.Row().Style(style.Gap(6), style.Wrap(true), style.Width(style.Percent(100))).Children(func() {
+					renderSecondaryButton(c, uk, loc.T("tpl.newLink"), 31, false).Key("library-new-link").OnClick(func() { l.libraryOp("new_link", library.Entry{}) })
+					renderSecondaryButton(c, uk, loc.T("tpl.newSnippet"), 31, false).Key("library-new-snippet").OnClick(func() { l.libraryOp("new_snippet", library.Entry{}) })
+					if !vm.CommandMode && (!vm.IsEmptyInput || !vm.FilterChips.IsEmpty()) && vm.QueryError == nil {
+						renderSecondaryButton(c, uk, loc.T("lib.saveQuery"), 31, false).Key("library-save-query").OnClick(func() { l.libraryOp("save_query", library.Entry{}) })
+					}
+				})
 				if len(vm.Library.Entries) == 0 {
 					note(loc.T("lib.empty"))
 					return
@@ -73,7 +84,7 @@ func (l *LauncherUI) libraryDialog(c *ui.Context, uk uikit.Kit, loc i18n.Localiz
 					q := strings.ToLower(strings.TrimSpace(f.filter.Get()))
 					rows := make([]library.Entry, 0, 24)
 					for _, item := range vm.Library.Entries {
-						if q == "" || strings.Contains(strings.ToLower(item.Title+" "+strings.Join(item.Aliases, " ")), q) {
+						if q == "" || strings.Contains(strings.ToLower(item.Title+" "+item.Group+" "+strings.Join(item.Aliases, " ")), q) {
 							rows = append(rows, item)
 						}
 					}
@@ -96,6 +107,12 @@ func (l *LauncherUI) libraryDialog(c *ui.Context, uk uikit.Kit, loc i18n.Localiz
 								ui.Row().Key(item.ID).Style(style.Align(style.Center), style.Height(52), style.Gap(6), style.Width(style.Percent(100))).Children(func() {
 									ui.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
 										caption := loc.T("lib." + item.Kind)
+										if item.Group != "" {
+											caption += " · " + item.Group
+										}
+										if item.Private() {
+											caption += " · ◉"
+										}
 										if item.Pinned {
 											caption += " · " + loc.T("action.pin")
 										}
@@ -115,7 +132,9 @@ func (l *LauncherUI) libraryDialog(c *ui.Context, uk uikit.Kit, loc i18n.Localiz
 			case "edit":
 				renderUIKitLabeledTextField(c, uk, f.title, loc.T("lib.name"), "")
 				renderUIKitLabeledTextField(c, uk, f.aliases, loc.T("lib.aliases"), "")
-				if e.Preset != nil {
+				if e.Kind == library.Quicklink || e.Kind == library.Snippet {
+					l.templateEditor(c, uk, loc, sheet, f.template, note)
+				} else if e.Preset != nil {
 					note(e.Preset.Query + " · " + string(e.Preset.Scope) + " · " + string(e.Preset.Sort))
 					if e.Preset.Directory != "" {
 						note(e.Preset.Directory)
@@ -145,6 +164,9 @@ func (l *LauncherUI) libraryDialog(c *ui.Context, uk uikit.Kit, loc i18n.Localiz
 				renderThemedCheckbox(c, f.pin, loc.T("lib.pin"))
 				ui.Row().Style(style.Gap(6), style.Width(style.Percent(100)), style.Wrap(true)).Children(func() {
 					if e.ID != "" {
+						if e.Kind == library.Quicklink {
+							renderSecondaryButton(c, uk, loc.T("tpl.duplicate"), 30, vm.LibraryBusy).OnClick(func() { l.libraryOp("duplicate", e) })
+						}
 						renderSecondaryButton(c, uk, loc.T("action.delete"), 30, vm.LibraryBusy).OnClick(func() { l.libraryOp("confirm", e) })
 						toggle := "lib.enable"
 						if e.Enabled {
@@ -162,12 +184,19 @@ func (l *LauncherUI) libraryDialog(c *ui.Context, uk uikit.Kit, loc i18n.Localiz
 						draft.Title = f.title.Peek()
 						draft.Aliases = aliases(f.aliases.Peek())
 						draft.Pinned = f.pin.Peek()
-						l.core.Dispatch(appcore.Action{Type: appcore.ActionLibrary, LibraryOp: "save", Entry: draft, NativeRoot: f.path.Peek()})
+						if (e.Kind == library.Quicklink || e.Kind == library.Snippet) && !prepareTemplateDraft(f.template, &draft) {
+							return
+						}
+						l.core.Dispatch(appcore.Action{Type: appcore.ActionLibrary, LibraryOp: "save", Entry: draft, Body: f.template.body.Peek(), NativeRoot: f.path.Peek()})
 					})
 				})
 			case "confirm":
 				note(e.Title)
-				note(loc.T("lib.remove"))
+				if e.Kind == library.Quicklink || e.Kind == library.Snippet {
+					note(loc.T("tpl.remove"))
+				} else {
+					note(loc.T("lib.remove"))
+				}
 				ui.Row().Style(style.Gap(8)).Children(func() {
 					renderSecondaryButton(c, uk, loc.T("modal.cancel"), 30, false).OnClick(func() { l.libraryOp("edit", e) })
 					renderSecondaryButton(c, uk, loc.T("action.delete"), 30, vm.LibraryBusy).Key("library-delete").OnClick(func() { l.libraryOp("delete", e) })

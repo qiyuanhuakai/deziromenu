@@ -566,3 +566,18 @@ func TestDeziroMenuFold(t *testing.T) {
 		t.Fatal("overlay limit not enforced")
 	}
 }
+
+func TestDeziroMenuOwnsResultsAfterIndexSwap(t *testing.T) {
+	// Check ownership without dereferencing an unmapped view.
+	view := strings.Clone("borrowed.txt")
+	original := []Entry{{Path: view, LowerPath: view, Name: view, LowerName: view, IndexSource: view, Snippet: view, FRN: 17}}
+	page := menuOwnResults(original)
+	if &original[0] == &page[0] || page[0].FRN != 17 {
+		t.Fatal("shared slice or lost file identity")
+	}
+	for _, s := range []string{page[0].Path, page[0].LowerPath, page[0].Name, page[0].LowerName, page[0].IndexSource, page[0].Snippet} {
+		if s != view || unsafe.StringData(s) == unsafe.StringData(view) {
+			t.Fatalf("stale mapping reference: %q", s)
+		}
+	}
+}

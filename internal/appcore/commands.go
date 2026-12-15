@@ -13,6 +13,8 @@ import (
 func builtinCommands(lang model.Language) []command.Descriptor {
 	var list []command.Descriptor
 	for _, entry := range []struct{ id, key, terms string }{
+		{"core.quicklinks.new", "tpl.newLink", "create link url web 链接"},
+		{"core.snippets.new", "tpl.newSnippet", "create text snippet 片段"},
 		{"core.library", "lib.title", "favorites bookmarks saved search 收藏 搜索预设"},
 		{"core.settings", "settings.title", "preferences options config 偏好 配置"},
 		{"core.diagnostics", "nav.diagnostics", "status debug 日志"},
@@ -202,6 +204,10 @@ func (c *Core) finishCommandLocked(reply commandReply, err error) {
 	}
 	var a Action
 	switch d.ID {
+	case "core.quicklinks.new":
+		a = Action{Type: ActionLibrary, LibraryOp: "new_link"}
+	case "core.snippets.new":
+		a = Action{Type: ActionLibrary, LibraryOp: "new_snippet"}
 	case "core.library":
 		a = Action{Type: ActionLibrary}
 	case "core.settings":

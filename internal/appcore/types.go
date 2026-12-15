@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/qiyuanhuakai/deziromenu/internal/desktop"
+	"github.com/qiyuanhuakai/deziromenu/internal/library"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 	"github.com/qiyuanhuakai/deziromenu/internal/persistence"
 )
@@ -78,15 +79,18 @@ type SourceModeView struct {
 // ViewModel is the immutable state snapshot published by AppCore's single-writer reducer to the UI (Spec §11.3).
 // UI components read ViewModel snapshots and dispatch Actions; they never mutate ViewModel fields.
 type ViewModel struct {
-	Preview            *PreviewPanel `json:"-"`
-	FileSelectMode     bool          `json:"file_select_mode,omitempty"`
-	SelectedFiles      []string      `json:"selected_files,omitempty"`
-	SourceCandidate    string        `json:"-"`
-	Directory          string        `json:"directory,omitempty"`
-	DirectoryState     string        `json:"directory_state,omitempty"`
-	ShowingModified    bool          `json:"showing_modified,omitempty"`
-	Revision           uint64        `json:"revision"`
-	StructuralRevision uint64        `json:"structural_revision"` // Increments ONLY on structural UI changes (not live scan/content telemetry ticks, v0.1.6)
+	Library            *library.Catalog `json:"-"`
+	LibrarySheet       *LibrarySheet    `json:"-"`
+	LibraryBusy        bool             `json:"-"`
+	Preview            *PreviewPanel    `json:"-"`
+	FileSelectMode     bool             `json:"file_select_mode,omitempty"`
+	SelectedFiles      []string         `json:"selected_files,omitempty"`
+	SourceCandidate    string           `json:"-"`
+	Directory          string           `json:"directory,omitempty"`
+	DirectoryState     string           `json:"directory_state,omitempty"`
+	ShowingModified    bool             `json:"showing_modified,omitempty"`
+	Revision           uint64           `json:"revision"`
+	StructuralRevision uint64           `json:"structural_revision"` // Increments ONLY on structural UI changes (not live scan/content telemetry ticks, v0.1.6)
 
 	// Navigation & Surface State (v0.1.0 separated Search vs Launchpad)
 	Surface            model.SurfaceMode  `json:"surface"`
@@ -369,6 +373,8 @@ type OnboardingInput struct {
 
 // Action is a UI or external command dispatched into AppCore's single-writer event loop.
 type Action struct {
+	LibraryOp       string
+	Entry           library.Entry
 	Range, Additive bool
 	Type            ActionType
 

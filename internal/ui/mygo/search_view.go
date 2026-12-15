@@ -175,6 +175,7 @@ func (l *LauncherUI) renderScopeTabsAndStatus(c *ui.Context, palette *ui.Theme, 
 						l.searchInput.Focus()
 					}
 				})
+				l.renderFlatPill("scope-library", loc.T("lib.title"), vm.Modal == appcore.ModalLibrary, palette, sem, func() { l.core.Dispatch(appcore.Action{Type: appcore.ActionLibrary}) })
 				ui.Box().Style(style.Grow(1))
 				if vm.CommandMode {
 					if vm.CommandBusy {

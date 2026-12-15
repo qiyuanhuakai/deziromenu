@@ -88,6 +88,9 @@ func (l *LauncherUI) pageDrop(el ui.Element, lp appcore.LaunchpadViewModel, page
 }
 
 func configuredGridDims(w, h int, vm appcore.ViewModel) (int, int, float32, float32) {
+	if len(pinnedShortcuts(vm)) > 0 {
+		h -= 44
+	}
 	a := vm.Config.Appearance
 	if a.FontSize <= 13 && a.Density != "compact" {
 		return launchpadGridDims(w, h, vm.LaunchpadIconSize, vm.LaunchpadLabelMaxChars)
@@ -351,6 +354,9 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, kit contro
 			})
 		})
 
+		if !multiSelect {
+			l.launchpadShortcuts(c, uk, loc, vm)
+		}
 		// 2. Slim Multi-Select Batch Action Bar (v0.1.5 REG-026: authentic deziro-ui Liquid Glass secondary buttons, uniform 32px!)
 		if multiSelect {
 			count := len(selMap)

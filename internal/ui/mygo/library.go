@@ -1,0 +1,209 @@
+package mygoui
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/uikit"
+	"github.com/qiyuanhuakai/deziromenu/internal/appcore"
+	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
+	"github.com/qiyuanhuakai/deziromenu/internal/library"
+)
+
+type libraryDraft struct {
+	page, revision, kind         string
+	title, aliases, path, filter *ui.Signal[string]
+	pin                          *ui.Signal[bool]
+	offset                       *ui.Signal[int]
+}
+
+func (l *LauncherUI) libraryOp(op string, e library.Entry) {
+	l.core.Dispatch(appcore.Action{Type: appcore.ActionLibrary, LibraryOp: op, Entry: e})
+}
+func aliases(text string) []string {
+	var names []string
+	for _, name := range strings.FieldsFunc(text, func(r rune) bool { return r == ',' || r == '，' }) {
+		if s := strings.TrimSpace(name); s != "" {
+			names = append(names, s)
+		}
+	}
+	return names
+}
+func (l *LauncherUI) libraryDialog(c *ui.Context, uk uikit.Kit, loc i18n.Localizer, open *ui.Signal[bool], vm appcore.ViewModel) {
+	sheet := vm.LibrarySheet
+	if sheet == nil {
+		return
+	}
+	e := sheet.Entry
+	f := l.libraryDraft
+	if f == nil || f.page != sheet.Page || f.revision != e.Revision || f.kind != e.Kind {
+		f = &libraryDraft{page: sheet.Page, revision: e.Revision, kind: e.Kind, title: ui.NewSignal(e.Title), aliases: ui.NewSignal(strings.Join(e.Aliases, ", ")), path: ui.NewSignal(""), pin: ui.NewSignal(e.Pinned), filter: ui.NewSignal(""), offset: ui.NewSignal(0)}
+		l.libraryDraft = f
+	}
+	palette := c.Theme()
+	label := loc.T("lib.title")
+	if e.Kind != "" {
+		label = loc.T("lib." + e.Kind)
+	}
+	uk.DialogView(c, open, uikit.DialogViewOptions{Title: label, CloseLabel: loc.T("nav.close"), Layout: uikit.EditorDialog}, func() {
+		ui.Column().Key("library-"+sheet.Page).Style(style.Gap(9), style.Width(style.Percent(100))).Children(func() {
+			note := func(s string) {
+				ui.Text(s).Tooltip(s).Style(style.Width(style.Percent(100)), style.MaxLines(3), style.Ellipsis("…"), style.FontSize(13), style.TextColor(palette.TextMuted))
+			}
+			if vm.Library == nil || vm.Library.ReadOnly {
+				note(loc.T("lib.readonly"))
+				return
+			}
+			if sheet.Error != "" {
+				ui.Text(loc.T(sheet.Error)).Style(style.Width(style.Percent(100)), style.TextColor(palette.Accent))
+			}
+			switch sheet.Page {
+			case "list":
+				if !vm.CommandMode && (!vm.IsEmptyInput || !vm.FilterChips.IsEmpty()) && vm.QueryError == nil {
+					renderSecondaryButton(c, uk, loc.T("lib.saveQuery"), 31, false).Key("library-save-query").OnClick(func() { l.libraryOp("save_query", library.Entry{}) })
+				}
+				if len(vm.Library.Entries) == 0 {
+					note(loc.T("lib.empty"))
+					return
+				}
+				uk.TextField(c, f.filter, loc.T("lib.filter")).Placeholder(loc.T("lib.filter")).Style(style.Width(style.Percent(100)))
+				ui.Dynamic(func() {
+					q := strings.ToLower(strings.TrimSpace(f.filter.Get()))
+					rows := make([]library.Entry, 0, 24)
+					for _, item := range vm.Library.Entries {
+						if q == "" || strings.Contains(strings.ToLower(item.Title+" "+strings.Join(item.Aliases, " ")), q) {
+							rows = append(rows, item)
+						}
+					}
+					const batch = 24
+					ix := max(0, min((len(rows)-1)/batch, f.offset.Get()))
+					if len(rows) > batch {
+						ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+							renderSecondaryButton(c, uk, "‹", 25, ix == 0).OnClick(func() { f.offset.Set(max(0, ix-1)) })
+							ui.Text(fmt.Sprintf("%d / %d", ix+1, (len(rows)+batch-1)/batch)).Style(style.TextColor(palette.TextMuted))
+							renderSecondaryButton(c, uk, "›", 25, (ix+1)*batch >= len(rows)).OnClick(func() { f.offset.Set(ix + 1) })
+						})
+					}
+					if len(rows) == 0 {
+						note(loc.T("lib.empty"))
+						return
+					}
+					ui.ScrollView().Key(fmt.Sprintf("favorites-%d", ix)).Style(style.Height(float32(min(258, 56*len(rows)))), style.Width(style.Percent(100))).Children(func() {
+						ui.Column().Style(style.Gap(4), style.Width(style.Percent(100))).Children(func() {
+							for _, item := range rows[ix*batch : min((ix+1)*batch, len(rows))] {
+								ui.Row().Key(item.ID).Style(style.Align(style.Center), style.Height(52), style.Gap(6), style.Width(style.Percent(100))).Children(func() {
+									ui.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+										caption := loc.T("lib." + item.Kind)
+										if item.Pinned {
+											caption += " · " + loc.T("action.pin")
+										}
+										if !item.Enabled {
+											caption += " · " + loc.T("lib.disable")
+										}
+										ui.Text(item.Title).Tooltip(item.Title).Style(style.TextColor(palette.Text), style.MaxLines(1), style.Ellipsis("…"), style.FontSize(14))
+										ui.Text(caption).Style(style.TextColor(palette.TextMuted), style.FontSize(12), style.MaxLines(1))
+									})
+									renderSecondaryButton(c, uk, loc.T("action.open"), 30, !item.Enabled || vm.LibraryBusy).Key("run-" + item.ID).OnClick(func() { l.libraryOp("run", item) })
+									renderSecondaryButton(c, uk, loc.T("action.edit"), 30, vm.LibraryBusy).Key("edit-" + item.ID).OnClick(func() { l.libraryOp("edit", item) })
+								})
+							}
+						})
+					})
+				})
+			case "edit":
+				renderUIKitLabeledTextField(c, uk, f.title, loc.T("lib.name"), "")
+				renderUIKitLabeledTextField(c, uk, f.aliases, loc.T("lib.aliases"), "")
+				if e.Preset != nil {
+					note(e.Preset.Query + " · " + string(e.Preset.Scope) + " · " + string(e.Preset.Sort))
+					if e.Preset.Directory != "" {
+						note(e.Preset.Directory)
+					}
+				} else if e.Kind == library.File || e.Kind == library.Folder {
+					ui.Dynamic(func() {
+						p := f.path.Get()
+						if p == "" {
+							p = e.Target
+						}
+						note(p)
+					})
+					renderSecondaryButton(c, uk, loc.T("lib.pick"), 29, false).OnClick(func() {
+						pick := l.pickFile
+						if e.Kind == library.Folder {
+							pick = l.pickDirectory
+						}
+						pick(loc.T("lib.pick"), func(s string) {
+							if l.libraryDraft == f {
+								f.path.Set(s)
+							}
+						})
+					})
+				} else {
+					note(e.Target)
+				}
+				renderThemedCheckbox(c, f.pin, loc.T("lib.pin"))
+				ui.Row().Style(style.Gap(6), style.Width(style.Percent(100)), style.Wrap(true)).Children(func() {
+					if e.ID != "" {
+						renderSecondaryButton(c, uk, loc.T("action.delete"), 30, vm.LibraryBusy).OnClick(func() { l.libraryOp("confirm", e) })
+						toggle := "lib.enable"
+						if e.Enabled {
+							toggle = "lib.disable"
+						}
+						renderSecondaryButton(c, uk, loc.T(toggle), 30, vm.LibraryBusy).OnClick(func() { l.libraryOp("toggle", e) })
+					}
+					ui.Box().Style(style.Grow(1))
+					renderSecondaryButton(c, uk, loc.T("nav.back"), 30, false).OnClick(func() { l.libraryOp("list", library.Entry{}) })
+					uk.Button(c, uikit.ButtonOptions{Label: loc.T("modal.save"), Primary: true}).Key("library-submit").OnClick(func() {
+						if vm.LibraryBusy {
+							return
+						}
+						draft := e
+						draft.Title = f.title.Peek()
+						draft.Aliases = aliases(f.aliases.Peek())
+						draft.Pinned = f.pin.Peek()
+						l.core.Dispatch(appcore.Action{Type: appcore.ActionLibrary, LibraryOp: "save", Entry: draft, NativeRoot: f.path.Peek()})
+					})
+				})
+			case "confirm":
+				note(e.Title)
+				note(loc.T("lib.remove"))
+				ui.Row().Style(style.Gap(8)).Children(func() {
+					renderSecondaryButton(c, uk, loc.T("modal.cancel"), 30, false).OnClick(func() { l.libraryOp("edit", e) })
+					renderSecondaryButton(c, uk, loc.T("action.delete"), 30, vm.LibraryBusy).Key("library-delete").OnClick(func() { l.libraryOp("delete", e) })
+				})
+			}
+		})
+	}, nil)
+}
+func pinnedShortcuts(vm appcore.ViewModel) []library.Entry {
+	var out []library.Entry
+	if vm.Library != nil {
+		for _, e := range vm.Library.Entries {
+			if e.Enabled && e.Pinned {
+				out = append(out, e)
+				if len(out) == 4 {
+					break
+				}
+			}
+		}
+	}
+	return out
+}
+func (l *LauncherUI) launchpadShortcuts(c *ui.Context, uk uikit.Kit, loc i18n.Localizer, vm appcore.ViewModel) {
+	entries := pinnedShortcuts(vm)
+	if len(entries) == 0 {
+		return
+	}
+	p := c.Theme()
+	ui.Row().Key("launchpad-shortcuts").Style(style.Width(style.Percent(100)), style.Gap(6), style.Shrink(0), style.Align(style.Center), style.Overflow(style.Clip)).Children(func() {
+		renderSecondaryButton(c, uk, loc.T("lib.pins"), 30, false).OnClick(func() { l.libraryOp("list", library.Entry{}) })
+		for _, e := range entries {
+			title := e.Title
+			if r := []rune(title); len(r) > 10 {
+				title = string(r[:9]) + "…"
+			}
+			ui.Text("↗ "+title).Key("shortcut-"+e.ID).Role(ui.RoleButton).Label(e.Title).Tooltip(e.Title).Style(style.TextColor(p.Accent), style.FontSize(13), style.MinWidth(0), style.MaxLines(1), style.Ellipsis("…"), style.Padding(6, 8)).OnClick(func() { l.libraryOp("run", e) })
+		}
+	})
+}

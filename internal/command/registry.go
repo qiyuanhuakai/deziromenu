@@ -38,7 +38,7 @@ func New(entries []Descriptor, execute Executor) (*Registry, error) {
 				r.aliases[a] = append(r.aliases[a], d.ID)
 			}
 		}
-		r.entries[d.ID] = d
+		r.entries[d.ID] = clone(d)
 		r.ordered = append(r.ordered, d.ID)
 	}
 	slices.SortStableFunc(r.ordered, func(a, b string) int {
@@ -59,7 +59,7 @@ func (r *Registry) GetCommand(id string) (Descriptor, bool) {
 		return Descriptor{}, false
 	}
 	d, ok := r.entries[id]
-	return d, ok
+	return clone(d), ok
 }
 func (d Descriptor) Visible(caller string) bool {
 	if d.Private && caller != UI {
@@ -91,7 +91,7 @@ func (r *Registry) Route(raw string) Route {
 		if a, v, ok := strings.Cut(s, " "); ok {
 			ids := r.aliases[strings.ToLower(a)]
 			if len(ids) > 0 {
-				return Route{Command: true, Text: a, Matches: ids, Parameter: v}
+				return Route{Command: true, Text: a, Matches: slices.Clone(ids), Parameter: v}
 			}
 		}
 	}
@@ -131,6 +131,9 @@ next:
 	if limit > 0 && len(out) > limit {
 		out = out[:limit]
 	}
+	for i := range out {
+		out[i] = clone(out[i])
+	}
 	return out
 }
 func (r *Registry) Invoke(ctx context.Context, req Request) (Outcome, error) {
@@ -153,4 +156,17 @@ func (r *Registry) Invoke(ctx context.Context, req Request) (Outcome, error) {
 		return Outcome{}, ErrUnsupported
 	}
 	return r.execute(ctx, d, req)
+}
+
+func clone(d Descriptor) Descriptor {
+	d.Aliases = slices.Clone(d.Aliases)
+	d.Keywords = slices.Clone(d.Keywords)
+	d.Permissions = slices.Clone(d.Permissions)
+	d.Platforms = slices.Clone(d.Platforms)
+	d.Expose = slices.Clone(d.Expose)
+	d.Args = slices.Clone(d.Args)
+	for i := range d.Args {
+		d.Args[i].Options = slices.Clone(d.Args[i].Options)
+	}
+	return d
 }

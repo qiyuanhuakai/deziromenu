@@ -40,7 +40,11 @@ func TestIsolatedPreview(t *testing.T) {
 		t.Helper()
 		r, e := sup.Run(t.Context(), "preview", j, nil)
 		if e != nil || r.Preview == nil || r.Preview.Kind != kind || sup.Stats().PreviewPID != 0 {
-			t.Fatalf("%s: expected %s got %+v / %v", j.File, kind, r.Preview, e)
+			got := "nil"
+			if r.Preview != nil {
+				got = r.Preview.Kind + "/" + r.Preview.Error
+			}
+			t.Fatalf("%s: expected %s got %s / %v", j.File, kind, got, e)
 		}
 		return r.Preview
 	}
@@ -61,6 +65,19 @@ func TestIsolatedPreview(t *testing.T) {
 	for _, ext := range []string{"pdf", "pptx", "docx", "jpeg", "zip", "webp"} {
 		if p := read(put("broken."+ext, []byte("broken")), "metadata"); p.Error == "" {
 			t.Fatal(p)
+		}
+	}
+	for _, name := range []string{"multipage.pdf", "sample.docx", "sample.xlsx", "sample.pptx", "encrypted.pdf", "scanned_notext.pdf", "xmlbomb.docx", "zipbomb.docx"} {
+		b, err := os.ReadFile(filepath.Join("..", "..", "testdata", "extractor", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if name == "multipage.pdf" || strings.HasPrefix(name, "sample") {
+			if p := read(put(name, b), "extracted"); p.Text == "" {
+				t.Fatal(name, "empty text")
+			}
+		} else if p := read(put(name, b), "metadata"); p.Error == "" {
+			t.Fatal(name, "missing fallback")
 		}
 	}
 	var b bytes.Buffer

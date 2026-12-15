@@ -3,6 +3,8 @@ package appcore
 import (
 	"context"
 	"errors"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/qiyuanhuakai/deziromenu/internal/command"
@@ -12,6 +14,30 @@ import (
 )
 
 const ActionPreview ActionType = "preview"
+
+// PreviewProvider.Supports examines metadata only. Neither a plugin nor a file
+// reader can be started while matching a selection.
+type PreviewDescriptor struct{ ID, Title string }
+type FileMetadata struct {
+	Name, Extension string
+	Folder          bool
+}
+type PreviewProvider interface {
+	Describe() PreviewDescriptor
+	Supports(FileMetadata) bool
+	Preview(context.Context, worker.Job) (*worker.Preview, error)
+}
+type nativePreview struct{ s *worker.Supervisor }
+
+func (n nativePreview) Describe() PreviewDescriptor {
+	return PreviewDescriptor{"core.preview", "DeziroMenu"}
+}
+func (n nativePreview) Supports(meta FileMetadata) bool { return meta.Name != "" }
+func (n nativePreview) Preview(ctx context.Context, job worker.Job) (*worker.Preview, error) {
+	result, err := n.s.Run(ctx, "preview", job, nil)
+	return result.Preview, err
+}
+func (c *Core) previewProvider(meta FileMetadata) PreviewProvider { return nativePreview{c.workers} }
 
 type previewState struct {
 	key    string
@@ -123,8 +149,12 @@ func (c *Core) loadPreview(ctx context.Context, it model.SearchItem, list bool) 
 		if m.err != nil {
 			return nil, m.err
 		}
-		result, err := c.workers.Run(ctx, "preview", worker.Job{File: m.path, Revision: m.rev, Folder: list}, nil)
-		return result.Preview, err
+		meta := FileMetadata{Name: filepath.Base(m.path), Extension: strings.ToLower(filepath.Ext(m.path)), Folder: it.Kind == model.ItemKindFolder}
+		provider := c.previewProvider(meta)
+		if !provider.Supports(meta) {
+			return nil, command.ErrUnsupported
+		}
+		return provider.Preview(ctx, worker.Job{File: m.path, Revision: m.rev, Folder: list})
 	}
 }
 func (c *Core) finishPreviewLocked(ev internalEvent) bool {

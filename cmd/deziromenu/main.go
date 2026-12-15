@@ -1266,6 +1266,9 @@ func runSmokeCapture(outDir string, win *mygo.Window, core *appcore.Core, uiCtrl
 		uiCtrl.SetHoveredResultID(snap.FlatResults[1].ResultID)
 	}
 	capture("01-search-v016-liquid-glass.png")
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionLibrary, LibraryOp: "save_query"})
+	capture("15-save-search.png")
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionCloseModal})
 	prevOpacity := core.Snapshot().Opacity
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetOpacity, Opacity: 0})
 	capture("01b-glass-transparent.png")

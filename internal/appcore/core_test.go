@@ -483,6 +483,7 @@ func newTestCore(t *testing.T, desk *mockDesktop, eng *mockEngine) *Core {
 	tmp := t.TempDir()
 	zero := time.Duration(0)
 	paths := persistence.Paths{
+		StateDir:         tmp,
 		ConfigFile:       filepath.Join(tmp, "config.toml"),
 		AppsStateFile:    filepath.Join(tmp, "apps_state.json"),
 		HistoryStateFile: filepath.Join(tmp, "history_state.json"),

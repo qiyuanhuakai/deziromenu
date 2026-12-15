@@ -1,0 +1,336 @@
+package appcore
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/qiyuanhuakai/deziromenu/internal/command"
+	"github.com/qiyuanhuakai/deziromenu/internal/engine/platform"
+	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
+	"github.com/qiyuanhuakai/deziromenu/internal/library"
+	"github.com/qiyuanhuakai/deziromenu/internal/model"
+	"github.com/qiyuanhuakai/deziromenu/internal/worker"
+)
+
+const (
+	ActionLibrary ActionType = "library"
+	ModalLibrary  ModalKind  = "library"
+)
+
+type LibrarySheet struct {
+	Page     string
+	Entry    library.Entry
+	original model.SearchItem
+	Error    string
+}
+type libraryReply struct {
+	catalog *library.Catalog
+	entry   library.Entry
+	sheet   *LibrarySheet
+}
+
+func (c *Core) loadLibraryLocked() {
+	c.vm.Library, _ = library.Load(c.opts.Paths.StateDir)
+}
+func (c *Core) libraryCommands() []command.Descriptor {
+	var out []command.Descriptor
+	if c.vm.Library == nil {
+		return nil
+	}
+	for _, e := range c.vm.Library.Entries {
+		if !e.Enabled {
+			continue
+		}
+		label := i18n.T(c.vm.ActiveLocale, "lib."+e.Kind)
+		d := command.Descriptor{ID: e.ID, Title: e.Title, Subtitle: label, Kind: command.Action, Source: "library", Expose: []string{command.UI, command.CLI}, Revision: e.Revision, Pinned: e.Pinned, Aliases: slices.Clone(e.Aliases), Keywords: []string{label}}
+		out = append(out, d)
+	}
+	return out
+}
+
+func (c *Core) showLibraryLocked(page string, e library.Entry, errKey string) {
+	c.vm.Modal = ModalLibrary
+	c.vm.LibrarySheet = &LibrarySheet{Page: page, Entry: e, Error: errKey}
+}
+
+func sourceKeys(vm *ViewModel, scope model.SearchScope) []string {
+	if scope == model.ScopeApps {
+		return nil
+	}
+	var out []string
+	for _, s := range vm.Sources {
+		if scope == model.ScopeContent && !s.ContentPolicy.Enabled || scope != model.ScopeContent && !s.NamePolicy.Enabled {
+			continue
+		}
+		out = append(out, fmt.Sprintf("%s/%d/%d/%s", s.SourceID, s.Incarnation, s.PolicyRevision, s.NativeRoot))
+	}
+	slices.Sort(out)
+	return out
+}
+func (c *Core) savePresetLocked() error {
+	vm := &c.vm
+	p := library.Preset{Query: vm.RawQuery, Scope: vm.Scope, Directory: vm.Directory, Sort: vm.Sort, IncludePath: vm.IncludePathMatch, Fuzzy: vm.EnableFuzzy, Filters: vm.FilterChips, Sources: sourceKeys(vm, vm.Scope)}
+	if vm.CommandMode || vm.QueryError != nil || p.Validate(c.opts.Now()) != nil || vm.Directory != "" && vm.DirectoryState != LocationReady {
+		return command.ErrInvalid
+	}
+	title := strings.TrimSpace(vm.RawQuery)
+	if title == "" || len(title) > 320 || strings.ContainsAny(title, "\r\n") {
+		title = i18n.T(vm.ActiveLocale, "lib.search")
+	}
+	c.showLibraryLocked("edit", library.Entry{Kind: library.Search, Title: title, Preset: &p, Enabled: true}, "")
+	return nil
+}
+func (c *Core) restorePresetLocked(e library.Entry) error {
+	p := e.Preset
+	if p == nil || p.Validate(c.opts.Now()) != nil || p.Scope == model.ScopeAll && c.registry.Load().Route(p.Query).Command {
+		return command.ErrInvalid
+	}
+	if !slices.Equal(p.Sources, sourceKeys(&c.vm, p.Scope)) || !c.vm.BackendConnected && (len(p.Sources) > 0 || p.Scope == model.ScopeFiles || p.Scope == model.ScopeContent) {
+		return command.ErrStale
+	}
+	vm := &c.vm
+	vm.Surface, vm.ActiveView, vm.Modal = model.SurfaceSearch, ViewLauncher, ModalNone
+	vm.LibrarySheet = nil
+	vm.Scope, vm.ScopeSubtitle = p.Scope, c.scopeSubtitleLocked(p.Scope)
+	vm.FilterChips, vm.Sort, vm.RawQuery = p.Filters, p.Sort, p.Query
+	vm.IncludePathMatch, vm.EnableFuzzy = p.IncludePath, p.Fuzzy
+	c.setDirectoryLocked(p.Directory)
+	c.userMovedSelect = false
+	c.recomputeQueryLocked()
+	return nil
+}
+func (c *Core) libraryActionLocked(a Action) (err error) {
+	defer func() {
+		if err != nil {
+			msg := "lib.invalid"
+			if errors.Is(err, command.ErrStale) {
+				msg = "lib.changed"
+			}
+			if errors.Is(err, library.ErrUnavailable) {
+				msg = "lib.readonly"
+			}
+			c.setToastLocked("warning", i18n.T(c.vm.ActiveLocale, msg))
+		}
+	}()
+	vm := &c.vm
+	entry := a.Entry
+	if entry.ID != "" {
+		cur, ok := vm.Library.Find(entry.ID)
+		if !ok || cur.Revision != entry.Revision {
+			return command.ErrStale
+		}
+		entry = cur
+	}
+	switch a.LibraryOp {
+	case "list", "":
+		c.showLibraryLocked("list", library.Entry{}, "")
+		return nil
+	case "save_query":
+		return c.savePresetLocked()
+	case "favorite":
+		item, ok := c.findItemByResultIDLocked(a.ResultID)
+		if !ok {
+			return command.ErrStale
+		}
+		entry = library.Entry{Title: item.DisplayName, Enabled: true}
+		if item.Kind == model.ItemKindCommand {
+			d, ok := c.Descriptor(item.TargetRef.OpaqueTargetID)
+			if !ok || item.ResultID != "command:"+d.ID+":"+d.Revision {
+				return command.ErrStale
+			}
+			if d.Source == "library" {
+				entry, _ = vm.Library.Find(d.ID)
+			} else {
+				entry.Kind, entry.Target, entry.Identity = library.Favorite, d.ID, d.Revision
+			}
+		} else {
+			entry.Target = itemPath(item)
+			if entry.Target == "" || item.Stale || item.Offline || item.Unavailable {
+				return command.ErrInvalid
+			}
+			entry.Kind = library.File
+			if item.Kind == model.ItemKindFolder {
+				entry.Kind = library.Folder
+			}
+		}
+		for _, v := range vm.Library.Entries {
+			if v.Kind == entry.Kind && v.Target != "" && v.Target == entry.Target {
+				entry = v
+				break
+			}
+		}
+		c.showLibraryLocked("edit", entry, "")
+		if entry.ID == "" && entry.Kind != library.Favorite {
+			c.vm.LibrarySheet.original = item
+		}
+		return nil
+	case "edit", "confirm":
+		if entry.ID == "" {
+			return command.ErrInvalid
+		}
+		c.showLibraryLocked(a.LibraryOp, entry, "")
+		return nil
+	case "run":
+		if entry.ID == "" || !entry.Enabled {
+			return command.ErrInvalid
+		}
+		c.vm.LibrarySheet = nil
+		vm.Modal = ModalNone
+		return c.runLibraryLocked(entry, command.Request{ID: entry.ID, Revision: entry.Revision, Caller: command.UI})
+	case "save", "delete", "pin", "toggle":
+	default:
+		return command.ErrUnsupported
+	}
+	if vm.LibraryBusy {
+		return command.ErrLimit
+	}
+	if vm.Modal != ModalLibrary || vm.LibrarySheet == nil || vm.Library.ReadOnly {
+		return library.ErrUnavailable
+	}
+	sheet := vm.LibrarySheet
+	if a.LibraryOp == "save" {
+		if sheet.Page != "edit" || sheet.Entry.ID != a.Entry.ID || sheet.Entry.Revision != a.Entry.Revision {
+			return command.ErrStale
+		}
+		entry = sheet.Entry
+		entry.Title, entry.Aliases, entry.Pinned = a.Entry.Title, slices.Clone(a.Entry.Aliases), a.Entry.Pinned
+		if a.NativeRoot != "" && (entry.Kind == library.File || entry.Kind == library.Folder) {
+			entry.Target = filepath.Clean(a.NativeRoot)
+			entry.Identity = ""
+		}
+	} else if a.LibraryOp == "delete" {
+		if sheet.Page != "confirm" || entry.ID == "" || entry.ID != sheet.Entry.ID {
+			return command.ErrInvalid
+		}
+	} else if entry.ID == "" {
+		return command.ErrInvalid
+	} else if a.LibraryOp == "pin" {
+		entry.Pinned = !entry.Pinned
+	} else {
+		entry.Enabled = !entry.Enabled
+	}
+	mutation := library.Mutation{Entry: entry, Delete: a.LibraryOp == "delete"}
+	c.saveLibraryLocked(sheet, mutation)
+	return nil
+}
+
+func fileIdentity(id platform.FileIdentity, path string) string {
+	if id.IdentityStable {
+		return platform.ComputeOpaqueObjectID("favorites", id, []byte(path), runtime.GOOS != "windows")
+	}
+	return worker.SourceRevision(id)
+}
+func fileEntry(e library.Entry) model.SearchItem {
+	it := model.SearchItem{Kind: model.ItemKindFile, NativePath: e.Target}
+	if e.Kind == library.Folder {
+		it.Kind = model.ItemKindFolder
+	}
+	return it
+}
+func (c *Core) saveLibraryLocked(sheet *LibrarySheet, m library.Mutation) {
+	current := c.vm.Library
+	c.vm.LibraryBusy = true
+	go func() {
+		ctx, cancel := context.WithTimeout(c.loopCtx, 5*time.Second)
+		defer cancel()
+		r := &libraryReply{sheet: sheet}
+		var err error
+		e := &m.Entry
+		if !m.Delete && (e.Kind == library.File || e.Kind == library.Folder) && e.Identity == "" {
+			it := fileEntry(*e)
+			if itemPath(sheet.original) == e.Target {
+				it = sheet.original
+			}
+			var id platform.FileIdentity
+			_, id, err = verifyLocal(it)
+			if err == nil {
+				e.Identity = fileIdentity(id, e.Target)
+			}
+		}
+		if err == nil {
+			r.catalog, r.entry, err = current.Apply(ctx, c.opts.Paths.StateDir, m)
+		}
+		c.emitInternal(internalEvent{kind: evLibrary, library: r, err: err})
+	}()
+}
+func (c *Core) finishLibraryLocked(ev internalEvent) {
+	c.vm.LibraryBusy = false
+	r := ev.library
+	if ev.err != nil {
+		key := "lib.invalid"
+		if errors.Is(ev.err, library.ErrUnavailable) {
+			key = "lib.readonly"
+		}
+		if c.vm.LibrarySheet == r.sheet && c.vm.Modal == ModalLibrary {
+			cp := *r.sheet
+			cp.Error = key
+			c.vm.LibrarySheet = &cp
+		}
+		c.setToastLocked("warning", i18n.T(c.vm.ActiveLocale, key))
+		return
+	}
+	c.vm.Library = r.catalog
+	c.rebuildCommandsLocked()
+	if c.vm.Modal == ModalLibrary && c.vm.LibrarySheet == r.sheet {
+		c.showLibraryLocked("list", library.Entry{}, "")
+	}
+	if c.vm.CommandMode && !c.registry.Load().Route(c.vm.RawQuery).Command {
+		c.vm.RawQuery = "> "
+	}
+	if c.vm.Surface == model.SurfaceSearch && !c.panelHidden && c.vm.RawQuery != "" {
+		c.recomputeQueryLocked()
+	}
+	c.setToastLocked("success", i18n.T(c.vm.ActiveLocale, "lib.saved"))
+}
+func (c *Core) runLibraryLocked(e library.Entry, r command.Request) error {
+	switch e.Kind {
+	case library.Search:
+		err := c.restorePresetLocked(e)
+		if err != nil {
+			c.showLibraryLocked("edit", e, "lib.source")
+		}
+		return err
+	case library.Favorite:
+		d, ok := c.Descriptor(e.Target)
+		if !ok || d.Revision != e.Identity || d.Source == "library" || !d.Visible(command.UI) {
+			c.showLibraryLocked("edit", e, "lib.changed")
+			return command.ErrStale
+		}
+		c.beginCommandLocked(command.Request{ID: d.ID, Revision: d.Revision, Caller: command.UI})
+		return nil
+	case library.File, library.Folder:
+		c.beginCommandLocked(r)
+		return nil
+	}
+	return command.ErrInvalid
+}
+func (c *Core) executeLibrary(ctx context.Context, r command.Request) (command.Outcome, error) {
+	if r.Caller != command.UI {
+		return command.Outcome{}, command.ErrInteractive
+	}
+	e, ok := c.latestSnap.Load().Library.Find(r.ID)
+	if !ok || e.Revision != r.Revision || !e.Enabled {
+		return command.Outcome{}, command.ErrStale
+	}
+	switch e.Kind {
+	case library.File, library.Folder:
+		path, id, err := verifyLocal(fileEntry(e))
+		if err != nil || fileIdentity(id, path) != e.Identity {
+			return command.Outcome{}, command.ErrStale
+		}
+		if err = ctx.Err(); err != nil {
+			return command.Outcome{}, err
+		}
+		if err = c.desktop.OpenPath(ctx, path, nil); err != nil {
+			return command.Outcome{}, command.ErrStale
+		}
+		return command.Outcome{Type: "executed"}, nil
+	}
+	return command.Outcome{}, command.ErrInteractive
+}

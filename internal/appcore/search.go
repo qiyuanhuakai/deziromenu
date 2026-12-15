@@ -253,7 +253,14 @@ func (c *Core) recomputeQueryLocked() {
 	}
 	c.vm.QueryError = nil
 
-	merged := query.MergeFilters(parsed, c.vm.FilterChips)
+	chips, err := query.ResolveDates(c.vm.FilterChips, c.opts.Now())
+	if err != nil {
+		c.vm.QueryError = model.NewError(model.ErrInvalidQuery, "invalid date filter")
+		c.vm.IsEmptyInput = false
+		c.vm.SelectedResultID = ""
+		return
+	}
+	merged := query.MergeFilters(parsed, chips)
 	wasEmpty := merged.IsEmpty()
 	if !c.constrainDirectoryLocked(&merged) {
 		return

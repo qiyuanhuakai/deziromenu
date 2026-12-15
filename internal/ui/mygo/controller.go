@@ -76,10 +76,11 @@ type toastState struct {
 // LauncherUI owns all MyGo reactive UI state and renders DeziroMenu using authentic deziro-ui uikit + presets.
 // It ONLY talks to appcore.Core (ViewModel snapshots + Action dispatch) and desktop.DesktopPort.
 type LauncherUI struct {
-	fileDrag atomic.Bool
-	core     *appcore.Core
-	hooks    HostHooks
-	textures *TextureCache
+	libraryDraft *libraryDraft
+	fileDrag     atomic.Bool
+	core         *appcore.Core
+	hooks        HostHooks
+	textures     *TextureCache
 
 	// Cached DeziroMenu squircle logo bitmap
 	logoBitmap *ui.Bitmap
@@ -1157,6 +1158,9 @@ func (l *LauncherUI) applySnapshotOnUI(snap appcore.ViewModel) {
 	}
 
 	cp := snap
+	if cp.Modal != appcore.ModalLibrary {
+		l.libraryDraft = nil
+	}
 	l.previewSig.Set(cp.Preview)
 	l.vm.Set(&cp)
 	l.vmStructuralSets.Add(1)
@@ -1413,7 +1417,7 @@ func (l *LauncherUI) dispatchConfiguredShortcut(shortcutID string) {
 		return
 	}
 	vm := l.vm.Peek()
-	if vm == nil || vm.Modal == appcore.ModalNTFSConsent {
+	if vm == nil || vm.Modal != appcore.ModalNone {
 		return
 	}
 	switch shortcutID {
@@ -1972,6 +1976,10 @@ func (l *LauncherUI) handleEscape() {
 		l.core.Dispatch(appcore.Action{Type: appcore.ActionExpandSearch})
 		return
 	}
+	if snap.Modal == appcore.ModalLibrary && snap.LibrarySheet != nil && snap.LibrarySheet.Page != "list" {
+		l.core.Dispatch(appcore.Action{Type: appcore.ActionLibrary})
+		return
+	}
 	if snap.Modal != appcore.ModalNone {
 		l.core.Dispatch(appcore.Action{Type: appcore.ActionCloseModal})
 		return
@@ -2051,6 +2059,11 @@ func (l *LauncherUI) buildItemContextActions(loc i18n.Localizer, item model.Sear
 			label = loc.T("dir.inside")
 		}
 		actions = append(actions, uikit.MenuAction{Label: label, Run: func() { l.dispatchItemAction(item, model.ActionSearchInside, false) }})
+	}
+	if fileResult(item.Kind) || item.Kind == model.ItemKindCommand {
+		actions = append(actions, uikit.MenuAction{Label: loc.T("lib.add"), Run: func() {
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionLibrary, LibraryOp: "favorite", ResultID: item.ResultID})
+		}})
 	}
 	if item.Kind == model.ItemKindApp && item.AppID != "" {
 		actions = append(actions, uikit.MenuAction{

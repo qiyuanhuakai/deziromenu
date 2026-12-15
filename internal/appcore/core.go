@@ -59,6 +59,7 @@ const (
 	evCommand
 	evDirectory
 	evPreview
+	evLibrary
 	evSearchBatch
 	evRecentFiles
 	evRecentModified
@@ -84,6 +85,7 @@ const (
 )
 
 type internalEvent struct {
+	library        *libraryReply
 	previewSeq     uint64
 	previewData    *worker.Preview
 	directorySeq   uint64
@@ -386,6 +388,7 @@ func New(opts CoreOptions) (*Core, error) {
 			Desktop: &deskCap,
 		},
 	}
+	c.loadLibraryLocked()
 	c.rebuildCommandsLocked()
 	c.refreshEmptyStateLocked()
 	c.refreshLaunchpadLocked()
@@ -735,6 +738,10 @@ func (c *Core) handleActionLocked(a Action) error {
 		return nil
 
 	case ActionPanelHidden:
+		if c.vm.Modal == ModalLibrary {
+			c.vm.LibrarySheet = nil
+			c.vm.Modal = ModalNone
+		}
 		c.clearFileSelectionLocked()
 		c.vm.CompactExpanded = false
 		c.cancelCommandLocked()
@@ -1029,7 +1036,10 @@ func (c *Core) handleActionLocked(a Action) error {
 		}
 		return nil
 
+	case ActionLibrary:
+		return c.libraryActionLocked(a)
 	case ActionCloseModal:
+		c.vm.LibrarySheet = nil
 		c.pendingOpen = nil
 		c.vm.SourceCandidate = ""
 		c.vm.Modal = ModalNone
@@ -1569,6 +1579,9 @@ func (c *Core) handleActionLocked(a Action) error {
 
 func (c *Core) handleInternalEventLocked(ev internalEvent) bool {
 	switch ev.kind {
+	case evLibrary:
+		c.finishLibraryLocked(ev)
+		return true
 	case evPreview:
 		return c.finishPreviewLocked(ev)
 	case evDirectory:

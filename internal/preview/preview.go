@@ -3,6 +3,7 @@
 package preview
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -120,7 +121,27 @@ func extract(ctx context.Context, path string, p *worker.Preview) {
 	case ".pdf":
 		t = extractor.ExtractPDFBytes(ctx, r.Data, r.TotalBytes, maxText)
 	case ".docx", ".pptx", ".xlsx":
-		t = extractor.ExtractOOXMLBytes(ctx, ext, r.Data, r.TotalBytes, maxText, extractor.DefaultContainerCaps())
+		caps := extractor.DefaultContainerCaps()
+		// Skip declared oversize archives before touching their compressed XML.
+		// The extractor independently charges actual decompressed bytes and depth.
+		z, ze := zip.NewReader(bytes.NewReader(r.Data), int64(len(r.Data)))
+		if ze != nil {
+			p.Error = "corrupted"
+			return
+		}
+		if len(z.File) > caps.MaxZIPEntries {
+			p.Error = "size_exceeded"
+			return
+		}
+		remaining := uint64(caps.MaxTotalDecompBytes)
+		for _, f := range z.File {
+			if f.UncompressedSize64 > uint64(caps.MaxEntryDecompBytes) || f.UncompressedSize64 > remaining {
+				p.Error = "size_exceeded"
+				return
+			}
+			remaining -= f.UncompressedSize64
+		}
+		t = extractor.ExtractOOXMLBytes(ctx, ext, r.Data, r.TotalBytes, maxText, caps)
 	default:
 		t = extractor.ExtractPlainTextBytes(ctx, r.Data, r.TotalBytes, r.RawTruncated, "", maxText)
 	}

@@ -36,6 +36,8 @@ func (l *LauncherUI) renderModals(c *ui.Context, uk uikit.Kit, kit controls.Kit,
 	modalUK := uk.WithSurfaceOpacity(100)
 
 	switch vm.Modal {
+	case appcore.ModalLibrary:
+		l.libraryDialog(c, modalUK, loc, openSig, vm)
 	case appcore.ModalOpenFiles:
 		modalUK.Confirmation(c, openSig, uikit.ConfirmationOptions{DialogViewOptions: uikit.DialogViewOptions{Title: loc.T("files.open"), CloseLabel: loc.T("nav.close"), Layout: uikit.ConfirmationDialog},
 			Message: loc.Tf("files.confirm", len(vm.SelectedFiles)), CancelLabel: loc.T("modal.cancel"), ConfirmLabel: loc.T("action.open"),

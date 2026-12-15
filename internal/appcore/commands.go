@@ -13,6 +13,7 @@ import (
 func builtinCommands(lang model.Language) []command.Descriptor {
 	var list []command.Descriptor
 	for _, entry := range []struct{ id, key, terms string }{
+		{"core.library", "lib.title", "favorites bookmarks saved search 收藏 搜索预设"},
 		{"core.settings", "settings.title", "preferences options config 偏好 配置"},
 		{"core.diagnostics", "nav.diagnostics", "status debug 日志"},
 		{"core.launchpad", "launchpad.title", "apps grid 应用网格"},
@@ -35,7 +36,7 @@ func builtinCommands(lang model.Language) []command.Descriptor {
 	return list
 }
 func (c *Core) rebuildCommandsLocked() {
-	entries := builtinCommands(c.vm.ActiveLocale)
+	entries := append(builtinCommands(c.vm.ActiveLocale), c.libraryCommands()...)
 	reg, err := command.New(entries, c.executeCommand)
 	if err != nil {
 		c.setErrorToastLocked(err)
@@ -46,6 +47,9 @@ func (c *Core) rebuildCommandsLocked() {
 func (c *Core) executeCommand(ctx context.Context, d command.Descriptor, r command.Request) (command.Outcome, error) {
 	if err := ctx.Err(); err != nil {
 		return command.Outcome{}, err
+	}
+	if d.Source == "library" {
+		return c.executeLibrary(ctx, r)
 	}
 	if d.ID == "core.version" {
 		return command.Outcome{Type: "text", Title: d.Title, Text: "DeziroMenu v" + model.AppVersion}, nil
@@ -145,6 +149,13 @@ func (c *Core) invokeCommandLocked(item model.SearchItem, act model.ActionKind) 
 	if route.Parameter != "" && len(d.Args) > 0 {
 		req.Args = map[string]any{d.Args[0].Name: route.Parameter}
 	}
+	if d.Source == "library" {
+		e, ok := c.vm.Library.Find(req.ID)
+		if !ok {
+			return command.ErrStale
+		}
+		return c.runLibraryLocked(e, req)
+	}
 	c.beginCommandLocked(req)
 	return nil
 }
@@ -170,10 +181,19 @@ func (c *Core) finishCommandLocked(reply commandReply, err error) {
 	if !ok || d.Revision != reply.req.Revision {
 		err = command.ErrStale
 	}
+	if d.Source == "library" && err != nil && errors.Is(err, command.ErrStale) && !c.panelHidden {
+		if e, ok := c.vm.Library.Find(d.ID); ok {
+			c.showLibraryLocked("edit", e, "lib.relocate")
+			return
+		}
+	}
 	if err != nil {
 		if !errors.Is(err, context.Canceled) {
 			c.setToastLocked("error", i18n.T(c.vm.ActiveLocale, "cmd.failed")+" · "+menuError(err))
 		}
+		return
+	}
+	if reply.value.Type == "executed" {
 		return
 	}
 	if d.Source != "builtin" || reply.value.Type != "navigate" {
@@ -182,6 +202,8 @@ func (c *Core) finishCommandLocked(reply commandReply, err error) {
 	}
 	var a Action
 	switch d.ID {
+	case "core.library":
+		a = Action{Type: ActionLibrary}
 	case "core.settings":
 		a = Action{Type: ActionSetView, View: ViewSettings}
 	case "core.diagnostics":

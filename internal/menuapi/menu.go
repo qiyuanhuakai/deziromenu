@@ -31,6 +31,7 @@ type Request struct {
 	Method  string          `json:"-"`
 	Caller  string          `json:"caller"`
 	Query   string          `json:"query,omitempty"`
+	Sort    model.SortOrder `json:"sort,omitempty"`
 	Offset  int             `json:"offset,omitempty"`
 	Limit   int             `json:"limit,omitempty"`
 	Command command.Request `json:"command,omitempty"`

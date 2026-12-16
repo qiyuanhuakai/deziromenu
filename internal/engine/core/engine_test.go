@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/qiyuanhuakai/deziromenu/internal/engine/internal/searchcheck"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 	"github.com/qiyuanhuakai/deziromenu/internal/protocol"
 	"github.com/qiyuanhuakai/deziromenu/internal/query"
@@ -485,4 +486,19 @@ func TestEngineTrimMemoryClearsCachesAndPreservesDirtyEntries(t *testing.T) {
 	if !stillPresent {
 		t.Fatalf("TrimMemory dropped uncommitted dirty entries!")
 	}
+}
+
+func TestRankAndFilterAcrossPages(t *testing.T) {
+	e, _, _ := openTestEngine(t)
+	root := t.TempDir()
+	searchcheck.Seed(t, root)
+	if _, err := e.AddSource(protocol.SourcesAddParams{NativeRoot: root, Mode: model.SourceModeDirectoryWalk, NamePolicy: model.NamePolicy{Enabled: true}}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if err := e.WaitIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	searchcheck.Verify(t, root, e.Search)
 }

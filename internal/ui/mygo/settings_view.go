@@ -195,78 +195,54 @@ func (l *LauncherUI) bindSettingsWatches() {
 			})
 		}
 	})
-	watchStr(l.setSearchTrigSig, func(next string) {
-		cur := l.vm.Peek().SearchHotkey
-		tr := model.HotkeyTrigger(next)
-		if tr != cur.Trigger {
-			b := cur
+	watchBool(l.setFloatEnabledSig, func(next bool) {
+		if next == l.vm.Peek().Config.Startup.DisableFloatingHotkey {
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionEnableFloatingHotkey, Enabled: next})
+		}
+	})
+	watchHotkey := func(target model.SurfaceMode, trigger *ui.Signal[string], threshold *ui.Signal[float64], slider, key, combo string) {
+		current := func() model.HotkeyBinding {
+			binding, _ := surfaceBinding(l.vm.Peek(), target)
+			return binding
+		}
+		set := func(b model.HotkeyBinding) {
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionSetSurfaceHotkey, Surface: target, HotkeyBinding: &b})
+		}
+		watchStr(trigger, func(next string) {
+			b := current()
+			tr := model.HotkeyTrigger(next)
+			if tr == b.Trigger {
+				return
+			}
 			b.Trigger = tr
-			if tr == model.HotkeyTriggerCombo && b.Combo == "" {
-				b.Combo = "Alt+Space"
-			} else if tr != model.HotkeyTriggerCombo {
+			if tr == model.HotkeyTriggerCombo {
+				if b.Combo == "" {
+					b.Combo = combo
+				}
+			} else {
 				if b.Key == "" {
-					b.Key = "Ctrl"
+					b.Key = key
 				}
 				if b.ThresholdMs <= 0 {
 					b.ThresholdMs = 350
 				}
 			}
-			l.core.Dispatch(appcore.Action{Type: appcore.ActionSetSurfaceHotkey, Surface: model.SurfaceSearch, HotkeyBinding: &b})
-		}
-	})
-	watchF64(l.setSearchMsSig, func(next float64) {
-		ms := int(math.Round(next/10.0)) * 10
-		if ms < 150 {
-			ms = 150
-		}
-		if ms > 1000 {
-			ms = 1000
-		}
-		l.debounceSlider("search_ms", 150*time.Millisecond, func() {
-			cur := l.vm.Peek().SearchHotkey
-			if ms != cur.ThresholdMs && cur.Trigger != model.HotkeyTriggerCombo {
-				b := cur
-				b.ThresholdMs = ms
-				l.core.Dispatch(appcore.Action{Type: appcore.ActionSetSurfaceHotkey, Surface: model.SurfaceSearch, HotkeyBinding: &b})
-			}
+			set(b)
 		})
-	})
-	watchStr(l.setLPTrigSig, func(next string) {
-		cur := l.vm.Peek().LaunchpadHotkey
-		tr := model.HotkeyTrigger(next)
-		if tr != cur.Trigger {
-			b := cur
-			b.Trigger = tr
-			if tr == model.HotkeyTriggerCombo && b.Combo == "" {
-				b.Combo = "Alt+L"
-			} else if tr != model.HotkeyTriggerCombo {
-				if b.Key == "" {
-					b.Key = "Alt"
+		watchF64(threshold, func(next float64) {
+			ms := max(150, min(1000, int(math.Round(next/10))*10))
+			l.debounceSlider(slider, 150*time.Millisecond, func() {
+				b := current()
+				if ms != b.ThresholdMs && b.Trigger != model.HotkeyTriggerCombo {
+					b.ThresholdMs = ms
+					set(b)
 				}
-				if b.ThresholdMs <= 0 {
-					b.ThresholdMs = 350
-				}
-			}
-			l.core.Dispatch(appcore.Action{Type: appcore.ActionSetSurfaceHotkey, Surface: model.SurfaceLaunchpad, HotkeyBinding: &b})
-		}
-	})
-	watchF64(l.setLPMsSig, func(next float64) {
-		ms := int(math.Round(next/10.0)) * 10
-		if ms < 150 {
-			ms = 150
-		}
-		if ms > 1000 {
-			ms = 1000
-		}
-		l.debounceSlider("lp_ms", 150*time.Millisecond, func() {
-			cur := l.vm.Peek().LaunchpadHotkey
-			if ms != cur.ThresholdMs && cur.Trigger != model.HotkeyTriggerCombo {
-				b := cur
-				b.ThresholdMs = ms
-				l.core.Dispatch(appcore.Action{Type: appcore.ActionSetSurfaceHotkey, Surface: model.SurfaceLaunchpad, HotkeyBinding: &b})
-			}
+			})
 		})
-	})
+	}
+	watchHotkey(model.SurfaceSearch, l.setSearchTrigSig, l.setSearchMsSig, "search_ms", "Ctrl", "Alt+Space")
+	watchHotkey(model.SurfaceLaunchpad, l.setLPTrigSig, l.setLPMsSig, "lp_ms", "Alt", "Alt+L")
+	watchHotkey(model.FloatingSearchHotkey, l.setFloatTrigSig, l.setFloatMsSig, "floating_ms", "Shift", model.DefaultFloatingHotkey().Combo)
 	watchBool(l.setStopServiceSig, func(next bool) {
 		if next != l.vm.Peek().Config.Indexing.StopPrivilegedServiceOnExit {
 			l.core.Dispatch(appcore.Action{Type: appcore.ActionSetStopPrivilegedServiceOnExit, Enabled: next})
@@ -365,6 +341,8 @@ func (l *LauncherUI) renderSettingsView(c *ui.Context, uk uikit.Kit, kit control
 		{ID: "appearance", Label: loc.T("settings.group.appearance")},
 		{ID: "startup", Label: loc.T("settings.group.startup")},
 		{ID: "sources", Label: loc.T("settings.group.indexing")},
+		{ID: "plugins", Label: loc.T("ext.title")},
+		{ID: "filters", Label: loc.T("filter.bar")},
 		{ID: "performance", Label: loc.T("settings.group.performance")},
 		{ID: "history", Label: loc.T("settings.group.history")},
 		{ID: "updates", Label: loc.T("settings.group.updates")},
@@ -410,6 +388,10 @@ func (l *LauncherUI) renderSettingsView(c *ui.Context, uk uikit.Kit, kit control
 						l.renderSettingsStartup(c, uk, mat, sem, loc)
 					case "sources":
 						l.renderSettingsSources(c, uk, mat, sem, loc)
+					case "plugins":
+						l.renderSettingsPlugins(c, uk, loc)
+					case "filters":
+						l.renderSettingsFilters(c, uk, sem, loc)
 					case "performance":
 						l.renderSettingsPerformance(c, uk, sem, loc)
 					case "history":
@@ -457,16 +439,17 @@ func (l *LauncherUI) settingsField(c *ui.Context, uk uikit.Kit) ui.Element {
 // own signal. Only the value text and optional font sample change on drag.
 func (l *LauncherUI) settingsSlider(c *ui.Context, uk uikit.Kit, label, unit string, value *ui.Signal[float64], low, high, step float64) {
 	l.settingsField(c, uk).Children(func() {
-		size := style.FontSize(c.Theme().FontSize)
+		p := ui.Untrack(c.Theme)
+		size := style.FontSize(p.FontSize)
 		if value == l.setFontSizeSig {
 			size = style.FontSize(func() float32 { return float32(math.Round(value.Get())) })
 		}
 		ui.Row().Style(style.MinWidth(0), style.Wrap(true), style.Align(style.Center), style.GapX(5)).Children(func() {
 			uk.SettingsFieldLabel(c, label, "", "").Style(size)
-			ui.Text(func() string { return "(" + strconv.Itoa(int(math.Round(value.Get()))) + unit + ")" }).Style(size, style.TextColor(c.Theme().Text), style.FontWeight(style.Weight(600)))
+			ui.Text(func() string { return "(" + strconv.Itoa(int(math.Round(value.Get()))) + unit + ")" }).Style(size, style.TextColor(p.Text), style.FontWeight(style.Weight(600)))
 		})
 		ui.Box().Style(style.Width(200), style.Shrink(0)).Children(func() {
-			uk.Slider(value, low, high, step, label)
+			ui.Untrack(func() ui.Element { return uk.Slider(value, low, high, step, label) })
 		})
 	})
 }
@@ -570,7 +553,7 @@ func (l *LauncherUI) renderSettingsAppearance(c *ui.Context, uk uikit.Kit, mat M
 }
 
 // -----------------------------------------------------------------------------
-// 2. Startup & Dual Gesture Hotkeys (REAL live capture, NO Key dropdown, NO "已生效" badge, NO "(350ms)" on keycap!)
+// 2. Startup & Global Hotkeys (REAL live capture, NO Key dropdown, NO "已生效" badge, NO "(350ms)" on keycap!)
 // -----------------------------------------------------------------------------
 func (l *LauncherUI) renderSettingsStartup(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer) {
 	uk.SettingsSectionCard(c, loc.T("settings.group.startup"), nil, func() {
@@ -578,6 +561,9 @@ func (l *LauncherUI) renderSettingsStartup(c *ui.Context, uk uikit.Kit, mat Mate
 		uk.SettingsToggleField(c, l.setPasteSig, loc.T("tpl.allowPaste"), "", loc.T("tpl.pasteHelp"), nil).Key("snippet-paste")
 		uk.SettingsToggleField(c, l.setAutostartSig, loc.T("settings.startup.login"), "", "", nil)
 		uk.SettingsToggleField(c, l.setTaskbarResidentSig, loc.T("settings.startup.taskbar_resident"), "", loc.T("settings.startup.taskbar_resident.desc"), nil).Key("taskbar-resident-toggle")
+		ui.Show(func() bool { return l.setTaskbarResidentSig.Get() }, func() {
+			uk.SettingsToggleField(c, l.setFloatEnabledSig, loc.T("settings.hotkey.enableFloating"), "", loc.T("settings.hotkey.floatingHint"), nil).Key("floating-hotkey-toggle")
+		})
 
 		posOpts := []uikit.SelectOption{
 			{Value: "center", Label: loc.T("settings.startup.taskbar_position.center")},
@@ -605,6 +591,9 @@ func (l *LauncherUI) renderSettingsStartup(c *ui.Context, uk uikit.Kit, mat Mate
 
 	l.renderSurfaceHotkeySection(c, uk, mat, sem, loc, model.SurfaceSearch, loc.T("settings.hotkey.search"), l.setSearchTrigSig, l.setSearchMsSig)
 	l.renderSurfaceHotkeySection(c, uk, mat, sem, loc, model.SurfaceLaunchpad, loc.T("settings.hotkey.launchpad"), l.setLPTrigSig, l.setLPMsSig)
+	ui.Show(func() bool { return l.setTaskbarResidentSig.Get() && l.setFloatEnabledSig.Get() }, func() {
+		l.renderSurfaceHotkeySection(c, uk, mat, sem, loc, model.FloatingSearchHotkey, loc.T("settings.hotkey.floating"), l.setFloatTrigSig, l.setFloatMsSig)
+	})
 	l.renderInAppShortcutsSection(c, uk, loc)
 }
 
@@ -652,15 +641,22 @@ func (l *LauncherUI) renderInAppShortcutsSection(c *ui.Context, uk uikit.Kit, lo
 	})
 }
 
+func surfaceBinding(vm *appcore.ViewModel, surface model.SurfaceMode) (model.HotkeyBinding, desktop.HotkeyStatus) {
+	switch surface {
+	case model.SurfaceLaunchpad:
+		return vm.LaunchpadHotkey, vm.LaunchpadHotkeyStatus
+	case model.FloatingSearchHotkey:
+		return vm.Config.Startup.FloatingHotkey, vm.FloatingHotkeyStatus
+	default:
+		return vm.SearchHotkey, vm.SearchHotkeyStatus
+	}
+}
+
 func (l *LauncherUI) renderSurfaceHotkeySection(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, surface model.SurfaceMode, title string, trigSig *ui.Signal[string], msSig *ui.Signal[float64]) {
 	palette := c.Theme()
 
 	getBinding := func() (model.HotkeyBinding, desktop.HotkeyStatus) {
-		vm := l.vm.Get()
-		if surface == model.SurfaceLaunchpad {
-			return vm.LaunchpadHotkey, vm.LaunchpadHotkeyStatus
-		}
-		return vm.SearchHotkey, vm.SearchHotkeyStatus
+		return surfaceBinding(l.vm.Get(), surface)
 	}
 
 	recording := func() bool {
@@ -675,6 +671,9 @@ func (l *LauncherUI) renderSurfaceHotkeySection(c *ui.Context, uk uikit.Kit, mat
 			ClearLabel:  loc.T("hotkey.record.clear"),
 			CanClear: func() bool {
 				b, _ := getBinding()
+				if surface == model.FloatingSearchHotkey {
+					return b != model.DefaultFloatingHotkey()
+				}
 				return b.Trigger == model.HotkeyTriggerCombo && b.Combo != ""
 			},
 			ErrorText: func() string {
@@ -691,14 +690,12 @@ func (l *LauncherUI) renderSurfaceHotkeySection(c *ui.Context, uk uikit.Kit, mat
 			},
 			OnClear: func() {
 				l.core.Dispatch(appcore.Action{Type: appcore.ActionCancelHotkeyCapture})
-				defKey := "Ctrl"
-				if surface == model.SurfaceLaunchpad {
-					defKey = "Alt"
-				}
-				b := model.HotkeyBinding{
-					Trigger:     model.HotkeyTriggerDoubleTap,
-					Key:         defKey,
-					ThresholdMs: 350,
+				b := model.DefaultSearchHotkey()
+				switch surface {
+				case model.SurfaceLaunchpad:
+					b = model.DefaultLaunchpadHotkey()
+				case model.FloatingSearchHotkey:
+					b = model.DefaultFloatingHotkey()
 				}
 				l.core.Dispatch(appcore.Action{
 					Type:          appcore.ActionSetSurfaceHotkey,
@@ -750,10 +747,7 @@ func (l *LauncherUI) renderSurfaceHotkeySection(c *ui.Context, uk uikit.Kit, mat
 		})
 
 		// Last Row: Copyable Custom Desktop Shortcut Command with sleek copy icon button
-		customCmd := "deziromenu --search"
-		if surface == model.SurfaceLaunchpad {
-			customCmd = "deziromenu --launchpad"
-		}
+		customCmd := desktop.CustomShortcutCommandForSurface(surface)
 		uk.SettingsField(c, uikit.SettingsFieldOptions{Last: true}).Children(func() {
 			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 				ui.Text(loc.T("settings.hotkey.custom_cmd")).Style(style.TextColor(palette.Text), style.FontSize(12), style.FontWeight(style.Weight(500)))

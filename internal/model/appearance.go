@@ -95,6 +95,16 @@ func (s SurfaceMode) IsValid() bool {
 	return s == SurfaceSearch || s == SurfaceLaunchpad
 }
 
+// FloatingSearchHotkey is another way to activate Search, never a third
+// persisted surface or a page in the launcher.
+const FloatingSearchHotkey SurfaceMode = "floating-search"
+
+func (s SurfaceMode) IsHotkeyTarget() bool { return s.IsValid() || s == FloatingSearchHotkey }
+
+func DefaultFloatingHotkey() HotkeyBinding {
+	return HotkeyBinding{Trigger: HotkeyTriggerCombo, Combo: "Ctrl+Alt+Space"}
+}
+
 // HotkeyTrigger specifies how a global hotkey activates a surface.
 type HotkeyTrigger string
 

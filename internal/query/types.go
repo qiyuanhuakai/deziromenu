@@ -9,7 +9,7 @@ import (
 )
 
 // TypeRegistryVersion tracks revisions of the extension-to-TypeGroup table (Spec QRY-002).
-const TypeRegistryVersion = 1
+const TypeRegistryVersion = 2
 
 // FileClassification holds both the longest-registered compound extension and the final single extension.
 type FileClassification struct {
@@ -40,6 +40,11 @@ var typeExtTable = map[string]model.TypeGroup{
 	"txt":      model.TypeGroupDocument,
 	"md":       model.TypeGroupDocument,
 	"markdown": model.TypeGroupDocument,
+	"mdown":    model.TypeGroupDocument,
+	"mdwn":     model.TypeGroupDocument,
+	"mkd":      model.TypeGroupDocument,
+	"typ":      model.TypeGroupDocument,
+	"typst":    model.TypeGroupDocument,
 	"rst":      model.TypeGroupDocument,
 	"adoc":     model.TypeGroupDocument,
 	"pdf":      model.TypeGroupDocument,
@@ -264,13 +269,14 @@ func ClassifyFile(nameOrPath string, isDir bool) FileClassification {
 	if base == "" || base == "." || base == ".." {
 		return FileClassification{TypeGroup: model.TypeGroupOther}
 	}
-	trimmed := strings.TrimPrefix(base, ".")
-	dotIdx := strings.LastIndexByte(trimmed, '.')
-	if dotIdx < 0 || dotIdx == len(trimmed)-1 {
+	// Unicode case conversion can change UTF-8 byte lengths (e.g. İ).
+	// Locate the separator in the same string we will slice.
+	lowerTrimmed := strings.ToLower(strings.TrimPrefix(base, "."))
+	dotIdx := strings.LastIndexByte(lowerTrimmed, '.')
+	if dotIdx < 0 || dotIdx == len(lowerTrimmed)-1 {
 		return FileClassification{TypeGroup: model.TypeGroupOther}
 	}
 
-	lowerTrimmed := strings.ToLower(trimmed)
 	lastExt := lowerTrimmed[dotIdx+1:]
 
 	// Check longest registered compound extension first.
@@ -331,4 +337,34 @@ func extractBaseName(p string) string {
 		return p[idx+1:]
 	}
 	return path.Base(p)
+}
+
+// CandidateExtensions returns a superset of the final extensions for a
+// group selection. A nil result means no safe extension restriction.
+// Compound suffixes and dotfiles are always verified by MatchesFilters.
+func CandidateExtensions(groups []model.TypeGroup) []string {
+	if len(groups) == 0 {
+		return nil
+	}
+	allowed := map[model.TypeGroup]bool{}
+	for _, g := range groups {
+		if g == model.TypeGroupFolder || g == model.TypeGroupOther {
+			return nil
+		}
+		allowed[g] = true
+	}
+	seen := map[string]bool{}
+	var out []string
+	for name, g := range typeExtTable {
+		if !allowed[g] {
+			continue
+		}
+		ext := name[strings.LastIndexByte(name, '.')+1:]
+		if !seen[ext] {
+			out = append(out, ext)
+			seen[ext] = true
+		}
+	}
+	sort.Strings(out)
+	return out
 }

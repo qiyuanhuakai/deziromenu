@@ -58,8 +58,9 @@ func NewPort(opts desktop.PortOptions) *Port {
 		hotkeys:   searchHM,
 		terminal:  NewTerminalLauncher(),
 		surfaceHotkeys: map[model.SurfaceMode]*desktop.HotkeyManager{
-			model.SurfaceSearch:    searchHM,
-			model.SurfaceLaunchpad: launchpadHM,
+			model.SurfaceSearch:        searchHM,
+			model.SurfaceLaunchpad:     launchpadHM,
+			model.FloatingSearchHotkey: desktop.NewHotkeyManager(desktop.DefaultCustomFloatingShortcutCommand),
 		},
 		surfaceComboAccs: make(map[model.SurfaceMode]string),
 	}
@@ -592,7 +593,7 @@ func (p *Port) HotkeyStatus() desktop.HotkeyStatus {
 // RegisterSurfaceHotkey uses XI2 for gestures on X11. Wayland users can
 // register a combo or assign the displayed command in desktop settings.
 func (p *Port) RegisterSurfaceHotkey(ctx context.Context, surface model.SurfaceMode, binding model.HotkeyBinding, onActivate func()) (desktop.HotkeyStatus, error) {
-	if !surface.IsValid() {
+	if !surface.IsHotkeyTarget() {
 		surface = model.SurfaceSearch
 	}
 	hm := p.managerForSurface(surface)
@@ -710,7 +711,7 @@ func (p *Port) RegisterSurfaceHotkey(ctx context.Context, surface model.SurfaceM
 
 // UnregisterSurfaceHotkey releases the shortcut for surface on Linux.
 func (p *Port) UnregisterSurfaceHotkey(_ context.Context, surface model.SurfaceMode) error {
-	if !surface.IsValid() {
+	if !surface.IsHotkeyTarget() {
 		surface = model.SurfaceSearch
 	}
 	if err := p.bindGesture(surface, nil, nil); err != nil {

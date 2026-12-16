@@ -252,11 +252,14 @@ func TestPluginGuideAndBuiltinsThroughControls(t *testing.T) {
 	waitForCond(t, tt, "explicitly enabled", func() bool { return l.vm.Peek().ExtensionSheet.Plugin.Enabled })
 	click("nav.close")
 	waitForCond(t, tt, "commands after close", func() bool { return l.vm.Peek().Modal == appcore.ModalNone })
-	click("builtin.title")
-	wait("builtins")
+	click("ext.title")
+	waitForCond(t, tt, "plugin settings", func() bool {
+		return l.vm.Peek().ActiveView == appcore.ViewSettings && l.settingsTab.Peek() == "plugins"
+	})
+	tt.Frame()
 	click("builtin.inspect")
 	s = wait("review")
-	if s.Plugin.Source != "builtin:local-text" {
+	if s.Plugin.Source != "builtin:calculator" {
 		t.Fatal(s.Plugin.Source)
 	}
 	click("modal.cancel")
@@ -268,18 +271,19 @@ func TestPluginGuideAndBuiltinsThroughControls(t *testing.T) {
 	wait("review")
 	click("ext.install")
 	s = wait("manage")
-	if s.Plugin.Enabled || len(s.Plugin.Grants) > 0 || s.Plugin.Manifest.ID != "example.local-text" {
+	if s.Plugin.Enabled || len(s.Plugin.Grants) > 0 || s.Plugin.Manifest.ID != "example.calculator" {
 		t.Fatal("unexpected built-in state")
 	}
 	click("nav.close")
-	waitForCond(t, tt, "commands", func() bool { return l.vm.Peek().Modal == appcore.ModalNone })
-	click("builtin.title")
-	wait("builtins")
+	waitForCond(t, tt, "plugin settings", func() bool {
+		return l.vm.Peek().Modal == appcore.ModalNone && l.vm.Peek().ActiveView == appcore.ViewSettings
+	})
+	tt.Frame()
 	click("builtin.manage")
 	s = wait("manage")
-	if s.Plugin.Manifest.ID != "example.local-text" {
+	if s.Plugin.Manifest.ID != "example.calculator" {
 		t.Fatal(s.Plugin.Manifest.ID)
 	}
 	click("nav.back")
-	wait("builtins")
+	wait("list")
 }

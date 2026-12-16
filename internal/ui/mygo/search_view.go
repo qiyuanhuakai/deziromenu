@@ -52,7 +52,7 @@ func (l *LauncherUI) renderSearchView(c *ui.Context, uk uikit.Kit, kit controls.
 		// 3. Context-aware, strictly conflict-free Filter Bar (hidden on ScopeApps!)
 		ui.Dynamic(func() {
 			vm := l.vm.Get()
-			if vm == nil || vm.CommandMode || vm.CompactCollapsed() || vm.Scope == model.ScopeApps || !l.filtersExpanded.Get() {
+			if vm == nil || vm.CommandMode || vm.CompactCollapsed() || !l.filtersExpanded.Get() || !showFilterBar(vm) {
 				return
 			}
 			l.renderFilterBar(c, palette, sem, loc, *vm)
@@ -151,11 +151,23 @@ func (l *LauncherUI) renderSearchInputRow(c *ui.Context, uk uikit.Kit, sem Seman
 		})
 		l.bindPreviewSpace(l.searchInput, l.queryText)
 		ui.Dynamic(func() {
-			if vm := l.vm.Get(); vm != nil && vm.CompactCollapsed() {
+			vm := l.vm.Get()
+			if vm == nil || vm.CommandMode {
+				return
+			}
+			choose := func() { l.chooseSearchDirectory(loc) }
+			if vm.CompactCollapsed() {
+				renderIconBtn("search-in-folder", svgReveal, loc.T("dir.choose"), 32, c.Theme(), sem, false, false, false, choose)
 				renderIconBtn("search-expand", svgChevronDown, loc.T("cmd.expand"), 32, c.Theme(), sem, false, false, false, func() {
 					l.core.Dispatch(appcore.Action{Type: appcore.ActionExpandSearch, Enabled: true})
 				})
+				return
 			}
+			label := loc.T("dir.choose")
+			if vm.Directory != "" {
+				label = loc.T("dir.change")
+			}
+			secondary(c, label, false).Key("search-in-folder").OnClick(choose)
 		})
 	})
 }
@@ -163,13 +175,9 @@ func (l *LauncherUI) renderSearchInputRow(c *ui.Context, uk uikit.Kit, sem Seman
 func (l *LauncherUI) renderCommandTools(c *ui.Context, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
 	p := c.Theme()
 	ui.Row().Role(ui.RoleToolbar).Label(loc.T("cmd.title")).Key("command-actions").Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Wrap(true), style.Gap(7), style.Shrink(0)).Children(func() {
-		for _, action := range []struct{ label, op string }{
-			{"ext.new", "new"}, {"ext.title", ""}, {"builtin.title", "builtins"}, {"guide.title", "guide"},
-		} {
-			secondary(c, loc.T(action.label), vm.CommandBusy).Key("cmd-" + action.label).OnClick(func() {
-				l.extensionOp(nil, appcore.ExtensionAction{Op: action.op})
-			})
-		}
+		secondary(c, loc.T("ext.new"), vm.CommandBusy).Key("cmd-ext.new").OnClick(func() { l.extensionOp(nil, appcore.ExtensionAction{Op: "new"}) })
+		secondary(c, loc.T("guide.title"), vm.CommandBusy).Key("cmd-guide.title").OnClick(func() { l.extensionOp(nil, appcore.ExtensionAction{Op: "guide"}) })
+		secondary(c, loc.T("ext.title"), vm.CommandBusy).Key("cmd-ext.title").OnClick(l.openPluginSettings)
 		ui.Box().Style(style.Grow(1))
 		if vm.CommandBusy {
 			l.renderMiniTag(loc.T("cmd.busy"), sem.AccentSoft, p.Accent)
@@ -217,6 +225,8 @@ func (l *LauncherUI) renderScopeTabsAndStatus(c *ui.Context, palette *ui.Theme, 
 					if !vm.FileSelectMode && slices.ContainsFunc(vm.FlatResults, func(it model.SearchItem) bool { return fileResult(it.Kind) }) {
 						l.renderCompactChip("file-select-mode", loc.T("files.multi"), false, palette, sem, func() { l.core.Dispatch(appcore.Action{Type: appcore.ActionFileMode, Enabled: true}) })
 					}
+				}
+				if showFilterBar(&vm) {
 					expanded := l.filtersExpanded.Get()
 					filtered := !vm.FilterChips.IsEmpty() || vm.Sort != "" && vm.Sort != model.SortRelevance
 					label := loc.T("search.filters")
@@ -231,6 +241,8 @@ func (l *LauncherUI) renderScopeTabsAndStatus(c *ui.Context, palette *ui.Theme, 
 					l.renderCompactChip("filter-toggle", label, expanded || filtered, palette, sem, func() {
 						l.filtersExpanded.Set(!expanded)
 					})
+				} else if vm.Scope == model.ScopeApps && !vm.IsEmptyInput {
+					l.renderActiveSort(palette, sem, loc, &vm)
 				}
 
 				// Leaf telemetry pill: reads ONLY l.scanStatusSig & l.contentStatusSig (v0.1.6 REG-037/038:
@@ -427,7 +439,9 @@ func (l *LauncherUI) renderFilterBar(c *ui.Context, palette *ui.Theme, sem Seman
 			style.Shrink(0),
 		).Children(func() {
 		for _, tg := range typeChips {
-			tg := tg
+			if !vm.FilterVisible("type-" + string(tg)) {
+				continue
+			}
 			active := slices.Contains(chips.Types, tg)
 			l.renderCompactChip("type-"+string(tg), TypeGroupLabelLoc(loc, tg), active, palette, sem, func() {
 				next := cloneFilters(chips)
@@ -445,30 +459,34 @@ func (l *LauncherUI) renderFilterBar(c *ui.Context, palette *ui.Theme, sem Seman
 		if vm.Scope != model.ScopeContent {
 			isFileOnly := slices.Contains(chips.Kinds, model.EntryKindFile)
 			isDirOnly := slices.Contains(chips.Kinds, model.EntryKindFolder)
-			l.renderCompactChip("kind-file", loc.T("filter.kind.file"), isFileOnly, palette, sem, func() {
-				next := cloneFilters(chips)
-				if isFileOnly {
-					next.Kinds = removeSliceItem(next.Kinds, model.EntryKindFile)
-				} else {
-					next.Kinds = []model.EntryKindFilter{model.EntryKindFile}
-				}
-				l.core.Dispatch(appcore.Action{Type: appcore.ActionSetFilterChips, FilterChips: next})
-			})
-			l.renderCompactChip("kind-dir", loc.T("filter.kind.folder"), isDirOnly, palette, sem, func() {
-				next := cloneFilters(chips)
-				if isDirOnly {
-					next.Kinds = removeSliceItem(next.Kinds, model.EntryKindFolder)
-				} else {
-					// Selecting kind:folder clears incompatible file types, extensions, and file sizes!
-					next.Kinds = []model.EntryKindFilter{model.EntryKindFolder}
-					next.Types = nil
-					next.Extensions = nil
-					next.Sizes = nil
-				}
-				l.core.Dispatch(appcore.Action{Type: appcore.ActionSetFilterChips, FilterChips: next})
-			})
-		}
+			if vm.FilterVisible("kind-file") {
+				l.renderCompactChip("kind-file", loc.T("filter.kind.file"), isFileOnly, palette, sem, func() {
+					next := cloneFilters(chips)
+					if isFileOnly {
+						next.Kinds = removeSliceItem(next.Kinds, model.EntryKindFile)
+					} else {
+						next.Kinds = []model.EntryKindFilter{model.EntryKindFile}
+					}
+					l.core.Dispatch(appcore.Action{Type: appcore.ActionSetFilterChips, FilterChips: next})
+				})
+			}
+			if vm.FilterVisible("kind-dir") {
+				l.renderCompactChip("kind-dir", loc.T("filter.kind.folder"), isDirOnly, palette, sem, func() {
+					next := cloneFilters(chips)
+					if isDirOnly {
+						next.Kinds = removeSliceItem(next.Kinds, model.EntryKindFolder)
+					} else {
+						// Selecting kind:folder clears incompatible file types, extensions, and file sizes!
+						next.Kinds = []model.EntryKindFilter{model.EntryKindFolder}
+						next.Types = nil
+						next.Extensions = nil
+						next.Sizes = nil
+					}
+					l.core.Dispatch(appcore.Action{Type: appcore.ActionSetFilterChips, FilterChips: next})
+				})
+			}
 
+		}
 		for _, preset := range []struct {
 			raw, label string
 		}{
@@ -476,7 +494,9 @@ func (l *LauncherUI) renderFilterBar(c *ui.Context, palette *ui.Theme, sem Seman
 			{"7d", loc.T("filter.modified.7d")},
 			{"30d", loc.T("filter.modified.30d")},
 		} {
-			preset := preset
+			if !vm.FilterVisible("mod-" + preset.raw) {
+				continue
+			}
 			active := len(chips.Modified) > 0 && strings.EqualFold(chips.Modified[0].RawExpr, preset.raw)
 			l.renderCompactChip("mod-"+preset.raw, preset.label, active, palette, sem, func() {
 				next := cloneFilters(chips)
@@ -489,29 +509,30 @@ func (l *LauncherUI) renderFilterBar(c *ui.Context, palette *ui.Theme, sem Seman
 			})
 		}
 
-		sizeActive := len(chips.Sizes) > 0 && chips.Sizes[0].MinBytes != nil && *chips.Sizes[0].MinBytes >= 10*1024*1024
-		l.renderCompactChip("size-10m", ">10MiB", sizeActive, palette, sem, func() {
-			next := cloneFilters(chips)
-			if sizeActive {
-				next.Sizes = nil
-			} else {
-				minB := int64(10 * 1024 * 1024)
-				next.Sizes = []model.SizeFilter{{MinBytes: &minB, RawExpr: ">10mb"}}
-				next.Kinds = removeSliceItem(next.Kinds, model.EntryKindFolder)
-			}
-			l.core.Dispatch(appcore.Action{Type: appcore.ActionSetFilterChips, FilterChips: next})
-		})
+		sizeActive := len(chips.Sizes) == 1 && chips.Sizes[0].MinBytes != nil && *chips.Sizes[0].MinBytes == 10*1024*1024 && chips.Sizes[0].MinExclusive && chips.Sizes[0].MaxBytes == nil
+		if vm.FilterVisible("size-10m") {
+			l.renderCompactChip("size-10m", ">10MiB", sizeActive, palette, sem, func() {
+				next := cloneFilters(chips)
+				if sizeActive {
+					next.Sizes = nil
+				} else {
+					minB := int64(10 * 1024 * 1024)
+					next.Sizes = []model.SizeFilter{{MinBytes: &minB, MinExclusive: true, RawExpr: ">10mib"}}
+					next.Kinds = removeSliceItem(next.Kinds, model.EntryKindFolder)
+				}
+				l.core.Dispatch(appcore.Action{Type: appcore.ActionSetFilterChips, FilterChips: next})
+			})
 
-		sortLabel := loc.T("filter.sort") + ": " + SortOrderLabelLoc(loc, vm.Sort)
-		l.renderCompactChip("sort-cycle", sortLabel, vm.Sort != "" && vm.Sort != model.SortRelevance, palette, sem, func() {
-			l.core.Dispatch(appcore.Action{Type: appcore.ActionSetSort, Sort: nextSortOrder(vm.Sort)})
-		})
-
-		if !chips.IsEmpty() {
+		}
+		l.renderExtensionFilters(palette, sem, loc, &vm)
+		l.renderResidualFilters(palette, sem, loc, &vm, typeChips, sizeActive)
+		l.renderActiveSort(palette, sem, loc, &vm)
+		if !chips.IsEmpty() || vm.Sort != "" && vm.Sort != model.SortRelevance {
 			l.renderCompactChip("clear-filters", loc.T("search.filter.clear"), false, palette, sem, func() {
-				l.core.Dispatch(appcore.Action{Type: appcore.ActionSetFilterChips, FilterChips: model.QueryFilters{}})
+				l.core.Dispatch(appcore.Action{Type: appcore.ActionClearFilterChips})
 			})
 		}
+		renderIconBtn("filter-manage", svgMore, loc.T("filter.manage"), 24, palette, sem, false, false, false, l.openFilterSettings)
 	})
 	_ = c
 }
@@ -828,6 +849,8 @@ func (l *LauncherUI) renderStableVirtualResultsList(c *ui.Context, uk uikit.Kit,
 						title, detail = loc.T("dir."+vm.DirectoryState), ""
 					case vm.QueryError != nil:
 						title, detail = loc.T("search.invalid"), vm.QueryError.Message
+					case vm.Scope == model.ScopeContent && !vm.ParsedQuery.HasText():
+						title, detail = loc.T("filter.contentTerm"), ""
 					case vm.ResultError != nil && vm.ResultError.Code == model.ErrContentNotConfigured:
 						l.renderContentEmptyState(c, uk, sem, loc, *vm)
 						return
@@ -1037,6 +1060,8 @@ func (l *LauncherUI) renderResultRowCard(c *ui.Context, uk uikit.Kit, kit contro
 										fallbackSVG = svgCopy
 									case "symbol:file":
 										fallbackSVG = svgFile
+									case "symbol:calculator":
+										fallbackSVG = svgCalculator
 									case "symbol:settings":
 										fallbackSVG = svgSettings
 									}
@@ -1377,19 +1402,4 @@ func removeSliceItem[T comparable](items []T, target T) []T {
 		}
 	}
 	return out
-}
-
-func nextSortOrder(cur model.SortOrder) model.SortOrder {
-	order := []model.SortOrder{
-		model.SortRelevance,
-		model.SortModifiedDesc,
-		model.SortNameAsc,
-		model.SortSizeDesc,
-	}
-	for i, o := range order {
-		if o == cur {
-			return order[(i+1)%len(order)]
-		}
-	}
-	return model.SortModifiedDesc
 }

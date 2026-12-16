@@ -517,7 +517,7 @@ func parseModifiedFilter(raw string, offset int, now time.Time, loc *time.Locati
 			}
 			tf.Before = &t
 		}
-		if tf.After != nil && tf.Before != nil && tf.After.After(*tf.Before) {
+		if tf.After != nil && tf.Before != nil && !tf.After.Before(*tf.Before) {
 			return tf, model.NewOffsetError(model.ErrInvalidQuery, offset, "modified range start is after end")
 		}
 		return tf, nil
@@ -556,13 +556,13 @@ func parseModifiedFilter(raw string, offset int, now time.Time, loc *time.Locati
 	}
 
 	// Relative durations: 7d, 24h, 2w, 30m, 3mo, 1y
-	if durStart, ok := parseRelativeDuration(lower, now); ok {
+	if durStart, ok := parseRelativeDuration(lower, now); ok && durStart.Year() >= 1 && durStart.Before(now) {
 		tf.After = &durStart
 		return tf, nil
 	}
 
 	// Single calendar date: matches the whole local day [YYYY-MM-DD 00:00:00, next day 00:00:00)
-	if dayStart, err := time.ParseInLocation("2006-01-02", lower, loc); err == nil {
+	if dayStart, err := time.ParseInLocation("2006-01-02", lower, loc); err == nil && dayStart.Year() >= 1 && lower != "9999-12-31" {
 		dayEnd := dayStart.AddDate(0, 0, 1)
 		tf.After = &dayStart
 		tf.Before = &dayEnd
@@ -572,15 +572,25 @@ func parseModifiedFilter(raw string, offset int, now time.Time, loc *time.Locati
 	return tf, model.NewOffsetError(model.ErrInvalidQuery, offset, fmt.Sprintf("invalid modified filter %q", raw))
 }
 
-func parseDateBound(raw string, endOfDay bool, offset int, loc *time.Location) (time.Time, error) {
-	if t, err := time.ParseInLocation("2006-01-02", raw, loc); err == nil {
-		if endOfDay {
-			return t.AddDate(0, 0, 1), nil
+// Filters use [after, before). Advance by one whole local day for a
+// calendar bound, or by one nanosecond for an exact RFC3339 timestamp.
+func parseDateBound(raw string, upperEdge bool, offset int, loc *time.Location) (time.Time, error) {
+	t, err := time.ParseInLocation("2006-01-02", raw, loc)
+	if err == nil {
+		if upperEdge {
+			t = t.AddDate(0, 0, 1)
 		}
-		return t, nil
+	} else {
+		// Operators and preset values have already been case-folded.
+		t, err = time.Parse(time.RFC3339Nano, strings.ToUpper(raw))
+		if err == nil && upperEdge {
+			t = t.Add(time.Nanosecond)
+		}
 	}
-	if t, err := time.Parse(time.RFC3339, raw); err == nil {
-		return t, nil
+	if err == nil && t.Year() >= 1 && t.Year() <= 9999 {
+		if _, err := t.MarshalText(); err == nil {
+			return t, nil
+		}
 	}
 	return time.Time{}, model.NewOffsetError(model.ErrInvalidQuery, offset, fmt.Sprintf("invalid date %q (expected YYYY-MM-DD or RFC3339)", raw))
 }
@@ -592,7 +602,7 @@ func parseRelativeDuration(raw string, now time.Time) (time.Time, bool) {
 	// Check multi-char suffix "mo" first.
 	if strings.HasSuffix(raw, "mo") {
 		n, err := strconv.Atoi(raw[:len(raw)-2])
-		if err != nil || n <= 0 {
+		if err != nil || n <= 0 || n >= now.Year()*12 {
 			return time.Time{}, false
 		}
 		return now.AddDate(0, -n, 0), true
@@ -600,6 +610,15 @@ func parseRelativeDuration(raw string, now time.Time) (time.Time, bool) {
 	unit := raw[len(raw)-1]
 	n, err := strconv.Atoi(raw[:len(raw)-1])
 	if err != nil || n <= 0 {
+		return time.Time{}, false
+	}
+	// Reject integer/duration overflow before it can wrap around and match
+	// a completely different time window.
+	if unit == 'm' && int64(n) > math.MaxInt64/int64(time.Minute) ||
+		unit == 'h' && int64(n) > math.MaxInt64/int64(time.Hour) ||
+		unit == 'y' && n >= now.Year() ||
+		unit == 'w' && n > now.Year()*366/7 ||
+		unit == 'd' && n > now.Year()*366 {
 		return time.Time{}, false
 	}
 	switch unit {
@@ -643,6 +662,12 @@ func CheckScopeCompatibility(ast model.QueryAST, scope model.SearchScope) []stri
 			incompatible = append(incompatible, "modified")
 		}
 	case model.ScopeContent:
+		for _, typ := range ast.Filters.Types {
+			if typ == model.TypeGroupFolder {
+				incompatible = append(incompatible, "type:folder")
+				break
+			}
+		}
 		for _, k := range ast.Filters.Kinds {
 			if k == model.EntryKindFolder {
 				incompatible = append(incompatible, "kind:folder")
@@ -651,6 +676,51 @@ func CheckScopeCompatibility(ast model.QueryAST, scope model.SearchScope) []stri
 		}
 	}
 	return incompatible
+}
+
+// WithoutIncompatible removes only actual filter tokens. Preserve quoting,
+// escaped characters, path fragments and logical operators in all remaining
+// terms. In particular, the quoted phrase "ext:txt" is not a filter.
+func WithoutIncompatible(raw string, scope model.SearchScope) string {
+	tokens, err := lex(raw)
+	if err != nil || scope != model.ScopeApps && scope != model.ScopeContent {
+		return raw
+	}
+	runes := []rune(raw)
+	out := make([]string, 0, len(tokens))
+	for i, tok := range tokens {
+		end := len(runes)
+		if i+1 < len(tokens) {
+			end = tokens[i+1].offset
+		}
+		text := strings.TrimSpace(string(runes[tok.offset:end]))
+		field, value, _, isFilter := splitFilterToken(tok.text, tok.offset)
+		if tok.quoted || !isFilter {
+			out = append(out, text)
+			continue
+		}
+		if scope == model.ScopeApps {
+			continue
+		}
+		if field != "kind" && field != "type" {
+			out = append(out, text)
+			continue
+		}
+		var keep []string
+		for _, part := range strings.Split(value, ",") {
+			var f model.QueryFilters
+			if applyFilter(&f, field, strings.TrimSpace(part), 0, 0, time.Time{}, time.UTC) != nil {
+				return raw
+			}
+			if len(CheckScopeCompatibility(model.QueryAST{Filters: f}, scope)) == 0 {
+				keep = append(keep, strings.TrimSpace(part))
+			}
+		}
+		if len(keep) > 0 {
+			out = append(out, field+":"+strings.Join(keep, ","))
+		}
+	}
+	return strings.Join(out, " ")
 }
 
 // MergeFilters merges UI chip filters into a parsed QueryAST without mutating the input AST (Spec QRY-003).
@@ -722,7 +792,13 @@ func CanonicalFilterKey(f model.QueryFilters) string {
 		for i, v := range f.Sizes {
 			s[i] = v.RawExpr
 			if s[i] == "" {
-				s[i] = fmt.Sprintf("%v..%v", v.MinBytes, v.MaxBytes)
+				num := func(n *int64) string {
+					if n == nil {
+						return ""
+					}
+					return strconv.FormatInt(*n, 10)
+				}
+				s[i] = fmt.Sprintf("%s(%t)..%s(%t)", num(v.MinBytes), v.MinExclusive, num(v.MaxBytes), v.MaxExclusive)
 			}
 		}
 		sort.Strings(s)
@@ -921,4 +997,50 @@ func appendUniqueString(slice []string, v string) []string {
 		}
 	}
 	return append(slice, v)
+}
+
+// LiteralName preserves the user's word order for exact-name scoring. Terms
+// and quoted phrases are stored in separate AST arrays. Only use the raw
+// text for their order, never to inject extra terms into a service query.
+func LiteralName(a model.QueryAST) string {
+	if len(a.OrGroups) > 0 {
+		return ""
+	}
+	if len(a.Terms) == 0 {
+		return strings.Join(a.Phrases, " ")
+	}
+	if len(a.Phrases) == 0 {
+		return strings.Join(a.Terms, " ")
+	}
+	var words []string
+	t, p := 0, 0
+	if tokens, err := lex(a.Raw); err == nil {
+		for _, v := range tokens {
+			if v.quoted {
+				if v.text == "" {
+					continue
+				}
+				if p == len(a.Phrases) || a.Phrases[p] != v.text {
+					return ""
+				}
+				p++
+			} else {
+				if v.text == "AND" {
+					continue
+				}
+				if _, _, _, filter := splitFilterToken(v.text, v.offset); filter {
+					continue
+				}
+				if t == len(a.Terms) || a.Terms[t] != v.text {
+					return ""
+				}
+				t++
+			}
+			words = append(words, v.text)
+		}
+	}
+	if t != len(a.Terms) || p != len(a.Phrases) {
+		return ""
+	}
+	return strings.Join(words, " ")
 }

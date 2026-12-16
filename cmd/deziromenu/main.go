@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"flag"
 	"fmt"
 	"log"
@@ -42,6 +43,7 @@ const (
 type cliFlags struct {
 	directory        string
 	search           bool
+	floating         bool
 	quitInstallation string
 	background       bool
 	launchpad        bool
@@ -56,10 +58,23 @@ type cliFlags struct {
 	smokeCapture     string
 }
 
+func instanceName(stateDir string) string {
+	if stateDir == "" {
+		return model.AppName
+	}
+	key := filepath.Clean(stateDir)
+	if runtime.GOOS == "windows" {
+		key = strings.ToLower(key)
+	}
+	sum := sha256.Sum256([]byte(key))
+	return fmt.Sprintf("%s-%x", model.AppName, sum[:10])
+}
+
 func parseFlags(args []string) (cliFlags, error) { return parseAt(args, "") }
 func parseAt(args []string, cwd string) (cliFlags, error) {
 	var f cliFlags
 	fs := flag.NewFlagSet("deziromenu", flag.ContinueOnError)
+	fs.BoolVar(&f.floating, "floating-search", false, "open a temporary, collapsed floating search box")
 	fs.BoolVar(&f.search, "search", false, "open and focus the unified window on the Search tab")
 	fs.BoolVar(&f.launchpad, "launchpad", false, "open and focus the unified window on the Launchpad tab")
 	fs.StringVar(&f.quitInstallation, "quit-installation", "", "request a graceful exit of the matching installed executable")
@@ -93,7 +108,10 @@ func parseAt(args []string, cwd string) (cliFlags, error) {
 		f.launchpad = false
 		f.toggle = false
 	}
-	if f.show || f.launchpad || f.search || f.query != "" || f.toggle || f.smokeCapture != "" {
+	if f.floating && (f.launchpad || f.directory != "" || f.query != "") {
+		return f, fmt.Errorf("--floating-search opens an empty search, use --search for --in or --query")
+	}
+	if f.floating || f.show || f.launchpad || f.search || f.query != "" || f.toggle || f.smokeCapture != "" {
 		f.background = false
 	}
 	return f, nil
@@ -146,6 +164,18 @@ func displayTaskbarBounds(d mygo.Display) desktop.TaskbarInfo {
 		edge = "right"
 	}
 	return desktop.TaskbarInfo{WorkX: w.X, WorkY: w.Y, WorkW: w.Width, WorkH: w.Height, ScreenW: b.Width, ScreenH: b.Height, Scale: 1, Edge: edge}
+}
+
+// Keep the input still while results expand below it. Work areas can have
+// negative origins and the Windows primary display may be in physical pixels.
+func floatingAnchor(tb desktop.TaskbarInfo, width, height int) (int, int) {
+	scale := tb.Scale
+	if scale <= 0 {
+		scale = 1
+	}
+	x, y := int(float64(tb.WorkX)/scale), int(float64(tb.WorkY)/scale)
+	w, h := int(float64(tb.WorkW)/scale), int(float64(tb.WorkH)/scale)
+	return x + max(0, (w-width)/2), y + max(0, min(h/6, (h-height)/2))
 }
 
 func computeTaskbarAnchor(tb desktop.TaskbarInfo, position string, winW, winH int) (targetX, targetY, startX, startY int) {
@@ -282,7 +312,15 @@ func main() {
 	}
 
 	setProcessAppUserModelID("Deziro.DeziroMenu")
-	mygo.App.SetName(model.AppName)
+	// MyGo otherwise shares both the installed window-state.json and
+	// the second-instance forwarding socket across portable profiles.
+	// Keep the normal product title once the socket has been claimed.
+	var profile string
+	if portableDir != "" {
+		profile = paths.StateDir
+		mygo.App.SetPath(mygo.PathUserData, profile)
+	}
+	mygo.App.SetName(instanceName(profile))
 	mygo.App.SetVersion(version)
 
 	// Single-instance enforcement with Wayland activation token forwarding (Spec §13.4, AC-UX-06).
@@ -292,6 +330,7 @@ func main() {
 		}
 	}
 
+	mygo.App.SetName(model.AppName)
 	if flags.quitInstallation != "" {
 		return
 	}
@@ -391,10 +430,20 @@ func main() {
 	var ensureWindow func() *mygo.Window
 	const compactHeight = 76
 	expandedHeight := unifiedWindowHeight
-	collapsed := false
+	collapsed, floatingLayout := false, false
+	var floatingScreen desktop.TaskbarInfo
 	var resizeGeneration uint64
-	resizeSearch := func(compact bool) {
-		if win == nil || win.IsDestroyed() || compact == collapsed {
+	restoringForShow := false
+	// The UI thread owns native visibility. AppCore publishes PanelShown and
+	// PanelHidden asynchronously, sometimes after a taskbar refresh.
+	panelWanted := !flags.background
+	var focusChange uint64
+	resizeSearch := func(compact, floating bool) {
+		// SetContentSize on an iconic Windows window changes the small
+		// minimized rectangle, not the restored window. Do not cache that
+		// as a successful layout. Explicit show and taskbar restore both
+		// apply the current layout after restoration.
+		if win == nil || win.IsDestroyed() || win.IsMinimized() || compact == collapsed && floating == floatingLayout {
 			return
 		}
 		w := win
@@ -402,7 +451,7 @@ func main() {
 		if compact && ch >= 540 {
 			expandedHeight = ch
 		}
-		collapsed = compact
+		collapsed, floatingLayout = compact, floating
 		resizeGeneration++
 		if w.IsMaximized() {
 			w.Unmaximize()
@@ -418,7 +467,9 @@ func main() {
 		w.SetContentSize(cw, height)
 		if caps.SessionType != model.SessionWayland && w.IsVisible() {
 			current := core.Snapshot()
-			if current.TaskbarResident && flags.smokeCapture == "" {
+			if floating {
+				w.SetPosition(floatingAnchor(floatingScreen, cw, expandedHeight))
+			} else if current.TaskbarResident && flags.smokeCapture == "" {
 				tb := panelTaskbarBounds(deskPort.TaskbarBounds())
 				x, y, _, _ := computeTaskbarAnchor(tb, current.TaskbarPosition, cw, height)
 				w.SetPosition(x, y)
@@ -434,7 +485,9 @@ func main() {
 
 	// Synchronous window Show/Focus + Win32 Foreground Z-order helper executed directly inside native
 	// activation callbacks (hotkey, second-instance, tray, taskbar restore) (AC-UX-06, REG-046).
-	showPanelSync := func() {
+	showPanelAt := func(floating bool) {
+		focusChange++
+		panelWanted = true
 		if windowsPanel != nil {
 			windowsPanel.ResumePanel()
 		}
@@ -446,19 +499,33 @@ func main() {
 			return
 		}
 		snap := core.Snapshot()
-		if w.IsMinimized() {
-			w.Restore()
+		if floating {
+			floatingScreen = panelTaskbarBounds(deskPort.TaskbarBounds())
 		}
+		resizeGeneration++ // cancel an in-flight taskbar reveal even at the same size
+		if w.IsMinimized() {
+			restoringForShow = true
+			w.Restore()
+			restoringForShow = false
+		}
+		resizeSearch(floating || snap.CompactCollapsed(), floating)
 		winW, winH := w.ContentSize()
 		if winW < 400 {
 			winW = unifiedWindowWidth
 		}
-		if snap.CompactCollapsed() {
+		if floating || snap.CompactCollapsed() {
 			winH = compactHeight
 		} else if winH < 320 {
 			winH = unifiedWindowHeight
 		}
-		if snap.TaskbarResident && flags.smokeCapture == "" {
+		if floating {
+			if caps.SessionType != model.SessionWayland {
+				w.SetPosition(floatingAnchor(floatingScreen, winW, expandedHeight))
+			}
+			w.Show()
+			w.Focus()
+			deskPort.BringWindowToFront(w.NativeHandle(), snap.WindowPinned)
+		} else if snap.TaskbarResident && flags.smokeCapture == "" {
 			tb := panelTaskbarBounds(deskPort.TaskbarBounds())
 			tx, ty, sx, sy := computeTaskbarAnchor(tb, snap.TaskbarPosition, winW, winH)
 			if snap.Config.ReduceEffects() {
@@ -500,7 +567,12 @@ func main() {
 		}
 	}
 
+	showPanelSync := func() { showPanelAt(false) }
+
 	hidePanelSync := func() {
+		focusChange++
+		panelWanted = false
+		resizeGeneration++
 		if win == nil || win.IsDestroyed() {
 			return
 		}
@@ -540,6 +612,24 @@ func main() {
 		}
 	}
 
+	openFloatingSearch := func(toggle bool) {
+		if quitting.Load() || dialogOpen.Load() || core == nil {
+			return
+		}
+		snap := core.Snapshot()
+		if snap.Modal != appcore.ModalNone || snap.RecordingHotkeySurface != "" || snap.RecordingShortcutID != "" {
+			showPanelSync()
+			return
+		}
+		if toggle && snap.FloatingSearch && win != nil && !win.IsDestroyed() && win.IsVisible() && !win.IsMinimized() {
+			hidePanelSync()
+			return
+		}
+		// Queue the new empty search before PanelShown can resume an old
+		// directory query. Focus still happens in this activation callback.
+		core.Dispatch(appcore.Action{Type: appcore.ActionOpenFloatingSearch})
+		showPanelAt(true)
+	}
 	togglePanelSync := func() {
 		if win != nil && !win.IsDestroyed() && win.IsVisible() && !win.IsMinimized() {
 			hidePanelSync()
@@ -623,7 +713,7 @@ func main() {
 	// openOrToggleSurfaceSync switches tabs inside the SINGLE unified window synchronously (AC-UX-06).
 	openOrToggleSurfaceSync := func(target model.SurfaceMode) {
 		snap := core.Snapshot()
-		if win != nil && !win.IsDestroyed() && win.IsVisible() && !win.IsMinimized() && snap.ActiveView == appcore.ViewLauncher && snap.Surface == target && !snap.WindowPinned {
+		if win != nil && !win.IsDestroyed() && win.IsVisible() && !win.IsMinimized() && snap.ActiveView == appcore.ViewLauncher && snap.Surface == target && !snap.FloatingSearch && !snap.WindowPinned {
 			hidePanelSync()
 			return
 		}
@@ -651,8 +741,12 @@ func main() {
 			return
 		}
 		win.SetSkipTaskbar(!native)
-		if native && !vm.PanelVisible && !win.IsMinimized() {
+		if native && !panelWanted && !win.IsMinimized() {
 			win.Minimize()
+			if caps.SessionType == model.SessionX11 && !win.IsVisible() {
+				// Map the taskbar window without GTK presenting it at login.
+				win.ShowInactive()
+			}
 		} else if !native && win.IsMinimized() {
 			win.Hide()
 		}
@@ -728,8 +822,9 @@ func main() {
 		})
 	}
 
-	refreshTrayLocale := func(loc model.Language) {
+	refreshLocale := func(loc model.Language) {
 		mygo.App.WhenReady(func() {
+			native.SetControlLanguage(loc)
 			if tray != nil {
 				tray.SetMenu(buildTrayMenu(loc))
 			}
@@ -758,6 +853,7 @@ func main() {
 		offerNTFS = func(ctx context.Context) bool { return needsNTFSConsent(ctx, paths.PortableID) }
 	}
 	core, err = appcore.New(appcore.CoreOptions{
+		SeedExamples:         true,
 		ElevatedHost:         worker.ElevatedHost(),
 		CheckUpdatesOnShow:   flags.smokeCapture == "" && !flags.noDaemon,
 		NeedsNTFSConsent:     offerNTFS,
@@ -804,12 +900,18 @@ func main() {
 				}
 			})
 		},
-		OnLocaleChanged: refreshTrayLocale,
+		OnLocaleChanged: refreshLocale,
 		// AC-UX-06: invoked synchronously inside native hotkey callbacks!
 		OnHotkeyActivate: func() {
 			togglePanelSync()
 		},
 		OnCommandShortcuts: syncKeys,
+		OnFloatingHotkeyActivate: func() {
+			snap := core.Snapshot()
+			if snap.TaskbarResident && !snap.Config.Startup.DisableFloatingHotkey {
+				openFloatingSearch(true)
+			}
+		},
 		OnSearchHotkeyActivate: func() {
 			openOrToggleSurfaceSync(model.SurfaceSearch)
 		},
@@ -821,8 +923,14 @@ func main() {
 		log.Fatalf("deziromenu: init AppCore failed: %v", err)
 	}
 
+	native.SetControlLanguage(core.Snapshot().ActiveLocale)
 	launcherUI = mygoui.NewLauncherUI(core, mygoui.HostHooks{
-		OnCompactChanged: func(compact bool) { mygo.App.WhenReady(func() { resizeSearch(compact) }) },
+		OnCompactChanged: func(_ bool) {
+			mygo.App.WhenReady(func() {
+				snap := core.Snapshot()
+				resizeSearch(snap.CompactCollapsed(), snap.FloatingSearch)
+			})
+		},
 		OnHidePanel: func() {
 			mygo.App.WhenReady(hidePanelSync)
 		},
@@ -857,7 +965,7 @@ func main() {
 			mygo.App.WhenReady(func() {
 				syncResident()
 				snap := core.Snapshot()
-				if snap.TaskbarResident && win != nil && !win.IsDestroyed() && win.IsVisible() && !win.IsMinimized() {
+				if snap.TaskbarResident && !snap.FloatingSearch && win != nil && !win.IsDestroyed() && win.IsVisible() && !win.IsMinimized() {
 					winW, winH := win.ContentSize()
 					if winW < 400 {
 						winW = unifiedWindowWidth
@@ -871,7 +979,7 @@ func main() {
 				}
 			})
 		},
-		OnLanguageChanged: refreshTrayLocale,
+		OnLanguageChanged: refreshLocale,
 		OnDialogActive: func(active bool) {
 			dialogOpen.Store(active)
 		},
@@ -926,6 +1034,7 @@ func main() {
 		skipTaskbar := usePanel && !nativeButton
 		winOpts := mygo.WindowOptions{
 			Title:             model.AppName,
+			Hidden:            caps.SessionType == model.SessionX11 && !panelWanted,
 			Width:             unifiedWindowWidth,
 			Height:            unifiedWindowHeight,
 			MinWidth:          760,
@@ -946,6 +1055,9 @@ func main() {
 			winOpts.Frameless = true
 		}
 
+		if flags.smokeCapture != "" {
+			winOpts.StateKey = ""
+		}
 		w := mygo.NewWindow(winOpts)
 		_ = w.SetIcon(mygoui.AppIconPNG())
 		if snap.WindowPinned {
@@ -963,8 +1075,15 @@ func main() {
 			}
 		})
 
-		// Native Windows Taskbar click restores minimized resident window cleanly above taskbar (REG-041 & REG-046)!
-		w.OnRestore(func() {
+		// Unminimizing is synchronous on Windows. With GTK the restore
+		// notification can arrive after showPanelAt has returned.
+		restored := func() {
+			if w != win || quitting.Load() {
+				return
+			}
+			alreadyShown := panelWanted
+			focusChange++
+			panelWanted = true
 			if windowsPanel != nil {
 				windowsPanel.ResumePanel()
 			}
@@ -972,12 +1091,18 @@ func main() {
 			if cur.ResolvedMaterial == model.MaterialLiquidGlass {
 				applyMaterialBackdrop(cur.ResolvedMaterial)
 			}
-			if cur.TaskbarResident && flags.smokeCapture == "" {
+			// A shortcut/IPC show owns focus, placement and PanelShown.
+			// A direct click on the native taskbar button has no outer show.
+			if restoringForShow {
+				return
+			}
+			resizeSearch(cur.CompactCollapsed(), cur.FloatingSearch)
+			if !floatingLayout && cur.TaskbarResident && flags.smokeCapture == "" {
 				cw, ch := w.ContentSize()
 				if cw < 400 {
 					cw = unifiedWindowWidth
 				}
-				if ch < 320 {
+				if ch < 320 && !cur.CompactCollapsed() {
 					ch = unifiedWindowHeight
 				}
 				tb := panelTaskbarBounds(deskPort.TaskbarBounds())
@@ -985,8 +1110,26 @@ func main() {
 				w.SetPosition(tx, ty)
 			}
 			deskPort.BringWindowToFront(w.NativeHandle(), cur.WindowPinned)
-			if launcherUI != nil {
+			if launcherUI != nil && !alreadyShown {
 				launcherUI.NotifyShown()
+			}
+		}
+		// Mapping a minimized GTK window on X11 can emit a transient
+		// restore between two minimizations. Wait for a real activation
+		// before starting search, update checks or application discovery.
+		pendingRestore := false
+		w.OnMinimize(func() { pendingRestore = false })
+		w.OnRestore(func() {
+			pendingRestore = caps.SessionType == model.SessionX11 && !panelWanted && !w.IsFocused()
+			if !pendingRestore {
+				restored()
+			}
+		})
+		w.OnFocus(func() {
+			focusChange++
+			if pendingRestore && !w.IsMinimized() {
+				pendingRestore = false
+				restored()
 			}
 		})
 
@@ -1000,22 +1143,35 @@ func main() {
 		})
 
 		// Click-outside hide ONLY when supported and NO dialog/modal/menu/pin/recorder/IME is active (Spec §2.2).
+		mayDismiss := func() bool {
+			return w == win && panelWanted && !quitting.Load() && flags.smokeCapture == "" &&
+				caps.ClickOutsideHideSupported && !dialogOpen.Load() && !launcherUI.HasActiveOverlay()
+		}
 		w.OnBlur(func() {
-			if w != win || quitting.Load() || flags.smokeCapture != "" {
+			if !mayDismiss() {
 				return
 			}
-			if !caps.ClickOutsideHideSupported {
+			if caps.SessionType != model.SessionX11 {
+				hidePanelSync()
 				return
 			}
-			if dialogOpen.Load() || launcherUI.HasActiveOverlay() {
-				return
-			}
-			hidePanelSync()
+			// X11 passive key grabs deliver FocusOut before the hotkey
+			// callback, then FocusIn on release. Only dismiss on a lasting
+			// focus transfer. Never hide a newer activation of this window.
+			focusChange++
+			seq := focusChange
+			time.AfterFunc(75*time.Millisecond, func() {
+				mygo.App.WhenReady(func() {
+					if focusChange == seq && mayDismiss() && !w.IsDestroyed() && !w.IsFocused() {
+						hidePanelSync()
+					}
+				})
+			})
 		})
 
 		win = w
-		collapsed = false
-		resizeSearch(snap.CompactCollapsed())
+		collapsed, floatingLayout = false, false
+		resizeSearch(snap.CompactCollapsed(), snap.FloatingSearch)
 		if cw, ch := w.ContentSize(); launcherUI != nil && cw >= 400 && ch >= 320 {
 			launcherUI.SetWindowSize(cw, ch)
 		}
@@ -1039,6 +1195,10 @@ func main() {
 			return
 		}
 		if parsed.background {
+			return
+		}
+		if parsed.floating {
+			openFloatingSearch(parsed.toggle)
 			return
 		}
 		if parsed.launchpad {
@@ -1146,6 +1306,10 @@ func main() {
 		core.Dispatch(appcore.Action{Type: appcore.ActionSetSurfaceHotkey, Surface: model.SurfaceSearch, HotkeyBinding: &searchHK})
 		core.Dispatch(appcore.Action{Type: appcore.ActionSetSurfaceHotkey, Surface: model.SurfaceLaunchpad, HotkeyBinding: &lpHK})
 
+		if startSnap.TaskbarResident && !startSnap.Config.Startup.DisableFloatingHotkey && flags.smokeCapture == "" {
+			binding := startSnap.Config.Startup.FloatingHotkey
+			core.Dispatch(appcore.Action{Type: appcore.ActionSetSurfaceHotkey, Surface: model.FloatingSearchHotkey, HotkeyBinding: &binding})
+		}
 		if bindings := startSnap.Extensions.Shortcuts(); len(bindings) > 0 {
 			syncKeys(bindings)
 		}
@@ -1160,7 +1324,9 @@ func main() {
 			}
 		}
 
-		if !flags.background {
+		if flags.floating {
+			openFloatingSearch(false)
+		} else if !flags.background {
 			showPanelSync()
 		} else {
 			launcherUI.NotifyHidden()
@@ -1481,6 +1647,10 @@ func runSmokeCapture(outDir string, win *mygo.Window, core *appcore.Core, uiCtrl
 	capture("06-settings-v016-authentic-themed-selects.png")
 	uiCtrl.SetSettingsTab("history")
 	capture("06-settings-history.png")
+	uiCtrl.SetSettingsTab("plugins")
+	capture("06-settings-plugins.png")
+	uiCtrl.SetSettingsTab("filters")
+	capture("06-settings-filters.png")
 
 	// 7. Settings — Startup & Hotkeys (Native Taskbar Residency + Left/Center position + authentic themed selects!)
 	uiCtrl.SetSettingsTab("startup")

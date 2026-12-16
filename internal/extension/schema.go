@@ -26,6 +26,12 @@ func Schema() map[string]any {
 		"required": obj{"type": "boolean"}, "sensitive": obj{"type": "boolean"},
 		"options": array(text, 64, false), "default": obj{"type": []string{"string", "boolean", "number"}},
 	}, "name", "type")
+	defs["filter"] = record(obj{
+		"id": ident, "title": obj{"type": "string", "minLength": 1, "maxLength": 24},
+		"query": obj{"type": "string", "maxLength": 384},
+		"scope": one("", "files", "content"),
+		"sort":  one("", "relevance", "name_asc", "name_desc", "size_asc", "size_desc", "modified_asc", "modified_desc"),
+	}, "id", "title")
 	defs["permission"] = record(obj{
 		"capability": one("ui.render", "storage.private", "clipboard.read", "clipboard.write", "open.app", "open.url", "open.file", "search.apps", "search.files", "search.content", "fs.read", "process.run", "mcp.expose"),
 		"scope":      one("", "invocation", "selected_file", "selected_directory", "configured_tool"),
@@ -74,7 +80,12 @@ func Schema() map[string]any {
 		"platforms": obj{"type": "array", "items": one("windows", "linux")},
 		"settings":  array(ref("argument"), 24, false), "permissions": array(ref("permission"), 20, false),
 	}
+	props["filters"] = array(ref("filter"), 8, false)
+	props["hide_filters"] = array(one(FilterKeys()...), len(FilterKeys()), false)
 	var some []obj
+	for _, name := range []string{"filters", "hide_filters"} {
+		some = append(some, obj{"required": []string{name}, "properties": obj{name: obj{"minItems": 1}}})
+	}
 	for _, name := range []string{"commands", "providers", "previewers", "result_actions"} {
 		props[name] = array(ref(name), 48, false)
 		some = append(some, obj{"required": []string{name}, "properties": obj{name: obj{"minItems": 1}}})

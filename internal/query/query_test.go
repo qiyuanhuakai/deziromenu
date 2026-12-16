@@ -2,6 +2,7 @@ package query_test
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -203,5 +204,71 @@ func TestScopeCompatibilityPreservesQuery(t *testing.T) {
 	contentIncompat := query.CheckScopeCompatibility(ast, model.ScopeContent)
 	if len(contentIncompat) != 1 || contentIncompat[0] != "kind:folder" {
 		t.Fatalf("expected kind:folder incompatible in content scope, got %v", contentIncompat)
+	}
+}
+
+func TestRemoveOnlyIncompatibleTerms(t *testing.T) {
+	for _, tc := range []struct {
+		q, want string
+		scope   model.SearchScope
+	}{
+		{`"ext:txt" in:"C:\目录 一" Word OR Excel kind:dir`, `"ext:txt" Word OR Excel`, model.ScopeApps},
+		{`"报告 甲" type:doc,dir kind:目录,file ext:md`, `"报告 甲" type:doc kind:file ext:md`, model.ScopeContent},
+		{`"kind:folder" kind:folder`, `"kind:folder"`, model.ScopeContent},
+	} {
+		if got := query.WithoutIncompatible(tc.q, tc.scope); got != tc.want {
+			t.Errorf("%q: %q want %q", tc.q, got, tc.want)
+		}
+	}
+}
+
+func TestClassificationAfterCaseFolding(t *testing.T) {
+	for _, name := range []string{"İİİ.go", "İ.py", "hello.İ", "abc.ß.go"} {
+		f := query.ClassifyFile(name, false)
+		if f.LastExt != strings.ToLower(name[strings.LastIndexByte(name, '.')+1:]) {
+			t.Fatal(name, f)
+		}
+	}
+}
+
+func TestLiteralNameRespectsPhraseOrder(t *testing.T) {
+	for raw, want := range map[string]string{`"release notes" type:document public`: "release notes public", `public "release notes"`: "public release notes", `one AND "two three" four`: "one two three four", `test OR file`: ""} {
+		a, err := query.Parse(raw)
+		if err != nil || query.LiteralName(a) != want {
+			t.Fatalf("%q: %q / %v", raw, query.LiteralName(a), err)
+		}
+	}
+}
+
+func TestModifiedBoundaryAndOverflow(t *testing.T) {
+	const stamp = "2025-01-15T08:00:00.123456700+08:00"
+	at, _ := time.Parse(time.RFC3339Nano, stamp)
+	for _, test := range []struct {
+		expr string
+		want [3]bool
+	}{
+		{">" + stamp, [3]bool{false, false, true}},
+		{">=" + stamp, [3]bool{false, true, true}},
+		{"<" + stamp, [3]bool{true, false, false}},
+		{"<=" + stamp, [3]bool{true, true, false}},
+		{stamp + "..2025-01-15T00:00:00.1234567Z", [3]bool{false, true, false}},
+		{"2025-01-15..2025-01-15", [3]bool{true, true, true}},
+	} {
+		ast, err := query.ParseWithOptions("modified:"+test.expr, query.ParseOptions{Now: at, Location: time.UTC})
+		if err != nil {
+			t.Errorf("%s: %v", test.expr, err)
+			continue
+		}
+		for i, v := range test.want {
+			mt := at.Add(time.Duration(i - 1))
+			if query.MatchesFilters(query.FilterCandidate{Name: "x", ModTime: &mt}, ast.Filters) != v {
+				t.Errorf("%s %v want %v", test.expr, mt, v)
+			}
+		}
+	}
+	for _, v := range []string{"2025-01-16..2025-01-15", "9999-12-31", "<=9999-12-31", "2048y", "999999w", "2147483647d", "9223372036854775807h", "9223372036854775807m", "9223372036854775807mo", ">=2025-01-15T00:00:00+24:00"} {
+		if _, err := query.ParseWithOptions("modified:"+v, query.ParseOptions{Now: at, Location: time.UTC}); err == nil {
+			t.Errorf("accepted invalid bound %q", v)
+		}
 	}
 }

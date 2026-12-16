@@ -48,7 +48,13 @@ func builtinCommands(lang model.Language) []command.Descriptor {
 }
 func (c *Core) rebuildCommandsLocked() {
 	entries := append(builtinCommands(c.vm.ActiveLocale), c.libraryCommands()...)
-	entries = append(entries, c.vm.Extensions.Public()...)
+	for _, d := range c.vm.Extensions.Public() {
+		if i, cmd, ok := c.vm.Extensions.Lookup(d.ID); ok && i.BuiltinKey() == "calculator" && cmd.ID == "run" {
+			d.Title = i18n.T(c.vm.ActiveLocale, "builtin.calculator.run")
+			d.Subtitle = i18n.T(c.vm.ActiveLocale, "builtin.calculator")
+		}
+		entries = append(entries, d)
+	}
 	reg, err := command.New(entries, c.executeCommand)
 	if err != nil {
 		c.setErrorToastLocked(err)
@@ -83,6 +89,12 @@ type savedSearchInput struct {
 	query, directory string
 	scope            model.SearchScope
 	filters          model.QueryFilters
+	sort             model.SortOrder
+	path, fuzzy      bool
+}
+
+func (vm *ViewModel) saveSearchInput() *savedSearchInput {
+	return &savedSearchInput{query: vm.RawQuery, directory: vm.Directory, scope: vm.Scope, filters: vm.FilterChips, sort: vm.Sort, path: vm.IncludePathMatch, fuzzy: vm.EnableFuzzy}
 }
 
 func (c *Core) switchCommandPageLocked() error {
@@ -94,11 +106,12 @@ func (c *Core) switchCommandPageLocked() error {
 		q = ""
 		if old := c.commandReturn; old != nil {
 			q, vm.Scope, vm.FilterChips = old.query, old.scope, old.filters
+			vm.Sort, vm.IncludePathMatch, vm.EnableFuzzy = old.sort, old.path, old.fuzzy
 			c.setDirectoryLocked(old.directory)
 		}
 		c.commandReturn = nil
 	} else {
-		c.commandReturn = &savedSearchInput{vm.RawQuery, vm.Directory, vm.Scope, vm.FilterChips}
+		c.commandReturn = vm.saveSearchInput()
 		c.setDirectoryLocked("")
 		vm.Scope, vm.FilterChips = model.ScopeAll, model.QueryFilters{}
 	}
@@ -147,7 +160,51 @@ func (c *Core) searchCommandsLocked() (string, bool) {
 	vm.ResultCount = model.ResultCount{Matched: &n, Kind: model.CountExact}
 	vm.Coverage = model.Coverage{Complete: true, State: model.CoverageComplete}
 	c.rebuildFlatResultsLocked()
+	if len(entries) == 1 && len(route.Matches) == 1 && strings.TrimSpace(route.Parameter) != "" {
+		c.scheduleCalculationLocked(entries[0], route.Parameter)
+	}
 	return "", true
+}
+
+// No implicit provider execution for general searches, unknown code or
+// ambiguous aliases. Pressing Enter still opens the normal provider page.
+func (c *Core) scheduleCalculationLocked(d command.Descriptor, expr string) {
+	vm := &c.vm
+	if c.panelHidden || vm.ActiveView != ViewLauncher || vm.Surface != model.SurfaceSearch || vm.Modal != ModalNone || c.loopCtx == nil || d.Source != "plugin" {
+		return
+	}
+	i, cmd, ok := vm.Extensions.Lookup(d.ID)
+	if !ok || cmd.ID != "run" || i.BuiltinKey() != "calculator" {
+		return
+	}
+	seq, lang := c.commandSeq, string(vm.ActiveLocale)
+	ctx, cancel := context.WithTimeout(c.loopCtx, 3*time.Second)
+	c.commandCancel = cancel
+	go func() {
+		defer cancel()
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(160 * time.Millisecond):
+		}
+		title, err := c.extensions.CalculateInline(ctx, d.ID, d.Revision, expr, lang)
+		if err != nil || ctx.Err() != nil {
+			return
+		}
+		req := command.Request{ID: d.ID, Revision: d.Revision, Caller: command.UI}
+		c.emitInternal(internalEvent{kind: evCalculation, command: commandReply{seq, req, command.Outcome{Title: title}}})
+	}()
+}
+func (c *Core) finishCalculationLocked(r commandReply) bool {
+	vm := &c.vm
+	if c.commandSeq != r.seq || c.panelHidden || vm.ActiveView != ViewLauncher || vm.Surface != model.SurfaceSearch || vm.Modal != ModalNone || !vm.CommandMode || len(vm.CommandResults) != 1 || vm.CommandResults[0].ResultID != "command:"+r.req.ID+":"+r.req.Revision {
+		return false
+	}
+	vm.CommandResults = slices.Clone(vm.CommandResults)
+	vm.CommandResults[0].DisplayPath = vm.CommandResults[0].DisplayName
+	vm.CommandResults[0].DisplayName = r.value.Title
+	c.rebuildFlatResultsLocked()
+	return true
 }
 
 // Keep a starred command in its pinned position without showing a second
@@ -382,5 +439,5 @@ func menuError(err error) string {
 	return "ERROR"
 }
 func (vm *ViewModel) CompactCollapsed() bool {
-	return vm != nil && vm.Config.Appearance.CompactSearch && vm.Surface == model.SurfaceSearch && vm.ActiveView == ViewLauncher && vm.Modal == ModalNone && vm.IsEmptyInput && !vm.CompactExpanded
+	return vm != nil && (vm.Config.Appearance.CompactSearch || vm.FloatingSearch) && vm.Surface == model.SurfaceSearch && vm.ActiveView == ViewLauncher && vm.Modal == ModalNone && vm.IsEmptyInput && !vm.CompactExpanded
 }

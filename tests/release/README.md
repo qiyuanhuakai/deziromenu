@@ -8,7 +8,7 @@
 set -eu
 # 示例版本号，复验候选版时分别填入实际的来源版与目标版。
 prev=0.1.10
-cur=0.2.0-rc.5
+cur=0.2.0-rc.6
 repo=qiyuanhuakai/deziromenu
 for v in "$prev" "$cur"; do
   (cd "bundles/$v"
@@ -33,12 +33,12 @@ docker run --rm --network=none --user root \
 
 ## 预览版收藏、插件和权限
 
-从 Alpha.11 起可额外检查同一存储格式的两个预览版。用上面的流程分别对两个版本验签、核对清单并构建镜像，再在新的离线容器内执行。下面以 RC.4 升级到 RC.5 为例。
+从 Alpha.11 起可额外检查同一存储格式的两个预览版。用上面的流程分别对两个版本验签、核对清单并构建镜像，再在新的离线容器内执行。下面以 RC.5 升级到 RC.6 为例。
 
 ```sh
 set -eu
-prev=0.2.0-rc.4
-cur=0.2.0-rc.5
+prev=0.2.0-rc.5
+cur=0.2.0-rc.6
 repo=qiyuanhuakai/deziromenu
 curl -fsSL --retry 3 "https://github.com/$repo/archive/refs/tags/v$prev.tar.gz" -o "bundles/$prev.tar.gz"
 docker run --rm --network=none --user root \

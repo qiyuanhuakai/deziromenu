@@ -14,7 +14,8 @@
 | RC | 升级自 v0.1.10 或 RC.1，复验启动台间距、收藏、命令、主题和创建指南 | [RC.2](rc.2.md) · [构建](https://github.com/qiyuanhuakai/deziromenu/actions/runs/49557429349) |
 | RC | 升级自 v0.1.10 或 RC.2，复验 Windows 主进程静置和重新唤起 | [RC.3](rc.3.md) · [构建](https://github.com/qiyuanhuakai/deziromenu/actions/runs/49567753076) |
 | RC | 升级自 v0.1.10 或 RC.3，复验索引恢复、键盘预览、收藏和主题 | [RC.4](rc.4.md) · [构建](https://github.com/qiyuanhuakai/deziromenu/actions/runs/49595947668) |
-| RC | 升级自 v0.1.10 或 RC.4，复验搜索进程待机和便携版特权隔离 | [RC.5](rc.5.md) · [标签构建](https://github.com/qiyuanhuakai/deziromenu/actions/workflows/ci.yml?query=branch%3Av0.2.0-rc.5) |
+| RC | 升级自 v0.1.10 或 RC.4，复验搜索进程待机和便携版特权隔离 | [RC.5](rc.5.md) · [构建](https://github.com/qiyuanhuakai/deziromenu/actions/runs/49618507053) |
+| RC | 升级自 v0.1.10 或 RC.5，复验排序和筛选、悬浮搜索、预览与插件 | [RC.6](rc.6.md) · [标签构建](https://github.com/qiyuanhuakai/deziromenu/actions/workflows/ci.yml?query=branch%3Av0.2.0-rc.6) |
 
 ## 如何阅读
 
@@ -192,3 +193,9 @@
 - **模拟卷**　在 Windows amd64 上用 500 万条模拟 NTFS 记录运行 `TestDeziroMenuService`。两轮生成记录并发布索引用时分别为 17.1 和 27.4 秒，峰值工作集均约 788 MiB。待机 162 秒后工作集分别为 7.8 和 15.8 MiB。唤回后首个精确查询分别用时 35 和 38 毫秒，查询后工作集分别为 91.4 和 99.1 MiB。第二轮与跨平台回归同时运行，额外核对清理次数和唤回后的内存上限。测试使用实际索引读写和查询逻辑，未测量物理卷读取、真实日志追赶或复杂模糊查询。
 - **查询与卸载**　`TestStandbyRetriesOnlyUnconfirmedWorker`、`TestStandbyRefreshesOnlyOwnedWorker`、`TestStandbyCancelsBlockedProbe`、`TestStandbyUnloadRequiresCurrentWorker` 和 `TestBackgroundSearchRestoresOnlyBorrowedStandby` 覆盖重试、换进程、搜索打断、临时查询和用户偏好。另用真实进程复测不清理、平衡、卸载、前台打断四种情况。
 - **便携隔离**　`TestPortableSessionNamespaces` 在不同便携目录间测试授权、发现、唤回和退出，覆盖手动设置普通 IPC 地址的情形。模拟控制器不连接真实特权会话。复测方法见 [Windows 搜索进程待机](../../tests/release/README.md#windows-搜索进程待机)。
+
+### [RC.6 候选版](rc.6.md)
+
+- **版本与升级**　Windows 资源版本 `0.2.0.40006`，DEB 和 RPM 使用 `0.2.0~rc.6`，Arch 使用 `0.2.0rc6`。升级来源为 v0.1.10 和 RC.5。测试步骤与平台边界见[分发测试](../../tests/release/README.md)。
+- **搜索和筛选**　Windows SeekFS 和 Linux DZN2 复用同一组文件名、日期、大小和路径样本，检查同名项、排除项、七种排序和连续读取。Windows 另用 500 万条模拟记录检查内存。详细数据见[文件名搜索回归](../backend-verification.md#文件名搜索回归)。
+- **界面与插件**　开发构建在 Windows 独立桌面、X11 和 Wayland 上验证选定目录、预览和重新打开。X11 另测全局组合键、失焦收起和后台登录。长文档虚拟列表、示例删除、插件和 Lua 筛选项的测试入口见[功能核对表](feature-audit.md)。

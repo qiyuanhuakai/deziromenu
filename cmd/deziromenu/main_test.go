@@ -199,3 +199,31 @@ func TestSecondaryMonitorPanelAnchor(t *testing.T) {
 		t.Fatalf("secondary display incorrectly scaled: %v @ %d,%d", tb, x, y)
 	}
 }
+
+func TestFloatingShortcutAndPlacement(t *testing.T) {
+	f, err := parseFlags([]string{"--background", "--floating-search", "--toggle"})
+	if err != nil || !f.floating || !f.toggle || f.background || f.launchpad {
+		t.Fatal(f, err)
+	}
+	if _, err := parseFlags([]string{"--floating-search", "--query", "abc"}); err == nil {
+		t.Fatal("silently discarded query")
+	}
+	for _, tb := range []desktop.TaskbarInfo{
+		{WorkX: -1600, WorkY: 20, WorkW: 1600, WorkH: 1000, Scale: 1},
+		{WorkX: -2400, WorkY: 30, WorkW: 2400, WorkH: 1500, Scale: 1.5},
+	} {
+		x, y := floatingAnchor(tb, 900, 700)
+		if x != -1250 || y != 170 {
+			t.Fatalf("floating position %d,%d", x, y)
+		}
+	}
+}
+
+func TestInstanceNameSeparatesPortableProfiles(t *testing.T) {
+	if instanceName("") != model.AppName || instanceName("a") == instanceName("b") || instanceName("a") == model.AppName || instanceName("./a/") != instanceName("a") {
+		t.Fatal("wrong instance routing")
+	}
+	if (instanceName("A") == instanceName("a")) != (runtime.GOOS == "windows") {
+		t.Fatal("case handling")
+	}
+}

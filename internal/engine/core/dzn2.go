@@ -821,9 +821,8 @@ func containsFoldZeroAlloc(haystack, foldedNeedle string) (byteIdx int, ok bool)
 	if len(foldedNeedle) == 0 {
 		return 0, true
 	}
-	if len(foldedNeedle) > len(haystack) {
-		return -1, false
-	}
+	// Lowercasing may change the byte length of a Unicode name. Only
+	// ASCII allows a length check before conversion.
 	asciiOnly := true
 	for i := 0; i < len(foldedNeedle); i++ {
 		if foldedNeedle[i] >= 0x80 {
@@ -872,24 +871,10 @@ func containsFoldZeroAlloc(haystack, foldedNeedle string) (byteIdx int, ok bool)
 	return idx, idx >= 0
 }
 
-// equalFoldZeroAlloc checks ASCII/Unicode case-insensitive equality without allocating on ASCII.
+// Use the same lowercase rules as the trigram index and substring test.
+// Unicode simple folding has different equivalence classes (e.g. İ and i).
 func equalFoldZeroAlloc(a, foldedB string) bool {
-	if len(a) != len(foldedB) {
-		return strings.EqualFold(a, foldedB)
-	}
-	for i := 0; i < len(a); i++ {
-		if a[i] >= 0x80 || foldedB[i] >= 0x80 {
-			return strings.EqualFold(a, foldedB)
-		}
-		ca := a[i]
-		if ca >= 'A' && ca <= 'Z' {
-			ca += 'a' - 'A'
-		}
-		if ca != foldedB[i] {
-			return false
-		}
-	}
-	return true
+	return compareFoldZeroAlloc(a, foldedB) == 0
 }
 
 // compareFoldZeroAlloc compares two strings case-insensitively (ASCII zero-alloc fast path).

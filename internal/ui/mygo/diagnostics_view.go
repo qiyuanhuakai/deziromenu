@@ -108,6 +108,9 @@ func (l *LauncherUI) renderDiagnosticsView(c *ui.Context, uk uikit.Kit, kit cont
 						l.diagKV(c, uk, loc.T("diag.session"), fmt.Sprintf("%s / %s", dc.SessionType, dc.WindowMode), false)
 						l.diagKV(c, uk, loc.T("settings.hotkey.search"), fmt.Sprintf("%s (%s)", FormatHotkeyBindingLoc(loc, vm.SearchHotkey), HotkeyStateLabelLoc(loc, vm.SearchHotkeyStatus.State)), false)
 						l.diagKV(c, uk, loc.T("settings.hotkey.launchpad"), fmt.Sprintf("%s (%s)", FormatHotkeyBindingLoc(loc, vm.LaunchpadHotkey), HotkeyStateLabelLoc(loc, vm.LaunchpadHotkeyStatus.State)), false)
+						if vm.TaskbarResident && !vm.Config.Startup.DisableFloatingHotkey {
+							l.diagKV(c, uk, loc.T("settings.hotkey.floating"), fmt.Sprintf("%s (%s)", FormatHotkeyBindingLoc(loc, vm.Config.Startup.FloatingHotkey), HotkeyStateLabelLoc(loc, vm.FloatingHotkeyStatus.State)), false)
+						}
 					}
 					if ver.Platform == "windows" {
 						l.diagKV(c, uk, loc.T("settings.indexing.ntfs_helper"), NTFSHelperStatusTextLoc(loc, vm.NTFSHelper), true)

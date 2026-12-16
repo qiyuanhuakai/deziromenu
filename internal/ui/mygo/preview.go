@@ -18,7 +18,7 @@ import (
 )
 
 // Keep one modal and one focus owner as the selection changes. Only the
-// viewer's content (including its bitmap, zoom and page state) is replaced.
+// viewer's content (including its bitmap, zoom and scroll state) is replaced.
 func (l *LauncherUI) previewViewer(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer) {
 	ui.Show(func() bool { return l.previewSig.Get() != nil }, func() {
 		open := ui.NewSignal(true)
@@ -35,7 +35,17 @@ func (l *LauncherUI) previewViewer(c *ui.Context, uk uikit.Kit, mat MaterialSpec
 					closeViewer()
 				}
 			})
-			for _, key := range browseKeys {
+			var documentScroll *previewScroller
+			for _, key := range []ui.Key{ui.KeyHome, ui.KeyEnd, ui.KeyPageUp, ui.KeyPageDown} {
+				backdrop.OverlayShortcut(0, key, func() {
+					if documentScroll != nil {
+						documentScroll.move(key)
+					} else if key == ui.KeyPageUp || key == ui.KeyPageDown {
+						l.browse(key)
+					}
+				})
+			}
+			for _, key := range []ui.Key{ui.KeyLeft, ui.KeyRight, ui.KeyUp, ui.KeyDown} {
 				backdrop.OverlayShortcut(0, key, func() { l.browse(key) })
 			}
 			panel.Key("preview").Style(style.Width(func() float32 { return max(0, min(830, c.Size().Get().Width-40)) }),
@@ -47,7 +57,7 @@ func (l *LauncherUI) previewViewer(c *ui.Context, uk uikit.Kit, mat MaterialSpec
 					if v == nil {
 						return
 					}
-					l.drawPreview(c, uk, mat, sem, loc, v, closeViewer)
+					l.drawPreview(c, uk, mat, sem, loc, v, closeViewer, &documentScroll)
 				})
 			})
 		})
@@ -76,7 +86,7 @@ func (l *LauncherUI) openPreviewItem(v *appcore.PreviewPanel) {
 	}
 }
 
-func (l *LauncherUI) drawPreview(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, v *appcore.PreviewPanel, closeViewer func()) {
+func (l *LauncherUI) drawPreview(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, v *appcore.PreviewPanel, closeViewer func(), documentScroll **previewScroller) {
 	p := c.Theme()
 	title := v.Item.DisplayName
 	if title == "" && v.Path != "" {
@@ -97,17 +107,23 @@ func (l *LauncherUI) drawPreview(c *ui.Context, uk uikit.Kit, mat MaterialSpec, 
 	}}
 	d := v.Data
 	var img uikit.PreviewImage
-	if d != nil && d.Kind == "image" {
+	mode := previewFormat(v)
+	code := ui.NewSignal(mode == "" || mode == "svg" && len(d.Image) == 0 || (mode == "typst" || mode == "json") && d.Rendered == "")
+	if d != nil && (d.Kind == "image" || mode == "svg" && len(d.Image) > 0) {
 		bar.Zoom = &uikit.ViewerMagnification{Labels: uikit.ImageZoomLabels{In: loc.T("prv.zoomIn"), Out: loc.T("prv.zoomOut"), Actual: loc.T("prv.actual"), Fit: loc.T("prv.fit"), FitLabel: loc.T("prv.fitLabel")}, Change: img.SetZoom, Scale: func() float32 { z, _ := img.Zoom(); return z }, Fit: func() bool { _, fit := img.Zoom(); return fit }}
 	}
 	// Search providers may add results while the viewer is already open.
-	// Refresh just the controls, preserving image zoom and the text page.
+	// Refresh just the controls, preserving image zoom and reading position.
 	steps := ui.NewMemo(func() previewSteps { return l.previewSteps(v) })
 	ui.Dynamic(func() {
 		for i, step := range steps.Get() {
 			bar.Actions[i].Disabled = step.id == ""
 		}
-		uk.ViewerToolbar(c, bar).Key("preview-toolbar").Style(style.Shrink(0))
+		toolbar := bar
+		if mode == "svg" && code.Get() {
+			toolbar.Zoom = nil
+		}
+		uk.ViewerToolbar(c, toolbar).Key("preview-toolbar").Style(style.Shrink(0))
 	})
 	ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(8), style.Shrink(0)).Children(func() {
 		if v.EntryKind != "" {
@@ -134,7 +150,13 @@ func (l *LauncherUI) drawPreview(c *ui.Context, uk uikit.Kit, mat MaterialSpec, 
 			}
 		}
 		ui.Text(strings.Join(parts, " · ")).Style(style.Grow(1), style.MinWidth(0), style.MaxLines(1), style.Ellipsis("…"), style.TextColor(p.TextMuted), style.FontSize(max(11, p.FontSize-2)))
-		if d != nil && d.Modified != 0 {
+		if mode != "" {
+			ui.Dynamic(func() {
+				source := code.Get()
+				l.renderCompactChip("preview-render", loc.T("prv.render"), !source, p, sem, func() { code.Set(false) })
+				l.renderCompactChip("preview-source", loc.T("prv.source"), source, p, sem, func() { code.Set(true) })
+			})
+		} else if d != nil && d.Modified != 0 {
 			uikit.PreviewMetadataIcon(c, "clock")
 			ui.Text(time.Unix(0, d.Modified).Local().Format("2006-01-02 15:04")).Style(style.TextColor(p.TextMuted), style.FontSize(12), style.Shrink(0))
 		}
@@ -185,7 +207,32 @@ func (l *LauncherUI) drawPreview(c *ui.Context, uk uikit.Kit, mat MaterialSpec, 
 				})
 			})
 		case d.Text != "":
-			previewText(c, d.Text, d.Kind == "text" && v.EntryKind != library.Snippet)
+			positions := [2]int{}
+			ui.Dynamic(func() {
+				source := code.Get()
+				switch {
+				case !source && mode == "svg":
+					if len(d.Image) == 0 {
+						previewNotice(p, loc.T("prv.renderUnavailable"))
+						return
+					}
+					bmp := ui.NewBitmap(&image.RGBA{Pix: d.Image, Stride: d.Width * 4, Rect: image.Rect(0, 0, d.Width, d.Height)})
+					img.Draw(c, bmp, title)
+				case !source && mode == "markdown":
+					previewDocument(c, loc, d.Text, d, false, true, documentScroll, &positions[1])
+				case !source && (mode == "typst" || mode == "json"):
+					if mode == "typst" {
+						ui.Text(loc.T("prv.staticTypst")).Style(style.FontSize(12), style.TextColor(p.TextMuted), style.Shrink(0))
+					}
+					if d.Rendered == "" {
+						previewNotice(p, loc.T("prv.renderUnavailable"))
+						return
+					}
+					previewDocument(c, loc, d.Rendered, d, mode == "json", mode == "typst", documentScroll, &positions[1])
+				default:
+					previewDocument(c, loc, d.Text, d, d.Kind == "text" && v.EntryKind != library.Snippet, false, documentScroll, &positions[0])
+				}
+			})
 		default:
 			previewNotice(p, loc.T("prv.empty"))
 		}
@@ -196,13 +243,22 @@ func (l *LauncherUI) drawPreview(c *ui.Context, uk uikit.Kit, mat MaterialSpec, 
 	ui.Row().Key("preview-footer").Style(style.Width(style.Percent(100)), style.Shrink(0), style.Gap(10), style.Align(style.Center)).Children(func() {
 		source := v.Path
 		if !v.Native && v.Plugin != "" {
-			source = v.Plugin + " · " + source
+			if vm := l.vm.Peek(); vm != nil && vm.Extensions != nil {
+				if i, _, ok := vm.Extensions.Lookup(v.Plugin); ok {
+					source = pluginDisplayName(i, loc) + " · " + source
+				}
+			}
 		}
 		if source != "" {
 			uikit.PreviewMetadataIcon(c, "source")
 		}
 		ui.Text(source).Tooltip(source).Style(style.Grow(1), style.MinWidth(0), style.TextColor(p.TextMuted), style.FontSize(12), style.MaxLines(1), style.Ellipsis("…"))
-		ui.Text(loc.T("prv.hint")).Style(style.Shrink(0), style.TextColor(p.TextMuted), style.FontSize(12))
+		ui.Text(func() string {
+			if d != nil && d.Text != "" && (mode != "svg" || code.Get()) {
+				return loc.T("prv.scrollHint")
+			}
+			return loc.T("prv.hint")
+		}).Style(style.Shrink(0), style.TextColor(p.TextMuted), style.FontSize(12))
 	})
 }
 
@@ -236,56 +292,4 @@ func (l *LauncherUI) previewLaunchpadFolder(v *appcore.PreviewPanel, p *ui.Theme
 			}
 		})
 	})
-}
-
-// Only mount one page. Bound layout work even for a 256 KiB minified line.
-func previewText(c *ui.Context, text string, numbers bool) {
-	p := c.Theme()
-	pages := previewPages(text, numbers)
-	index := ui.NewSignal(0)
-	ui.Dynamic(func() {
-		i := index.Get()
-		if len(pages) > 1 {
-			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Shrink(0)).Children(func() {
-				secondary(c, "‹", i == 0).OnClick(func() { index.Set(max(0, i-1)) })
-				ui.Text(fmt.Sprintf("%d / %d", i+1, len(pages))).Style(style.TextColor(p.TextMuted), style.FontSize(12))
-				secondary(c, "›", i+1 == len(pages)).OnClick(func() { index.Set(min(len(pages)-1, i+1)) })
-			})
-		}
-		uikit.PreviewText(c, pages[i]).Key(fmt.Sprintf("preview-page-%d", i)).Style(style.TextColor(p.Text), style.FontSize(p.FontSize))
-	})
-}
-
-func previewPages(text string, numbers bool) []string {
-	pages := []string{}
-	var b strings.Builder
-	line, rows := 1, 0
-	lineStart := true
-	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
-	for _, r := range text {
-		if rows >= 40 || b.Len() >= 4096 {
-			pages = append(pages, b.String())
-			b.Reset()
-			rows = 0
-		}
-		if lineStart && numbers {
-			fmt.Fprintf(&b, "%d   ", line)
-		}
-		// Let DeziroUI wrap to the actual viewport rather than splitting words
-		// at a fixed character count. Number only logical source lines.
-		if r == '\t' {
-			b.WriteString("  ")
-		} else {
-			b.WriteRune(r)
-		}
-		lineStart = r == '\n'
-		if lineStart {
-			rows++
-			line++
-		}
-	}
-	if b.Len() > 0 || len(pages) == 0 {
-		pages = append(pages, b.String())
-	}
-	return pages
 }

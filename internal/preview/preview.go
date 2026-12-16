@@ -1,5 +1,5 @@
 // Package preview is linked into the disposable worker only. It never calls
-// the index, interprets markup, opens links or enumerates nested folders.
+// the index, executes document scripts, opens links or enumerates nested folders.
 package preview
 
 import (
@@ -105,7 +105,7 @@ func extract(ctx context.Context, path string, p *worker.Preview) {
 	case ".html", ".htm", ".pdf", ".docx", ".pptx", ".xlsx":
 		kind = "extracted"
 		capBytes = 32 << 20
-	case ".txt", ".md", ".markdown", ".json", ".jsonl", ".yaml", ".yml", ".csv", ".tsv", ".log", ".xml", ".toml", ".ini", ".go", ".py", ".rs", ".sh", ".lua", ".cpp", ".cc", ".c", ".h", ".hpp", ".kt", ".cs", ".java", ".php", ".js", ".jsx", ".ts", ".tsx", ".vue", ".css", ".sql", ".rb", ".ps1", ".bat", ".conf", ".cfg", ".tex", ".diff", ".patch", ".srt", ".vtt", ".gitignore", ".svg", ".swift", ".kts", ".mjs", ".cjs", ".csproj", ".lock", ".mod", ".sum", ".zig", ".dart", ".scss", ".less", ".gradle", ".rst", ".org", ".properties", ".cmake", ".editorconfig", ".gitattributes":
+	case ".txt", ".md", ".markdown", ".mdown", ".mkd", ".mdwn", ".typ", ".typst", ".json", ".jsonl", ".yaml", ".yml", ".csv", ".tsv", ".log", ".xml", ".toml", ".ini", ".go", ".py", ".rs", ".sh", ".lua", ".cpp", ".cc", ".c", ".h", ".hpp", ".kt", ".cs", ".java", ".php", ".js", ".jsx", ".ts", ".tsx", ".vue", ".css", ".sql", ".rb", ".ps1", ".bat", ".conf", ".cfg", ".tex", ".diff", ".patch", ".srt", ".vtt", ".gitignore", ".svg", ".swift", ".kts", ".mjs", ".cjs", ".csproj", ".lock", ".mod", ".sum", ".zig", ".dart", ".scss", ".less", ".gradle", ".rst", ".org", ".properties", ".cmake", ".editorconfig", ".gitattributes":
 	default:
 		switch strings.ToLower(filepath.Base(path)) {
 		case "readme", "license", "licence", "copying", "notice", "changelog", "makefile", "dockerfile":
@@ -179,6 +179,7 @@ func extract(ctx context.Context, path string, p *worker.Preview) {
 		}
 		b, _ := json.Marshal(p.Text)
 		if len(b) < 800<<10 {
+			renderDocument(ctx, p, len(b))
 			break
 		}
 		p.Text = p.Text[:len(p.Text)*3/4]

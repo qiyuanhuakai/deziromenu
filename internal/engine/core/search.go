@@ -79,6 +79,11 @@ func (e *Engine) Search(ctx context.Context, req model.SearchRequest) model.Sear
 		Count:                   model.ResultCount{Kind: model.CountExact},
 	}
 
+	if !req.Sort.IsValid() {
+		baseBatch.Completion = model.CompletionError
+		baseBatch.Error = model.NewError(model.ErrInvalidQuery, "invalid sort order")
+		return baseBatch
+	}
 	if req.Scope == model.ScopeContent && !hasContentSource {
 		baseBatch.Completion = model.CompletionError
 		baseBatch.Coverage = model.Coverage{
@@ -96,6 +101,21 @@ func (e *Engine) Search(ctx context.Context, req model.SearchRequest) model.Sear
 			State:    model.CoverageUnconfigured,
 			Hint:     "Add a search location to index files",
 		}
+		return baseBatch
+	}
+
+	if req.Query.IsEmpty() && req.RawQuery != "" {
+		ast, err := query.Parse(req.RawQuery)
+		if err != nil {
+			baseBatch.Completion = model.CompletionError
+			baseBatch.Error = model.NewError(model.ErrInvalidQuery, err.Error())
+			return baseBatch
+		}
+		req.Query = ast
+	}
+	if req.Scope == model.ScopeContent && !req.Query.IsEmpty() && !req.Query.HasText() {
+		baseBatch.Completion = model.CompletionError
+		baseBatch.Error = model.NewError(model.ErrInvalidQuery, "content search requires a word or phrase")
 		return baseBatch
 	}
 
@@ -127,6 +147,7 @@ func (e *Engine) Search(ctx context.Context, req model.SearchRequest) model.Sear
 			return baseBatch
 		}
 		offset = cur.Offset
+		req = cur.Resume(req)
 	}
 
 	if req.Scope == model.ScopeContent {
@@ -147,6 +168,7 @@ type preparedQueryAST struct {
 	terms    []string
 	orGroups [][]string
 	hasText  bool
+	literal  string
 }
 
 func prepareQueryAST(ast model.QueryAST) preparedQueryAST {
@@ -174,6 +196,9 @@ func prepareQueryAST(ast model.QueryAST) preparedQueryAST {
 			}
 			pq.orGroups[i] = fg
 		}
+	}
+	if len(pq.orGroups) == 0 && pq.hasText {
+		pq.literal = FoldMatchKey(query.LiteralName(ast))
 	}
 	return pq
 }
@@ -233,7 +258,7 @@ func (e *Engine) searchFilenames(
 		}
 		_ = needFullPath
 
-		ok, score := matchFilenameZeroAlloc(nameView, pathView, pq, req.IncludePathMatch, req.EnableFuzzy)
+		ok, score := matchFilenameZeroAlloc(nameView, pathView, ni.IsDir(docID), pq, req.IncludePathMatch, req.EnableFuzzy)
 		if !ok {
 			return
 		}
@@ -274,7 +299,7 @@ func (e *Engine) searchFilenames(
 			if req.IncludePathMatch {
 				pathView = ent.FileRef.CurrentNativePath
 			}
-			ok, score := matchFilenameZeroAlloc(ent.Name, pathView, pq, req.IncludePathMatch, req.EnableFuzzy)
+			ok, score := matchFilenameZeroAlloc(ent.Name, pathView, ent.FileRef.IsDir, pq, req.IncludePathMatch, req.EnableFuzzy)
 			if !ok {
 				continue
 			}
@@ -381,10 +406,8 @@ func (e *Engine) searchFilenames(
 		if len(ent.FileRef.SourceMemberships) == 0 {
 			continue
 		}
-		_, score, field, nameHL, pathHL := matchFilenameAST(ent, req.Query, req.IncludePathMatch, req.EnableFuzzy)
-		if score == 0 {
-			score = float64(m.score)
-		}
+		_, _, field, nameHL, pathHL := matchFilenameAST(ent, req.Query, req.IncludePathMatch, req.EnableFuzzy)
+		score := float64(m.score)
 		items = append(items, entryToSearchItem(scoredEntry{
 			entry:        ent,
 			score:        score,
@@ -404,13 +427,12 @@ func (e *Engine) searchFilenames(
 	}
 	if end < len(matches) {
 		batch.NextCursor = EncodeCursor(SearchCursor{
-			QueryHash:          ComputeQueryHash(req),
 			SnapshotGeneration: snap.Generation,
 			PolicyRevision:     curPolRev,
 			ContentEpoch:       snap.ContentEpoch,
 			Offset:             end,
 			IssuedAtUnix:       time.Now().Unix(),
-		})
+		}.Bind(req))
 	}
 	return batch
 }
@@ -438,6 +460,11 @@ func matchesFiltersZeroAlloc(
 
 	if len(f.Types) > 0 {
 		tg := ni.TypeGroup(docID)
+		// Mapped indexes created before the latest extension registry
+		// still classify newer document suffixes as "other".
+		if tg == model.TypeGroupOther && !isDir {
+			tg = query.ClassifyFile(nameView, false).TypeGroup
+		}
 		ok := false
 		for _, want := range f.Types {
 			if tg == want {
@@ -542,17 +569,20 @@ func matchesFiltersZeroAlloc(
 	return true
 }
 
-func matchFilenameZeroAlloc(nameView, pathView string, pq preparedQueryAST, includePath, enableFuzzy bool) (bool, float32) {
+func matchFilenameZeroAlloc(nameView, pathView string, isDir bool, pq preparedQueryAST, includePath, enableFuzzy bool) (bool, float32) {
 	if !pq.hasText {
 		return true, 1.0
 	}
 
 	var score float32
+	weakest := float32(115)
 	matchOne := func(foldedNeedle string, isPhrase bool) (bool, float32) {
 		if idx, ok := containsFoldZeroAlloc(nameView, foldedNeedle); ok {
 			var bonus float32 = 10.0
 			if equalFoldZeroAlloc(nameView, foldedNeedle) {
 				bonus = 100.0
+			} else if idx == 0 && !isDir && equalFoldZeroAlloc(strings.TrimSuffix(nameView, filepath.Ext(nameView)), foldedNeedle) {
+				bonus = 80.0
 			} else if idx == 0 {
 				bonus = 50.0
 			}
@@ -579,6 +609,7 @@ func matchFilenameZeroAlloc(nameView, pathView string, pq preparedQueryAST, incl
 		if !ok {
 			return false, 0
 		}
+		weakest = min(weakest, s)
 		score += s
 	}
 	for _, t := range pq.terms {
@@ -586,6 +617,7 @@ func matchFilenameZeroAlloc(nameView, pathView string, pq preparedQueryAST, incl
 		if !ok {
 			return false, 0
 		}
+		weakest = min(weakest, s)
 		score += s
 	}
 	for _, grp := range pq.orGroups {
@@ -602,9 +634,36 @@ func matchFilenameZeroAlloc(nameView, pathView string, pq preparedQueryAST, incl
 		if !grpOK {
 			return false, 0
 		}
+		weakest = min(weakest, best)
 		score += best
 	}
-	return true, score
+	// One path-only or fuzzy clause must not inherit the score of a
+	// different clause that happens to equal the whole basename.
+	if weakest <= 3 {
+		return true, weakest
+	}
+	// A full basename, an exact stem and a literal multi-word prefix
+	// take precedence over matches on individual words. Never strip a
+	// directory's suffix: a folder named "notes.old" isn't a notes file.
+	if pq.literal != "" {
+		switch {
+		case equalFoldZeroAlloc(nameView, pq.literal):
+			return true, 100
+		case !isDir && equalFoldZeroAlloc(strings.TrimSuffix(nameView, filepath.Ext(nameView)), pq.literal):
+			return true, 90
+		case len(pq.terms)+len(pq.phrases) > 1:
+			if pos, ok := containsFoldZeroAlloc(nameView, pq.literal); ok {
+				if pos == 0 {
+					return true, 75
+				}
+				return true, 55
+			}
+			// A repeated term can match one occurrence several times.
+			// Bound split-word scores below a contiguous literal match.
+			return true, min(35, score/float32(len(pq.terms)+len(pq.phrases)))
+		}
+	}
+	return true, score / float32(len(pq.terms)+len(pq.phrases)+len(pq.orGroups))
 }
 
 func matchesFiltersIndexedEntry(ent *IndexedEntry, f model.QueryFilters) bool {
@@ -679,11 +738,17 @@ func sortScoredDocs(ni *MappedNameIndex, delta *DeltaSnapshot, items []scoredDoc
 			}
 		case model.SortModifiedDesc:
 			am, bm := getModTime(a.docID), getModTime(b.docID)
+			if (am == 0) != (bm == 0) {
+				return am != 0
+			}
 			if am != bm {
 				return am > bm
 			}
 		case model.SortModifiedAsc:
 			am, bm := getModTime(a.docID), getModTime(b.docID)
+			if (am == 0) != (bm == 0) {
+				return am != 0
+			}
 			if am != bm {
 				return am < bm
 			}
@@ -1049,13 +1114,12 @@ func (e *Engine) searchContent(
 		batch.Items = items
 		if !isPartial && end < len(results) {
 			batch.NextCursor = EncodeCursor(SearchCursor{
-				QueryHash:          ComputeQueryHash(req),
 				SnapshotGeneration: snap.Generation,
 				PolicyRevision:     curPolRev,
 				ContentEpoch:       curContentEpoch,
 				Offset:             end,
 				IssuedAtUnix:       time.Now().Unix(),
-			})
+			}.Bind(req))
 		}
 	}
 
@@ -1308,12 +1372,24 @@ func fuzzySubsequenceMatch(haystack, needle string) (bool, float64) {
 			return false, 0
 		}
 	}
-	return true, score
+	// Keep even a long near-contiguous fuzzy match below literal
+	// substring and path hits (3 points). Raw consecutive runs grow O(n²).
+	return true, 3 - 3/(1+score)
 }
 
 func sortScoredContent(items []scoredContent, order model.SortOrder) {
 	sort.Slice(items, func(i, j int) bool {
 		a, b := items[i], items[j]
+		switch order {
+		case model.SortSizeAsc, model.SortSizeDesc:
+			if a.doc.SourceVersion.SizeKnown != b.doc.SourceVersion.SizeKnown {
+				return a.doc.SourceVersion.SizeKnown
+			}
+		case model.SortModifiedAsc, model.SortModifiedDesc:
+			if (a.doc.SourceVersion.ModTimeUnixNano == 0) != (b.doc.SourceVersion.ModTimeUnixNano == 0) {
+				return a.doc.SourceVersion.ModTimeUnixNano != 0
+			}
+		}
 		switch order {
 		case model.SortNameAsc:
 			if a.entry.NameFold != b.entry.NameFold {

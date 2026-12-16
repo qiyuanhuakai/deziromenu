@@ -83,25 +83,26 @@ type SourceModeView struct {
 // ViewModel is the immutable state snapshot published by AppCore's single-writer reducer to the UI (Spec §11.3).
 // UI components read ViewModel snapshots and dispatch Actions; they never mutate ViewModel fields.
 type ViewModel struct {
-	Access             *mcppolicy.Policy  `json:"-"`
-	ShortcutConflicts  map[string]bool    `json:"-"`
-	Extensions         *extension.Catalog `json:"-"`
-	ExtensionSheet     *ExtensionSheet    `json:"-"`
-	ExtensionBusy      bool               `json:"-"`
-	TemplateBusy       bool               `json:"-"`
-	Library            *library.Catalog   `json:"-"`
-	FolderSheet        *FolderSheet       `json:"-"`
-	LibrarySheet       *LibrarySheet      `json:"-"`
-	LibraryBusy        bool               `json:"-"`
-	Preview            *PreviewPanel      `json:"-"`
-	FileSelectMode     bool               `json:"file_select_mode,omitempty"`
-	SelectedFiles      []string           `json:"selected_files,omitempty"`
-	SourceCandidate    string             `json:"-"`
-	Directory          string             `json:"directory,omitempty"`
-	DirectoryState     string             `json:"directory_state,omitempty"`
-	ShowingModified    bool               `json:"showing_modified,omitempty"`
-	Revision           uint64             `json:"revision"`
-	StructuralRevision uint64             `json:"structural_revision"` // Increments ONLY on structural UI changes (not live scan/content telemetry ticks, v0.1.6)
+	Access             *mcppolicy.Policy   `json:"-"`
+	ShortcutConflicts  map[string]bool     `json:"-"`
+	Extensions         *extension.Catalog  `json:"-"`
+	ExtensionSheet     *ExtensionSheet     `json:"-"`
+	FilterBar          extension.FilterBar `json:"-"`
+	ExtensionBusy      bool                `json:"-"`
+	TemplateBusy       bool                `json:"-"`
+	Library            *library.Catalog    `json:"-"`
+	FolderSheet        *FolderSheet        `json:"-"`
+	LibrarySheet       *LibrarySheet       `json:"-"`
+	LibraryBusy        bool                `json:"-"`
+	Preview            *PreviewPanel       `json:"-"`
+	FileSelectMode     bool                `json:"file_select_mode,omitempty"`
+	SelectedFiles      []string            `json:"selected_files,omitempty"`
+	SourceCandidate    string              `json:"-"`
+	Directory          string              `json:"directory,omitempty"`
+	DirectoryState     string              `json:"directory_state,omitempty"`
+	ShowingModified    bool                `json:"showing_modified,omitempty"`
+	Revision           uint64              `json:"revision"`
+	StructuralRevision uint64              `json:"structural_revision"` // Increments ONLY on structural UI changes (not live scan/content telemetry ticks, v0.1.6)
 
 	// Navigation & Surface State (v0.1.0 separated Search vs Launchpad)
 	Surface            model.SurfaceMode  `json:"surface"`
@@ -118,6 +119,7 @@ type ViewModel struct {
 	CommandBusy      bool               `json:"command_busy,omitempty"`
 	CommandAmbiguous bool               `json:"command_ambiguous,omitempty"`
 	CommandResults   []model.SearchItem `json:"-"`
+	FloatingSearch   bool               `json:"floating_search,omitempty"`
 	CompactExpanded  bool               `json:"compact_expanded,omitempty"`
 	// Query & Scope State
 	Scope         model.SearchScope `json:"scope"`
@@ -209,6 +211,7 @@ type ViewModel struct {
 	HotkeyStatus           desktop.HotkeyStatus           `json:"hotkey_status"`
 	SearchHotkey           model.HotkeyBinding            `json:"search_hotkey"`
 	SearchHotkeyStatus     desktop.HotkeyStatus           `json:"search_hotkey_status"`
+	FloatingHotkeyStatus   desktop.HotkeyStatus           `json:"floating_hotkey_status"`
 	LaunchpadHotkey        model.HotkeyBinding            `json:"launchpad_hotkey"`
 	LaunchpadHotkeyStatus  desktop.HotkeyStatus           `json:"launchpad_hotkey_status"`
 	ActionShortcuts        map[string]model.HotkeyBinding `json:"action_shortcuts,omitempty"`
@@ -239,19 +242,20 @@ const ActionSearchDirectory ActionType = "search_directory"
 
 const (
 	// Lifecycle, Surface Separation (v0.1.0), & Navigation
-	ActionCompactMode   ActionType = "compact_mode"
-	ActionExpandSearch  ActionType = "expand_search"
-	ActionCommandMode   ActionType = "command_mode"
-	ActionPanelShown    ActionType = "panel_shown"
-	ActionPanelHidden   ActionType = "panel_hidden"
-	ActionOpenSearch    ActionType = "open_search"
-	ActionOpenLaunchpad ActionType = "open_launchpad"
-	ActionToggleSurface ActionType = "toggle_surface"
-	ActionSetView       ActionType = "set_view"
-	ActionViewBack      ActionType = "view_back"
-	ActionOpenModal     ActionType = "open_modal"
-	ActionCloseModal    ActionType = "close_modal"
-	ActionDismissToast  ActionType = "dismiss_toast"
+	ActionCompactMode        ActionType = "compact_mode"
+	ActionExpandSearch       ActionType = "expand_search"
+	ActionCommandMode        ActionType = "command_mode"
+	ActionPanelShown         ActionType = "panel_shown"
+	ActionPanelHidden        ActionType = "panel_hidden"
+	ActionOpenFloatingSearch ActionType = "open_floating_search"
+	ActionOpenSearch         ActionType = "open_search"
+	ActionOpenLaunchpad      ActionType = "open_launchpad"
+	ActionToggleSurface      ActionType = "toggle_surface"
+	ActionSetView            ActionType = "set_view"
+	ActionViewBack           ActionType = "view_back"
+	ActionOpenModal          ActionType = "open_modal"
+	ActionCloseModal         ActionType = "close_modal"
+	ActionDismissToast       ActionType = "dismiss_toast"
 
 	// Launchpad Surface Actions (v0.1.3 folders + paging)
 	ActionLaunchpadSetPage          ActionType = "launchpad_set_page"
@@ -273,7 +277,12 @@ const (
 	ActionSetQuery                ActionType = "set_query"
 	ActionSetScope                ActionType = "set_scope"
 	ActionCycleScope              ActionType = "cycle_scope"
+	ActionClearFilterChips        ActionType = "clear_filter_chips"
+	ActionHideAllFilters          ActionType = "hide_all_filters"
 	ActionSetFilterChips          ActionType = "set_filter_chips"
+	ActionToggleFilterButton      ActionType = "toggle_filter_button"
+	ActionFilterVisibility        ActionType = "filter_visibility"
+	ActionResetFilterVisibility   ActionType = "reset_filter_visibility"
 	ActionClearIncompatibleFilter ActionType = "clear_incompatible_filters"
 	ActionSetSort                 ActionType = "set_sort"
 	ActionSetSearchOptions        ActionType = "set_search_options"
@@ -326,6 +335,7 @@ const (
 	ActionSetLaunchpadIconSize           ActionType = "set_launchpad_icon_size"
 	ActionSetLaunchpadLabelMaxChars      ActionType = "set_launchpad_label_max_chars"
 	ActionSetFontFamily                  ActionType = "set_font_family"
+	ActionEnableFloatingHotkey           ActionType = "enable_floating_hotkey"
 	ActionSetTaskbarResident             ActionType = "set_taskbar_resident"
 	ActionSetTaskbarPosition             ActionType = "set_taskbar_position"
 	ActionSetActionShortcut              ActionType = "set_action_shortcut"
@@ -419,17 +429,18 @@ type Action struct {
 	FolderSize   model.FolderSize
 
 	// Query / Scope / Filters / Selection
-	Query            string
-	EditSequence     uint64
-	Scope            model.SearchScope
-	CycleDelta       int
-	FilterChips      model.QueryFilters
-	Sort             model.SortOrder
-	IncludePathMatch *bool
-	EnableFuzzy      *bool
-	ResultID         string
-	MoveDelta        int
-	HistoryEntryID   string
+	Query                     string
+	EditSequence              uint64
+	Scope                     model.SearchScope
+	CycleDelta                int
+	FilterChips               model.QueryFilters
+	FilterKey, FilterRevision string
+	Sort                      model.SortOrder
+	IncludePathMatch          *bool
+	EnableFuzzy               *bool
+	ResultID                  string
+	MoveDelta                 int
+	HistoryEntryID            string
 
 	// Item Execution
 	ItemAction model.ActionKind

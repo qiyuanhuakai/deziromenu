@@ -1,0 +1,25 @@
+id = "example.calculator"
+name = "Offline scientific calculator"
+version = "1.0.0"
+api_version = 1
+runtime = "moelua"
+entry = "main.lua"
+license = "MIT"
+
+[[providers]]
+id = "run"
+title = "Calculate and convert units"
+kind = "query"
+handler = "calculate"
+aliases = ["calc"]
+keywords = ["calculator", "units", "计算器", "换算", "kalkulilo"]
+icon_ref = "symbol:calculator"
+
+[[providers.args]]
+name = "query"
+title = "12 km to mi"
+type = "text"
+
+[[permissions]]
+capability = "clipboard.write"
+reason = "仅在点「复制结果」并确认后写入计算结果。计算和换算无需授权。"

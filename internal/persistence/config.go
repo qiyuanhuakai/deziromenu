@@ -12,14 +12,16 @@ import (
 
 // StartupConfig maps to Settings Group 2 (Spec §3.4, v0.1.0 gesture hotkeys, v0.1.5 taskbar position & action shortcuts).
 type StartupConfig struct {
-	AllowPaste      bool                           `toml:"allow_snippet_paste,omitempty" json:"allow_snippet_paste,omitempty"`
-	LaunchOnLogin   bool                           `toml:"launch_on_login" json:"launch_on_login"`
-	TaskbarResident bool                           `toml:"taskbar_resident" json:"taskbar_resident"`
-	TaskbarPosition string                         `toml:"taskbar_position" json:"taskbar_position"` // See model.NormalizeTaskbarPosition.
-	Hotkey          string                         `toml:"hotkey" json:"hotkey"`                     // Legacy mirror of SearchHotkey display
-	SearchHotkey    model.HotkeyBinding            `toml:"search_hotkey" json:"search_hotkey"`
-	LaunchpadHotkey model.HotkeyBinding            `toml:"launchpad_hotkey" json:"launchpad_hotkey"`
-	ActionShortcuts map[string]model.HotkeyBinding `toml:"action_shortcuts" json:"action_shortcuts"`
+	AllowPaste            bool                           `toml:"allow_snippet_paste,omitempty" json:"allow_snippet_paste,omitempty"`
+	LaunchOnLogin         bool                           `toml:"launch_on_login" json:"launch_on_login"`
+	TaskbarResident       bool                           `toml:"taskbar_resident" json:"taskbar_resident"`
+	TaskbarPosition       string                         `toml:"taskbar_position" json:"taskbar_position"` // See model.NormalizeTaskbarPosition.
+	Hotkey                string                         `toml:"hotkey" json:"hotkey"`                     // Legacy mirror of SearchHotkey display
+	SearchHotkey          model.HotkeyBinding            `toml:"search_hotkey" json:"search_hotkey"`
+	FloatingHotkey        model.HotkeyBinding            `toml:"floating_hotkey" json:"floating_hotkey"`
+	DisableFloatingHotkey bool                           `toml:"disable_floating_hotkey" json:"disable_floating_hotkey"`
+	LaunchpadHotkey       model.HotkeyBinding            `toml:"launchpad_hotkey" json:"launchpad_hotkey"`
+	ActionShortcuts       map[string]model.HotkeyBinding `toml:"action_shortcuts" json:"action_shortcuts"`
 }
 
 // AppearanceConfig maps to Settings Group 3 (Spec §3.4, v0.1.4 materials + opacity + icon size + font + label length + i18n).
@@ -72,16 +74,17 @@ type AdvancedConfig struct {
 
 // Config is the root TOML configuration schema (Spec §14.2, §17.1).
 type Config struct {
-	PerformanceMode model.PerformanceMode  `toml:"performance_mode" json:"performance_mode"`
-	SchemaVersion   int                    `toml:"schema_version" json:"schema_version"`
-	SetupComplete   bool                   `toml:"setup_complete" json:"setup_complete"`
-	Startup         StartupConfig          `toml:"startup" json:"startup"`
-	Appearance      AppearanceConfig       `toml:"appearance" json:"appearance"`
-	History         HistoryConfig          `toml:"history" json:"history"`
-	Indexing        IndexingConfig         `toml:"indexing" json:"indexing"`
-	AutoUpdate      model.AutoUpdateConfig `toml:"auto_update" json:"auto_update"`
-	LowMemory       model.LowMemoryConfig  `toml:"low_memory" json:"low_memory"`
-	Advanced        AdvancedConfig         `toml:"advanced" json:"advanced"`
+	PerformanceMode  model.PerformanceMode  `toml:"performance_mode" json:"performance_mode"`
+	SchemaVersion    int                    `toml:"schema_version" json:"schema_version"`
+	SetupComplete    bool                   `toml:"setup_complete" json:"setup_complete"`
+	Startup          StartupConfig          `toml:"startup" json:"startup"`
+	Appearance       AppearanceConfig       `toml:"appearance" json:"appearance"`
+	History          HistoryConfig          `toml:"history" json:"history"`
+	Indexing         IndexingConfig         `toml:"indexing" json:"indexing"`
+	AutoUpdate       model.AutoUpdateConfig `toml:"auto_update" json:"auto_update"`
+	LowMemory        model.LowMemoryConfig  `toml:"low_memory" json:"low_memory"`
+	FilterVisibility map[string]bool        `toml:"filter_visibility,omitempty" json:"filter_visibility,omitempty"`
+	Advanced         AdvancedConfig         `toml:"advanced" json:"advanced"`
 }
 
 // DefaultConfig returns a valid schema_version=1 configuration using Spec §15.2 budgets and v0.1.2 defaults.
@@ -100,6 +103,7 @@ func DefaultConfig() Config {
 			Hotkey:          searchHK.DisplayString(),
 			SearchHotkey:    searchHK,
 			LaunchpadHotkey: launchpadHK,
+			FloatingHotkey:  model.DefaultFloatingHotkey(),
 			ActionShortcuts: model.DefaultActionShortcuts(),
 		},
 		Appearance: AppearanceConfig{
@@ -213,6 +217,12 @@ func (c *Config) Validate() error {
 	}
 	if err := c.Startup.LaunchpadHotkey.Validate(); err != nil {
 		return fmt.Errorf("invalid startup.launchpad_hotkey: %w", err)
+	}
+	if c.Startup.FloatingHotkey.Trigger == "" {
+		c.Startup.FloatingHotkey = model.DefaultFloatingHotkey()
+	}
+	if err := c.Startup.FloatingHotkey.Validate(); err != nil {
+		return fmt.Errorf("invalid startup.floating_hotkey: %w", err)
 	}
 	if c.Startup.Hotkey == "" {
 		c.Startup.Hotkey = c.Startup.SearchHotkey.DisplayString()

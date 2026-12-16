@@ -23,7 +23,7 @@ const recentDisplayLimit = 24
 func (c *Core) loadRecentFilesLocked() {
 	provider, ok := c.desktop.(desktop.RecentFilesProvider)
 	if !ok || c.opts.DisableSystemRecents || c.loopCtx == nil || c.panelHidden || c.vm.Surface != model.SurfaceSearch ||
-		!c.vm.IsEmptyInput || c.vm.Scope != model.ScopeAll && c.vm.Scope != model.ScopeFiles ||
+		c.vm.CompactCollapsed() || !c.vm.IsEmptyInput || c.vm.Scope != model.ScopeAll && c.vm.Scope != model.ScopeFiles ||
 		!c.config.History.Enabled || c.vm.Incognito || c.recentCancel != nil || c.opts.Now().Sub(c.recentReadAt) < 10*time.Second {
 		return
 	}
@@ -57,7 +57,7 @@ func (c *Core) showRecentFilesLocked() {
 	}
 	c.vm.FlatResults = nil
 	c.vm.ShowingModified = false
-	if c.vm.Scope != model.ScopeAll && c.vm.Scope != model.ScopeFiles || !c.config.History.Enabled || c.vm.Incognito {
+	if c.vm.CompactCollapsed() || c.vm.Scope != model.ScopeAll && c.vm.Scope != model.ScopeFiles || !c.config.History.Enabled || c.vm.Incognito {
 		return
 	}
 	recent := slices.Clone(c.vm.RecentItems)

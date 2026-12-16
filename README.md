@@ -6,7 +6,7 @@ Windows 11 和 Linux 上的原生启动台、文件名与正文搜索。支持 a
 
 ## v0.2.0 候选版
 
-[下载 v0.2.0-rc.5](https://github.com/qiyuanhuakai/deziromenu/releases/tag/v0.2.0-rc.5) · [候选版说明](docs/preview/rc.5.md) · [各平台验收记录](docs/preview/verification.md) · [升级验证步骤](tests/release/README.md)
+[下载 v0.2.0-rc.6](https://github.com/qiyuanhuakai/deziromenu/releases/tag/v0.2.0-rc.6) · [候选版说明](docs/preview/rc.6.md) · [各平台验收记录](docs/preview/verification.md) · [升级验证步骤](tests/release/README.md)
 
 在启动台、搜索和收藏中用方向键选择，再按空格打开[全预览](docs/file-integrations.md#传输和预览)。预览中用方向键切换，空格或 Esc 关闭。输入查询时可照常打空格，按 ↑ 或 ↓ 进入结果区。收藏左侧按分类筛选，右侧可搜索、固定和编辑。二级窗口跟随当前 DeziroUI 主题。
 
@@ -16,9 +16,15 @@ Windows 上，NTFS 日志缺口恢复期间仍可搜索可用的旧快照，修�
 
 - [文件操作与目录集成](docs/file-integrations.md)涵盖文件引用、批量选择、预览、临时目录浏览，以及对话框跳转的手动方式。
 - 在「收藏」管理[快捷链接和书签](docs/quicklinks.md)、[文本片段](docs/snippets.md)、保存的搜索、常用文件和命令。星标可以直接收藏选中的结果，图钉将常用项放在启动台顶部。
-- 在「命令」运行常用操作、创建 [Lua 命令](docs/plugin-sdk/lua.md)和管理[脚本与插件](docs/plugin-sdk/README.md)。「创建指南」提供四类示例和插件项目模板。「内置插件」提供五个可选插件，安装后需手动启用。
+- 在「命令」运行常用操作。在「设置 → 脚本与插件」创建 [Lua 命令](docs/plugin-sdk/lua.md)和管理[插件](docs/plugin-sdk/README.md)。「创建指南」提供四类示例和插件项目模板。
 - [本地 MCP 服务](docs/mcp.md)按授权公开数据。[独立选择器](docs/selector.md)从标准输入读取一组选项，原样返回所选文字。
 - 在「设置 → 历史与数据」选择「查看诊断」，检查索引进程、插件、预览和 MCP 的状态。预览版仍按性能设置决定是否清理或卸载搜索进程。
+
+### RC.6 新功能
+
+搜索框旁可[指定目录](docs/file-integrations.md#搜索指定位置)，在「设置 → 搜索筛选栏」控制按钮。任务栏常驻时，Ctrl+Alt+空格唤出[临时悬浮搜索](docs/commands.md#单独唤出悬浮搜索)。收藏含三个可删除的示例。长文本预览使用连续滚动，可切换 Markdown、SVG、Typst 和 JSON 的源码与渲染视图。
+
+在「设置 → 脚本与插件」管理插件，内置目录保留全预览，新增[离线科学计算器](docs/plugin-sdk/README.md#离线科学计算器)。插件和脚本可以[添加或隐藏筛选项](docs/plugin-sdk/manifest.md#搜索筛选栏)。[功能核对表](docs/preview/feature-audit.md)列出各阶段的可用入口与限制。
 
 ## 使用
 

@@ -39,6 +39,7 @@ func (v extView) review() {
 		v.note(v.t("ext.devWarning"))
 	}
 	v.note(v.t("ext.reviewWarning"))
+	v.filterChanges(m)
 	if len(m.Permissions) == 0 {
 		v.note(v.t("ext.none"))
 	} else {

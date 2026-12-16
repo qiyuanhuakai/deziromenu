@@ -55,6 +55,29 @@ func TestIsolatedPreview(t *testing.T) {
 	if p := read(j, "text"); p.Text != "Hello **World**" {
 		t.Fatal(p)
 	}
+	for _, alt := range []string{"test.mdwn", "test.mdown", "test.mkd", "test.typ", "test.TYPST"} {
+		if p := read(put(alt, []byte("= Пример 中文")), "text"); p.Text != "= Пример 中文" {
+			t.Fatal(alt, p.Text)
+		}
+	}
+	src := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 8"><rect fill="red" width="16" height="8"/></svg>`
+	svg := put("test.SVG", []byte(src))
+	draw := read(svg, "text")
+	if draw.Text != src || draw.Width <= 0 || draw.Width != 2*draw.Height || draw.OriginalWidth != 16 || len(draw.Image) == 0 || draw.Image[0] != 255 || draw.Image[3] != 255 {
+		t.Fatalf("bad SVG result %q %d×%d %d bytes", draw.Text, draw.Width, draw.Height, len(draw.Image))
+	}
+	draw.Name = "test.md"
+	fake := svg
+	fake.File = filepath.Join(root, draw.Name)
+	if draw.Validate(fake) == nil {
+		t.Fatal("bitmap from non-SVG text")
+	}
+	for _, x := range []string{`<script/>`, `<foreignObject/>`, `<path onload="x()"/>`, `<image href="file:///secret.png"/>`, `<use href="https://example.org/test.svg#x"/>`, `<use href="data:text/plain,root"/>`, `<g>`} {
+		s := strings.Replace(src, "</svg>", x+"</svg>", 1)
+		if p := read(put("blocked.svg", []byte(s)), "text"); len(p.Image) != 0 || p.Text != s {
+			t.Fatalf("unsafe drawing or source lost: %s", x)
+		}
+	}
 	put("test 多字节.md", []byte("changed"))
 	if _, e := sup.Run(t.Context(), "preview", j, nil); e == nil || e.Error() != command.ErrStale.Error() {
 		t.Fatal("old revision", e)

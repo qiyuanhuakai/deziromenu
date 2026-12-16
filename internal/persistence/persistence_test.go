@@ -114,6 +114,7 @@ func TestConfigLoadSaveMigrationAndDowngradeProtection(t *testing.T) {
 	if err != nil || cfg.SchemaVersion != model.ConfigSchemaVersion ||
 		cfg.Startup.SearchHotkey.Trigger != model.HotkeyTriggerDoubleTap ||
 		cfg.Startup.SearchHotkey.Key != "Ctrl" ||
+		cfg.Startup.FloatingHotkey.Combo != "Ctrl+Alt+Space" || cfg.Startup.DisableFloatingHotkey ||
 		cfg.Startup.LaunchpadHotkey.Trigger != model.HotkeyTriggerDoubleTap ||
 		cfg.Startup.LaunchpadHotkey.Key != "Alt" ||
 		cfg.Appearance.Material != model.MaterialSystem ||
@@ -140,6 +141,9 @@ func TestConfigLoadSaveMigrationAndDowngradeProtection(t *testing.T) {
 	cfg.Appearance.LaunchpadLabelMaxChars = 16
 	cfg.Startup.TaskbarResident = true
 	cfg.Startup.TaskbarPosition = "left"
+	cfg.Startup.FloatingHotkey = model.HotkeyBinding{Trigger: model.HotkeyTriggerCombo, Combo: "Ctrl+Shift+Space"}
+	cfg.Startup.DisableFloatingHotkey = true
+	cfg.FilterVisibility = map[string]bool{"type-image": true, "example.notes/markdown": false}
 	cfg.Startup.ActionShortcuts[model.ShortcutFocusSearch] = model.HotkeyBinding{Trigger: model.HotkeyTriggerCombo, Combo: "Ctrl+K"}
 	cfg.SetupComplete = true
 	if err := persistence.SaveConfig(cfgPath, cfg); err != nil {
@@ -155,6 +159,8 @@ func TestConfigLoadSaveMigrationAndDowngradeProtection(t *testing.T) {
 		reloaded.Appearance.LaunchpadLabelMaxChars != 16 ||
 		!reloaded.Startup.TaskbarResident ||
 		reloaded.Startup.TaskbarPosition != "left" ||
+		reloaded.Startup.FloatingHotkey.Combo != "Ctrl+Shift+Space" || !reloaded.Startup.DisableFloatingHotkey ||
+		len(reloaded.FilterVisibility) != 2 || !reloaded.FilterVisibility["type-image"] || reloaded.FilterVisibility["example.notes/markdown"] ||
 		reloaded.Startup.ActionShortcuts[model.ShortcutFocusSearch].Combo != "Ctrl+K" ||
 		len(reloaded.Startup.ActionShortcuts) != len(model.ActionShortcutOrder()) ||
 		!reloaded.SetupComplete {

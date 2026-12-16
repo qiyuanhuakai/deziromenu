@@ -8,12 +8,13 @@ import (
 	"sync"
 
 	"github.com/qiyuanhuakai/deziromenu/docs"
+	"github.com/qiyuanhuakai/deziromenu/internal/command"
 	"github.com/qiyuanhuakai/deziromenu/internal/worker"
 )
 
 const builtinPrefix = "builtin:"
 
-var builtinNames = []string{"local-text", "greetings", "projects", "text-preview", "git-version"}
+var builtinNames = []string{"calculator", "text-preview"}
 
 type Builtin struct {
 	Key, ID, Name, Digest string
@@ -77,4 +78,47 @@ func InspectBuiltin(ctx context.Context, key string, workers *worker.Supervisor)
 		return Version{}, err
 	}
 	return inspectPackage(ctx, p, workers)
+}
+
+// An installed package can use any ID or name. Only known code is
+// presented using DeziroMenu's bundled translations.
+func (i Installed) BuiltinKey() string {
+	all, _ := builtinIndex()
+	for _, b := range all {
+		if b.ID == i.Manifest.ID && b.Digest == i.Digest {
+			return b.Key
+		}
+	}
+	return ""
+}
+
+// CalculateInline never invokes installed code or starts a permission lease.
+// Only the exact enabled calculator bundled with this build is eligible. A
+// preview cannot consume a one-use grant or issue any host calls.
+func (m *Manager) CalculateInline(ctx context.Context, id, revision, expression, language string) (string, error) {
+	eligible := func() bool {
+		i, cmd, ok := m.Snapshot().Lookup(id)
+		return ok && i.Revision == revision && i.BuiltinKey() == "calculator" && cmd.ID == "run" && cmd.Kind == command.Query && i.Descriptor(cmd).Visible(command.UI)
+	}
+	if !eligible() || m.workers == nil || !command.ValidText(expression, 4096) {
+		return "", command.ErrStale
+	}
+	p, err := loadBuiltin(ctx, "calculator")
+	if err != nil {
+		return "", err
+	}
+	j := p.Job("calculate")
+	j.Args = map[string]any{"query": expression}
+	j.Context = map[string]any{"language": language, "caller": command.UI, "operation": "query"}
+	r, err := m.workers.Run(ctx, "query", j, nil)
+	if err != nil {
+		return "", err
+	}
+	if !eligible() || ctx.Err() != nil {
+		return "", command.ErrStale
+	}
+	if r.Outcome.Type != "detail" || r.Outcome.Validate() != nil || r.Outcome.Title == "" {
+		return "", command.ErrInvalid
+	}
+	return r.Outcome.Title, nil
 }

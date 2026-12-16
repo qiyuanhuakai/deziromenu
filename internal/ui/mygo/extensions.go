@@ -217,9 +217,9 @@ func (l *LauncherUI) extensionDialog(c *ui.Context, uk uikit.Kit, loc i18n.Local
 		if v.busy || s.Plugin.Manifest.ID != "" && s.Page != "edit" {
 			v.row(func() {
 				if s.Page != "edit" && s.Page != "access" && s.Plugin.Manifest.ID != "" {
-					label := s.Plugin.Manifest.Name + "  ·  " + s.Plugin.Manifest.Version
+					label := pluginDisplayName(s.Plugin, loc) + "  ·  " + s.Plugin.Manifest.Version
 					if s.Page == "invoke" || s.Page == "result" || s.Page == "query" {
-						label = s.Descriptor.Title + "  ·  " + s.Plugin.Manifest.ID
+						label = s.Descriptor.Title + "  ·  " + pluginDisplayName(s.Plugin, loc)
 					}
 					ui.Text(label).Tooltip(label).Style(style.Grow(1), style.MinWidth(0), style.MaxLines(1), style.Ellipsis("…"), style.FontWeight(style.Weight(600)))
 				}
@@ -333,7 +333,7 @@ func (v extView) list(catalog *extension.Catalog) {
 		for _, i := range catalog.Items {
 			ui.Row().Key(i.Manifest.ID).Style(style.Gap(6), style.Height(55), style.Align(style.Center), style.Width(style.Percent(100))).Children(func() {
 				ui.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
-					ui.Text(i.Manifest.Name).Style(style.MaxLines(1), style.Ellipsis("…"), style.FontWeight(style.Weight(600)))
+					ui.Text(pluginDisplayName(i, v.loc)).Style(style.MaxLines(1), style.Ellipsis("…"), style.FontWeight(style.Weight(600)))
 					state := v.t("ext.disabled")
 					if i.Enabled {
 						state = v.t("ext.enabled")
@@ -348,6 +348,7 @@ func (v extView) list(catalog *extension.Catalog) {
 func (v extView) manage() {
 	i := v.s.Plugin
 	v.note(i.Manifest.ID + " · " + i.Manifest.License + " · SHA-256 " + i.Digest[:12])
+	v.filterChanges(i.Manifest)
 	if i.Source != "" {
 		v.note(i.Source)
 	}
@@ -385,6 +386,9 @@ func (v extView) manage() {
 	v.scroll("ext-commands", min(186, float32(len(cmds)*66)), func() {
 		for _, cmd := range cmds {
 			d := i.Descriptor(cmd)
+			if i.BuiltinKey() == "calculator" && cmd.ID == "run" {
+				d.Title = v.t("builtin.calculator.run")
+			}
 			ui.Row().Key(d.ID).Style(style.Height(52), style.Gap(7), style.Align(style.Center), style.Width(style.Percent(100))).Children(func() {
 				ui.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
 					ui.Text(d.Title).Tooltip(d.Title).Style(style.FontWeight(style.Weight(600)), style.MaxLines(1), style.Ellipsis("…"))

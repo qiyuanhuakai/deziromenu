@@ -169,6 +169,9 @@ type LauncherUI struct {
 	setTaskbarPosSig      *ui.Signal[string]
 	setSearchTrigSig      *ui.Signal[string]
 	setSearchMsSig        *ui.Signal[float64]
+	setFloatEnabledSig    *ui.Signal[bool]
+	setFloatTrigSig       *ui.Signal[string]
+	setFloatMsSig         *ui.Signal[float64]
 	setLPTrigSig          *ui.Signal[string]
 	setLPMsSig            *ui.Signal[float64]
 	setStopServiceSig     *ui.Signal[bool]
@@ -317,6 +320,13 @@ func NewLauncherUI(core *appcore.Core, hooks HostHooks) *LauncherUI {
 	if lpMs <= 0 {
 		lpMs = 350
 	}
+	floating := initial.Config.Startup.FloatingHotkey
+	if floating.Trigger == "" {
+		floating = model.DefaultFloatingHotkey()
+	}
+	if floating.ThresholdMs <= 0 {
+		floating.ThresholdMs = 350
+	}
 	idxMode := initial.Config.Indexing.DefaultMode
 	if idxMode == "" {
 		idxMode = model.SourceModeAuto
@@ -380,6 +390,9 @@ func NewLauncherUI(core *appcore.Core, hooks HostHooks) *LauncherUI {
 		setTaskbarPosSig:      ui.NewSignal(model.NormalizeTaskbarPosition(initial.TaskbarPosition)),
 		setSearchTrigSig:      ui.NewSignal(string(searchTrig)),
 		setSearchMsSig:        ui.NewSignal(float64(searchMs)),
+		setFloatEnabledSig:    ui.NewSignal(!initial.Config.Startup.DisableFloatingHotkey),
+		setFloatTrigSig:       ui.NewSignal(string(floating.Trigger)),
+		setFloatMsSig:         ui.NewSignal(float64(floating.ThresholdMs)),
 		setLPTrigSig:          ui.NewSignal(string(lpTrig)),
 		setLPMsSig:            ui.NewSignal(float64(lpMs)),
 		setStopServiceSig:     ui.NewSignal(initial.Config.Indexing.StopPrivilegedServiceOnExit),
@@ -1097,7 +1110,7 @@ func (l *LauncherUI) applySnapshotOnUI(snap appcore.ViewModel) {
 	l.vmInitialized = true
 	l.lastStructuralRev = snap.StructuralRevision
 	previous := l.vm.Peek()
-	if l.hooks.OnCompactChanged != nil && (previous == nil || previous.CompactCollapsed() != snap.CompactCollapsed()) {
+	if l.hooks.OnCompactChanged != nil && (previous == nil || previous.CompactCollapsed() != snap.CompactCollapsed() || previous.FloatingSearch != snap.FloatingSearch) {
 		l.hooks.OnCompactChanged(snap.CompactCollapsed())
 	}
 	if !snap.PanelVisible || snap.Surface != model.SurfaceSearch || snap.ActiveView != appcore.ViewLauncher || snap.Modal != appcore.ModalNone {
@@ -1375,6 +1388,14 @@ func (l *LauncherUI) syncSettingsSignalsFromVM(vm appcore.ViewModel) {
 	}
 	if !l.sliderGuarded("search_ms") && vm.SearchHotkey.ThresholdMs > 0 {
 		setF64(l.setSearchMsSig, float64(vm.SearchHotkey.ThresholdMs))
+	}
+	setBool(l.setFloatEnabledSig, !vm.Config.Startup.DisableFloatingHotkey)
+	floating := vm.Config.Startup.FloatingHotkey
+	if floating.Trigger != "" {
+		setStr(l.setFloatTrigSig, string(floating.Trigger))
+	}
+	if !l.sliderGuarded("floating_ms") && floating.ThresholdMs > 0 {
+		setF64(l.setFloatMsSig, float64(floating.ThresholdMs))
 	}
 	if vm.LaunchpadHotkey.Trigger != "" {
 		setStr(l.setLPTrigSig, string(vm.LaunchpadHotkey.Trigger))
@@ -2195,7 +2216,7 @@ func (l *LauncherUI) buildItemContextActions(loc i18n.Localizer, item model.Sear
 	}
 	if snap := l.vm.Peek(); snap != nil {
 		for _, choice := range appcore.ExtensionItems(snap.Extensions, item) {
-			label := choice.Title + "  ·  " + choice.Plugin
+			label := extensionActionLabel(snap.Extensions, choice, loc)
 			if choice.Preview {
 				label = loc.T("shortcut.preview") + "  ·  " + label
 			}

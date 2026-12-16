@@ -118,7 +118,10 @@ func (c *Core) menuApps(ctx context.Context, q menuapi.Request) (menuapi.Respons
 	var out menuapi.Response
 
 	ast, err := query.Parse(q.Query)
-	if err != nil {
+	if q.Sort == "" {
+		q.Sort = model.SortRelevance
+	}
+	if err != nil || !q.Sort.ValidFor(model.ScopeApps) || !ast.Filters.IsEmpty() {
 		return out, command.ErrInvalid
 	}
 	if err = c.withOwner(ctx, func() {
@@ -137,7 +140,7 @@ func (c *Core) menuApps(ctx context.Context, q menuapi.Request) (menuapi.Respons
 		return out, menuapi.ErrUnavailable
 	}
 	err = c.withOwner(ctx, func() {
-		items := c.catalog.SearchApps(ast, nil, model.SortRelevance)
+		items := c.catalog.SearchApps(ast, nil, q.Sort)
 		a, b, next := page(len(items), q.Offset, q.Limit)
 		for _, item := range items[a:b] {
 			if q.Caller == command.MCP {

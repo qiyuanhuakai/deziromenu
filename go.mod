@@ -13,8 +13,9 @@ require (
 	github.com/qiyuanhuakai/deziro-ui/packages/ui-native v0.6.3
 	github.com/qiyuanhuakai/deziro-ui/packages/ui-presets v0.6.3
 	github.com/sigstore/sigstore-go v1.4.1
+	github.com/xo/okage v0.26.2
 	github.com/yuchanns/moelua v0.1.6
-	golang.org/x/image v0.46.0
+	golang.org/x/image v0.47.0
 	golang.org/x/net v0.65.0
 	golang.org/x/sys v0.51.0
 	golang.org/x/text v0.45.0

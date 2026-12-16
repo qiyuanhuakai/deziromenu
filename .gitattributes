@@ -19,3 +19,7 @@
 *.service text eol=lf
 PKGBUILD text eol=lf
 .SRCINFO text eol=lf
+
+# Bundled plugin identity is the digest of the exact bytes embedded on each OS.
+docs/plugin-sdk/examples/**/*.lua text eol=lf
+docs/plugin-sdk/examples/**/*.toml text eol=lf

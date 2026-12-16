@@ -11,7 +11,7 @@ if [[ $1 == accept ]]; then
   grep -q READY "$log" || { cat "$log";exit 1; }
 fi
 if [[ $GDK_BACKEND == wayland ]]; then
-  bash tests/docker/wayland-drag.sh "$1"
+  bash tests/docker/wayland-drag.sh "$1" "$4"
 else
   src=$(xdotool search --onlyvisible --name '^DeziroMenu Workflow$' | tail -1)
   xdotool windowmove --sync "$src" 10 70
@@ -20,7 +20,7 @@ else
     xdotool windowmove --sync "$dst" 1020 210
   fi
   xdotool windowactivate --sync "$src"
-  xdotool mousemove --window "$src" 220 282 sleep .1 mousedown 1 sleep .18
+  xdotool mousemove --window "$src" 220 "$4" sleep .1 mousedown 1 sleep .18
   for x in 242 275 300 329 392 503 670 825 940 1000 1070 1150; do
     xdotool mousemove --sync "$x" 350
     sleep .04

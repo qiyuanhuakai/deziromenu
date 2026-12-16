@@ -1126,7 +1126,10 @@ func TestSearchKeyboardArrowScrollsIntoView(t *testing.T) {
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetQuery, Query: "Item"})
 
 	waitForCond(t, tt, "35 search results rendered", func() bool {
-		return len(core.Snapshot().FlatResults) >= 35 && lui.listState.List != nil
+		// A queued core snapshot is not yet a rendered selection. Send
+		// keys only after the list and input share the new query.
+		vm := lui.vm.Peek()
+		return vm.Scope == model.ScopeApps && vm.RawQuery == "Item" && len(vm.FlatResults) >= 35 && lui.listState.List != nil
 	})
 	tt.Frame()
 	initFirst, _ := lui.listState.List.Visible()

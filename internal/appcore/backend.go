@@ -1083,7 +1083,7 @@ func (c *Core) handleSetTaskbarResidentLocked(enabled bool) error {
 	c.vm.Config = c.config
 	c.vm.TaskbarResident = enabled
 	c.persistConfigLocked()
-	return nil
+	return c.syncFloatingHotkeyLocked()
 }
 
 func (c *Core) handleSetTaskbarPositionLocked(pos string) error {
@@ -1225,11 +1225,13 @@ func (c *Core) handleStartHotkeyCaptureLocked(surface model.SurfaceMode, trigger
 		return nil
 	}
 
-	if !surface.IsValid() {
+	if !surface.IsHotkeyTarget() {
 		surface = model.SurfaceSearch
 	}
 	var currentBinding model.HotkeyBinding
-	if surface == model.SurfaceLaunchpad {
+	if surface == model.FloatingSearchHotkey {
+		currentBinding = c.config.Startup.FloatingHotkey
+	} else if surface == model.SurfaceLaunchpad {
 		currentBinding = c.vm.LaunchpadHotkey
 	} else {
 		currentBinding = c.vm.SearchHotkey
@@ -1429,7 +1431,7 @@ func (c *Core) handleSetSurfaceHotkeyLocked(surface model.SurfaceMode, binding *
 	if binding == nil {
 		return model.NewError(model.ErrInvalidQuery, "hotkey_binding is required")
 	}
-	if !surface.IsValid() {
+	if !surface.IsHotkeyTarget() {
 		surface = model.SurfaceSearch
 	}
 	if err := binding.Validate(); err != nil {
@@ -1437,6 +1439,19 @@ func (c *Core) handleSetSurfaceHotkeyLocked(surface model.SurfaceMode, binding *
 		return err
 	}
 
+	if surface == model.FloatingSearchHotkey {
+		if c.config.Startup.FloatingHotkey != *binding {
+			c.config.Startup.FloatingHotkey = *binding
+			c.vm.Config = c.config
+			c.persistConfigLocked()
+		}
+		return c.syncFloatingHotkeyLocked()
+	}
+	if c.vm.FloatingHotkeyStatus.State == model.HotkeyActive && sameHotkey(*binding, c.config.Startup.FloatingHotkey) {
+		err := model.NewError(model.ErrInvalidQuery, i18n.T(c.vm.ActiveLocale, "hotkey.inUse"))
+		c.setErrorToastLocked(err)
+		return err
+	}
 	c.subMu.RLock()
 	var onActivate func()
 	if surface == model.SurfaceLaunchpad {

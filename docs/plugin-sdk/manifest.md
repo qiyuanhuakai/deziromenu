@@ -9,9 +9,37 @@
 | `id` | 由点分隔的两个或更多小写 ASCII 段，每段可含字母、数字、`-`、`_`。合计最多 104 字节。`core.`、`user.`、`plugin.`、`script.` 前缀保留 |
 | `name`、`version`、`api_version` | 非空标题，最多 256 字节。版本采用如 `1.0.0` 的三段式版本。整数 API 为 `1` |
 | `runtime`、`entry` | `moelua` 和根目录下的 Lua 文件名，例如 `main.lua` |
-| `platforms`、`license`、`icon` | 可选。平台数组可含 `windows`、`linux`。许可证为字符串。图标可用 `symbol:command`、`symbol:search`、`symbol:apps`、`symbol:text`、`symbol:copy`、`symbol:file`、`symbol:settings` 或包内图像路径。界面可回退到内置符号 |
-| `commands`、`providers`、`previewers`、`result_actions` | 表数组，合计 1 至 48 个，局部 ID 不重复 |
+| `platforms`、`license`、`icon` | 可选。平台数组可含 `windows`、`linux`。许可证为字符串。图标可用 `symbol:command`、`symbol:search`、`symbol:apps`、`symbol:text`、`symbol:copy`、`symbol:file`、`symbol:settings`、`symbol:calculator` 或包内图像路径。界面可回退到内置符号 |
+| `commands`、`providers`、`previewers`、`result_actions` | 表数组，合计最多 48 个，局部 ID 不重复。只声明筛选栏时可省略 |
 | `settings`、`permissions` | 可选，分别为参数表数组、权限表数组 |
+| `filters`、`hide_filters` | 可选，添加按钮和隐藏系统按钮。与命令表至少提供一项 |
+
+## 搜索筛选栏
+
+把 `hide_filters` 写在根表内，放在第一个表数组之前。下面的 `plugin.toml` 可搭配只含一行 `-- filters only` 的 `main.lua`。从目录安装并启用后，文件搜索出现「最近笔记」。点击一次同时应用扩展名、修改时间和排序，再次点击可取消。
+
+```toml
+id = "demo.notes"
+name = "笔记筛选"
+version = "1.0.0"
+api_version = 1
+runtime = "moelua"
+entry = "main.lua"
+hide_filters = ["type-video", "size-10m"]
+
+[[filters]]
+id = "notes"
+title = "最近笔记"
+scope = "files"
+query = "ext:md,txt modified:7d"
+sort = "modified_desc"
+```
+
+- 每个插件最多 8 个按钮，局部 `id` 不重复。`title` 最多 24 个字符、96 字节。`query` 最多 384 字节，支持 `type:`、`ext:`、`kind:`、`size:`、`modified:`，最多 16 个扩展名，文件种类、大小和日期各一项。普通搜索词、目录与任意代码均不接受。仅设置排序时填 `query = ""`。
+- `scope = "files"` 用于综合和文件，`"content"` 用于正文，省略则两者都可用。所有自定义项都不进入应用搜索。文件夹用 `kind:folder`，仅用于 `files`，不能同时指定文件类型、扩展名或大小。图片、音视频、压缩包等非正文分类也须使用 `files`。
+- 可选 `sort` 接受 `relevance`、`name_asc`、`name_desc`、`modified_asc`、`modified_desc`、`size_asc`、`size_desc`。按钮仅替换声明的维度和不相容的条件，其余条件保留。相对日期在搜索时解析。
+- 可隐藏的系统按钮为 `type-document`、`type-code`、`type-image`、`type-archive`、`type-audio`、`type-video`、`kind-file`、`kind-dir`、`mod-today`、`mod-7d`、`mod-30d`、`size-10m` 和 `sort`。
+- 用户在「设置 → 搜索筛选栏」的显示选择优先。全部隐藏且没有正在使用的条件时，筛选栏和展开按钮都会收起。可在同一页恢复。停用或卸载扩展会撤去它的按钮和隐藏声明。已经应用的条件仍然可见、可移除，也可以保存为搜索。显示或点击筛选按钮不执行 Lua，插件不会收到关键词、路径或结果。
 
 ## 命令表
 

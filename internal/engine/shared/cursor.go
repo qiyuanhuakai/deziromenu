@@ -5,39 +5,73 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
+	"slices"
 	"time"
 
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
-	"github.com/qiyuanhuakai/deziromenu/internal/query"
 )
 
 // SearchCursor is a stateless, TTL-bounded pagination token.
 // It NEVER holds an open index mapping or query lease (Spec QRY-005, AC-QRY-05, AC-QRY-08).
 type SearchCursor struct {
-	Version            int    `json:"v"`
-	QueryHash          string `json:"qh"`
-	SnapshotGeneration uint64 `json:"gen"`
-	PolicyRevision     uint64 `json:"pr"`
-	ContentEpoch       uint64 `json:"ce"`
-	Offset             int    `json:"off"`
-	IssuedAtUnix       int64  `json:"ts"`
+	Version            int          `json:"v"`
+	QueryHash          string       `json:"qh"`
+	SnapshotGeneration uint64       `json:"gen"`
+	PolicyRevision     uint64       `json:"pr"`
+	ContentEpoch       uint64       `json:"ce"`
+	Offset             int          `json:"off"`
+	IssuedAtUnix       int64        `json:"ts"`
+	Dates              []dateBounds `json:"dates,omitempty"`
+}
+
+type dateBounds struct {
+	After  *time.Time `json:"a,omitempty"`
+	Before *time.Time `json:"b,omitempty"`
+}
+
+// Bind the resolved bounds of expressions such as modified:7d to the first
+// batch. CLI clients parse the same query anew on every request, sometimes
+// even on the other side of midnight. Do not store search text in the token.
+func (c SearchCursor) Bind(req model.SearchRequest) SearchCursor {
+	c.QueryHash = ComputeQueryHash(req)
+	c.Dates = nil
+	for _, f := range req.Query.Filters.Modified {
+		if f.RawExpr != "" {
+			c.Dates = append(c.Dates, dateBounds{f.After, f.Before})
+		}
+	}
+	return c
+}
+
+func (c SearchCursor) Resume(req model.SearchRequest) model.SearchRequest {
+	if len(c.Dates) == 0 {
+		return req
+	}
+	dates := slices.Clone(req.Query.Filters.Modified)
+	j := 0
+	for i, v := range dates {
+		if v.RawExpr != "" && j < len(c.Dates) {
+			dates[i].After, dates[i].Before = c.Dates[j].After, c.Dates[j].Before
+			j++
+		}
+	}
+	req.Query.Filters.Modified = dates
+	return req
 }
 
 // ComputeQueryHash produces a stable fingerprint for (scope, AST, sort, includePath, fuzzy).
 func ComputeQueryHash(req model.SearchRequest) string {
-	h := sha256.New()
-	_, _ = fmt.Fprintf(h, "scope=%s|sort=%s|path=%v|fuzzy=%v|terms=%v|phrases=%v|or=%v|filters=%s",
-		req.Scope,
-		req.Sort,
-		req.IncludePathMatch,
-		req.EnableFuzzy,
-		req.Query.Terms,
-		req.Query.Phrases,
-		req.Query.OrGroups,
-		query.CanonicalFilterKey(req.Query.Filters),
-	)
-	return hex.EncodeToString(h.Sum(nil)[:16])
+	// Delimiters in paths, phrases and OR groups are user data. Preserve
+	// array boundaries, source order, and the exact numeric filter bounds.
+	// A different page size is fine, a different ordering is not.
+	b, _ := json.Marshal(struct {
+		Scope       model.SearchScope
+		Sort        model.SortOrder
+		Path, Fuzzy bool
+		Query       model.QueryAST
+	}{req.Scope, req.Sort, req.IncludePathMatch, req.EnableFuzzy, req.Query})
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:16])
 }
 
 // EncodeCursor serializes a SearchCursor into an opaque URL-safe base64 token.
@@ -77,7 +111,7 @@ func DecodeAndValidateCursor(
 	if now.Sub(issued) > ttl || now.Before(issued.Add(-5*time.Second)) {
 		return SearchCursor{}, model.NewError(model.ErrCursorExpired, "pagination cursor expired (60s TTL exceeded)")
 	}
-	if c.QueryHash != ComputeQueryHash(req) {
+	if c.QueryHash != ComputeQueryHash(c.Resume(req)) {
 		return SearchCursor{}, model.NewError(model.ErrCursorExpired, "pagination cursor does not match current query or sort order")
 	}
 	if c.SnapshotGeneration != currentGen {

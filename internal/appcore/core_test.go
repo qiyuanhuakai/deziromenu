@@ -2326,3 +2326,23 @@ func TestLowPresetReleasesWorkersAndKeepsLauncher(t *testing.T) {
 		t.Fatal("launcher or shortcut lost on reopen")
 	}
 }
+
+func TestFileConstraintsInCombinedSearch(t *testing.T) {
+	c := newTestCore(t, newMockDesktop(), nil)
+	do := func(a Action) {
+		t.Helper()
+		if err := c.DispatchSync(a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	do(Action{Type: ActionOpenSearch})
+	do(Action{Type: ActionSetQuery, Query: "notepad ext:pdf"})
+	if len(c.Snapshot().AppResults) != 0 {
+		t.Fatal("apps violated file extension filter")
+	}
+	do(Action{Type: ActionSetScope, Scope: model.ScopeApps})
+	do(Action{Type: ActionClearIncompatibleFilter})
+	if vm := c.Snapshot(); vm.RawQuery != "notepad" || len(vm.ScopeIncompatible) != 0 {
+		t.Fatalf("did not clear filter %q", vm.RawQuery)
+	}
+}

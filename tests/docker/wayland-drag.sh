@@ -52,6 +52,6 @@ if [[ $1 == accept ]]; then
   ty=$((y+150))
   (( tx < sx || tx > sx+920 ))
 fi
-drag "$((sx+220))" "$((sy+282))" "$tx" "$ty"
+drag "$((sx+220))" "$((sy+$2))" "$tx" "$ty"
 if [[ $1 == cancel ]]; then xdotool key Escape; fi
 xdotool sleep .25 mouseup 1

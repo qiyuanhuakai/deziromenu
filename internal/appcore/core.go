@@ -24,6 +24,7 @@ import (
 
 // CoreOptions configures AppCore construction and dependency injection.
 type CoreOptions struct {
+	SeedExamples              bool
 	ElevatedHost              bool
 	WorkerPath                string
 	CheckUpdatesOnShow        bool
@@ -42,6 +43,7 @@ type CoreOptions struct {
 	OnLocaleChanged           func(model.Language)
 	OnHotkeyActivate          func()
 	OnSearchHotkeyActivate    func()
+	OnFloatingHotkeyActivate  func()
 	OnLaunchpadHotkeyActivate func()
 	OnCommandShortcuts        func([]extension.Shortcut)
 	FileDebounceOverride      *time.Duration
@@ -61,6 +63,7 @@ type internalEventKind int
 const (
 	evAppsDiscovered internalEventKind = iota + 1
 	evCommand
+	evCalculation
 	evDirectory
 	evFolder
 	evPreview
@@ -173,6 +176,7 @@ type subscriber struct {
 type Core struct {
 	settingsParent, diagnosticsParent ViewKind
 	commandReturn                     *savedSearchInput
+	floatingReturn                    *savedSearchInput
 
 	paste           pasteState
 	templateSeq     uint64
@@ -271,6 +275,7 @@ type Core struct {
 	onLocaleChanged           func(model.Language)
 	onHotkeyActivate          func()
 	onSearchHotkeyActivate    func()
+	onFloatingHotkeyActivate  func()
 	onLaunchpadHotkeyActivate func()
 
 	startOnce sync.Once
@@ -353,6 +358,7 @@ func New(opts CoreOptions) (*Core, error) {
 		onLocaleChanged:           opts.OnLocaleChanged,
 		onHotkeyActivate:          opts.OnHotkeyActivate,
 		onSearchHotkeyActivate:    opts.OnSearchHotkeyActivate,
+		onFloatingHotkeyActivate:  opts.OnFloatingHotkeyActivate,
 		onLaunchpadHotkeyActivate: opts.OnLaunchpadHotkeyActivate,
 	}
 
@@ -414,6 +420,9 @@ func New(opts CoreOptions) (*Core, error) {
 	}
 	c.loadLibraryLocked()
 	c.loadExtensionsLocked()
+	if !opts.StartHidden {
+		c.addExamplesLocked()
+	}
 	state := c.opts.Paths.StateDir
 	if c.opts.ElevatedHost {
 		state = ""
@@ -762,7 +771,7 @@ func (c *Core) publishLocked(structural bool) {
 }
 
 func (c *Core) handleActionLocked(a Action) error {
-	if c.deferredDiscovery && (a.Type == ActionPanelShown || a.Type == ActionOpenSearch || a.Type == ActionOpenLaunchpad || a.Type == ActionRefreshApps) {
+	if c.deferredDiscovery && (a.Type == ActionPanelShown || a.Type == ActionOpenFloatingSearch || a.Type == ActionOpenSearch || a.Type == ActionOpenLaunchpad || a.Type == ActionRefreshApps) {
 		c.deferredDiscovery = false
 		if a.Type != ActionRefreshApps {
 			c.spawnAppDiscovery()
@@ -779,6 +788,9 @@ func (c *Core) handleActionLocked(a Action) error {
 		c.persistConfigLocked()
 		return nil
 	case ActionPanelShown:
+		if c.addExamplesLocked() {
+			c.rebuildCommandsLocked()
+		}
 		c.cancelPasteLocked()
 		if c.opts.CheckUpdatesOnShow && c.config.AutoUpdate.Enabled {
 			ts := c.vm.UpdateStatus.LastCheckedAt
@@ -809,6 +821,7 @@ func (c *Core) handleActionLocked(a Action) error {
 		return nil
 
 	case ActionPanelHidden:
+		c.endFloatingSearchLocked()
 		if c.vm.ActiveView == ViewLibrary {
 			c.vm.ActiveView = ViewLauncher
 		}
@@ -870,14 +883,26 @@ func (c *Core) handleActionLocked(a Action) error {
 		c.scheduleIdleGCLocked()
 		return nil
 
-	case ActionOpenSearch:
+	case ActionOpenSearch, ActionOpenFloatingSearch:
+		floating := a.Type == ActionOpenFloatingSearch
+		if floating && (c.vm.Modal != ModalNone || c.vm.RecordingHotkeySurface != "" || c.vm.RecordingShortcutID != "") {
+			return nil
+		}
 		c.vm.Launchpad.OpenFolderID = ""
-		refresh := c.panelHidden || c.vm.Surface != model.SurfaceSearch || c.vm.ActiveView == ViewLibrary
+		refresh := c.vm.FloatingSearch || c.panelHidden || c.vm.Surface != model.SurfaceSearch || c.vm.ActiveView == ViewLibrary
 		c.vm.ActiveView = ViewLauncher
 		c.panelHidden = false
 		c.syncScanProgressPollerLocked()
 		c.cancelIdleGCLocked()
 		c.vm.Surface = model.SurfaceSearch
+		if floating {
+			c.beginFloatingSearchLocked()
+		} else {
+			c.endFloatingSearchLocked()
+			if refresh && c.vm.Directory != "" && c.directoryStop == nil {
+				c.setDirectoryLocked(c.vm.Directory)
+			}
+		}
 		if c.vm.IsEmptyInput {
 			c.showRecentFilesLocked()
 			c.loadRecentFilesLocked()
@@ -891,6 +916,7 @@ func (c *Core) handleActionLocked(a Action) error {
 		return nil
 
 	case ActionOpenLaunchpad:
+		c.endFloatingSearchLocked()
 		c.leaveSearchLocked()
 		c.panelHidden = false
 		c.syncScanProgressPollerLocked()
@@ -904,6 +930,7 @@ func (c *Core) handleActionLocked(a Action) error {
 		return nil
 
 	case ActionToggleSurface:
+		c.endFloatingSearchLocked()
 		if c.vm.Surface == model.SurfaceLaunchpad {
 			c.vm.Launchpad.OpenFolderID = ""
 			c.vm.Surface = model.SurfaceSearch
@@ -1178,11 +1205,19 @@ func (c *Core) handleActionLocked(a Action) error {
 	// Query / Scope / Filter / Selection / Paging
 	case ActionExpandSearch:
 		c.vm.CompactExpanded = a.Enabled
+		if a.Enabled && c.vm.IsEmptyInput {
+			c.showRecentFilesLocked()
+			c.loadRecentFilesLocked()
+		}
 		return nil
 	case ActionCompactMode:
 		c.config.Appearance.CompactSearch = a.Enabled
 		c.vm.Config = c.config
 		c.vm.CompactExpanded = false
+		if !c.panelHidden && c.vm.Surface == model.SurfaceSearch && c.vm.IsEmptyInput && !c.vm.CompactCollapsed() {
+			c.showRecentFilesLocked()
+			c.loadRecentFilesLocked()
+		}
 		c.persistConfigLocked()
 		return nil
 	case ActionPreview:
@@ -1227,7 +1262,16 @@ func (c *Core) handleActionLocked(a Action) error {
 		c.cycleScopeLocked(a.CycleDelta)
 		return nil
 
-	case ActionSetFilterChips:
+	case ActionToggleFilterButton:
+		return c.toggleFilterButtonLocked(a)
+	case ActionFilterVisibility, ActionResetFilterVisibility, ActionHideAllFilters:
+		return c.filterVisibilityLocked(a)
+	case ActionClearFilterChips, ActionSetFilterChips:
+		if a.Type == ActionClearFilterChips {
+			a.FilterChips = model.QueryFilters{}
+			c.vm.Sort = model.SortRelevance
+		}
+		c.userMovedSelect = false
 		c.vm.FilterChips = sanitizeFilterChips(c.vm.FilterChips, a.FilterChips, c.vm.Scope)
 		c.recomputeQueryLocked()
 		return nil
@@ -1237,7 +1281,11 @@ func (c *Core) handleActionLocked(a Action) error {
 		return nil
 
 	case ActionSetSort:
-		if a.Sort != "" {
+		if !a.Sort.ValidFor(c.vm.Scope) {
+			return model.NewError(model.ErrInvalidQuery, "invalid sort order")
+		}
+		if a.Sort != c.vm.Sort {
+			c.userMovedSelect = false
 			c.vm.Sort = a.Sort
 			c.recomputeQueryLocked()
 		}
@@ -1487,6 +1535,12 @@ func (c *Core) handleActionLocked(a Action) error {
 	case ActionSetFontFamily:
 		return c.handleSetFontFamilyLocked(a.FontFamily)
 
+	case ActionEnableFloatingHotkey:
+		c.config.Startup.DisableFloatingHotkey = !a.Enabled
+		c.vm.Config = c.config
+		c.persistConfigLocked()
+		return c.syncFloatingHotkeyLocked()
+
 	case ActionSetTaskbarResident:
 		return c.handleSetTaskbarResidentLocked(a.TaskbarResident || a.Enabled)
 
@@ -1722,6 +1776,8 @@ func (c *Core) handleInternalEventLocked(ev internalEvent) bool {
 			c.recomputeQueryLocked()
 		}
 		return true
+	case evCalculation:
+		return c.finishCalculationLocked(ev.command)
 	case evCommand:
 		c.finishCommandLocked(ev.command, ev.err)
 		return true
@@ -1820,7 +1876,9 @@ func (c *Core) handleInternalEventLocked(ev internalEvent) bool {
 
 	case evSurfaceHotkeyUpdated:
 		if ev.hotkeySt != nil {
-			if ev.hotkeySurface == model.SurfaceLaunchpad {
+			if ev.hotkeySurface == model.FloatingSearchHotkey {
+				c.vm.FloatingHotkeyStatus = *ev.hotkeySt
+			} else if ev.hotkeySurface == model.SurfaceLaunchpad {
 				c.vm.LaunchpadHotkeyStatus = *ev.hotkeySt
 			} else {
 				c.vm.SearchHotkeyStatus = *ev.hotkeySt

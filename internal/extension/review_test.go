@@ -120,6 +120,7 @@ func TestExportedManifestSchemaCoversTOML(t *testing.T) {
 	for _, name := range []string{"commands", "providers", "previewers", "result_actions"} {
 		check(Command{}, defs[name])
 	}
+	check(Filter{}, defs["filter"])
 	check(Permission{}, defs["permission"])
 	check(command.Arg{}, defs["argument"])
 }

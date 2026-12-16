@@ -52,6 +52,9 @@ func Script(m Manifest, code []byte) (*Package, error) {
 	if !strings.HasPrefix(m.ID, "script.") || len(m.Commands) != 1 || m.Entry != "main.lua" || len(m.All()) != 1 {
 		return nil, ErrManifest
 	}
+	if err := m.scriptFilters(string(code)); err != nil {
+		return nil, err
+	}
 	b, err := m.Bytes()
 	if err != nil {
 		return nil, err
@@ -317,7 +320,7 @@ func assemble(files map[string][]byte) (*Package, error) {
 		return nil, ErrPackage
 	}
 	validIcon := func(name string) bool {
-		return name == "" || slices.Contains([]string{"symbol:command", "symbol:search", "symbol:apps", "symbol:text", "symbol:copy", "symbol:file", "symbol:settings"}, name) || files[name] != nil && (path.Ext(name) == ".png" || path.Ext(name) == ".svg")
+		return name == "" || slices.Contains([]string{"symbol:command", "symbol:search", "symbol:apps", "symbol:text", "symbol:copy", "symbol:file", "symbol:settings", "symbol:calculator"}, name) || files[name] != nil && (path.Ext(name) == ".png" || path.Ext(name) == ".svg")
 	}
 	if !validIcon(m.Icon) {
 		return nil, ErrManifest

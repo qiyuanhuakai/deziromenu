@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
+	"github.com/qiyuanhuakai/deziromenu/internal/query"
 )
 
 // Text match tier base scores (Spec APP-004, QRY-004).
@@ -46,6 +47,7 @@ func (c *AppCatalog) SearchApps(ast model.QueryAST, stats map[string]model.Ranki
 		score float64
 	}
 	var matched []scoredApp
+	literal := strings.ToLower(query.LiteralName(ast))
 
 	for _, ia := range c.indexedCache {
 		if ia.override.Hidden {
@@ -85,6 +87,18 @@ func (c *AppCatalog) SearchApps(ast model.QueryAST, stats map[string]model.Ranki
 		}
 
 		avgTier := totalTier / float64(len(clauses))
+		// SearchItem.DisplayName may be the user alias. A multi-word
+		// literal bonus belongs to the real catalog name only.
+		if literal != "" && len(clauses) > 1 {
+			switch {
+			case ia.nameLower == literal:
+				avgTier = tierExactName
+			case strings.HasPrefix(ia.nameLower, literal):
+				avgTier = tierPrefixName
+			default:
+				avgTier = min(avgTier, tierAliasExact)
+			}
+		}
 		boost := computeBoundedUsageBoost(ia.entry.AppID, ia.override.Pinned, stats)
 		finalScore := avgTier + boost
 
@@ -174,13 +188,15 @@ func matchSingleAppTerm(ia indexedApp, term string) (float64, string, []model.Te
 		return tierPrefixName, "name", []model.TextRange{{Start: 0, End: utf8.RuneCountInString(term)}}
 	}
 	// 3. Alias exact or prefix match
+	aliasPrefix := false
 	for _, al := range ia.aliasesLower {
 		if al == term {
 			return tierAliasExact, "alias", nil
 		}
-		if strings.HasPrefix(al, term) {
-			return tierAliasPrefix, "alias", nil
-		}
+		aliasPrefix = aliasPrefix || strings.HasPrefix(al, term)
+	}
+	if aliasPrefix {
+		return tierAliasPrefix, "alias", nil
 	}
 	// 4. Display name substring match
 	if idx := strings.Index(ia.nameLower, term); idx >= 0 {

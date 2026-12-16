@@ -19,6 +19,7 @@ import (
 const DefaultPipe = "\\\\.\\pipe\\seekfs-service"
 
 type request struct {
+	MenuOrder       string `json:"menu_order,omitempty"`
 	MenuStandby     bool   `json:"menu_standby,omitempty"`
 	MenuResume      bool   `json:"menu_resume,omitempty"`
 	MenuIdle        bool   `json:"menu_idle,omitempty"`
@@ -65,6 +66,7 @@ type volumeState struct {
 	Entries                  int64
 }
 type response struct {
+	MenuOrder                            string           `json:"menu_order,omitempty"`
 	MenuWriting                          bool             `json:"menu_writing,omitempty"`
 	MenuStandby                          bool             `json:"menu_standby,omitempty"`
 	MenuBusy                             bool             `json:"menu_busy,omitempty"`

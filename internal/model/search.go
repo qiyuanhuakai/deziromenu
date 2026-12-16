@@ -25,6 +25,20 @@ const (
 	SortSizeAsc      SortOrder = "size_asc"
 )
 
+func (s SortOrder) IsValid() bool {
+	switch s {
+	case SortRelevance, SortNameAsc, SortNameDesc, SortModifiedDesc, SortModifiedAsc, SortSizeDesc, SortSizeAsc:
+		return true
+	}
+	return false
+}
+
+// ValidFor rejects metadata ordering on application entries, which have
+// neither a file size nor a modification timestamp.
+func (s SortOrder) ValidFor(scope SearchScope) bool {
+	return s.IsValid() && (scope != ScopeApps || s == SortRelevance || s == SortNameAsc || s == SortNameDesc)
+}
+
 // SearchItemKind distinguishes result object kinds.
 type SearchItemKind string
 
@@ -134,8 +148,10 @@ type QueryAST struct {
 }
 
 // IsEmpty reports whether the query has neither text terms/phrases nor filters.
-func (q QueryAST) IsEmpty() bool {
-	return len(q.Terms) == 0 && len(q.Phrases) == 0 && len(q.OrGroups) == 0 && q.Filters.IsEmpty()
+func (q QueryAST) IsEmpty() bool { return !q.HasText() && q.Filters.IsEmpty() }
+
+func (q QueryAST) HasText() bool {
+	return len(q.Terms)+len(q.Phrases)+len(q.OrGroups) > 0
 }
 
 // CountKind distinguishes exact, estimated, and unknown match counts (Spec §12.3).

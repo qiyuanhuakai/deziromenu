@@ -2,6 +2,7 @@ commands.md
 mcp.md
 selector.md
 file-integrations.md
+preview-licenses.md
 quicklinks.md
 snippets.md
 plugin-sdk/README.md
@@ -18,3 +19,7 @@ plugin-sdk/examples/text-preview/plugin.toml
 plugin-sdk/examples/text-preview/main.lua
 plugin-sdk/examples/git-version/plugin.toml
 plugin-sdk/examples/git-version/main.lua
+plugin-sdk/examples/calculator/plugin.toml
+plugin-sdk/examples/calculator/main.lua
+plugin-sdk/examples/calculator/modules/expression.lua
+plugin-sdk/examples/calculator/modules/units.lua

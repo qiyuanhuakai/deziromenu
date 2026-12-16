@@ -65,6 +65,7 @@ func (c *Core) loadExtensionsLocked() {
 	}
 	c.extensions = extension.Open(state, capfs.PrivatePaths(c.opts.Paths), c.workers)
 	c.vm.Extensions = c.extensions.Snapshot()
+	c.vm.FilterBar = c.vm.Extensions.FilterBar()
 }
 func (c *Core) cancelExtensionLocked() {
 	c.extSeq++
@@ -146,6 +147,7 @@ func (c *Core) finishExtensionLocked(r *extensionReply, err error) bool {
 			}
 		}
 		c.vm.Extensions = fresh
+		c.vm.FilterBar = fresh.FilterBar()
 		c.rebuildCommandsLocked()
 		if c.vm.Surface == model.SurfaceSearch && !c.panelHidden && c.vm.RawQuery != "" {
 			c.recomputeQueryLocked()
@@ -284,6 +286,11 @@ func (c *Core) extensionActionLocked(a ExtensionAction) error {
 		}
 		c.showExtensionLocked(&ExtensionSheet{Page: "manage", Plugin: i, parent: parent})
 		return nil
+	}
+	if a.Op == "inspect_builtin" && s == nil && a.Sheet == "" && c.vm.ActiveView == ViewSettings && c.vm.Modal == ModalNone {
+		c.showExtensionLocked(&ExtensionSheet{Page: "builtins"})
+		s = c.vm.ExtensionSheet
+		a.Sheet = s.ID
 	}
 	if s == nil || c.vm.Modal != ModalExtensions || a.Sheet == "" {
 		return command.ErrDenied
@@ -451,7 +458,11 @@ func (c *Core) extensionActionLocked(a ExtensionAction) error {
 			}
 			ch.Shortcut.ID = s.Descriptor.ID
 			combo := extension.NormalizeCombo(ch.Shortcut.Combo)
-			for _, key := range []model.HotkeyBinding{c.vm.SearchHotkey, c.vm.LaunchpadHotkey} {
+			keys := []model.HotkeyBinding{c.vm.SearchHotkey, c.vm.LaunchpadHotkey}
+			if c.vm.TaskbarResident && !c.config.Startup.DisableFloatingHotkey {
+				keys = append(keys, c.config.Startup.FloatingHotkey)
+			}
+			for _, key := range keys {
 				if combo != "" && key.Trigger == model.HotkeyTriggerCombo && combo == extension.NormalizeCombo(key.Combo) {
 					n := *s
 					n.Error = "HOTKEY_CONFLICT"

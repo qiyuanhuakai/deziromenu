@@ -48,6 +48,34 @@ type libraryReply struct {
 func (c *Core) loadLibraryLocked() {
 	c.vm.Library, _ = library.Load(c.opts.Paths.StateDir)
 }
+func (c *Core) addExamplesLocked() bool {
+	if !c.opts.SeedExamples || c.opts.ElevatedHost || c.vm.LibraryBusy || c.vm.Library == nil || c.vm.Library.ReadOnly {
+		return false
+	}
+	c.opts.SeedExamples = false
+	var reserved []string
+	for _, i := range c.vm.Extensions.Items {
+		for _, d := range i.Manifest.All() {
+			reserved = append(reserved, d.Aliases...)
+		}
+	}
+	loc := c.vm.ActiveLocale
+	title := func(key string) string { return i18n.T(loc, key) }
+	group := title("guide.examples")
+	text := title("guide.sampleText")
+	entries := []library.Mutation{
+		{Entry: library.Entry{Kind: library.Quicklink, Title: title("guide.nameLink"), Group: group, Enabled: true, Aliases: []string{"wiki"}, Template: "https://en.wikipedia.org/w/index.php?search={query}"}},
+		{Entry: library.Entry{Kind: library.Snippet, Title: title("guide.nameSnippet"), Group: group, Enabled: true, Aliases: []string{"hi"}}, Body: &text},
+		{Entry: library.Entry{Kind: library.Favorite, Title: title("nav.diagnostics"), Group: group, Enabled: true, Aliases: []string{"diag"}, Target: "core.diagnostics", Identity: "1"}},
+	}
+	next, err := c.vm.Library.AddExamples(context.Background(), c.opts.Paths.StateDir, entries, reserved)
+	if err != nil || next == c.vm.Library {
+		return false
+	}
+	c.vm.Library = next
+	return true
+}
+
 func (c *Core) libraryCommands() []command.Descriptor {
 	var out []command.Descriptor
 	if c.vm.Library == nil {
@@ -154,7 +182,10 @@ func (c *Core) restorePresetLocked(e library.Entry) error {
 	vm.Surface, vm.ActiveView, vm.Modal = model.SurfaceSearch, ViewLauncher, ModalNone
 	vm.LibrarySheet = nil
 	vm.Scope, vm.ScopeSubtitle = p.Scope, c.scopeSubtitleLocked(p.Scope)
-	vm.FilterChips, vm.Sort, vm.RawQuery = p.Filters, p.Sort, p.Query
+	vm.FilterChips, vm.Sort, vm.RawQuery = sanitizeFilterChips(model.QueryFilters{}, p.Filters, p.Scope), p.Sort, p.Query
+	if !vm.Sort.ValidFor(p.Scope) {
+		vm.Sort = model.SortRelevance
+	}
 	vm.IncludePathMatch, vm.EnableFuzzy = p.IncludePath, p.Fuzzy
 	c.setDirectoryLocked(p.Directory)
 	c.userMovedSelect = false

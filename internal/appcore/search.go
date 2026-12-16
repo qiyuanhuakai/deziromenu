@@ -41,6 +41,9 @@ func (c *Core) setScopeLocked(scope model.SearchScope) {
 		c.setDirectoryLocked("")
 	}
 	c.vm.Scope = scope
+	if !c.vm.Sort.ValidFor(scope) {
+		c.vm.Sort = model.SortRelevance
+	}
 	c.vm.ScopeSubtitle = c.scopeSubtitleLocked(scope)
 	c.vm.FilterChips = sanitizeFilterChips(c.vm.FilterChips, c.vm.FilterChips, scope)
 	c.userMovedSelect = false
@@ -156,6 +159,8 @@ func (c *Core) cycleScopeLocked(delta int) {
 }
 
 func (c *Core) clearIncompatibleFiltersLocked() {
+	c.vm.RawQuery = query.WithoutIncompatible(c.vm.RawQuery, c.vm.Scope)
+	c.userMovedSelect = false
 	switch c.vm.Scope {
 	case model.ScopeApps:
 		c.vm.FilterChips = model.QueryFilters{}
@@ -234,6 +239,7 @@ func (c *Core) recomputeQueryLocked() {
 		c.vm.SelectedResultID = ""
 	}
 	c.vm.EffectiveFilters = model.QueryFilters{}
+	c.vm.ParsedQuery = model.QueryAST{}
 	c.vm.ScopeIncompatible = nil
 
 	queryText, handled := c.searchCommandsLocked()
@@ -275,7 +281,7 @@ func (c *Core) recomputeQueryLocked() {
 	c.vm.EffectiveFilters = merged.Filters
 	c.vm.ScopeIncompatible = incompatible
 
-	if c.vm.Directory != "" && wasEmpty {
+	if c.vm.Directory != "" && wasEmpty || c.vm.Scope == model.ScopeContent && !merged.HasText() && !merged.Filters.IsEmpty() {
 		c.vm.IsEmptyInput = false
 		c.vm.SelectedResultID = ""
 		return
@@ -373,6 +379,13 @@ func (c *Core) recomputeQueryLocked() {
 }
 
 func (c *Core) runLocalAppSearchLocked() {
+	// Applications do not participate in file-only filters. This also
+	// applies to asynchronous application refreshes during a search.
+	if c.vm.QueryError != nil || c.vm.Scope == model.ScopeAll && !c.vm.ParsedQuery.Filters.IsEmpty() {
+		c.vm.AppResults = nil
+		c.vm.AppResultsTotal = 0
+		return
+	}
 	histSnap := c.history.Snapshot(c.catalog.HiddenAppIDs())
 	allApps := c.catalog.SearchApps(c.vm.ParsedQuery, histSnap.RankingStats, c.vm.Sort)
 	c.vm.AppResultsTotal = len(allApps)
@@ -590,7 +603,7 @@ func (c *Core) handleSearchBatchEventLocked(ev internalEvent) {
 	c.vm.Coverage = batch.Coverage
 	c.vm.ResultCount = batch.Count
 
-	// Spec QRY-005: Partial completion MUST NOT expose ordinary pagination next_cursor.
+	// A partial batch is not a stable basis for appending another page.
 	if batch.Completion == model.CompletionPartial {
 		c.nextCursor = ""
 		c.vm.HasMore = false

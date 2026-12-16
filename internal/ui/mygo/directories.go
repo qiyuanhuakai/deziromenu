@@ -9,6 +9,28 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 )
 
+// The picker changes only this search. Adding an index source still needs
+// separate confirmation, even when the selected folder is not covered.
+func (l *LauncherUI) chooseSearchDirectory(loc i18n.Localizer) {
+	l.pickDirectory(loc.T("dir.pick"), func(path string) {
+		l.applySearchDirectory(path)
+	})
+}
+
+func (l *LauncherUI) applySearchDirectory(path string) {
+	vm := l.vm.Peek()
+	if !l.visible.Load() || vm == nil || vm.ActiveView != appcore.ViewLauncher ||
+		vm.Surface != model.SurfaceSearch || vm.Modal != appcore.ModalNone || vm.CommandMode {
+		return
+	}
+	l.core.Dispatch(appcore.Action{Type: appcore.ActionSearchDirectory, Scope: vm.Scope, Query: l.queryText.Peek(), NativeRoot: path})
+	l.searchBrowsing = false
+	l.focusSearch.Set(true)
+	if l.searchInput != nil {
+		l.searchInput.Focus()
+	}
+}
+
 func (l *LauncherUI) directoryChip(c *ui.Context, uk uikit.Kit, loc i18n.Localizer, vm *appcore.ViewModel) {
 	if vm.Directory == "" {
 		return
@@ -29,7 +51,7 @@ func (l *LauncherUI) directoryChip(c *ui.Context, uk uikit.Kit, loc i18n.Localiz
 			})
 		}
 		uk.IconButton(c, "hide", loc.T("dir.clear"), false, false).Key("dir-clear").OnClick(func() {
-			l.core.Dispatch(appcore.Action{Type: appcore.ActionSearchDirectory, Scope: vm.Scope, Query: vm.RawQuery})
+			l.applySearchDirectory("")
 		})
 	})
 }

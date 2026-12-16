@@ -67,6 +67,18 @@ func TestDeziroMenuService(t *testing.T) {
 				parent = int32(i%(n/100) + 1)
 			}
 			name := fmt.Sprintf("app_file_%07d_project_%02d.txt", i, i%130)
+			// Make the default stream overflow with long names before the
+			// exact match, followed by enough multi-dot names to hide the stem.
+			switch {
+			case i == n-2:
+				name = "Documents"
+			case i == n-3:
+				name = "Documents.pdf"
+			case i >= n-110 && i < n-3:
+				name = fmt.Sprintf("Documents.%07d.old.pdf", i)
+			case i >= n-220 && i < n-110:
+				name = fmt.Sprintf("--C--Users--Documents--work--%07d", i)
+			}
 			item := CompactRecord{Size: int64(i + 1), ModUnix: 1700000000000000000 + int64(i)*1000000, FRN: uint64(i + 1), ParentFRN: uint64(parent + 1), Parent: parent, Name: name}
 			if parent == 0 {
 				item.Name = fmt.Sprintf("group_%07d", i)
@@ -130,6 +142,7 @@ func TestDeziroMenuService(t *testing.T) {
 			}
 		}
 	}
+	check("validated ranks")
 	query := func() {
 		t.Helper()
 		var buf bytes.Buffer
@@ -140,6 +153,131 @@ func TestDeziroMenuService(t *testing.T) {
 		}
 	}
 	query()
+	check("initial query")
+	if idx.accentBuilt {
+		t.Fatal("first query traversed the full index to build an accent lookup")
+	}
+	// Use the real compact/mapped service and the launcher's first-window
+	// request sizes. No disk enumeration, journal or privileged session.
+	for _, tc := range []struct {
+		term, first string
+		count       int
+	}{
+		{"documents", "--C--Users--Documents--work--", 64},
+		{`^"documents"`, "Documents", 64},
+		{`^^"documents."`, "Documents.pdf", 1},
+		{"documnts", "", 0},
+		{`^"project"`, "", 0},
+		{"project", "app_file_", 64},
+		{`^"app"`, "app_file_", 64},
+	} {
+		before := time.Now()
+		var buf bytes.Buffer
+		s.serviceCommandSearch(&buf, serviceCapabilities{ReadOnly: true}, servicePrincipal{}, &serviceRequest{Query: tc.term, Under: idx.Roots[0], Limit: 64})
+		var r serviceResponse
+		if err := json.Unmarshal(buf.Bytes(), &r); err != nil || !r.OK || len(r.Rows) != tc.count || tc.count > 0 && !strings.HasPrefix(filepath.Base(r.Rows[0].Path), tc.first) {
+			t.Fatalf("name probe %q rows=%d, expected %d starting with %q (service error %s)", tc.term, len(r.Rows), tc.count, tc.first, r.Message)
+		}
+		t.Logf("name probe %q rows=%d wall=%v source=%s", tc.term, len(r.Rows), time.Since(before).Round(time.Microsecond), r.Source)
+		if strings.HasPrefix(tc.term, "^") && r.Source != "menu-name-prefix" {
+			t.Errorf("did not use name order for %s", tc.term)
+		}
+		if tc.term == "project" && n >= 1000000 && r.Source != "menu-name-window" {
+			t.Errorf("common query did not stop early: %s", r.Source)
+		}
+		if n >= 1000000 {
+			check("after " + tc.term)
+		}
+	}
+	// The first two matching rows are hidden by pending journal changes.
+	// Validate the limit *after* the metadata, tombstone and shadow checks.
+	first := n/100 + 7
+	for _, term := range []string{`^"app"`, "project"} {
+		q, err := parseQuery(queryOptions{Query: fmt.Sprintf("%s size:>%d", term, first), Limit: 3, Trace: &searchTrace{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		q.Limit = 3 // Installed by searchCompactWithCacheHidden after parsing.
+		plan := menuPrefixPlan(volumes, q, false)
+		if term == "project" {
+			plan = volumes[0].menuNamePage(func(parsedQuery) ([]int, bool) {
+				t.Fatal("dense name query fell back")
+				return nil, false
+			})
+		}
+		if plan == nil {
+			t.Fatal("no candidate plan", term)
+		}
+		ids, ok := plan(q)
+		if !ok || len(ids) != 3 || !strings.HasPrefix(idx.compactLowerNameAt(ids[0]), fmt.Sprintf("app_file_%07d", first)) {
+			t.Fatalf("%q did not honor the size filter: ids %v", term, ids)
+		}
+		q.hidden = hiddenBaseIDs{tombstone: []int32{int32(ids[0])}, shadowed: []int32{int32(ids[1])}}
+		next, ok := plan(q)
+		if !ok || len(next) != 3 || next[0] != ids[2] {
+			t.Fatalf("%q hidden base rows consumed limit: %v -> %v", term, ids, next)
+		}
+	}
+	for _, column := range []string{"size", "modified"} {
+		var buf bytes.Buffer
+		var before, after runtime.MemStats
+		req := &serviceRequest{Query: "project sort:" + column, Under: idx.Roots[0], Limit: 64}
+		runtime.ReadMemStats(&before)
+		start := time.Now()
+		s.serviceCommandSearch(&buf, serviceCapabilities{ReadOnly: true}, servicePrincipal{}, req)
+		runtime.ReadMemStats(&after)
+		var r serviceResponse
+		if err := json.Unmarshal(buf.Bytes(), &r); err != nil || !r.OK || len(r.Rows) != req.Limit {
+			t.Fatalf("ordered page %s: rows=%d error=%v %s", column, len(r.Rows), err, r.Message)
+		}
+		for j, row := range r.Rows {
+			want := n/100 + 1 + j
+			if column == "modified" {
+				want = n-1
+				if j > 0 {
+					want = n-220-j
+				}
+			}
+			if !strings.HasPrefix(filepath.Base(row.Path), fmt.Sprintf("app_file_%07d", want)) {
+				t.Fatalf("order %s: got %s, want %d", column, row.Path, want)
+			}
+		}
+		allocated := after.TotalAlloc - before.TotalAlloc
+		t.Logf("metadata order=%s source=%s allocated=%d B elapsed=%v", column, r.Source, allocated, time.Since(start))
+		if n >= 1000000 && allocated >= uint64(n)*4 {
+			t.Errorf("ordered page copied an index-sized table: %d bytes", allocated)
+		}
+	}
+	for _, order := range []string{"name_desc", "modified_asc", "size_desc"} {
+		want := n - 1
+		if order == "modified_asc" {
+			want = n/100 + 1
+		}
+		req := serviceRequest{Query: "project", Under: idx.Roots[0], Limit: 11, MenuOrder: order}
+		for page := 0; page < 2; page++ {
+			var buf bytes.Buffer
+			s.serviceCommandSearch(&buf, serviceCapabilities{ReadOnly: true}, servicePrincipal{}, &req)
+			var r serviceResponse
+			if err := json.Unmarshal(buf.Bytes(), &r); err != nil || !r.OK || r.MenuOrder != order || len(r.Rows) != req.Limit || r.NextCursor == "" {
+				t.Fatalf("reverse order %s page %d: order=%q rows=%d error=%v %s", order, page, r.MenuOrder, len(r.Rows), err, r.Message)
+			}
+			for _, row := range r.Rows {
+				if !strings.HasPrefix(filepath.Base(row.Path), fmt.Sprintf("app_file_%07d", want)) {
+					t.Fatalf("order %s page %d: got %s, want %d", order, page, row.Path, want)
+				}
+				if order == "modified_asc" {
+					want++
+				} else {
+					want--
+					if want == n-2 {
+						want = n - 221
+					}
+				}
+			}
+			req.Cursor = r.NextCursor
+		}
+	}
+	check("ranked queries")
 	if os.Getenv("DEZIROMENU_TEST_FOLD") == "1" {
 		vol := volumes[0]
 		d := newOverlaySegment()
@@ -985,5 +1123,47 @@ func TestDeziroMenuActiveSearchSnapshot(t *testing.T) {
 	}
 	if d, ok := new(goSearchService).menuVolumeInfo(vol); !ok || d.State != "ready" || d.Checkpoint != 128 {
 		t.Fatal("missing live progress", d)
+	}
+}
+
+func TestDeziroMenuLiteralNames(t *testing.T) {
+	if !menuPrivate {
+		t.Skip("private launch service only")
+	}
+	for _, tc := range []struct {
+		query, term string
+		anchored    bool
+	}{
+		{`"^name"`, "^name", false},
+		{`"a[b]c"`, "a[b]c", false},
+		{`"cost$"`, "cost$", false},
+		{`^"年度 报告"`, "年度 报告", true},
+		{`^^"report."`, "report.", true},
+		{`"content:words"`, "content:words", false},
+		{"go", "go", false},
+		{".pdf", ".pdf", false},
+	} {
+		q, err := parseQuery(queryOptions{Query: tc.query, Under: `C:\fixtures`, Limit: 25})
+		if err != nil || len(q.Terms) != 1 || q.Terms[0] != tc.term || len(q.Exts) != 0 || len(q.Prefixes) > 0 != tc.anchored || len(q.Content) != 0 {
+			t.Errorf("literal %q -> %v prefix=%v ext=%v err=%v", tc.query, q.Terms, q.Prefixes, q.Exts, err)
+		}
+	}
+	q, err := parseQuery(queryOptions{Query: `^^"report."`, Under: `C:\fixtures`, Limit: 25})
+	if err != nil || !q.menuStem || !matchNameAnchors("report.pdf", nil, q) || matchNameAnchors("report.old.pdf", nil, q) {
+		t.Error("invalid stem query", err)
+	}
+	if !containsFoldASCII("İST.txt", "ist.txt") || !containsFoldASCII("glyph-Ⱥ.md", "glyph-ⱥ.md") {
+		t.Error("candidate validation lost a Unicode match")
+	}
+}
+
+func TestDeziroMenuNoUnindexedFallback(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "unindexed-match.txt"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	req := &serviceRequest{Under: root, Query: "unindexed-match", Limit: 8}
+	if resp, ok := serviceOnDemandFolderResponse(new(goSearchService), req); ok {
+		t.Fatalf("private search started a directory walk on a miss: %s (%d hits)", resp.Source, len(resp.Rows))
 	}
 }

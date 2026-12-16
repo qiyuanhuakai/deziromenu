@@ -313,16 +313,169 @@ func TestViewerTextInputAndIME(t *testing.T) {
 	}
 }
 
-func TestViewerPagesPreserveUnicodeAndLogicalLines(t *testing.T) {
+func TestViewerVirtualRowsPreserveUnicodeAndLogicalLines(t *testing.T) {
 	text := strings.Repeat("一", 8000) + "\r\nsecond\n" + strings.Repeat("third\r", 100)
-	pages := previewPages(text, true)
-	for _, page := range pages {
-		if !utf8.ValidString(page) || len(page) > 4110 {
-			t.Fatal("invalid or oversize text page", len(page))
+	want := strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
+	for _, rich := range []bool{true, false} {
+		rows := documentRows(text, rich)
+		var value strings.Builder
+		line := 1
+		for _, r := range rows {
+			if !utf8.ValidString(r.body) || len(r.body) > 4096 || r.at != value.Len() || r.line != line || r.continuation != (r.at != 0 && want[r.at-1] != '\n') {
+				t.Fatal("invalid block", r.at, r.line, r.continuation)
+			}
+			value.WriteString(r.body)
+			line += strings.Count(r.body, "\n")
+		}
+		if value.String() != want || line != 103 {
+			t.Fatal("lost text", line)
 		}
 	}
-	view := strings.Join(pages, "")
-	if !strings.HasPrefix(view, "1   "+strings.Repeat("一", 8000)+"\n2   second\n") || !strings.HasSuffix(view, "102   third\n") {
-		t.Fatal("line numbers did not match logical lines")
+}
+
+func virtualPreviewFixture(t *testing.T, d *worker.Preview) *ui.Tester {
+	t.Helper()
+	v := &appcore.PreviewPanel{Target: "fixture", Path: d.Name, Native: true, Item: model.SearchItem{Kind: model.ItemKindFile, DisplayName: d.Name}, Data: d}
+	l := &LauncherUI{previewSig: ui.NewSignal(v), vm: ui.NewSignal(&appcore.ViewModel{Preview: v})}
+	uk, _, mat := BuildDeziroKit(DefaultAppearancePrefs(), false)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		uk.Apply(c)
+		l.previewViewer(c, uk, mat, DeriveSemanticColors(mat.Dark, c.Theme()), i18n.New(model.LangZhCN, ""))
+	}, 920, 640)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+	return tt
+}
+
+func TestVirtualPreviewScrollResizeAndModeSwitch(t *testing.T) {
+	src := "# 标题\n\n**强调**\n\n" + strings.Repeat("中文 文档 text line\n\n", 9000) + "# 末尾"
+	tt := virtualPreviewFixture(t, &worker.Preview{Kind: "text", Text: src, Name: "notes.md"})
+	step := func() {
+		for range 4 {
+			tt.Frame()
+		}
+	}
+	step()
+	if len(tt.Texts()) > 450 || !tt.HasText("标题") || tt.HasText("末尾") {
+		t.Fatalf("unexpected initial viewport %d: %v", len(tt.Texts()), tt.Texts()[:min(10, len(tt.Texts()))])
+	}
+	tt.Scroll(ui.Point{X: 360, Y: 330}, 0, 700)
+	step()
+	if tt.HasText("标题") {
+		t.Fatal("mouse wheel did not move")
+	}
+	tt.KeyPress(0, ui.KeyEnd)
+	step()
+	if !tt.HasText("末尾") || len(tt.Texts()) > 450 {
+		t.Fatal("unable to scroll to last row", len(tt.Texts()))
+	}
+	if err := tt.Click("源码"); err != nil {
+		t.Fatal(err)
+	}
+	step()
+	if !tt.HasText("# 标题") {
+		t.Fatalf("source missing: %v", tt.Texts()[:min(19, len(tt.Texts()))])
+	}
+	tt.Resize(522, 406)
+	step()
+	top, _ := tt.Find("# 标题")
+	for range 2 {
+		tt.KeyPress(0, ui.KeyPageDown)
+		step()
+	}
+	if r, ok := tt.Find("# 标题"); ok && r == top {
+		t.Fatal("did not scroll source", top, r)
+	}
+	tt.KeyPress(0, ui.KeyHome)
+	step()
+	if !tt.HasText("# 标题") {
+		t.Fatal("failed to return to start")
+	}
+	if err := tt.Click("渲染"); err != nil {
+		t.Fatal(err)
+	}
+	step()
+	if tt.HasText("标题") {
+		t.Fatal("rendered scroll state lost")
+	}
+	tt.KeyPress(0, ui.KeyEnd)
+	step()
+	if !tt.HasText("末尾") {
+		t.Fatal("could not scroll after switching back")
+	}
+}
+func TestVirtualCodeBlockCopiesAllRows(t *testing.T) {
+	for _, marker := range []string{"````", "~~~"} {
+		body := "package main\n\n" + strings.Repeat("// long function with Unicode 输入\n", 180) + "// end-marker\n"
+		tt := virtualPreviewFixture(t, &worker.Preview{Kind: "text", Text: "# heading\n\n" + marker + "go\n" + body + marker + "\n\nafter code", Name: "notes.md"})
+		for range 4 {
+			tt.Frame()
+		}
+		if tt.HasText("// end-marker") {
+			t.Fatal("entire block materialized")
+		}
+		if err := tt.Click("复制整段代码"); err != nil {
+			t.Fatal(err)
+		}
+		if got := tt.Clipboard(); strings.TrimSuffix(got, "\n") != strings.TrimSuffix(body, "\n") {
+			t.Fatalf("copy returned %d bytes of %d", len(got), len(body))
+		}
+		tt.KeyPress(0, ui.KeyEnd)
+		for range 4 {
+			tt.Frame()
+		}
+		// A focused first row can remain mounted, but must be offscreen.
+		tail, ok := tt.Find("after code")
+		header, held := tt.Find("复制整段代码")
+		if !ok || tail.Y < 0 || tail.Y+tail.H > 640 || held && header.Y+header.H > 0 || tt.HasText("Copy") {
+			t.Fatalf("end of code block: tail=%v present=%t header=%v held=%t", tail, ok, header, held)
+		}
+		buttons := 0
+		for _, node := range tt.Access().Nodes {
+			if node.Role == ui.RoleButton && node.Label == "复制整段代码" {
+				buttons++
+			}
+		}
+		if buttons > 1 {
+			t.Fatal("closing fragment exposed a separate copy action")
+		}
+	}
+}
+func TestVirtualCodeBlockWithoutClosingMarker(t *testing.T) {
+	src := "~~~go\n" + strings.Repeat("var counter int\n", 90)
+	tt := virtualPreviewFixture(t, &worker.Preview{Kind: "text", Text: src, Name: "partial.md", Truncated: true})
+	for range 4 {
+		tt.Frame()
+	}
+	if tt.HasText("复制整段代码") || tt.HasText("Copy") {
+		t.Fatal("incomplete code advertised a full copy")
+	}
+}
+
+func TestVirtualSVGSwitch(t *testing.T) {
+	src := `<svg><rect width="1"/></svg>`
+	for _, valid := range []bool{true, false} {
+		d := &worker.Preview{Kind: "text", Text: src, Name: "test.svg"}
+		if valid {
+			d.Image = []byte{240, 20, 10, 255}
+			d.Width = 1
+			d.Height = 1
+			d.OriginalWidth = 1
+			d.OriginalHeight = 1
+		}
+		tt := virtualPreviewFixture(t, d)
+		if tt.HasText(src) == valid {
+			t.Fatalf("initial mode for %t", valid)
+		}
+		for _, mode := range []string{"源码", "渲染", "源码"} {
+			if err := tt.Click(mode); err != nil {
+				t.Fatal(err)
+			}
+			tt.Frame()
+			if tt.HasText(src) != (mode == "源码") {
+				t.Fatal(mode, "wrong content")
+			}
+		}
 	}
 }

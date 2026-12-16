@@ -4,8 +4,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -67,6 +69,15 @@ func main() {
 	check(os.WriteFile(filepath.Join(sub, "probevar-中文.txt"), []byte("原生预览\nSecond line"), 0600))
 	check(os.WriteFile(filepath.Join(sub, "probevar-image.png"), mygoui.AppIconPNG(), 0600))
 
+	fixtures := map[string]string{
+		"md":  "# 预览工作台\n\n**Markdown** · 公式与代码\n\n- 本地预览\n- 列表与表格\n\n| 文件 | 状态 |\n| --- | --- |\n| 文档 | 正常 |\n\n```go\nfunc main() { println(42) }\n```\n\n" + strings.Repeat("下一行 · 本地正文\n\n", 9500),
+		"typ": "#let project = \"DeziroMenu\"\n= #project\n\n*排版预览* · 简单公式\n\n$ frac(1, 2) + sqrt(x^2 + y^2) $\n\n#table(columns: 2, [编号], [名称], [1], [中文示例])\n",
+		"svg": `<svg viewBox="0 0 200 160" xmlns="http://www.w3.org/2000/svg"><rect width="200" height="160" fill="#153764" rx="20"/><circle cx="100" cy="80" r="52" fill="#58c8dc"/><path fill="#dfecff" d="M 80 44 L 140 80 L 80 116 Z"/></svg>`,
+	}
+	for ext, body := range fixtures {
+		check(os.WriteFile(filepath.Join(sub, "renderprobe."+ext), []byte(body), 0600))
+	}
+
 	portable := filepath.Join(base, "data")
 	paths, e := persistence.ResolvePaths(persistence.PathOptions{PortableDir: portable})
 	check(e)
@@ -119,6 +130,7 @@ func main() {
 	c, e := appcore.New(appcore.CoreOptions{Paths: paths, Desktop: desk, Engine: engine, WorkerPath: exe(bin, "deziromenu-worker"), DisableSystemRecents: true, ElevatedHost: worker.ElevatedHost()})
 	check(e)
 	defer c.Close()
+	native.SetControlLanguage(c.Snapshot().ActiveLocale)
 	view := mygoui.NewLauncherUI(c, mygoui.HostHooks{})
 	defer view.Close()
 	result := make(chan any, 1)
@@ -144,6 +156,36 @@ func main() {
 	}
 }
 
+// Detect a pair of full-width accent borders on the synthetic selected
+// rows. The number of filter rows can vary by font, locale and platform.
+// Use content coordinates, since Windows scales the drag point by DPI.
+func selectionY(data []byte) int32 {
+	img, e := png.Decode(bytes.NewReader(data))
+	check(e)
+	w, h := img.Bounds().Dx(), img.Bounds().Dy()
+	last := -1
+	for y := h / 3; y < h*4/5; y++ {
+		hits := 0
+		for i := 1; i < 20; i++ {
+			r, _, b, _ := img.At(w*i/20, y).RGBA()
+			if b > r+64*257 {
+				hits++
+			}
+		}
+		if hits < 16 {
+			continue
+		}
+		if last >= 0 {
+			dy := (y - last) * 640 / h
+			if dy >= 35 && dy <= 96 {
+				return int32((last + y) * 320 / h)
+			}
+		}
+		last = y
+	}
+	panic("no selected rows in workflow capture")
+}
+
 func exercise(ctx context.Context, c *appcore.Core, view *mygoui.LauncherUI, w *mygo.Window, sub, out string) {
 	do := func(a appcore.Action) { check(c.DispatchSync(a)) }
 	wait := func(step string, ready func(appcore.ViewModel) bool) appcore.ViewModel {
@@ -159,7 +201,7 @@ func exercise(ctx context.Context, c *appcore.Core, view *mygoui.LauncherUI, w *
 			time.Sleep(25 * time.Millisecond)
 		}
 	}
-	capture := func(name string) {
+	capture := func(name string) []byte {
 		time.Sleep(300 * time.Millisecond)
 		data, e := w.CapturePage()
 		check(e)
@@ -168,6 +210,7 @@ func exercise(ctx context.Context, c *appcore.Core, view *mygoui.LauncherUI, w *
 		// which has a different UID than the unprivileged GTK process.
 		check(os.WriteFile(filepath.Join(out, name+".png"), data, 0644))
 		fmt.Println("PASS", name)
+		return data
 	}
 	do(appcore.Action{Type: appcore.ActionOpenSearch})
 	wait("index ready", func(v appcore.ViewModel) bool {
@@ -190,18 +233,19 @@ func exercise(ctx context.Context, c *appcore.Core, view *mygoui.LauncherUI, w *
 	if os.Getenv("DEZIROMENU_SMOKE_NO_CLIPBOARD") != "1" && (hostedWindows() || seat) {
 		xs := vm.TransferItems("")
 		do(appcore.Action{Type: appcore.ActionFileTransfer, ItemAction: model.ActionCopyFiles})
-		capture("23-files")
+		selection := capture("23-files")
 		self, e := os.Executable()
 		check(e)
 		cmd := exec.CommandContext(ctx, exe(filepath.Dir(self), "transfer"), "read", xs[0].NativePath, xs[1].NativePath)
 		cmd.Stderr, cmd.Stdout = os.Stderr, os.Stdout
 		check(cmd.Run())
 		if os.Getenv("DEZIROMENU_SMOKE_DRAG") == "1" {
+			rowY := selectionY(selection)
 			for _, op := range []string{"cancel", "accept"} {
 				handle := w.NativeHandle()
 				done := make(chan error, 1)
 				go func() {
-					done <- driveDrag(ctx, handle, op, exe(filepath.Dir(self), "transfer"), xs[0].NativePath, xs[1].NativePath)
+					done <- driveDrag(ctx, handle, rowY, op, exe(filepath.Dir(self), "transfer"), xs[0].NativePath, xs[1].NativePath)
 				}()
 				active := false
 			poll:
@@ -261,6 +305,32 @@ func exercise(ctx context.Context, c *appcore.Core, view *mygoui.LauncherUI, w *
 	mygo.App.WhenReady(func() { w.Show(); view.NotifyShown() })
 	wait("reopen", func(v appcore.ViewModel) bool { return v.PanelVisible && v.Preview == nil && v.FolderSheet == nil })
 	capture("27-reopen")
+
+	do(appcore.Action{Type: appcore.ActionSearchDirectory, NativeRoot: sub, Query: "renderprobe"})
+	vm = wait("render documents", func(v appcore.ViewModel) bool {
+		return v.DirectoryState == appcore.LocationReady && v.RawQuery == "renderprobe" && len(v.FlatResults) == 3
+	})
+	for _, it := range vm.FlatResults {
+		ext := filepath.Ext(it.NativePath)
+		do(appcore.Action{Type: appcore.ActionPreview, ResultID: it.ResultID, Enabled: true})
+		ready := wait(ext, func(v appcore.ViewModel) bool {
+			return v.Preview != nil && v.Preview.Target == it.ResultID && (v.Preview.Data != nil || v.Preview.Error != "")
+		})
+		doc := ready.Preview.Data
+		assert(doc != nil && doc.Kind == "text" && doc.Text != "", "no preview source "+ext+" "+ready.Preview.Error)
+		switch ext {
+		case ".md":
+			assert(strings.Contains(doc.Text, "预览工作台"), "markdown content")
+		case ".typ":
+			assert(strings.Contains(doc.Rendered, "# DeziroMenu") && len(doc.Formulas) == 1, "typst markup and formula")
+		case ".svg":
+			assert(len(doc.Image) > 0 && doc.Width > doc.Height, "svg drawing")
+		default:
+			panic("unexpected preview path")
+		}
+		capture("32-preview-" + ext[1:])
+		do(appcore.Action{Type: appcore.ActionPreview})
+	}
 
 	// Preview each template without opening a browser or reading the clipboard.
 	for i, tc := range []struct{ op, name, body, tpl, key, arg, want string }{

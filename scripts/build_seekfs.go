@@ -25,6 +25,9 @@ const (
 	modSum   = "h1:Q/o5+G0RhU7edqVQBnDUo7DYg5RERtg1PHzmMB887xw="
 )
 
+//go:embed seekfs_query.go.in
+var queryIntegration []byte
+
 //go:embed seekfs_walk.go.in
 var walkIntegration []byte
 
@@ -99,6 +102,7 @@ func prepareSource(dest, source string) error {
 	}
 	for name, hook := range map[string][]byte{
 		"deziromenu_content.go":      contentIntegration,
+		"deziromenu_query.go":        queryIntegration,
 		"deziromenu_walk.go":         walkIntegration,
 		"deziromenu_build.go":        buildIntegration,
 		"deziromenu_peak.go":         peakIntegration,
@@ -116,6 +120,40 @@ func prepareSource(dest, source string) error {
 		}
 	}
 	for file, edits := range map[string][][2]string{
+		// The launcher sends a parsed query. Desktop text must not gain
+		// shell filters merely because a service request has an Under root.
+		"postings.go": {
+			{"promotePathExtensionTerms(&pq)", "if !menuPrivate { promotePathExtensionTerms(&pq) }"},
+		},
+		"search.go": {
+			{"snapshot := newGlobalQuerySnapshot(volumes, opts.Trace)\n\tif matches, handled, err := searchServiceVolumesGlobalExtOnlySnapshot", "menuPlan := menuPrefixPlan(volumes, pq, countOnly)\n if menuPlan==nil && opts.menuOrder!=nil {menuPlan=opts.menuOrder.plan(volumes,pq)}\n if menuPlan == nil {\n snapshot := newGlobalQuerySnapshot(volumes, opts.Trace)\n if matches, handled, err := searchServiceVolumesGlobalExtOnlySnapshot"},
+			{"sort.SliceStable(merged, func(i, j int) bool {\n\t\t\treturn compareSearchAllEntries(merged[i], merged[j], pq) < 0\n\t\t})\n\t\t// When the base pass", "sort.SliceStable(merged, func(i, j int) bool {\n if m:=opts.menuOrder; m!=nil && m.used{return m.before(merged[i],merged[j])}\n return compareSearchAllEntries(merged[i], merged[j], pq) < 0\n })\n // When the base pass"},
+			{"if len(volumes) > 1 {", "}\n if len(volumes) > 1 {"},
+			{"matches, err := searchCompactWithCacheHidden(vol.index, baseOpts", "if menuPlan != nil { candidateFn = menuPlan } else if menuPrivate {candidateFn = vol.menuNamePage(candidateFn)}\n matches, err := searchCompactWithCacheHidden(vol.index, baseOpts"},
+		},
+		"search_compact.go": {
+			// The compact verifier prefers candidateFn and only uses the
+			// complete rank table on decline. Delay widening its mapped
+			// uint32 IDs to []int until the table will actually be read.
+			{"order := idx.CompactNameOrder\n\tif pq.SortColumn == \"size\" {", "order := idx.CompactNameOrder\n loadFallbackOrder := func() {\n if pq.SortColumn == \"size\" {"},
+			{"usedCandidates := false\n\tif candidateFn != nil {", "}\n usedCandidates := false\n if candidateFn != nil {"},
+			{"if !usedCandidates {\n\t\tpq.Trace.setSource(\"compact-name-order-scan\",", "if !usedCandidates {\n loadFallbackOrder()\n pq.Trace.setSource(\"compact-name-order-scan\","},
+		},
+		"search_overlay.go": {
+			// The launcher exposes unindexed browsing separately. Its ordinary
+			// and privileged queries must not start recursive disk walks just
+			// because a search was empty or an index has not opened yet.
+			{"func filesystemUnderFallbackSearch(opts queryOptions, countOnly bool) ([]Entry, bool, bool) {", "func filesystemUnderFallbackSearch(opts queryOptions, countOnly bool) ([]Entry, bool, bool) {\n if menuPrivate {return nil,false,true}"},
+		},
+		"types.go": {
+			{"type queryOptions struct {", "type queryOptions struct {\n menuOrder *menuOrder"},
+			{"type parsedQuery struct {", "type parsedQuery struct {\n menuStem bool"},
+		},
+		"query_parse.go": {
+			{"if !matchAnchored(cmpName, folded, term, pq, 1) {", "if !matchAnchored(cmpName, folded, term, pq, 1) || pq.menuStem && !menuStemMatches(cmpName, term) {"},
+			{"func containsFoldASCII(s, term string) bool {", "func containsFoldASCII(s, term string) bool {\n if menuPrivate && nameNeedsFold(s) {return strings.Contains(strings.ToLower(s),strings.ToLower(term))}"},
+			{"func applyQueryToken(pq *parsedQuery, raw string) error {", "func applyQueryToken(pq *parsedQuery, raw string) error {\n if menuPrivate && menuQuotedName(pq, raw) { return nil }"},
+		},
 		"content_inclusion.go": {
 			{"if contentSkipGlobMatch(pat, normPath) {", "if menuPrivate { if literal:=menuLiteralSegment(pat); literal!=\"\" {if menuContainsSegment(normPath,literal,nil){return true};continue} }\n if contentSkipGlobMatch(pat, normPath) {"},
 		},
@@ -247,12 +285,12 @@ func prepareSource(dest, source string) error {
 			{"type serviceVolumeIndex struct {", "type serviceVolumeIndex struct {\n menuCascades *menuCascadeBatch\n menuStarting, menuRepairing, menuRepairBlocked atomic.Bool\n menuPublish sync.Mutex"},
 			{`if info.State == "replaying" {`, `if info.State == "rebuilding" { return serviceHealthDegraded, "rebuilding volume "+info.Volume }; if info.State == "replaying" {`},
 			{"type overlayBaseIDSet struct {", "type overlayBaseIDSet struct {\n menuSorted []int32"},
-			{"type serviceResponse struct {", "type serviceResponse struct {\n MenuStandby bool `json:\"menu_standby,omitempty\"`\n MenuWriting bool `json:\"menu_writing,omitempty\"`\n MenuBusy bool `json:\"menu_busy,omitempty\"`\n MenuTrimCount uint64 `json:\"menu_trim_count,omitempty\"`\n MenuScanned map[string]int64 `json:\"menu_scanned,omitempty\"`"},
+			{"type serviceResponse struct {", "type serviceResponse struct {\n MenuOrder string `json:\"menu_order,omitempty\"`\n MenuStandby bool `json:\"menu_standby,omitempty\"`\n MenuWriting bool `json:\"menu_writing,omitempty\"`\n MenuBusy bool `json:\"menu_busy,omitempty\"`\n MenuTrimCount uint64 `json:\"menu_trim_count,omitempty\"`\n MenuScanned map[string]int64 `json:\"menu_scanned,omitempty\"`"},
 			{"resp.ExecutableHash = executableContentHash(exe)", "if menuPrivate {resp.ExecutableHash=menuImageHash();resp.MenuScanned=menuProgress();resp.MenuStandby=menuWakeChannel()!=nil;resp.MenuTrimCount=menuTrimCount.Load();resp.MenuWriting=menuReaders.Load()>0;resp.MenuBusy=menuMaintaining.Load()>0||serviceActiveQueries.Load()>0}else{resp.ExecutableHash = executableContentHash(exe)}"},
 			{"func serviceLog(format string, args ...any) {", "func serviceLog(format string, args ...any) {\n if menuPrivate{return}"},
 		},
 		"bench.go": {
-			{"type serviceRequest struct {", "type serviceRequest struct {\n MenuStandby bool `json:\"menu_standby,omitempty\"`\n MenuResume bool `json:\"menu_resume,omitempty\"`\n MenuIdle bool `json:\"menu_idle,omitempty\"`"},
+			{"type serviceRequest struct {", "type serviceRequest struct {\n MenuOrder string `json:\"menu_order,omitempty\"`\n MenuStandby bool `json:\"menu_standby,omitempty\"`\n MenuResume bool `json:\"menu_resume,omitempty\"`\n MenuIdle bool `json:\"menu_idle,omitempty\"`"},
 		},
 		"service_server.go": {
 			// Search takes indexMu for the lifetime of its mmap, not vol.mu.
@@ -275,6 +313,11 @@ func prepareSource(dest, source string) error {
 		view.dirty,view.lastPersist=vol.dirty,vol.lastPersist
 		view.persistFailures,view.persistRetryAfter,view.lastPersistErr=vol.persistFailures,vol.persistRetryAfter,vol.lastPersistErr
 	}`},
+			{"matches, err = searchServiceVolumes(volumes, opts, req.CountOnly)", `if menuPrivate && !req.CountOnly && !req.Fuzzy && req.MenuOrder!="" {opts.menuOrder=&menuOrder{by:req.MenuOrder}}
+			matches, err = searchServiceVolumes(volumes, opts, req.CountOnly)`},
+			// An empty result must stay empty unless the caller asked for
+			// fuzzy matches. Automatic typo rewriting also scans extra postings.
+			{"if err == nil && !req.CountOnly && v2Cursor == nil {", "if err == nil && !req.CountOnly && v2Cursor == nil && (!menuPrivate || req.Fuzzy) {"},
 			// SeekFS 1.12.1: compact row strings and cursor ranking reference
 			// the current mapping. An idle resume can replace it mid-response.
 			// Keep the same snapshot through cursor generation, then detach
@@ -282,7 +325,7 @@ func prepareSource(dest, source string) error {
 			{"s.indexMu.RUnlock()\n\t\tif fuzzied && fuzzyCorrection", "if fuzzied && fuzzyCorrection"},
 			{"matches, err = searchAll(s.indexes, opts, req.CountOnly)\n\t\ts.indexMu.RUnlock()", "matches, err = searchAll(s.indexes, opts, req.CountOnly)"},
 			{"trace.publishDiskBudget()\n\tsearchMS := float64(time.Since(searchStart).Nanoseconds()) / 1_000_000\n\tif err != nil {", "trace.publishDiskBudget()\n searchMS:=float64(time.Since(searchStart).Nanoseconds()) / 1_000_000\n if err!=nil{ s.indexMu.RUnlock()"},
-			{"resp.CursorRestarted = v2Restarted", "if !req.CountOnly {matches=menuOwnResults(matches)}\n resp.FuzzyCorrection=strings.Clone(resp.FuzzyCorrection)\n s.indexMu.RUnlock()\n resp.CursorRestarted = v2Restarted"},
+			{"resp.CursorRestarted = v2Restarted", "if m:=opts.menuOrder;m!=nil&&m.used{resp.MenuOrder=m.by}\n if !req.CountOnly {matches=menuOwnResults(matches)}\n resp.FuzzyCorrection=strings.Clone(resp.FuzzyCorrection)\n s.indexMu.RUnlock()\n resp.CursorRestarted = v2Restarted"},
 			{"func (s *goSearchService) serviceCommandInfo(w io.Writer, req *serviceRequest) {", "func (s *goSearchService) serviceCommandInfo(w io.Writer, req *serviceRequest) {\n s.menuInfo(req)"},
 			// Read only the published metadata of a private NTFS volume. A
 			// startup catch-up mutates the journal cursor before it is live.
@@ -539,7 +582,7 @@ func main() {
 	if err == nil && *check {
 		test := exec.Command("go", "test", "-mod=readonly", "-timeout", "8m", "-v", "-count=1", "-run", "^TestDeziroMenu", "./cmd/seekfs")
 		test.Dir = work
-		test.Env = append(cmd.Env, "DEZIROMENU_SEEKFS_PRIVATE=1", "GOMAXPROCS=2", "SEEKFS_MEMORY_MODE=lowmem", "SEEKFS_CONTENT_SEARCH=0", "SEEKFS_CONTENT_SCOPE=off", "SEEKFS_GLOBAL_PLANNER=1")
+		test.Env = append(cmd.Env, "DEZIROMENU_SEEKFS_PRIVATE=1", "GOMAXPROCS=2", "SEEKFS_MEMORY_MODE=lowmem", "SEEKFS_CONTENT_SEARCH=0", "SEEKFS_FOLD=0", "SEEKFS_CONTENT_SCOPE=off", "SEEKFS_GLOBAL_PLANNER=1")
 		test.Stdout, test.Stderr = os.Stdout, os.Stderr
 		err = test.Run()
 	}

@@ -75,6 +75,7 @@ func (v extView) editor() {
 			}
 		case 1:
 			v.scroll("script-details", 252, func() {
+				v.note(v.t("filter.luaHint"))
 				renderUIKitLabeledTextField(v.c, v.uk, d.name, v.t("lib.name"), "Lua")
 				renderUIKitLabeledTextField(v.c, v.uk, d.aliases, v.t("lib.aliases"), "demo, lua")
 				v.row(func() {

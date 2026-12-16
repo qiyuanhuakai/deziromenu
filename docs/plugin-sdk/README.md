@@ -1,28 +1,39 @@
 # DeziroMenu 插件 SDK v1
 
-Windows 在安装目录的 `docs\plugin-sdk` 查看这些文件，Linux 在 `/usr/share/doc/deziromenu/docs/plugin-sdk`。这五个示例也内置在程序中。安装应用不会自动安装、启用或执行插件。
+Windows 在安装目录的 `docs\plugin-sdk` 查看这些文件，Linux 在 `/usr/share/doc/deziromenu/docs/plugin-sdk`。内置目录提供离线科学计算器与全预览。其余示例仅作为 SDK 源码保留，旧版已安装的项目由用户自行管理。安装应用不会自动安装、启用或执行插件。
 
 ## 在应用中创建插件
 
-1. 以普通权限打开「命令 → 创建指南 → 插件」。点击「创建插件项目」，选择父目录。应用在新子目录生成 `plugin.toml` 和 `main.lua`，保留父目录中已有文件。
+1. 以普通权限打开「设置 → 脚本与插件 → 创建指南 → 插件」。点击「创建插件项目」，选择父目录。应用在新子目录生成 `plugin.toml` 和 `main.lua`，保留父目录中已有文件。
 2. 在 `plugin.toml` 设置唯一 ID、名称、命令标题和别名。在 `main.lua` 编辑 `run(args)`。清单的 `handler` 必须匹配函数名。模板只显示传入的文字，无需系统权限。
-3. 选择「检查此项目」，或在「命令 → 脚本与插件 → 从目录安装」中选择这个子目录。检查后如有改动，请重新检查。确认来源和权限，安装，再单独启用。
+3. 选择「检查此项目」，或在「设置 → 脚本与插件 → 安装与管理 → 从目录安装」中选择这个子目录。检查后如有改动，请重新检查。确认来源和权限，安装，再单独启用。
 4. 在命令页输入 `demo Hello` 后按 Enter，确认参数并运行。若改了别名，请把 `demo` 换成新别名。更新时保持 ID 不变，递增版本，重新安装和授权。
 
 ## 使用内置插件
 
-进入「命令 → 内置插件」。点击「查看并安装」核对来源、版本、摘要和权限。内置包来自当前应用的构建，安装后默认停用。已安装包的内容与内置版本一致时，可直接「管理」。相同 ID 对应不同内容时，需要先审查替换。已有本地目录或归档也可从「脚本与插件」安装。
+进入「设置 → 脚本与插件 → 内置插件」。点击「查看并安装」核对来源、版本、摘要和权限。内置包来自当前应用的构建，安装后默认停用。已安装包的内容与内置版本一致时，可直接「管理」。相同 ID 对应不同内容时，需要先审查替换。已有本地目录或归档也可从「脚本与插件」安装。
+
+### 离线科学计算器
+
+在「设置 → 脚本与插件」安装并启用「离线科学计算器」，然后在综合搜索输入 `calc 12 km to mi`。停顿片刻可直接看到结果，按 Enter 查看详情。计算不访问网络和剪贴板。只有主动选择复制结果才需要授权写入剪贴板。
+
+还可以试试 `calc 240 × 15%`、`calc sqrt(81) + 2^3`、`calc (2+3) GiB -> MiB` 和 `calc 1英里转米`。三角函数默认使用弧度，可用 `rad(30)` 换算。表达式由插件自行解析，输入不会作为 Lua 代码执行。只有与随应用提供的计算器内容摘要一致、已启用且关键词匹配唯一时才会自动试算。
+
+### 自定义筛选栏
+
+[插件清单](manifest.md#搜索筛选栏)与 [Lua 文件开头的注释](lua.md#添加和隐藏筛选按钮)都可以添加或隐藏筛选按钮。只需创建一个按钮就能应用扩展名、日期、文件大小和排序的组合，无需让脚本读取查询内容。
 
 ## 从示例开始
 
 1. 在本目录执行 `deziromenuctl plugins validate ./examples/local-text --json`。也可传入本地 `.dzplugin`。这个命令不需要菜单运行，校验包内容并用配套 worker 编译语法，不执行入口脚本。
-2. 普通权限打开菜单，进入「命令 → 脚本与插件 → 从目录安装」，选中 `examples/local-text`。核对来源、ID、版本、摘要和权限，然后安装。相同 ID 会进入更新确认。
+2. 普通权限打开菜单，进入「设置 → 脚本与插件 → 安装与管理 → 从目录安装」，选中 `examples/local-text`。核对来源、ID、版本、摘要和权限，然后安装。相同 ID 会进入更新确认。
 3. 在插件管理页启用。综合搜索输入 `> trim`，按 Enter，输入两端带空格的文本，提交后可以看到处理结果。
 4. 用 `deziromenuctl plugins list --json` 查看菜单管理的插件。可执行命令由 `deziromenuctl commands list --query trim --json` 列出。只有显式开放给 CLI 的命令可以从终端调用。菜单未启动会返回 `MENU_UNAVAILABLE`，需要时可加全局选项 `--start-menu`。
 5. 在 Bash 或 PowerShell 7 中运行 `deziromenuctl plugins invoke plugin.example.local-text.trim --args-json '{"text":"  你好  "}' --json`。也可使用同一 ID 和参数调用 `commands invoke`。
 
 | 示例目录 | 入口 | 检查方法 |
 | --- | --- | --- |
+| [calculator](examples/calculator/plugin.toml) | `calc` | 离线表达式、科学函数和单位换算，演示多模块动态 Provider 与可选复制动作 |
 | [local-text](examples/local-text/plugin.toml) | `trim` | 演示包内 `require("modules.clean")`。UI 和 CLI 不需额外授权，可按 [MCP 指南](../mcp.md) 单独批准客户端调用 |
 | [greetings](examples/greetings/plugin.toml) | `hello` | 用上下键选择语言，Enter 打开表单，生成问候语。复制需为 UI 单独授权 `clipboard.write` 并确认目标。设置可更改句尾符号 |
 | [projects](examples/projects/plugin.toml) | `proj` | 授予 UI 当前会话的 `fs.read` 目录，进入命令页后输入关键词。只浏览第一层，最多 50 项。连续输入以最后一次结果为准 |

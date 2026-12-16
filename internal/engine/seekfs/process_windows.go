@@ -77,6 +77,11 @@ func (o serviceOptions) command(ctx context.Context, args ...string) *exec.Cmd {
 	enable, scope := "0", "off"
 	if len(o.roots) > 0 {
 		enable, scope = "1", "explicit"
+	} else {
+		// Filename search uses the same case-insensitive literal spelling as
+		// DZN2. SeekFS accent folding builds a list by reading every name
+		// on the first plain query. Keep content search and fuzzy mode separate.
+		cmd.Env = append(cmd.Env, "SEEKFS_FOLD=0")
 	}
 	cmd.Env = append(cmd.Env, "DEZIROMENU_SEEKFS_PRIVATE=1", "GOMAXPROCS=2", "SEEKFS_DIR="+o.dir, "SEEKFS_MEMORY_MODE=lowmem", "SEEKFS_STARTUP_WORKERS=1",
 		"SEEKFS_GLOBAL_PLANNER=1", "SEEKFS_CONTENT_SEARCH="+enable, "SEEKFS_CONTENT_SCOPE="+scope,

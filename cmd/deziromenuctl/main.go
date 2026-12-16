@@ -308,9 +308,15 @@ func cmdSearch(cfg cliConfig, args []string) int {
 	if qStr == "" && fs.NArg() > 0 {
 		qStr = strings.Join(fs.Args(), " ")
 	}
+	order := model.SortOrder(strings.ToLower(strings.TrimSpace(*sortStr)))
+	if !order.IsValid() {
+		fmt.Fprintf(cfg.stderr, "deziromenuctl search: invalid --sort %q\n", *sortStr)
+		return ExitInvalidArgs
+	}
 	scope := model.SearchScope(strings.ToLower(strings.TrimSpace(*scopeStr)))
 	if scope == model.ScopeApps {
-		if *dir != "" {
+		ast, err := query.Parse(qStr)
+		if *dir != "" || !order.ValidFor(scope) || err != nil || !ast.Filters.IsEmpty() {
 			return menuFailure(cfg, command.ErrInvalid)
 		}
 		offset := 0
@@ -321,7 +327,7 @@ func cmdSearch(cfg cliConfig, args []string) int {
 				return menuFailure(cfg, command.ErrInvalid)
 			}
 		}
-		return runMenu(cfg, menuapi.Request{Method: "apps.search", Query: qStr, Offset: offset, Limit: *limit})
+		return runMenu(cfg, menuapi.Request{Method: "apps.search", Query: qStr, Sort: order, Offset: offset, Limit: *limit})
 	}
 	switch scope {
 	case model.ScopeFiles, model.ScopeContent, model.ScopeAll:
@@ -331,6 +337,9 @@ func cmdSearch(cfg cliConfig, args []string) int {
 	}
 
 	ast, err := query.Parse(qStr)
+	if err == nil && scope == model.ScopeContent && (!ast.HasText() || len(query.CheckScopeCompatibility(ast, scope)) > 0) {
+		return menuFailure(cfg, command.ErrInvalid)
+	}
 	if err == nil && *dir != "" {
 		path, e := query.ResolveDirectory(*dir, "")
 		if e != nil {
@@ -360,7 +369,7 @@ func cmdSearch(cfg cliConfig, args []string) int {
 		Scope:            scope,
 		RawQuery:         qStr,
 		Query:            ast,
-		Sort:             model.SortOrder(*sortStr),
+		Sort:             order,
 		Limit:            *limit,
 		Cursor:           *cursor,
 		DeadlineMS:       *deadlineMS,

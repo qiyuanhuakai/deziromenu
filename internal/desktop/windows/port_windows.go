@@ -90,8 +90,9 @@ func NewPort(opts desktop.PortOptions) *Port {
 		iconCache: desktop.NewIconCache(opts.IconCacheMaxBytes),
 		hotkeys:   searchHM,
 		surfaceHotkeys: map[model.SurfaceMode]*desktop.HotkeyManager{
-			model.SurfaceSearch:    searchHM,
-			model.SurfaceLaunchpad: launchpadHM,
+			model.SurfaceSearch:        searchHM,
+			model.SurfaceLaunchpad:     launchpadHM,
+			model.FloatingSearchHotkey: desktop.NewHotkeyManager(desktop.DefaultCustomFloatingShortcutCommand),
 		},
 		surfaceComboAccs:  make(map[model.SurfaceMode]string),
 		gestureRecognizer: rec,
@@ -611,7 +612,7 @@ func (p *Port) HotkeyStatus() desktop.HotkeyStatus {
 // Gesture bindings (Double-Tap / Long-Press) run via a non-blocking WH_KEYBOARD_LL message-loop hook;
 // Combo bindings run via MyGo GlobalShortcut.
 func (p *Port) RegisterSurfaceHotkey(ctx context.Context, surface model.SurfaceMode, binding model.HotkeyBinding, onActivate func()) (desktop.HotkeyStatus, error) {
-	if !surface.IsValid() {
+	if !surface.IsHotkeyTarget() {
 		surface = model.SurfaceSearch
 	}
 	hm := p.managerForSurface(surface)
@@ -702,7 +703,7 @@ func (p *Port) RegisterSurfaceHotkey(ctx context.Context, surface model.SurfaceM
 
 // UnregisterSurfaceHotkey releases the active Combo or Gesture hotkey for surface.
 func (p *Port) UnregisterSurfaceHotkey(_ context.Context, surface model.SurfaceMode) error {
-	if !surface.IsValid() {
+	if !surface.IsHotkeyTarget() {
 		surface = model.SurfaceSearch
 	}
 	p.mu.Lock()

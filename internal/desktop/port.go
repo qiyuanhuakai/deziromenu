@@ -14,10 +14,14 @@ const DefaultHotkey = "Alt+Space"
 const (
 	DefaultCustomShortcutCommand          = "deziromenu --search"
 	DefaultCustomLaunchpadShortcutCommand = "deziromenu --launchpad"
+	DefaultCustomFloatingShortcutCommand  = "deziromenu --floating-search --toggle"
 )
 
 // CustomShortcutCommandForSurface returns the copyable CLI command for activating surface.
 func CustomShortcutCommandForSurface(surface model.SurfaceMode) string {
+	if surface == model.FloatingSearchHotkey {
+		return DefaultCustomFloatingShortcutCommand
+	}
 	if surface == model.SurfaceLaunchpad {
 		return DefaultCustomLaunchpadShortcutCommand
 	}
@@ -162,7 +166,7 @@ type DesktopPort interface {
 	// HotkeyStatus returns the latest global shortcut state for Search.
 	HotkeyStatus() HotkeyStatus
 
-	// RegisterSurfaceHotkey registers a Combo, Double-Tap, or Long-Press hotkey for Search or Launchpad (v0.1.0).
+	// RegisterSurfaceHotkey registers a Combo, Double-Tap, or Long-Press hotkey for a launcher action.
 	RegisterSurfaceHotkey(ctx context.Context, surface model.SurfaceMode, binding model.HotkeyBinding, onActivate func()) (HotkeyStatus, error)
 
 	// UnregisterSurfaceHotkey releases the hotkey registered for surface.

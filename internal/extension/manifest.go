@@ -50,6 +50,8 @@ type Manifest struct {
 	Providers     []Command     `toml:"providers" json:"providers,omitempty"`
 	Previewers    []Command     `toml:"previewers" json:"previewers,omitempty"`
 	ResultActions []Command     `toml:"result_actions" json:"result_actions,omitempty"`
+	Filters       []Filter      `toml:"filters,omitempty" json:"filters,omitempty"`
+	HideFilters   []string      `toml:"hide_filters,omitempty" json:"hide_filters,omitempty"`
 	Settings      []command.Arg `toml:"settings" json:"settings,omitempty"`
 	Permissions   []Permission  `toml:"permissions" json:"permissions,omitempty"`
 }
@@ -132,7 +134,7 @@ func (m Manifest) Validate() error {
 		}
 	}
 	all := m.All()
-	if len(all) == 0 || len(all) > 48 || len(m.Permissions) > 20 || command.ValidateSchema(m.Settings) != nil {
+	if m.validateFilters() != nil || (len(all) == 0 && len(m.Filters)+len(m.HideFilters) == 0) || len(all) > 48 || len(m.Permissions) > 20 || command.ValidateSchema(m.Settings) != nil {
 		return ErrManifest
 	}
 	seen := map[string]bool{}

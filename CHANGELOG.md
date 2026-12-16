@@ -2,6 +2,16 @@
 
 All notable changes to DeziroMenu are documented in this file.
 
+## [0.2.0-rc.6] - 2026-12-16
+
+[Sixth release candidate](docs/preview/rc.6.md). The stable channel remains on v0.1.10.
+
+- Prioritize exact names, stems and prefixes ahead of substring matches. Fix filtering, sort direction and result order while scrolling in SeekFS and the Linux engine. Limit memory used by common Windows queries.
+- Pick a directory from the search box. Customize the filter bar in Settings or declare filters in plugins and Lua commands.
+- Open temporary floating search with Ctrl+Alt+Space in taskbar mode. Preserve ordinary search state, isolate portable window preferences and avoid spurious activation on X11.
+- Scroll long previews continuously with a virtual list. Switch between source and rendered Markdown, static SVG, a Typst subset and formatted JSON.
+- Add removable quicklink, snippet and command examples. Move plugin management into Settings, localize preview labels and replace four bundled teaching entries with an offline scientific calculator. Existing installations are preserved.
+
 ## [0.2.0-rc.5] - 2026-12-16
 
 [Fifth release candidate](docs/preview/rc.5.md). The stable channel remains on v0.1.10.

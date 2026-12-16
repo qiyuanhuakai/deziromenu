@@ -10,6 +10,6 @@ if ($LASTEXITCODE) { throw 'Desktop workflow build failed' }
 $env:DEZIROMENU_SMOKE_DRAG = '1'
 try { & $exe } finally { Remove-Item Env:DEZIROMENU_SMOKE_DRAG }
 if ($LASTEXITCODE) { throw 'Desktop workflow failed' }
-foreach ($name in '23-files', '24-preview-text', '25-preview-image', '26-jump', '27-reopen', '28-quicklink', '29-snippet', '30-bookmarks') {
+foreach ($name in '23-files', '24-preview-text', '25-preview-image', '26-jump', '27-reopen', '28-quicklink', '29-snippet', '30-bookmarks', '32-preview-md', '32-preview-svg', '32-preview-typ') {
     if ((Get-Item -LiteralPath (Join-Path $env:ARTIFACTS "$name.png")).Length -le 1024) { throw "Missing capture for $name" }
 }

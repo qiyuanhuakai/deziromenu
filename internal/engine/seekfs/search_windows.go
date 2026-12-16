@@ -72,9 +72,16 @@ func serviceQuery(q model.QueryAST, content bool, order model.SortOrder) (string
 			parts = append(parts, "type:file")
 		}
 	}
-	if len(f.Extensions) > 0 {
+	extensions := f.Extensions
+	if len(extensions) == 0 {
+		extensions = query.CandidateExtensions(f.Types)
+		if len(f.Types) == 1 && f.Types[0] == model.TypeGroupFolder && len(f.Kinds) == 0 {
+			parts = append(parts, "type:dir")
+		}
+	}
+	if len(extensions) > 0 {
 		var exts []string
-		for _, x := range f.Extensions {
+		for _, x := range extensions {
 			x = strings.TrimPrefix(x, ".")
 			if x == "" || strings.ContainsAny(x, " \t\n\r|:\"\\/*?") {
 				return "", errors.New("invalid extension")
@@ -83,9 +90,16 @@ func serviceQuery(q model.QueryAST, content bool, order model.SortOrder) (string
 			if i := strings.LastIndexByte(x, '.'); i >= 0 {
 				x = x[i+1:]
 			}
-			exts = append(exts, "ext:"+x)
+			if !slices.Contains(exts, "ext:"+x) {
+				exts = append(exts, "ext:"+x)
+			}
 		}
 		parts = append(parts, strings.Join(exts, "|"))
+	}
+	// SeekFS accepts lower date bounds in UTC calendar days. Round
+	// down and recheck the exact local time and exclusive end in item().
+	if len(f.Modified) == 1 && f.Modified[0].After != nil {
+		parts = append(parts, "dm:"+f.Modified[0].After.UTC().Format("2006-01-02"))
 	}
 	if len(f.Sizes) == 1 {
 		sz := f.Sizes[0]
@@ -108,6 +122,10 @@ func serviceQuery(q model.QueryAST, content bool, order model.SortOrder) (string
 		parts = append(parts, "type:file|type:dir")
 	}
 	switch order {
+	case "", model.SortRelevance:
+		if content {
+			parts = append(parts, "sort:relevance")
+		}
 	case model.SortModifiedDesc:
 		parts = append(parts, "sort:modified")
 	case model.SortSizeAsc:
@@ -202,7 +220,7 @@ func compareItems(a, b model.SearchItem, order model.SortOrder) int {
 		n = cmp.Compare(strings.ToLower(a.DisplayName), strings.ToLower(b.DisplayName))
 	case model.SortModifiedAsc, model.SortModifiedDesc:
 		if a.ModTime == nil && b.ModTime == nil {
-			return strings.Compare(a.NativePath, b.NativePath)
+			break
 		}
 		if a.ModTime == nil || b.ModTime == nil {
 			return missing(a.ModTime == nil, b.ModTime == nil)
@@ -210,7 +228,7 @@ func compareItems(a, b model.SearchItem, order model.SortOrder) int {
 		n = a.ModTime.Compare(*b.ModTime)
 	case model.SortSizeAsc, model.SortSizeDesc:
 		if a.SizeBytes == nil && b.SizeBytes == nil {
-			return strings.Compare(a.NativePath, b.NativePath)
+			break
 		}
 		if a.SizeBytes == nil || b.SizeBytes == nil {
 			return missing(a.SizeBytes == nil, b.SizeBytes == nil)
@@ -222,6 +240,12 @@ func compareItems(a, b model.SearchItem, order model.SortOrder) int {
 	switch order {
 	case model.SortNameDesc, model.SortSizeDesc, model.SortModifiedDesc:
 		n = -n
+	}
+	// Native name and metadata orders are prefixes of a larger service stream.
+	// A path tie-break can move new, same-size or same-time rows ahead of
+	// earlier pages. Preserve their ordinal within each stream instead.
+	if n == 0 && order != "" && order != model.SortRelevance {
+		n = cmp.Compare(b.MatchInfo.Score, a.MatchInfo.Score)
 	}
 	if n == 0 {
 		return strings.Compare(a.NativePath, b.NativePath)
@@ -247,6 +271,12 @@ const maxSeekDeadlineMS = 30000
 
 func (e *Engine) Search(parent context.Context, req model.SearchRequest) model.SearchBatch {
 	content := req.Scope == model.ScopeContent
+	if req.Sort == "" {
+		req.Sort = model.SortRelevance
+	}
+	if !req.Sort.IsValid() {
+		return model.SearchBatch{RequestID: req.RequestID, QuerySequence: req.QuerySequence, Completion: model.CompletionError, Error: model.NewError(model.ErrInvalidQuery, "invalid sort order")}
+	}
 	if req.DeadlineMS <= 0 {
 		limits := model.DefaultResourceLimits()
 		req.DeadlineMS = limits.FileQueryDeadlineMS
@@ -335,10 +365,6 @@ func (e *Engine) Search(parent context.Context, req model.SearchRequest) model.S
 		b.Count = model.ResultCount{Kind: model.CountExact, Matched: &zero}
 		return b
 	}
-	q, err := serviceQuery(req.Query, content, req.Sort)
-	if err != nil {
-		return fail(model.NewError(model.ErrInvalidQuery, err.Error()))
-	}
 	offset := 0
 	if req.Cursor != "" {
 		cur, appErr := shared.DecodeAndValidateCursor(req.Cursor, req, gen, cfg.Revision, cfg.Epoch, time.Minute, time.Now())
@@ -349,6 +375,11 @@ func (e *Engine) Search(parent context.Context, req model.SearchRequest) model.S
 			return fail(model.NewError(model.ErrCursorExpired, "refine the search to see more matches"))
 		}
 		offset = cur.Offset
+		req = cur.Resume(req)
+	}
+	q, err := serviceQuery(req.Query, content, req.Sort)
+	if err != nil {
+		return fail(model.NewError(model.ErrInvalidQuery, err.Error()))
 	}
 	end := min(offset+req.Limit, candidateBudget)
 	access := make(directoryAccess)
@@ -357,7 +388,7 @@ func (e *Engine) Search(parent context.Context, req model.SearchRequest) model.S
 	if content && len(cfg.Paused) > 0 {
 		visible.Sources = slices.DeleteFunc(slices.Clone(cfg.Sources), func(s model.Source) bool { return cfg.Paused[s.SourceID] })
 	}
-	seen := make(map[string]bool)
+	seen := make(map[string]int)
 	var items []model.SearchItem
 	more, partial, capped := false, false, false
 	for i, s := range cfg.Sources {
@@ -383,9 +414,19 @@ func (e *Engine) Search(parent context.Context, req model.SearchRequest) model.S
 		}
 	}
 	deadline, _ := ctx.Deadline()
-	// SeekFS orders relevance and two metadata sorts on the service. The
-	// other directions require a bounded merge across all candidate pages.
-	localOrder := req.Sort != "" && req.Sort != model.SortRelevance && req.Sort != model.SortModifiedDesc && req.Sort != model.SortSizeAsc
+	// The upstream service has no filename relevance order. Its content
+	// relevance and two metadata orders are available natively.
+	var names nameRanking
+	if !content && (req.Sort == "" || req.Sort == model.SortRelevance) {
+		names = rankNames(req.Query)
+	}
+	// Narrow result sets fit in a single response. Only request a reverse
+	// disk-order walk for larger sets. Fuzzy top-ups and content hits do
+	// not form one monotone stream in those orders.
+	reverse := req.Sort == model.SortNameDesc || req.Sort == model.SortModifiedAsc || req.Sort == model.SortSizeDesc
+	canReverse := reverse && !content && !req.EnableFuzzy
+	folderOnly := len(req.Query.Filters.Kinds) == 1 && req.Query.Filters.Kinds[0] == model.EntryKindFolder ||
+		len(req.Query.Filters.Types) == 1 && req.Query.Filters.Types[0] == model.TypeGroupFolder
 	for _, r := range routes {
 		if r.content != content {
 			continue
@@ -395,8 +436,11 @@ func (e *Engine) Search(parent context.Context, req model.SearchRequest) model.S
 			continue
 		}
 		src := cfg.Sources[i]
+		localOrder := reverse || req.Sort == model.SortNameAsc && (content || req.EnableFuzzy)
 		in := request{Command: "search", Query: q, Under: r.root, Limit: min(500, max(64, end+1)), MatchPath: req.IncludePathMatch && !content, Fuzzy: req.EnableFuzzy && !content, DeadlineUnix: deadline.UnixNano()}
-		if localOrder {
+		if len(names.clauses) != 0 || canReverse {
+			in.Limit = nameWindow
+		} else if localOrder {
 			in.Limit = 500
 		} else if content {
 			// Each potential hit can require reading and parsing a document.
@@ -412,12 +456,15 @@ func (e *Engine) Search(parent context.Context, req model.SearchRequest) model.S
 				continue
 			}
 		}
-		accepted := 0
+		accepted, ordered, window := 0, 0, 0
+		lastOrdered := -1
 		for ctx.Err() == nil {
 			if b.Coverage.CheckedCandidates >= candidateBudget {
 				capped = true
-				partial = true
 				b.Coverage.BudgetExhausted = true
+				if !localOrder {
+					partial = true
+				}
 				break
 			}
 			in.Limit = min(in.Limit, candidateBudget-b.Coverage.CheckedCandidates)
@@ -430,31 +477,72 @@ func (e *Engine) Search(parent context.Context, req model.SearchRequest) model.S
 				b.Coverage.Hint = err.Error()
 				break
 			}
-			if resp.CursorRestarted {
-				return fail(model.NewError(model.ErrCursorExpired, "seekfs index changed during search"))
+			if resp.CursorRestarted || in.MenuOrder != resp.MenuOrder {
+				return fail(model.NewError(model.ErrCursorExpired, "seekfs index or ordering changed during search"))
+			}
+			if canReverse && in.Cursor == "" && resp.NextCursor != "" && !resp.BudgetExceeded && ctx.Err() == nil {
+				// A service that cannot walk the requested rank table leaves
+				// MenuOrder empty. In that case keep its original stream and
+				// use the same bounded sort as with older service versions.
+				sorted := in
+				sorted.MenuOrder = string(req.Sort)
+				sorted.Limit = min(500, max(nameWindow, end+1), candidateBudget-b.Coverage.CheckedCandidates)
+				sorted.ClientTimeoutMS = max(1, int(time.Until(deadline).Milliseconds()))
+				sorted.BudgetMS = sorted.ClientTimeoutMS
+				in.Limit = 500
+				if rows, err := r.ep.call(ctx, sorted); err == nil && rows.MenuOrder == sorted.MenuOrder && !rows.CursorRestarted {
+					in, resp, localOrder = sorted, rows, false
+				}
 			}
 			if len(resp.Rows) == 0 {
 				for _, p := range resp.Results {
 					resp.Rows = append(resp.Rows, serviceRow{Path: p})
 				}
 			}
-			for _, row := range resp.Rows {
-				if ctx.Err() != nil {
-					break
-				}
-				if b.Coverage.CheckedCandidates >= candidateBudget {
-					capped, partial, b.Coverage.BudgetExhausted = true, true, true
-					break
+			accept := func(row serviceRow, prefixWindow int) bool {
+				if ctx.Err() != nil || b.Coverage.CheckedCandidates >= candidateBudget {
+					return false
 				}
 				b.Coverage.CheckedCandidates++
 				item, ok := r.item(row, src, visible, e.protected, req.Query.Filters, accepted, access)
-				if !ok || seen[item.ResultID] {
-					continue
+				if !ok {
+					return false
 				}
-				seen[item.ResultID] = true
+				if len(names.clauses) != 0 {
+					names.score(&item, window, prefixWindow)
+				}
+				if previous, exists := seen[item.ResultID]; exists {
+					// Overlapping OR probes and the ordinary stream can
+					// yield the same name in different ranking windows.
+					if len(names.clauses) != 0 && items[previous].MatchInfo.Score < item.MatchInfo.Score {
+						items[previous].MatchInfo = item.MatchInfo
+					}
+					return true
+				}
+				seen[item.ResultID] = len(items)
 				accepted++
+				// SeekFS may sort folders by their aggregate disk size.
+				// Our contract puts unknown sizes last, even across pages.
+				if (req.Sort != model.SortSizeAsc && req.Sort != model.SortSizeDesc) || item.SizeBytes != nil || folderOnly || in.MenuOrder != "" {
+					// Only stop early on a monotone stream. Older services and
+					// mixed indexes can return a different order. Check across
+					// response boundaries as well as within each response.
+					if !localOrder && req.Sort != model.SortRelevance && lastOrdered >= 0 && compareItems(items[lastOrdered], item, req.Sort) > 0 {
+						localOrder = true
+						in.Limit = 500
+					}
+					lastOrdered = len(items)
+					ordered++
+				}
 				item.MatchInfo.ContentStale = resp.ContentStale
 				items = append(items, item)
+				return true
+			}
+			if window == 0 && resp.NextCursor != "" && !resp.BudgetExceeded && len(names.probes) != 0 {
+				names.promote(ctx, r.ep, in, end, candidateBudget-b.Coverage.CheckedCandidates-len(resp.Rows), accept)
+			}
+			for _, row := range resp.Rows {
+				accept(row, 0)
 			}
 			if resp.BudgetExceeded || resp.Complete != nil && !*resp.Complete {
 				partial = true
@@ -464,7 +552,7 @@ func (e *Engine) Search(parent context.Context, req model.SearchRequest) model.S
 			if resp.NextCursor == "" {
 				break
 			}
-			if !localOrder && accepted > end {
+			if !localOrder && ordered > end {
 				more = true
 				break
 			}
@@ -473,6 +561,7 @@ func (e *Engine) Search(parent context.Context, req model.SearchRequest) model.S
 				break
 			}
 			in.Cursor = resp.NextCursor
+			window++
 		}
 	}
 	e.mu.RLock()
@@ -497,6 +586,12 @@ func (e *Engine) Search(parent context.Context, req model.SearchRequest) model.S
 			b.Items = nil
 			b.Count.Shown = 0
 		}
+	case capped && !partial:
+		// The deterministic local window is complete and can be scrolled,
+		// but its coverage of the index is bounded. Never claim an exact count.
+		b.Coverage.Complete = false
+		b.Coverage.Partial = true
+		b.Coverage.State = model.CoverageBudgetExhausted
 	case partial:
 		b.Coverage.Complete = false
 		b.Coverage.Partial = true
@@ -514,8 +609,8 @@ func (e *Engine) Search(parent context.Context, req model.SearchRequest) model.S
 	}
 	// A deterministic, locally sorted window can still have many pages
 	// even if the service has more matches than our candidate ceiling.
-	if ctx.Err() == nil && end < candidateBudget && (!partial || localOrder && capped && len(b.Coverage.FailedSources) == 0) && (end < len(items) || more) {
-		b.NextCursor = shared.EncodeCursor(shared.SearchCursor{QueryHash: shared.ComputeQueryHash(req), SnapshotGeneration: gen, PolicyRevision: cfg.Revision, ContentEpoch: cfg.Epoch, Offset: end, IssuedAtUnix: time.Now().Unix()})
+	if ctx.Err() == nil && end < candidateBudget && !partial && (end < len(items) || more) {
+		b.NextCursor = shared.EncodeCursor(shared.SearchCursor{SnapshotGeneration: gen, PolicyRevision: cfg.Revision, ContentEpoch: cfg.Epoch, Offset: end, IssuedAtUnix: time.Now().Unix()}.Bind(req))
 	}
 	return b
 }

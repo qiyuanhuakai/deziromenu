@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/qiyuanhuakai/deziromenu/internal/capfs"
+	"github.com/qiyuanhuakai/deziromenu/internal/engine/internal/searchcheck"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 	"github.com/qiyuanhuakai/deziromenu/internal/persistence"
 	"github.com/qiyuanhuakai/deziromenu/internal/protocol"
@@ -65,6 +66,7 @@ func writeDoc(t *testing.T, name, text string) {
 
 func TestRealSeekFSWalkService(t *testing.T) {
 	exe := buildService(t)
+	t.Run("ranking across service pages", func(t *testing.T) { checkFilenameRanking(t, exe) })
 	t.Run("independent content policies", func(t *testing.T) { checkSeparatePolicies(t, exe) })
 	t.Run("names only offline updates", func(t *testing.T) { checkNameCacheRestart(t, exe) })
 	t.Run("repair damaged database", func(t *testing.T) { checkCacheRecovery(t, exe) })
@@ -918,4 +920,22 @@ func TestPublishedVolumeRecovery(t *testing.T) {
 			t.Fatal("not a published volume in recovery", v)
 		}
 	}
+}
+
+func checkFilenameRanking(t *testing.T, exe string) {
+	root := t.TempDir()
+	e, err := openWithService(tempPaths(t, t.TempDir()), "test", model.OwnerModeDaemon, "", exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	searchcheck.Seed(t, root)
+	if _, err = e.AddSource(protocol.SourcesAddParams{NativeRoot: root, Mode: model.SourceModeDirectoryWalk, NamePolicy: model.NamePolicy{Enabled: true}}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "ranked search", func() bool {
+		b := e.Search(t.Context(), model.SearchRequest{Scope: model.ScopeFiles, Limit: 23, RawQuery: "documents"})
+		return len(b.Items) == 23 && !b.Coverage.Building
+	})
+	searchcheck.Verify(t, root, e.Search)
 }

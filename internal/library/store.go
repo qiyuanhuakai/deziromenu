@@ -230,6 +230,25 @@ func (c *Catalog) Apply(ctx context.Context, root string, m Mutation) (*Catalog,
 	if ctx.Err() != nil {
 		return c, Entry{}, ctx.Err()
 	}
+	next, e, err := c.prepare(m)
+	if err != nil {
+		return c, e, err
+	}
+	i := slices.IndexFunc(c.Entries, func(v Entry) bool { return v.ID == e.ID })
+	var create *string
+	if !m.Delete && e.Kind == Snippet {
+		create = m.Body
+	}
+	if err := next.commit(ctx, root, e, create); err != nil {
+		return c, e, err
+	}
+	if i >= 0 && c.Entries[i].Kind == Snippet && (m.Delete || create != nil) {
+		_ = os.Remove(bodyPath(root, c.Entries[i].BodyRef))
+	}
+	return next, e, nil
+}
+
+func (c *Catalog) prepare(m Mutation) (*Catalog, Entry, error) {
 	e := m.Entry
 	e.Title = strings.TrimSpace(e.Title)
 	next := &Catalog{Schema: 1, Entries: slices.Clone(c.Entries)}
@@ -279,28 +298,33 @@ func (c *Catalog) Apply(ctx context.Context, root string, m Mutation) (*Catalog,
 			next.Entries[i] = e
 		}
 	}
+	return next, e, nil
+}
+
+// Write the new snippet (if any) before publishing all metadata in one rename.
+func (next *Catalog) commit(ctx context.Context, root string, e Entry, body *string) error {
 	b, err := json.Marshal(next)
 	if err != nil || len(b) > maxCatalog {
-		return c, e, command.ErrLimit
+		return command.ErrLimit
 	}
 	if err = ctx.Err(); err != nil {
-		return c, e, err
+		return err
 	}
 	if err = os.MkdirAll(filepath.Dir(path(root)), 0700); err != nil {
-		return c, e, ErrUnavailable
+		return ErrUnavailable
 	}
 	created := ""
-	if !m.Delete && m.Body != nil && e.Kind == Snippet {
+	if body != nil {
 		total := 0
 		for _, item := range next.Entries {
 			total += item.BodyBytes
 		}
 		if total > MaxBodies {
-			return c, e, command.ErrLimit
+			return command.ErrLimit
 		}
 		created = bodyPath(root, e.BodyRef)
-		if os.MkdirAll(filepath.Dir(created), 0700) != nil || persistence.WriteFileAtomic(created, []byte(*m.Body), 0600) != nil {
-			return c, e, ErrUnavailable
+		if os.MkdirAll(filepath.Dir(created), 0700) != nil || persistence.WriteFileAtomic(created, []byte(*body), 0600) != nil {
+			return ErrUnavailable
 		}
 	}
 	if err = ctx.Err(); err == nil {
@@ -310,12 +334,9 @@ func (c *Catalog) Apply(ctx context.Context, root string, m Mutation) (*Catalog,
 		if created != "" {
 			_ = os.Remove(created)
 		}
-		return c, e, ErrUnavailable
+		return ErrUnavailable
 	}
-	if i >= 0 && c.Entries[i].Kind == Snippet && (m.Delete || created != "") {
-		_ = os.Remove(bodyPath(root, c.Entries[i].BodyRef))
-	}
-	return next, e, nil
+	return nil
 }
 
 func validRef(ref string) bool {

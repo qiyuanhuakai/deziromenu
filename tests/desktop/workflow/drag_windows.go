@@ -14,7 +14,7 @@ import (
 
 // Use only a disposable hosted session. OLE tracks the system cursor while
 // DoDragDrop runs its modal loop. Posting window messages would bypass it.
-func driveDrag(ctx context.Context, src uintptr, op, receiver, first, second string) error {
+func driveDrag(ctx context.Context, src uintptr, rowY int32, op, receiver, first, second string) error {
 	if !hostedWindows() || os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("DEZIROMENU_SMOKE_NO_CLIPBOARD") == "1" {
 		return fmt.Errorf("native drag requires a disposable Windows runner")
 	}
@@ -47,7 +47,7 @@ func driveDrag(ctx context.Context, src uintptr, op, receiver, first, second str
 		}
 		return pt, nil
 	}
-	start, err := place(src, os.Getpid(), 0, 10, 220, 282)
+	start, err := place(src, os.Getpid(), 0, 10, 220, rowY)
 	if err != nil {
 		return err
 	}

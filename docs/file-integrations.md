@@ -2,13 +2,15 @@
 
 ### 搜索指定位置
 
+在**搜索**页点输入框右侧的「指定目录」。折叠时点文件夹图标即可。当前关键词会保留，综合或应用搜索会转到文件名搜索，正文搜索仍搜正文。可点「更换目录」切换位置，或点路径旁的 × 解除限制。也可以在目录或文件结果上按 Ctrl+K 或右键，选择「在此文件夹内搜索」或「在所属文件夹内搜索」开始新查询。
+
 ```sh
 deziromenu --search --in "/home/user/文档" --query "ext:pdf report"
 deziromenu --search --in "file:///home/user/My%20Projects"
 deziromenuctl search --scope files --in "." --query "readme"
 ```
 
-在 PowerShell 也可运行 `deziromenu.exe --search --in 'D:\Work'`。相对路径以调用方的工作目录为准。位置与查询分别传递，查询中的范围条件只会进一步缩小位置。点位置条的关闭按钮解除限制。未覆盖、不可用或路径冲突时不会自动新建索引。添加位置需要用户确认名称索引或同时启用正文。Wayland 下不尝试读取其他应用窗口的位置。
+在 PowerShell 也可运行 `deziromenu.exe --search --in 'D:\Work'`。相对路径以调用方的工作目录为准。位置与查询分别传递，查询中的范围条件只会进一步缩小位置。点位置条的关闭按钮解除限制。查不到结果时不会自动递归遍历目录。未覆盖、不可用或路径冲突时不会自动新建索引。添加位置需要用户确认名称索引或同时启用正文。Wayland 下不尝试读取其他应用窗口的位置。
 
 Windows 安装时可选 Explorer - Search in this folder，在当前用户的文件夹和文件夹背景菜单中提供入口。Windows 11 上可能要打开“显示更多选项”。重新安装时取消选择或卸载即可移除。菜单直接启动程序，不运行命令解释器。
 
@@ -21,6 +23,15 @@ command -v nautilus >/dev/null && install -Dm755 packaging/linux/integrations/na
 command -v dolphin >/dev/null && install -Dm755 packaging/linux/integrations/deziromenu-search.desktop "${XDG_DATA_HOME:-$HOME/.local/share}/kio/servicemenus/deziromenu-search.desktop"
 ```
 
+### 文件名匹配和排序
+
+- 输入 `documents` 时，完整名称 `Documents` 优先于 `Documents.txt`，其后才是 `Documents-backup` 或名称中段包含该词的项目。含空格的短语可用双引号包裹。只搜 Go 源文件请用 `ext:go`，单独输入 `go` 也会匹配 `goose.txt`。
+- 两端普通文件名匹配忽略大小写，保留重音和全角字符的区别。例如 `RÉSUMÉ` 能找到 `résumé`，`resume` 匹配原拼写。默认不自动纠正拼写。命令行查找近似文件名可加 `--fuzzy`。Linux 文件名索引保存到毫秒。
+- 同类条件允许任一匹配，不同类条件要同时满足。例如 `report ext:md,txt modified:7d kind:file` 查找过去七天改过、名称含 report 的 Markdown 或 TXT 文件。正文范围需要再输入要查找的词。日期和目录按完整边界检查。
+- Windows 文件名使用 SeekFS。返回候选很多时先补查完整名称和前缀，然后在有限候选中评分。单次查找不会将所有包含该词的记录载入内存。文件名结果较多时可由服务沿磁盘排序表直接查找，包括按名称降序、大小降序和修改时间升序。前端单次最多校验 10,000 个候选。旧服务、多卷合并、模糊匹配及正文搜索可能需要在这个范围内重排。遇到结果不完整的提示，可缩小目录、类型或日期范围。Linux 使用本地索引，正文采用各自引擎的相关度。
+
+在「设置 → 搜索筛选栏」点按按钮可调整显示，点「全部隐藏」可以收起整栏。隐藏前已使用的条件会留下可移除的标签，清空后整栏收起。也可用[插件](plugin-sdk/manifest.md#搜索筛选栏)或 [Lua 命令](plugin-sdk/lua.md#添加和隐藏筛选按钮)增加条件组合、指定排序和隐藏按钮。
+
 ### 传输和预览
 
 文件、目录与正文结果支持 Ctrl 单选增减、Shift 连选和触屏多选。一次最多 200 项，范围仅含已加载的结果。Ctrl+K 或右键打开操作菜单。复制文件将系统文件引用交给剪贴板。复制路径写入文字。拖放只向目标请求复制。批量打开需要再次确认。传输前会再次检查路径和可用性，失败项会被跳过。Linux 上如果缺少剪贴板管理器，退出应用后剪贴板可能失效。
@@ -28,7 +39,9 @@ command -v dolphin >/dev/null && install -Dm755 packaging/linux/integrations/dez
 在搜索、启动台或收藏中用方向键选中项目，按空格打开全预览。预览中可用方向键切换，按空格或 Esc 关闭。正在输入查询时，先按 ↑ 或 ↓ 进入结果区，方便在关键词之间输入空格。搜索页保留 Alt+P 和操作菜单中的预览入口，Alt+P 可在设置中调整。
 
 - 应用显示名称、图标和可用的位置。启动台文件夹显示成员。预览不会运行应用、命令或链接，也不会展开模板或读取剪贴板。私密收藏隐藏内容。
-- 文本、Markdown、常用代码和无扩展名的 README 等读取前 1 MiB，最多显示 256 KiB，长文本分页。PDF、DOCX、XLSX、PPTX 和 HTML 最多读取 32 MiB，仅显示提取的文字。加密、扫描件或损坏的文件会给出提示。
+- 文本、Markdown、常用代码和无扩展名的 README 等读取前 1 MiB，最多显示 256 KiB，超限会提示截断。长文本在一个虚拟列表中连续滚动，只排版视口附近的内容。滚轮、PgUp、PgDn、Home 和 End 均可使用。PDF、DOCX、XLSX、PPTX 和 HTML 最多读取 32 MiB，仅显示提取的文字。加密、扫描件或损坏的文件会给出提示。
+- Markdown、SVG、Typst 和 JSON 可切换「源码」与「渲染」。Markdown 支持标题、列表、表格、代码块和常用公式。长代码块顶部可复制整段代码，未闭合或被截断的块不提供整段复制。JSON 提供格式化视图。SVG 仅渲染静态图形，含脚本或外部图像时保留源码。文档链接和远程图片不会自动打开。
+- Typst 使用轻量静态预览，支持标题、列表、强调、简单常量、表格和部分数学公式。没有完整编译和分页排版，不运行宏、导入包或读取外部文件。复杂文档可切回源码检查原文。字体和渲染库的许可见[预览组件声明](preview-licenses.md)。
 - PNG、JPEG、GIF 首帧、WebP、BMP 和 TIFF 限 16 MiB、1600 万像素。可缩放和拖动最长边 384 像素的预览图。
 - ZIP 限 16 MiB，最多展示 100 个条目名。只读取目录信息，不解压文件。直接对目录按空格可列出至多 50 个直接子项。用方向键切到目录时，点「查看直接子项」再加载列表。
 

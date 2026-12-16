@@ -1,0 +1,244 @@
+package main
+
+import (
+	"os"
+	"sort"
+	"strings"
+)
+
+// The launcher quotes both phrases and names containing operator characters.
+// Only the host puts ^ (prefix) or ^^ (stem with a final dot) outside
+// quotes. Combined OR tokens must reach the normal splitter first.
+// Content and metadata filters are parsed by SeekFS as usual.
+func menuQuotedName(pq *parsedQuery, raw string) bool {
+	text, prefix := strings.CutPrefix(raw, "^")
+	text, stem := strings.CutPrefix(text, "^")
+	if !isQuotedQueryToken(text) {
+		return false
+	}
+	text = text[1 : len(text)-1]
+	if strings.ContainsAny(text, "\"|") {
+		return false
+	}
+	terms := queryPlainTerms(text, pq.CaseSensitive, pq.MatchPath)
+	pq.Terms = append(pq.Terms, terms...)
+	if pq.QuotedTerms == nil {
+		pq.QuotedTerms = make(map[string]struct{})
+	}
+	for _, t := range terms {
+		pq.QuotedTerms[t] = struct{}{}
+	}
+	if prefix && len(terms) == 1 {
+		pq.Prefixes = append(pq.Prefixes, terms[0])
+		pq.menuStem = stem
+	}
+	return true
+}
+
+// For ^^"report." count dots only after native prefix verification.
+// A second suffix (report.001.old) cannot consume the result budget
+// before report.pdf. The ordinary prefix query still returns both.
+func menuStemMatches(cmpName, prefix string) bool {
+	return strings.Count(cmpName, ".") == strings.Count(prefix, ".")
+}
+
+// menuPrefixPlan feeds a small ordered candidate set to SeekFS's existing
+// compact verifier. The generic plan can materialize millions of substring
+// candidates for a prefix that matches nothing. Lowercase name order already
+// exists on disk. Search it in place, without copying it into a []int.
+//
+// Only for our private, quoted, name-only prefix probes on a single volume.
+// The service retains its normal locking, hidden IDs, overlay merging, root,
+// attributes and cursor handling. Do not try to resurrect missing prefixes
+// with the service's on-demand filesystem walk.
+func menuPrefixPlan(volumes []*serviceVolumeIndex, pq parsedQuery, countOnly bool) func(parsedQuery) ([]int, bool) {
+	if !menuPrivate || len(volumes) != 1 || countOnly || pq.CaseSensitive || pq.MatchPath ||
+		pq.SortColumn != "" || pq.RootBias != "" || pq.CWDBias != "" || len(pq.Prefixes) != 1 ||
+		len(pq.Terms) != 1 || pq.Prefixes[0] != pq.Terms[0] || !isQuotedTerm(pq, pq.Prefixes[0]) {
+		return nil
+	}
+	vol := volumes[0]
+	if vol == nil || vol.index == nil || !vol.index.Compact {
+		return nil
+	}
+	idx := vol.index
+	n := idx.compactRecordCount()
+	order := idx.Derived.NameOrder
+	if vol.queryIndex != nil && len(vol.queryIndex.nameOrder) == n {
+		order = vol.queryIndex.nameOrder
+	}
+	if len(order) != n && len(idx.CompactNameOrder) != n {
+		return nil
+	}
+	at := func(i int) int {
+		if len(order) == n {
+			return int(order[i])
+		}
+		return idx.CompactNameOrder[i]
+	}
+	prefix := pq.Prefixes[0]
+	return func(q parsedQuery) ([]int, bool) {
+		start := sort.Search(n, func(i int) bool { return idx.compactLowerNameAt(at(i)) >= prefix })
+		ids := make([]int, 0, min(q.Limit, 128))
+		cache := make(map[int]string)
+		for i := start; i < n && len(ids) < q.Limit; i++ {
+			if (i-start)&255 == 0 && queryCanceled(q) {
+				return nil, false
+			}
+			id := at(i)
+			name := idx.compactLowerNameAt(id)
+			if !strings.HasPrefix(name, prefix) {
+				break
+			}
+			if q.hidden.contains(id) || q.menuStem && !menuStemMatches(name, prefix) {
+				continue
+			}
+			// A filter or an overlay deletion can reject the first N names.
+			// Only count verified live records towards the requested limit.
+			cache = boundPathCache(cache)
+			if _, ok := compactCandidateEntryIfMatch(idx, q, id, cache, true, false); ok {
+				ids = append(ids, id)
+			}
+		}
+		q.Trace.setSource("menu-name-prefix", len(ids))
+		return ids, true
+	}
+}
+
+// Global postings have already had the chance to answer selective queries.
+// Try SeekFS's bounded verifier before the remaining single-volume fallback
+// can build and sort a slice containing millions of IDs for a common term.
+// A short sample cannot prove that there are no more results. Fall back to
+// the regular planner whenever the requested window did not fill up.
+func (vol *serviceVolumeIndex) menuNamePage(fallback func(parsedQuery) ([]int, bool)) func(parsedQuery) ([]int, bool) {
+	return func(q parsedQuery) ([]int, bool) {
+		if q.CountOnly || q.MatchPath || q.Limit <= 0 || q.Limit > 10000 || q.RootBias != "" || q.CWDBias != "" ||
+			vol.queryIndex == nil || len(q.Terms) == 0 || queryHasAnyContentLeaf(q) {
+			return fallback(q)
+		}
+		var order []uint32
+		switch q.SortColumn {
+		case "":
+			order = vol.queryIndex.nameOrder
+		case "modified":
+			order = vol.queryIndex.modOrder
+		case "size":
+			order = vol.queryIndex.sizeOrder
+		}
+		if len(order) == 0 || len(order) != vol.index.compactRecordCount() {
+			return fallback(q)
+		}
+		end := min(len(order), max(4096, q.Limit*4))
+		ids, ok := vol.boundedScanHiddenTopRange(q, q.hidden, q.Limit, nil, order, 0, end, nil, nil, 0)
+		if !ok || queryCanceled(q) {
+			return nil, false
+		}
+		if len(ids) == q.Limit || end == len(order) {
+			q.Trace.setSource("menu-name-window", len(ids))
+			return ids, true
+		}
+		return fallback(q)
+	}
+}
+
+// A request may ask for the opposite of one of the on-disk orders.
+// Confirm only when the private service actually used that order. The
+// client can still handle other service versions and incomplete indexes.
+type menuOrder struct {
+	by   string
+	used bool
+}
+
+func (m *menuOrder) plan(volumes []*serviceVolumeIndex, pq parsedQuery) func(parsedQuery) ([]int, bool) {
+	if m == nil || len(volumes) != 1 || pq.SortColumn != "" || pq.RootBias != "" || pq.CWDBias != "" || pq.CaseSensitive || pq.Fuzzy {
+		return nil
+	}
+	vol := volumes[0]
+	if vol == nil || vol.index == nil || !vol.index.Compact {
+		return nil
+	}
+	idx := vol.index
+	n := idx.compactRecordCount()
+	var order []uint32
+	switch m.by {
+	case "name_desc":
+		order = idx.Derived.NameOrder
+		if vol.queryIndex != nil && len(vol.queryIndex.nameOrder) == n {
+			order = vol.queryIndex.nameOrder
+		}
+	case "size_desc":
+		order = idx.Derived.SizeOrder
+		if vol.queryIndex != nil && len(vol.queryIndex.sizeOrder) == n {
+			order = vol.queryIndex.sizeOrder
+		}
+	case "modified_asc":
+		order = idx.Derived.ModOrder
+		if vol.queryIndex != nil && len(vol.queryIndex.modOrder) == n {
+			order = vol.queryIndex.modOrder
+		}
+	default:
+		return nil
+	}
+	plain := m.by == "name_desc" && len(idx.CompactNameOrder) == n
+	if len(order) != n && !plain {
+		return nil
+	}
+	return func(q parsedQuery) ([]int, bool) {
+		cache := make(map[int]string)
+		ids := make([]int, 0, min(q.Limit, 128))
+		var unknown []int
+		for i := n - 1; i >= 0 && len(ids) < q.Limit; i-- {
+			if (n-1-i)&255 == 0 && queryCanceled(q) {
+				return nil, false
+			}
+			var id int
+			if len(order) == n {
+				id = int(order[i])
+			} else {
+				id = idx.CompactNameOrder[i]
+			}
+			if q.hidden.contains(id) {
+				continue
+			}
+			cache = boundPathCache(cache)
+			e, ok := compactCandidateEntryIfMatch(idx, q, id, cache, true, false)
+			if !ok {
+				continue
+			}
+			if m.unknown(e) {
+				if len(unknown) < q.Limit {
+					unknown = append(unknown, id)
+				}
+				if m.by == "size_desc" && q.Type == "dir" && len(unknown) == q.Limit {
+					break
+				}
+				continue
+			}
+			ids = append(ids, id)
+		}
+		ids = append(ids, unknown[:min(len(unknown), q.Limit-len(ids))]...)
+		m.used = true
+		q.Trace.setSource("menu-ordered", len(ids))
+		return ids, true
+	}
+}
+
+func (m *menuOrder) unknown(e Entry) bool {
+	return m.by == "size_desc" && e.Mode&uint32(os.ModeDir) != 0 || m.by == "modified_asc" && e.ModUnix == 0
+}
+
+// Stable ties preserve the base scan's ordinal when an overlay is merged,
+// independent of the next cursor's larger requested window.
+func (m *menuOrder) before(a, b Entry) bool {
+	if u, v := m.unknown(a), m.unknown(b); u || v {
+		return !u && v
+	}
+	switch m.by {
+	case "size_desc":
+		return a.Size > b.Size
+	case "modified_asc":
+		return a.ModUnix < b.ModUnix
+	default:
+		return entryLowerName(a) > entryLowerName(b)
+	}
+}

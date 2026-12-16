@@ -12,7 +12,7 @@ import (
 func TestBuiltinCatalogReviewInstallAndReload(t *testing.T) {
 	all, err := Builtins()
 	must(t, err)
-	if len(all) != 5 {
+	if len(all) != 2 || all[0].Key != "calculator" || all[1].Key != "text-preview" {
 		t.Fatal(len(all))
 	}
 	ctx := t.Context()
@@ -31,9 +31,9 @@ func TestBuiltinCatalogReviewInstallAndReload(t *testing.T) {
 				t.Fatal("mismatched SDK, catalog and review")
 			}
 			swapped := v
-			swapped.Source = builtinPrefix + "greetings"
-			if item.Key == "greetings" {
-				swapped.Source = builtinPrefix + "local-text"
+			swapped.Source = builtinPrefix + "text-preview"
+			if item.Key == "text-preview" {
+				swapped.Source = builtinPrefix + "calculator"
 			}
 			if err = mgr.Accept(ctx, swapped, ""); !errors.Is(err, command.ErrStale) {
 				t.Fatalf("accepted mismatched review: %v", err)
@@ -50,7 +50,7 @@ func TestBuiltinCatalogReviewInstallAndReload(t *testing.T) {
 			t.Fatal("automatic activation or grant")
 		}
 	}
-	for _, key := range []string{"", ".", "../projects", "local-text/main.lua", "greetings/..", "unknown"} {
+	for _, key := range []string{"greetings", "projects", "local-text", "git-version", "", ".", "../projects", "local-text/main.lua", "greetings/..", "unknown"} {
 		if _, err := InspectBuiltin(ctx, key, supervisor); err == nil {
 			t.Errorf("unknown entry %q", key)
 		}

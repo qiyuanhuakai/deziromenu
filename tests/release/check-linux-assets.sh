@@ -44,6 +44,7 @@ check_tree() {
     "$root/usr/bin/deziromenud" --version | grep -F "$CUR"
     "$root/usr/bin/deziromenu" --version | grep -F "$CUR"
     "$root/usr/bin/deziromenuctl" --json plugins validate "$docs/docs/plugin-sdk/examples/greetings" | grep -F example.greetings
+    "$root/usr/bin/deziromenuctl" --json plugins validate "$docs/docs/plugin-sdk/examples/calculator" | grep -F example.calculator
   fi
   echo "$type $arch $CUR metadata, binaries, workers, licenses and guides OK"
 }

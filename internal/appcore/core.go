@@ -39,7 +39,7 @@ type CoreOptions struct {
 	StopAllHelpers            func(context.Context) error
 	OnQuitForUpgrade          func()
 	OnHidePanel               func()
-	OnPanelIdle               func()
+	OnPanelIdle               func(context.Context, bool)
 	OnLocaleChanged           func(model.Language)
 	OnHotkeyActivate          func()
 	OnSearchHotkeyActivate    func()
@@ -165,10 +165,11 @@ type internalEvent struct {
 }
 
 type subscriber struct {
-	id     uint64
-	wake   chan struct{}
-	stopCh chan struct{}
-	doneCh chan struct{}
+	panelOnly bool
+	id        uint64
+	wake      chan struct{}
+	stopCh    chan struct{}
+	doneCh    chan struct{}
 }
 
 // Core is the UI-agnostic single-writer business state machine for DeziroMenu (Spec §11.2-11.3).
@@ -182,6 +183,7 @@ type Core struct {
 	templateSeq     uint64
 	templateCancel  context.CancelFunc
 	resolvedText    string
+	resolvedCaret   int
 	extensions      *extension.Manager
 	access          *mcppolicy.Store
 	extCancel       context.CancelFunc
@@ -244,7 +246,8 @@ type Core struct {
 	sourceRefreshID          atomic.Uint64
 	subCancel                context.CancelFunc
 	reconnectAttempt         int
-	reconnectTimer           *time.Timer
+	reconnectAfter           <-chan time.Time
+	reconnectOnShow          bool
 	ntfsPollCancel           context.CancelFunc
 	ntfsProbing, ntfsOffered bool
 	iconWarmCancel           context.CancelFunc
@@ -530,6 +533,24 @@ func (c *Core) SetOnHotkeyActivate(fn func()) {
 	c.subMu.Unlock()
 }
 
+// WindowState is the value-only subset used by native window callbacks.
+// Closing or repositioning a window must not clone the application catalog,
+// every search result, saved item, plug-in and icon in the view model.
+type WindowState struct {
+	PanelVisible, WindowPinned, TaskbarResident bool
+	TaskbarPosition                             string
+	LowMemory                                   model.LowMemoryConfig
+}
+
+func (c *Core) WindowState() WindowState {
+	s := c.latestSnap.Load()
+	if s == nil {
+		return WindowState{}
+	}
+	return WindowState{PanelVisible: s.PanelVisible, WindowPinned: s.WindowPinned,
+		TaskbarResident: s.TaskbarResident, TaskbarPosition: s.TaskbarPosition, LowMemory: s.LowMemory}
+}
+
 // Snapshot returns the latest immutable ViewModel snapshot without blocking the event loop.
 func (c *Core) Snapshot() ViewModel {
 	ptr := c.latestSnap.Load()
@@ -542,13 +563,25 @@ func (c *Core) Snapshot() ViewModel {
 // Subscribe registers a listener that receives immutable ViewModel snapshots in increasing Revision order.
 // Slow subscribers automatically drop stale intermediate revisions so they never stall AppCore (Spec §11.3).
 func (c *Core) Subscribe(fn func(ViewModel)) (unsubscribe func()) {
+	return c.subscribe(fn, false)
+}
+
+// SubscribePanel omits hidden revisions before waking the renderer or
+// copying data. PanelShown publishes the latest state on the next reveal.
+// Other subscribers, including IPC and diagnostic consumers, are unaffected.
+func (c *Core) SubscribePanel(fn func(ViewModel)) (unsubscribe func()) {
+	return c.subscribe(fn, true)
+}
+
+func (c *Core) subscribe(fn func(ViewModel), panelOnly bool) (unsubscribe func()) {
 	if fn == nil {
 		return func() {}
 	}
 	s := &subscriber{
-		wake:   make(chan struct{}, 1),
-		stopCh: make(chan struct{}),
-		doneCh: make(chan struct{}),
+		panelOnly: panelOnly,
+		wake:      make(chan struct{}, 1),
+		stopCh:    make(chan struct{}),
+		doneCh:    make(chan struct{}),
 	}
 	// Queue the initial read before exposing the listener to publishers.
 	// Render may hold the very lock its callback needs until we return.
@@ -657,6 +690,9 @@ func (c *Core) run() {
 			return
 		case <-c.loopCtx.Done():
 			return
+		case <-c.reconnectAfter:
+			c.reconnectAfter = nil
+			c.spawnBackendHandshake()
 		case a := <-c.ownerReads:
 			if a.ctx.Err() == nil {
 				a.run()
@@ -699,10 +735,7 @@ func (c *Core) cleanupTimersLocked() {
 		c.searchCancel()
 		c.searchCancel = nil
 	}
-	if c.reconnectTimer != nil {
-		c.reconnectTimer.Stop()
-		c.reconnectTimer = nil
-	}
+	c.reconnectAfter = nil
 	if c.ntfsPollCancel != nil {
 		c.ntfsPollCancel()
 		c.ntfsPollCancel = nil
@@ -762,6 +795,11 @@ func (c *Core) publishLocked(structural bool) {
 	// revisions that a subscriber actually consumes.
 	c.subMu.RLock()
 	for _, s := range c.subscribers {
+		// A newly mounted window can receive data before PanelShown.
+		// Suppress only the explicit hidden phase, not initial rendering.
+		if s.panelOnly && c.panelHidden {
+			continue
+		}
 		select {
 		case s.wake <- struct{}{}:
 		default:
@@ -800,8 +838,7 @@ func (c *Core) handleActionLocked(a Action) error {
 		}
 		c.probeNTFSOnShowLocked()
 		resume := c.panelHidden
-		c.panelHidden = false
-		c.syncScanProgressPollerLocked()
+		c.setPanelHiddenLocked(false)
 		if c.vm.Surface == model.SurfaceSearch {
 			if c.vm.IsEmptyInput {
 				c.showRecentFilesLocked()
@@ -852,11 +889,10 @@ func (c *Core) handleActionLocked(a Action) error {
 		if c.panelHidden {
 			return nil
 		}
-		c.panelHidden = true
+		c.setPanelHiddenLocked(true)
 		if c.vm.Modal == ModalNTFSConsent {
 			c.vm.Modal = ModalNone
 		}
-		c.syncScanProgressPollerLocked()
 		if c.recentCancel != nil {
 			c.resetRecentsLocked()
 		}
@@ -891,8 +927,7 @@ func (c *Core) handleActionLocked(a Action) error {
 		c.vm.Launchpad.OpenFolderID = ""
 		refresh := c.vm.FloatingSearch || c.panelHidden || c.vm.Surface != model.SurfaceSearch || c.vm.ActiveView == ViewLibrary
 		c.vm.ActiveView = ViewLauncher
-		c.panelHidden = false
-		c.syncScanProgressPollerLocked()
+		c.setPanelHiddenLocked(false)
 		c.cancelIdleGCLocked()
 		c.vm.Surface = model.SurfaceSearch
 		if floating {
@@ -918,8 +953,7 @@ func (c *Core) handleActionLocked(a Action) error {
 	case ActionOpenLaunchpad:
 		c.endFloatingSearchLocked()
 		c.leaveSearchLocked()
-		c.panelHidden = false
-		c.syncScanProgressPollerLocked()
+		c.setPanelHiddenLocked(false)
 		c.cancelIdleGCLocked()
 		c.vm.Surface = model.SurfaceLaunchpad
 		c.vm.ActiveView = ViewLauncher
@@ -1429,6 +1463,15 @@ func (c *Core) handleActionLocked(a Action) error {
 		c.persistAppsStateLocked()
 		c.refreshCatalogViewsAndQueryLocked()
 		c.setToastLocked("success", i18n.T(c.vm.ActiveLocale, "toast.alias_saved"))
+		return nil
+
+	case ActionSetAppOrigin:
+		if err := c.catalog.SetOrigin(a.AppID, a.AppOrigin); err != nil {
+			c.setErrorToastLocked(err)
+			return err
+		}
+		c.persistAppsStateLocked()
+		c.refreshCatalogViewsAndQueryLocked()
 		return nil
 
 	case ActionSetAppCategory:
@@ -2312,6 +2355,10 @@ type idlePauser interface {
 	PauseIdle(context.Context) error
 }
 
+type idlePlanner interface {
+	PauseUntil(context.Context, time.Time, bool) (bool, error)
+}
+
 func (c *Core) triggerLowMemoryOnHideLocked() {
 	lm := c.vm.LowMemory
 	_, delayed := c.engine.(idleReleaser)
@@ -2337,7 +2384,6 @@ func (c *Core) cancelIdleReleaseLocked() {
 	}
 }
 func (c *Core) cancelIdleGCLocked() {
-	c.cancelIdleReleaseLocked()
 	if c.idleGCCancel != nil {
 		c.idleGCCancel()
 		c.idleGCCancel = nil
@@ -2346,6 +2392,7 @@ func (c *Core) cancelIdleGCLocked() {
 		c.idleGCTimer.Stop()
 		c.idleGCTimer = nil
 	}
+	c.cancelIdleReleaseLocked()
 }
 
 // Pausing background work and clearing the search cache are independent.
@@ -2373,10 +2420,23 @@ func (c *Core) scheduleIdleReleaseLocked() {
 		if canPause {
 			// Stop journal replay and extraction after the hide animation.
 			// Keep the user's full delay for cache eviction and unloading.
-			req, cancel := context.WithTimeout(ctx, min(time.Until(deadline), 2*time.Second))
-			err := pauser.PauseIdle(req)
-			cancel()
-			if err == nil && !lm.TrimEngineMemoryOnHide {
+			paused := false
+			if planner, ok := eng.(idlePlanner); ok && lm.TrimEngineMemoryOnHide {
+				// Acknowledged plans are owned by the connection. Leave
+				// ctx live for a possible reopen, with no second GUI timer.
+				armed, err := planner.PauseUntil(ctx, deadline, lm.UnloadWorkersOnHide)
+				if armed && err == nil {
+					return
+				}
+				// An older daemon can acknowledge just the pause.
+				paused = err == nil
+			}
+			if !paused && ctx.Err() == nil {
+				req, cancel := context.WithTimeout(ctx, min(time.Until(deadline), 2*time.Second))
+				paused = pauser.PauseIdle(req) == nil
+				cancel()
+			}
+			if paused && !lm.TrimEngineMemoryOnHide {
 				return
 			}
 			timer := time.NewTimer(time.Until(deadline))
@@ -2390,6 +2450,7 @@ func (c *Core) scheduleIdleReleaseLocked() {
 		if ctx.Err() != nil {
 			return
 		}
+		defer stop()
 		req, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		_ = eng.ReleaseIdle(req, lm.TrimEngineMemoryOnHide, lm.UnloadWorkersOnHide)
@@ -2417,8 +2478,8 @@ func (c *Core) scheduleIdleGCLocked() {
 		if ctx.Err() != nil {
 			return
 		}
-		if (trim || !custom) && c.opts.OnPanelIdle != nil {
-			c.opts.OnPanelIdle()
+		if c.opts.OnPanelIdle != nil {
+			c.opts.OnPanelIdle(ctx, trim || !custom)
 		} else if trim && desk != nil {
 			_ = desk.TrimWorkingSet()
 		} else {

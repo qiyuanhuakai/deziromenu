@@ -88,19 +88,20 @@ type LauncherUI struct {
 	logoBitmap *ui.Bitmap
 
 	// MyGo reactive signals (written ONLY on the UI thread)
-	vm           *ui.Signal[*appcore.ViewModel]
-	previewSig   *ui.Signal[*appcore.PreviewPanel]
-	pendingView  atomic.Pointer[appcore.ViewModel]
-	shellKey     *ui.Signal[string] // structural key: ONLY changes on view/theme/locale/material changes (prevents Settings ScrollView reset!)
-	queryText    *ui.Signal[string]
-	lpFilterText *ui.Signal[string]
-	focusSearch  *ui.Signal[bool]
-	focusLP      *ui.Signal[bool]
-	systemDark   *ui.Signal[bool]
-	iconRev      *ui.Signal[uint64]
-	settingsTab  *ui.Signal[string]
-	winWidth     *ui.Signal[int]
-	winHeight    *ui.Signal[int]
+	vm                          *ui.Signal[*appcore.ViewModel]
+	previewSig                  *ui.Signal[*appcore.PreviewPanel]
+	pendingView                 atomic.Pointer[appcore.ViewModel]
+	shellKey                    *ui.Signal[string] // structural key: ONLY changes on view/theme/locale/material changes (prevents Settings ScrollView reset!)
+	queryText                   *ui.Signal[string]
+	lpFilterText                *ui.Signal[string]
+	focusSearch                 *ui.Signal[bool]
+	focusLP                     *ui.Signal[bool]
+	syntaxOpen, syntaxDismissed *ui.Signal[bool]
+	systemDark                  *ui.Signal[bool]
+	iconRev                     *ui.Signal[uint64]
+	settingsTab                 *ui.Signal[string]
+	winWidth                    *ui.Signal[int]
+	winHeight                   *ui.Signal[int]
 
 	// Leaf telemetry signals (v0.1.6 REG-037: NEVER trigger structural ViewModel / shell rebuilds!)
 	scanStatusSig    *ui.Signal[scanStatusState]
@@ -204,18 +205,18 @@ type LauncherUI struct {
 	dialogDepth     atomic.Int32
 
 	// Modal & Settings form signals
-	appFormName      *ui.Signal[string]
-	appFormAlias     *ui.Signal[string]
-	appFormKind      *ui.Signal[string]
-	appFormPath      *ui.Signal[string]
-	appFormArgs      *ui.Signal[string]
-	appFormCWD       *ui.Signal[string]
-	appFormTerminal  *ui.Signal[bool]
-	appFormCategory  *ui.Signal[string]
-	appFormPinned    *ui.Signal[bool]
-	appFormEditID    *ui.Signal[string]
-	appFormAdvOpen   *ui.Signal[bool]
-	appFormLoadedRev uint64
+	appFormName     *ui.Signal[string]
+	appFormAlias    *ui.Signal[string]
+	appFormKind     *ui.Signal[string]
+	appFormPath     *ui.Signal[string]
+	appFormArgs     *ui.Signal[string]
+	appFormCWD      *ui.Signal[string]
+	appFormTerminal *ui.Signal[bool]
+	appFormConsole  *ui.Signal[string]
+	appFormCategory *ui.Signal[string]
+	appFormPinned   *ui.Signal[bool]
+	appFormEditID   *ui.Signal[string]
+	appFormAdvOpen  *ui.Signal[bool]
 
 	catNewName                 *ui.Signal[string]
 	resetRankingChk            *ui.Signal[bool]
@@ -333,17 +334,18 @@ func NewLauncherUI(core *appcore.Core, hooks HostHooks) *LauncherUI {
 	}
 
 	l := &LauncherUI{
-		core:                core,
-		hooks:               hooks,
-		textures:            NewTextureCache(budget),
-		logoBitmap:          logoBmp,
-		vm:                  ui.NewSignal(&initial),
-		previewSig:          ui.NewSignal(initial.Preview),
-		shellKey:            ui.NewSignal(""),
-		queryText:           ui.NewSignal(initial.RawQuery),
-		lpFilterText:        ui.NewSignal(initial.Launchpad.FilterQuery),
-		focusSearch:         ui.NewSignal(true),
-		focusLP:             ui.NewSignal(false),
+		core:         core,
+		hooks:        hooks,
+		textures:     NewTextureCache(budget),
+		logoBitmap:   logoBmp,
+		vm:           ui.NewSignal(&initial),
+		previewSig:   ui.NewSignal(initial.Preview),
+		shellKey:     ui.NewSignal(""),
+		queryText:    ui.NewSignal(initial.RawQuery),
+		lpFilterText: ui.NewSignal(initial.Launchpad.FilterQuery),
+		focusSearch:  ui.NewSignal(true),
+		focusLP:      ui.NewSignal(false),
+		syntaxOpen:   ui.NewSignal(false), syntaxDismissed: ui.NewSignal(false),
 		systemDark:          ui.NewSignal(false),
 		iconRev:             ui.NewSignal(uint64(0)),
 		settingsTab:         ui.NewSignal("appearance"),
@@ -419,6 +421,7 @@ func NewLauncherUI(core *appcore.Core, hooks HostHooks) *LauncherUI {
 		appFormArgs:           ui.NewSignal(""),
 		appFormCWD:            ui.NewSignal(""),
 		appFormTerminal:       ui.NewSignal(false),
+		appFormConsole:        ui.NewSignal("auto"),
 		appFormCategory:       ui.NewSignal(""),
 		appFormPinned:         ui.NewSignal(false),
 		appFormEditID:         ui.NewSignal(""),
@@ -784,7 +787,7 @@ func (l *LauncherUI) Render() {
 	l.mu.Lock()
 	l.uiCtx = c
 	if l.unsub == nil {
-		l.unsub = l.core.Subscribe(l.queueView)
+		l.unsub = l.core.SubscribePanel(l.queueView)
 	}
 	l.mu.Unlock()
 
@@ -815,7 +818,7 @@ func (l *LauncherUI) Render() {
 	// retains its normal focus traversal, including dialogs and settings.
 	ui.Dynamic(func() {
 		vm := l.vm.Get()
-		if vm == nil || vm.ActiveView != appcore.ViewLauncher || vm.Config.Appearance.TabFocusNavigation || vm.Preview != nil || vm.Modal != appcore.ModalNone || vm.Launchpad.OpenFolderID != "" || l.aliasModalOpen.Get() || l.contextMenuSignal("actions").Get() {
+		if vm == nil || vm.ActiveView != appcore.ViewLauncher || vm.CommandMode || vm.CommandPage || vm.Config.Appearance.TabFocusNavigation || vm.Preview != nil || vm.Modal != appcore.ModalNone || vm.Launchpad.OpenFolderID != "" || l.aliasModalOpen.Get() || l.contextMenuSignal("actions").Get() {
 			return
 		}
 		ui.Shortcut(0, ui.KeyTab, func() {
@@ -952,10 +955,28 @@ func (l *LauncherUI) Render() {
 				}
 			})
 
-			// 3. Modals (Add/Edit Portable App, Hidden Apps Manager, Categories, Content Setup, Set Alias, Folder Overlay)
+			// Live provider requests must not unmount the editor on each
+			// keystroke. Only the nested results region follows query activity.
+			queryID := ui.NewMemo(func() string {
+				cur := l.vm.Get()
+				if cur != nil && cur.Modal == appcore.ModalExtensions && cur.ExtensionSheet != nil && cur.ExtensionSheet.Page == "query" {
+					return cur.ExtensionSheet.ID
+				}
+				return ""
+			})
+			ui.Dynamic(func() {
+				if queryID.Get() == "" {
+					return
+				}
+				cur := l.vm.Peek()
+				overlay := mat
+				overlay.Opacity = cur.Opacity
+				l.overlayMaterial = overlay
+				l.renderModals(c, uk, kit, overlay, sem, loc, *cur)
+			})
 			ui.Dynamic(func() {
 				cur := l.vm.Get()
-				if cur == nil {
+				if cur == nil || queryID.Get() != "" {
 					return
 				}
 				overlay := mat
@@ -1117,6 +1138,11 @@ func (l *LauncherUI) applySnapshotOnUI(snap appcore.ViewModel) {
 		l.contextMenuSignal("actions").Set(false)
 	}
 
+	if snap.ActiveView != appcore.ViewLauncher || snap.Surface != model.SurfaceSearch || !snap.PanelVisible || snap.CommandMode || snap.Scope == model.ScopeApps {
+		l.syntaxOpen.Set(false)
+		l.syntaxDismissed.Set(false)
+	}
+
 	// Sync Search text input when AppCore updated query externally
 	text := snap.RawQuery
 	if snap.CommandPage {
@@ -1258,18 +1284,17 @@ func (l *LauncherUI) applySnapshotOnUI(snap appcore.ViewModel) {
 		}
 	}
 
-	// Sync modal form signals once when Add/Edit app modal opens
-	if (snap.Modal == appcore.ModalAddApp || snap.Modal == appcore.ModalEditApp) && l.appFormLoadedRev != snap.Revision {
-		if snap.EditingApp != nil {
+	// Catalog refreshes and search replies also advance the revision. Do
+	// not overwrite unsaved edits when the same form is still showing.
+	switch snap.Modal {
+	case appcore.ModalEditApp:
+		if snap.EditingApp != nil && (previous == nil || previous.Modal != snap.Modal || l.appFormEditID.Peek() != snap.EditingApp.AppID) {
 			l.loadAppFormFromEntry(*snap.EditingApp, snap.EditingAppOverride)
-			l.appFormLoadedRev = snap.Revision
-		} else if snap.Modal == appcore.ModalAddApp && l.appFormEditID.Peek() != "" {
-			l.resetAppForm()
-			l.appFormLoadedRev = snap.Revision
 		}
-	}
-	if snap.Modal == appcore.ModalNone {
-		l.appFormLoadedRev = 0
+	case appcore.ModalAddApp:
+		if previous == nil || previous.Modal != snap.Modal {
+			l.resetAppForm()
+		}
 	}
 
 	cp := snap
@@ -1998,6 +2023,9 @@ func (l *LauncherUI) handleSearchTextKey(k ui.TextKey) bool {
 	if k.Mods != 0 && l.tryDispatchActionShortcut(k.Mods, k.Key) {
 		return true
 	}
+	if k.Mods == ui.Ctrl && k.Key == ui.KeyRight && l.completeSyntax() {
+		return true
+	}
 	if snap := l.vm.Peek(); snap.CompactCollapsed() {
 		switch k.Key {
 		case ui.KeyDown, ui.KeyUp, ui.KeyPageUp, ui.KeyPageDown, ui.KeyEnter:
@@ -2095,6 +2123,10 @@ func (l *LauncherUI) handleEscape() {
 	snap := l.vm.Peek()
 	if snap.Preview != nil && snap.Modal == appcore.ModalNone {
 		l.core.Dispatch(appcore.Action{Type: appcore.ActionPreview})
+		return
+	}
+	if snap.Modal == appcore.ModalNone && l.syntaxOpen.Peek() {
+		l.dismissSyntax()
 		return
 	}
 	if snap.Config.Appearance.CompactSearch && snap.CompactExpanded && snap.ActiveView == appcore.ViewLauncher && snap.Modal == appcore.ModalNone && snap.Surface == model.SurfaceSearch {
@@ -2213,6 +2245,14 @@ func (l *LauncherUI) buildItemContextActions(loc i18n.Localizer, item model.Sear
 				l.openAliasModal(item.AppID, item.DisplayName)
 			},
 		})
+		if vm := l.vm.Peek(); vm != nil {
+			for _, app := range vm.CatalogApps {
+				if app.Entry.AppID == item.AppID {
+					actions = l.appendOriginMenu(actions, loc, app)
+					break
+				}
+			}
+		}
 	}
 	if snap := l.vm.Peek(); snap != nil {
 		for _, choice := range appcore.ExtensionItems(snap.Extensions, item) {
@@ -2239,7 +2279,28 @@ func (l *LauncherUI) buildItemContextActions(loc i18n.Localizer, item model.Sear
 	return actions
 }
 
-// buildAppTileContextActions constructs localized uikit.MenuAction entries for a Launchpad app tile right-click menu.
+// The checked item records the override. The parent shows the effective origin.
+func (l *LauncherUI) appendOriginMenu(actions []uikit.MenuAction, loc i18n.Localizer, app appcore.AppItemView) []uikit.MenuAction {
+	if app.Entry.Origin != model.AppOriginWindows && app.Entry.Origin != model.AppOriginWSL {
+		return actions
+	}
+	menu := uikit.MenuAction{Label: loc.T("action.origin") + " · " + map[model.AppOrigin]string{model.AppOriginWindows: "Windows", model.AppOriginWSL: "WSL"}[app.Entry.Origin]}
+	for _, o := range []struct {
+		origin model.AppOrigin
+		name   string
+	}{{"", loc.T("action.detect")}, {model.AppOriginWindows, "Windows"}, {model.AppOriginWSL, "WSL"}} {
+		label := o.name
+		active := o.origin == app.Override.Origin
+		if active {
+			label = "✓ " + label
+		}
+		menu.Children = append(menu.Children, uikit.MenuAction{Label: label, Disabled: active, Run: func() {
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionSetAppOrigin, AppID: app.Entry.AppID, AppOrigin: o.origin})
+		}})
+	}
+	return append(actions, menu)
+}
+
 func (l *LauncherUI) buildAppTileContextActions(loc i18n.Localizer, app appcore.AppItemView) []uikit.MenuAction {
 	pinLabel := loc.T("action.pin")
 	if app.Override.Pinned {
@@ -2289,6 +2350,7 @@ func (l *LauncherUI) buildAppTileContextActions(loc i18n.Localizer, app appcore.
 			},
 		},
 	}
+	actions = l.appendOriginMenu(actions, loc, app)
 	if app.Entry.SourceKind == model.AppSourceManual {
 		actions = append(actions, uikit.MenuAction{
 			Label: loc.T("action.edit_app"),
@@ -2745,13 +2807,19 @@ func (l *LauncherUI) loadAppFormFromEntry(ent model.AppEntry, ov *model.AppOverr
 	l.appFormCategory.Set(catStr)
 	l.appFormPinned.Set(pinned)
 	l.appFormAdvOpen.Set(false)
+	l.appFormConsole.Set("auto")
 	switch ent.LaunchTarget.Kind {
 	case model.LaunchTargetExecutable:
 		if ent.LaunchTarget.Executable != nil {
 			l.appFormPath.Set(ent.LaunchTarget.Executable.Path)
-			l.appFormArgs.Set(strings.Join(ent.LaunchTarget.Executable.Args, " "))
+			l.appFormArgs.Set(formatLaunchArgs(ent.LaunchTarget.Executable.Args))
 			l.appFormCWD.Set(ent.LaunchTarget.Executable.CWD)
 			l.appFormTerminal.Set(ent.LaunchTarget.Executable.RequiresTerminal)
+			if ent.LaunchTarget.Executable.RequiresTerminal {
+				l.appFormConsole.Set("show")
+			} else if ent.LaunchTarget.Executable.HideTerminal {
+				l.appFormConsole.Set("hide")
+			}
 		}
 	case model.LaunchTargetShortcut:
 		if ent.LaunchTarget.Shortcut != nil {
@@ -2779,6 +2847,7 @@ func (l *LauncherUI) resetAppForm() {
 	l.appFormArgs.Set("")
 	l.appFormCWD.Set("")
 	l.appFormTerminal.Set(false)
+	l.appFormConsole.Set("auto")
 	l.appFormCategory.Set("")
 	l.appFormPinned.Set(false)
 	l.appFormAdvOpen.Set(false)

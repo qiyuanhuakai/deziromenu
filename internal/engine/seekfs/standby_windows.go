@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/qiyuanhuakai/deziromenu/internal/engine/platform"
 	"golang.org/x/sys/windows"
 )
 
@@ -75,6 +76,9 @@ type standbyRequest struct {
 }
 
 func (e *Engine) cancelStandbyLocked() {
+	if e.parked && e.idleHeap != nil {
+		e.idleHeap.Resume()
+	}
 	if s := e.standby; s != nil {
 		if s.cancel != nil {
 			s.cancel()
@@ -236,6 +240,19 @@ func (e *Engine) pauseWorkers(timer *time.Timer, control sessionControl) {
 	if ok {
 		e.standby = nil
 		timer.Stop()
+		// Stop the health loop first. Only the final acknowledgement can
+		// schedule a collection. A new query cancels the quiet period.
+		if e.idleHeap != nil {
+			if !s.trim {
+				e.idleHeap.Pause()
+			} else {
+				var trim func() error
+				if e.trimWorkingSet {
+					trim = platform.TrimProcessWorkingSet
+				}
+				e.idleHeap.Reclaim(250*time.Millisecond, trim)
+			}
+		}
 		return
 	}
 	s.retry = min(5*time.Minute, max(30*time.Second, 2*s.retry))

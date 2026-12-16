@@ -253,7 +253,7 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, mat Materi
 				style.Shrink(0),
 			).Children(func() {
 			ui.Box().Key("lp-filter-wrap").Style(style.Grow(1), style.MinWidth(240)).Children(func() {
-				l.lpInput = themedSearchField(c, uk, l.lpFilterText, controls.SearchFieldOptions{
+				l.lpInput = themedSearchField(c, uk, loc.T("search.clear"), l.lpFilterText, controls.SearchFieldOptions{
 					Label:       loc.T("launchpad.search"),
 					Placeholder: loc.T("launchpad.search"),
 					Focus:       l.focusLP,

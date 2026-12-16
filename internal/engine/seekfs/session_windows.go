@@ -14,6 +14,7 @@ import (
 	"unsafe"
 
 	"github.com/qiyuanhuakai/deziromenu/internal/engine/platform"
+	"github.com/qiyuanhuakai/deziromenu/internal/idleheap"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 	"golang.org/x/sys/windows"
 )
@@ -557,6 +558,16 @@ func (p SessionProfile) RunSession() error {
 	// Keep the staged executable pinned until the first volume selection.
 	s := &volumeSession{ctx: ctx, opts: serviceOptions{exe: image, dir: dir}, onCrash: func() { _ = ln.Close() }}
 	defer s.stop()
+	return serveSession(ln, s)
+}
+
+// A controller retains just the UAC grant and the job handle while idle.
+// Release the staging and process-launch buffers once per worker change.
+// Routine status probes must not schedule further collections or trims.
+func serveSession(ln net.Listener, s *volumeSession) error {
+	var heap idleheap.Heap
+	defer heap.Resume()
+	heap.Reclaim(time.Second, platform.TrimProcessWorkingSet)
 	for {
 		c, err := ln.Accept()
 		if err != nil {
@@ -565,8 +576,13 @@ func (p SessionProfile) RunSession() error {
 			}
 			return err
 		}
+		previous := s.p
 		if serveControl(c, s) {
 			return nil
+		}
+		if previous != s.p {
+			heap.Resume()
+			heap.Reclaim(time.Second, platform.TrimProcessWorkingSet)
 		}
 	}
 }

@@ -70,14 +70,7 @@ func NewAppCatalog(st persistence.AppsState) *AppCatalog {
 		cp.SourceKind = model.AppSourceManual
 		syncDerivedEntryFields(&cp)
 		cp.Origin = desktop.ClassifyAppOrigin(cp)
-		if len(cp.SystemCategories) == 0 {
-			switch cp.Origin {
-			case model.AppOriginWSL:
-				cp.SystemCategories = []string{"WSL"}
-			case model.AppOriginWindows:
-				cp.SystemCategories = []string{"Windows"}
-			}
-		}
+		cp = withAppOrigin(cp, cp.Origin)
 		if cp.AppID == "" {
 			cp.AppID = "manual:" + uuid.NewString()
 		}
@@ -799,13 +792,53 @@ func sortFolders(folders []model.LaunchpadFolder) {
 	})
 }
 
+// Apply an override on the read path. Automatic discovery, manual target
+// changes and export must retain the original evidence so reset works.
+func withAppOrigin(ent model.AppEntry, origin model.AppOrigin) model.AppEntry {
+	if origin != model.AppOriginWindows && origin != model.AppOriginWSL {
+		return ent
+	}
+	ent.Origin = origin
+	label := "Windows"
+	if origin == model.AppOriginWSL {
+		label = "WSL"
+	}
+	if len(ent.SystemCategories) == 1 && ent.SystemCategories[0] == label {
+		return ent
+	}
+	cats := []string{label}
+	for _, cat := range ent.SystemCategories {
+		if cat != "WSL" && cat != "Windows" {
+			cats = append(cats, cat)
+		}
+	}
+	ent.SystemCategories = cats
+	return ent
+}
+
+func (c *AppCatalog) SetOrigin(id string, origin model.AppOrigin) error {
+	ent, ov, ok := c.Get(id)
+	if !ok {
+		return model.NewError(model.ErrNotFound, "unknown application")
+	}
+	if (ent.Origin != model.AppOriginWindows && ent.Origin != model.AppOriginWSL) || (origin != "" && origin != model.AppOriginWindows && origin != model.AppOriginWSL) {
+		return model.NewError(model.ErrInvalidQuery, "unsupported application origin")
+	}
+	ov.AppID, ov.Origin, ov.UpdatedAt = id, origin, time.Now().UTC()
+	c.overrides[id] = ov
+	c.dirtyIndex = true
+	return nil
+}
+
 // Get returns an app entry and its merged override by AppID.
 func (c *AppCatalog) Get(appID string) (model.AppEntry, model.AppOverride, bool) {
 	if ent, ok := c.manualApps[appID]; ok {
-		return ent, c.overrides[appID], true
+		ov := c.overrides[appID]
+		return withAppOrigin(ent, ov.Origin), ov, true
 	}
 	if ent, ok := c.systemApps[appID]; ok {
-		return ent, c.overrides[appID], true
+		ov := c.overrides[appID]
+		return withAppOrigin(ent, ov.Origin), ov, true
 	}
 	return model.AppEntry{}, model.AppOverride{}, false
 }
@@ -875,6 +908,7 @@ func (c *AppCatalog) ensureIndex() {
 	idx := make(map[string]indexedApp, len(c.systemApps)+len(c.manualApps))
 	addEntry := func(ent model.AppEntry) {
 		ov := c.overrides[ent.AppID]
+		ent = withAppOrigin(ent, ov.Origin)
 		aliases := ov.AllAliases()
 		aliasesLower := make([]string, len(aliases))
 		aliasPinyins := make([]pinyinIndex, len(aliases))
@@ -961,7 +995,7 @@ func (c *AppCatalog) findMatchingSystemApp(in ManualAppInput) (string, bool) {
 func hasCustomLaunchConfig(lt model.LaunchTarget) bool {
 	switch lt.Kind {
 	case model.LaunchTargetExecutable:
-		return lt.Executable != nil && (len(lt.Executable.Args) > 0 || strings.TrimSpace(lt.Executable.CWD) != "" || lt.Executable.RequiresTerminal)
+		return lt.Executable != nil && (len(lt.Executable.Args) > 0 || strings.TrimSpace(lt.Executable.CWD) != "" || lt.Executable.RequiresTerminal || lt.Executable.HideTerminal)
 	case model.LaunchTargetShortcut:
 		return lt.Shortcut != nil && (len(lt.Shortcut.Args) > 0 || strings.TrimSpace(lt.Shortcut.CWD) != "")
 	default:
@@ -970,6 +1004,13 @@ func hasCustomLaunchConfig(lt model.LaunchTarget) bool {
 }
 
 func syncDerivedEntryFields(ent *model.AppEntry) {
+	// Older versions saved links picked in the app dialog as executables.
+	// Preserve the application ID and its overrides, and let Shell handle
+	// the link's own arguments and working directory.
+	if ref := ent.LaunchTarget.Executable; runtime.GOOS == "windows" && ent.SourceKind == model.AppSourceManual && ent.LaunchTarget.Kind == model.LaunchTargetExecutable && ref != nil && strings.EqualFold(filepath.Ext(ref.Path), ".lnk") && len(ref.Args) == 0 {
+		ent.LaunchTarget = model.LaunchTarget{Kind: model.LaunchTargetShortcut, Shortcut: &model.ShortcutRef{Path: ref.Path}}
+		ent.RequiresTerminal = false
+	}
 	switch ent.LaunchTarget.Kind {
 	case model.LaunchTargetExecutable:
 		if ent.LaunchTarget.Executable != nil {

@@ -5,7 +5,6 @@ package windows
 import (
 	"context"
 	"fmt"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,6 +19,7 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/desktop"
 	"github.com/qiyuanhuakai/deziromenu/internal/engine/platform"
 	"github.com/qiyuanhuakai/deziromenu/internal/engine/seekfs"
+	"github.com/qiyuanhuakai/deziromenu/internal/idleheap"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
@@ -32,7 +32,6 @@ const (
 	dwmKey            = `Software\Microsoft\Windows\DWM`
 	lxssKeyPath       = `Software\Microsoft\Windows\CurrentVersion\Lxss`
 	fontsKeyPath      = `SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts`
-	createNewConsole  = 0x00000010
 	hotkeyShortcutID  = "toggle-launcher"
 	hotkeyDescription = "Toggle DeziroMenu launcher"
 )
@@ -42,7 +41,6 @@ var (
 	kernel32                  = windows.NewLazySystemDLL("kernel32.dll")
 	shell32                   = windows.NewLazySystemDLL("shell32.dll")
 	comdlg32                  = windows.NewLazySystemDLL("comdlg32.dll")
-	psapi                     = windows.NewLazySystemDLL("psapi.dll")
 	procOpenClipboard         = user32.NewProc("OpenClipboard")
 	procCloseClipboard        = user32.NewProc("CloseClipboard")
 	procEmptyClipboard        = user32.NewProc("EmptyClipboard")
@@ -55,8 +53,6 @@ var (
 	procGlobalLock            = kernel32.NewProc("GlobalLock")
 	procGlobalUnlock          = kernel32.NewProc("GlobalUnlock")
 	procRtlMoveMemory         = kernel32.NewProc("RtlMoveMemory")
-	procSetWorkingSet         = kernel32.NewProc("SetProcessWorkingSetSize")
-	procEmptyWorkingSet       = psapi.NewProc("EmptyWorkingSet")
 	procGetOpenFileNameW      = comdlg32.NewProc("GetOpenFileNameW")
 	procGetSaveFileNameW      = comdlg32.NewProc("GetSaveFileNameW")
 )
@@ -74,7 +70,7 @@ type Port struct {
 	surfaceComboAccs  map[model.SurfaceMode]string
 	gestureRecognizer *desktop.GestureRecognizer
 	keyboardHook      *keyboardHook
-	panelHeap         hiddenHeap
+	panelHeap         idleheap.Heap
 }
 
 // NewPort creates a Windows DesktopPort implementation.
@@ -129,33 +125,11 @@ func (p *Port) DiscoverApps(ctx context.Context) ([]model.AppEntry, error) {
 
 	var entries []model.AppEntry
 	seenID := make(map[string]struct{})
-	seenName := make(map[string]struct{})
+	seenName := make(map[appNameOrigin]bool)
 	wslDistros := enumerateWSLDistros()
-
-	// Pre-index Start Menu .lnk hints by normalized app name so Shell.InstalledApps() entries
-	// (which only provide AUMID + Name) can still be accurately classified as WSL vs Windows (v0.1.3).
-	startMenuHints := make(map[string]struct {
-		lnkPath string
-		hint    string
-	})
-	for _, root := range startMenuDirs() {
-		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
-			if walkErr != nil || d == nil || d.IsDir() || !strings.EqualFold(filepath.Ext(d.Name()), ".lnk") {
-				return nil
-			}
-			base := strings.TrimSpace(strings.TrimSuffix(d.Name(), filepath.Ext(d.Name())))
-			if base == "" {
-				return nil
-			}
-			low := strings.ToLower(base)
-			if _, ok := startMenuHints[low]; !ok {
-				startMenuHints[low] = struct {
-					lnkPath string
-					hint    string
-				}{lnkPath: path, hint: sniffLnkTargetHint(path)}
-			}
-			return nil
-		})
+	links := startMenuLinks(ctx, wslDistros)
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	if p.opts.UseMyGoRuntime {
@@ -174,21 +148,13 @@ func (p *Port) DiscoverApps(ctx context.Context) ([]model.AppEntry, error) {
 					continue
 				}
 				seenID[normID] = struct{}{}
-				seenName[strings.ToLower(name)] = struct{}{}
 
 				entryPath := strings.TrimSpace(app.Path)
 				if entryPath == "" {
 					entryPath = `shell:AppsFolder\` + id
 				}
-				lnkHint := ""
-				lnkPath := entryPath
-				if sm, ok := startMenuHints[strings.ToLower(name)]; ok {
-					lnkHint = sm.hint
-					if strings.HasPrefix(strings.ToLower(lnkPath), "shell:") {
-						lnkPath = sm.lnkPath
-					}
-				}
-				origin := ClassifyWindowsAppOriginWithDistros(name, id, lnkPath, lnkHint, wslDistros)
+				origin := links.appOrigin(name, id, entryPath, wslDistros)
+				seenName[appNameOrigin{strings.ToLower(name), origin}] = true
 				sysCats := []string{"Windows"}
 				if origin == model.AppOriginWSL {
 					sysCats = []string{"WSL"}
@@ -217,68 +183,45 @@ func (p *Port) DiscoverApps(ctx context.Context) ([]model.AppEntry, error) {
 	}
 
 	// Start Menu .lnk fallback for desktop entries not exposed by AppsFolder or when running headlessly.
-	for _, root := range startMenuDirs() {
+	for _, link := range links.all {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
-			if walkErr != nil || d == nil {
-				return nil
-			}
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			if d.IsDir() {
-				return nil
-			}
-			if !strings.EqualFold(filepath.Ext(d.Name()), ".lnk") {
-				return nil
-			}
-			base := strings.TrimSuffix(d.Name(), filepath.Ext(d.Name()))
-			base = strings.TrimSpace(base)
-			if base == "" {
-				return nil
-			}
-			lowerName := strings.ToLower(base)
-			if strings.Contains(lowerName, "uninstall") || strings.Contains(lowerName, "卸载") {
-				return nil
-			}
-			if _, exists := seenName[lowerName]; exists {
-				return nil
-			}
-			seenName[lowerName] = struct{}{}
-
-			rel, _ := filepath.Rel(root, path)
-			appID := "winlnk:" + strings.ToLower(filepath.ToSlash(rel))
-			if _, dup := seenID[appID]; dup {
-				return nil
-			}
-			seenID[appID] = struct{}{}
-
-			origin := ClassifyWindowsAppOriginWithDistros(base, appID, path, sniffLnkTargetHint(path), wslDistros)
-			sysCats := []string{"Windows"}
-			if origin == model.AppOriginWSL {
-				sysCats = []string{"WSL"}
-			}
-			entries = append(entries, model.AppEntry{
-				AppID:            appID,
-				SourceKind:       model.AppSourceSystem,
-				Origin:           origin,
-				PlatformID:       path,
-				DisplayName:      base,
-				SystemCategories: sysCats,
-				LaunchTarget: model.LaunchTarget{
-					Kind: model.LaunchTargetShortcut,
-					Shortcut: &model.ShortcutRef{
-						Path:     path,
-						NativeID: appID,
-					},
+		base, path, appID, origin := link.base, link.path, link.id, link.origin
+		lowerName := strings.ToLower(base)
+		if strings.Contains(lowerName, "uninstall") || strings.Contains(lowerName, "卸载") {
+			continue
+		}
+		key := appNameOrigin{lowerName, origin}
+		if seenName[key] {
+			continue
+		}
+		if _, dup := seenID[appID]; dup {
+			continue
+		}
+		seenName[key] = true
+		seenID[appID] = struct{}{}
+		sysCats := []string{"Windows"}
+		if origin == model.AppOriginWSL {
+			sysCats = []string{"WSL"}
+		}
+		entries = append(entries, model.AppEntry{
+			AppID:            appID,
+			SourceKind:       model.AppSourceSystem,
+			Origin:           origin,
+			PlatformID:       path,
+			DisplayName:      base,
+			SystemCategories: sysCats,
+			LaunchTarget: model.LaunchTarget{
+				Kind: model.LaunchTargetShortcut,
+				Shortcut: &model.ShortcutRef{
+					Path:     path,
+					NativeID: appID,
 				},
-				IconRef:   path,
-				EntryPath: path,
-				Available: true,
-			})
-			return nil
+			},
+			IconRef:   path,
+			EntryPath: path,
+			Available: true,
 		})
 	}
 
@@ -370,7 +313,7 @@ func (p *Port) LaunchApp(ctx context.Context, entry model.AppEntry) error {
 		}
 		// Headless fallback: explorer.exe shell:AppsFolder\<AUMID> without shell command parsing or console flash.
 		cmd := exec.Command("explorer.exe", `shell:AppsFolder\`+ref.PlatformID)
-		configureLaunchCmd(cmd, false)
+		configureHiddenCmd(cmd)
 		if err := cmd.Start(); err != nil {
 			return model.NewError(model.ErrLaunchFailed, fmt.Sprintf("launch system app %q: %v", entry.DisplayName, err))
 		}
@@ -378,13 +321,7 @@ func (p *Port) LaunchApp(ctx context.Context, entry model.AppEntry) error {
 
 	case model.LaunchTargetExecutable:
 		ref := entry.LaunchTarget.Executable
-		// Structured argv only — NEVER pass user args through cmd.exe /c or PowerShell!
-		cmd := exec.Command(ref.Path, ref.Args...)
-		if ref.CWD != "" {
-			cmd.Dir = ref.CWD
-		}
-		configureLaunchCmd(cmd, ref.RequiresTerminal)
-		if err := cmd.Start(); err != nil {
+		if err := launchExecutable(ref); err != nil {
 			return model.NewError(model.ErrLaunchFailed, fmt.Sprintf("launch executable %q: %v", ref.Path, err))
 		}
 		return nil
@@ -810,23 +747,7 @@ func (p *Port) LaunchNTFSHelperElevated(_ string) error {
 // TrimWorkingSet trims the current GUI process working set via SetProcessWorkingSetSize(-1, -1) (v0.1.2).
 func (p *Port) TrimWorkingSet() error {
 	debug.FreeOSMemory()
-	return trimWorkingSet()
-}
-
-func trimWorkingSet() error {
-	hProc := windows.CurrentProcess()
-	allOnes := ^uintptr(0)
-	r, _, err := procSetWorkingSet.Call(uintptr(hProc), allOnes, allOnes)
-	if r == 0 {
-		r2, _, err2 := procEmptyWorkingSet.Call(uintptr(hProc))
-		if r2 == 0 {
-			if err != nil {
-				return err
-			}
-			return err2
-		}
-	}
-	return nil
+	return platform.TrimProcessWorkingSet()
 }
 
 // Close cleanly stops any running WH_KEYBOARD_LL background hook thread.
@@ -1201,23 +1122,6 @@ func (p *Port) TaskbarBounds() desktop.TaskbarInfo {
 	return info
 }
 
-// configureLaunchCmd sets Windows process creation flags so non-terminal launches never flash
-// an unintended console window (CREATE_NO_WINDOW does not suppress GUI windows), while
-// requiresTerminal=true explicitly allocates a fresh console (CREATE_NEW_CONSOLE).
-func configureLaunchCmd(cmd *exec.Cmd, requiresTerminal bool) {
-	if cmd == nil {
-		return
-	}
-	if cmd.SysProcAttr == nil {
-		cmd.SysProcAttr = &syscall.SysProcAttr{}
-	}
-	if requiresTerminal {
-		cmd.SysProcAttr.CreationFlags |= createNewConsole
-	} else {
-		cmd.SysProcAttr.CreationFlags |= windows.CREATE_NO_WINDOW
-	}
-}
-
 // enumerateWSLDistros reads registered WSL distribution names directly from
 // HKCU\Software\Microsoft\Windows\CurrentVersion\Lxss\* with ZERO subprocess spawn (v0.1.3).
 func enumerateWSLDistros() []string {
@@ -1251,89 +1155,6 @@ func enumerateWSLDistros() []string {
 // ClassifyWindowsAppOrigin distinguishes native Windows applications from WSLg / WSL entries.
 func ClassifyWindowsAppOrigin(displayName, platformID, entryPath, targetHint string) model.AppOrigin {
 	return ClassifyWindowsAppOriginWithDistros(displayName, platformID, entryPath, targetHint, nil)
-}
-
-// ClassifyWindowsAppOriginWithDistros classifies an app as Windows vs WSL using .lnk/path targets,
-// Start Menu distro folders, and registered Lxss distribution names (incl. Windows 11 WSLg "App (Distro)" suffix, v0.1.3).
-func ClassifyWindowsAppOriginWithDistros(displayName, platformID, entryPath, targetHint string, wslDistros []string) model.AppOrigin {
-	combined := strings.ToLower(displayName + " " + platformID + " " + entryPath + " " + targetHint)
-	if strings.Contains(combined, "wslg.exe") ||
-		strings.Contains(combined, "wsl.exe") ||
-		strings.Contains(combined, `\\wsl$`) ||
-		strings.Contains(combined, `\\wsl.localhost`) ||
-		strings.Contains(combined, "--distro-id") ||
-		(strings.Contains(combined, "msrdc.exe") && strings.Contains(combined, "wsl")) {
-		return model.AppOriginWSL
-	}
-
-	lowName := strings.ToLower(strings.TrimSpace(displayName))
-	lowEntry := strings.ToLower(filepath.ToSlash(entryPath))
-
-	// Check against registered Lxss WSL distro names (both "(Distro)" WSLg suffix and Start Menu folder).
-	for _, distro := range wslDistros {
-		ld := strings.ToLower(strings.TrimSpace(distro))
-		if ld == "" {
-			continue
-		}
-		if strings.HasSuffix(lowName, "("+ld+")") {
-			return model.AppOriginWSL
-		}
-		if strings.Contains(lowEntry, "/programs/"+ld+"/") || strings.Contains(lowEntry, "/"+ld+"/") && strings.Contains(lowEntry, "/start menu/") {
-			return model.AppOriginWSL
-		}
-		if strings.Contains(strings.ToLower(targetHint), "-d "+ld) {
-			return model.AppOriginWSL
-		}
-	}
-
-	if strings.Contains(lowEntry, "/start menu/programs/") {
-		wslDistroFolders := []string{
-			"/programs/ubuntu",
-			"/programs/debian",
-			"/programs/arch",
-			"/programs/fedora",
-			"/programs/opensuse",
-			"/programs/kali",
-			"/programs/alpine",
-			"/programs/wsl",
-		}
-		for _, marker := range wslDistroFolders {
-			if strings.Contains(lowEntry, marker) {
-				return model.AppOriginWSL
-			}
-		}
-	}
-	return model.AppOriginWindows
-}
-
-// sniffLnkTargetHint performs a bounded read (32 KiB) of a .lnk ShellLink file to extract ASCII & UTF-16LE
-// target path and argument hints (e.g. wslg.exe, --distro-id, -d Ubuntu) without shell COM calls (v0.1.3).
-func sniffLnkTargetHint(lnkPath string) string {
-	f, err := os.Open(lnkPath)
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-	buf := make([]byte, 32*1024)
-	n, _ := f.Read(buf)
-	if n <= 0 {
-		return ""
-	}
-	raw := buf[:n]
-	// Extract both ASCII and UTF-16LE printable characters (skipping null high bytes in UTF-16LE).
-	var sb strings.Builder
-	sb.Grow(n)
-	for i := 0; i < len(raw); i++ {
-		b := raw[i]
-		if b >= 0x20 && b <= 0x7E {
-			sb.WriteByte(b)
-		} else if b == 0 && i > 0 && raw[i-1] >= 0x20 && raw[i-1] <= 0x7E {
-			continue // UTF-16LE null high byte inside ASCII string
-		} else {
-			sb.WriteByte(' ')
-		}
-	}
-	return sb.String()
 }
 
 type openFileNameW struct {

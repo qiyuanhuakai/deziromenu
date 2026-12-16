@@ -130,10 +130,28 @@ func (f *libraryDraft) example(c *ui.Context, loc i18n.Localizer) {
 	ui.Row().Key("template-example").Style(style.Width(style.Percent(100)), style.Background(p.Surface), style.Align(style.Center), style.Radius(10), style.Padding(10, 12), style.Gap(9)).Children(func() {
 		ui.Icon(svgGuide).Style(style.TextColor(p.Accent), style.Width(19), style.Height(19), style.Shrink(0))
 		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
-			helperText(p, loc.T("guide."+topic+".2"))
-			helperText(p, loc.T("guide."+topic+".3"))
+			code := ui.NewMemo(func() bool { return f.kind == library.Snippet && library.NumberedSnippet(f.template.body.Get()) })
+			ui.Dynamic(func() {
+				if code.Get() {
+					helperText(p, loc.T("tpl.codeHint"))
+					helperText(p, loc.T("tpl.codeRun"))
+					return
+				}
+				helperText(p, loc.T("guide."+topic+".2"))
+				helperText(p, loc.T("guide."+topic+".3"))
+			})
 		})
 		ui.Dynamic(func() {
+			if f.kind == library.Snippet {
+				secondary(c, loc.T("tpl.sampleCode"), !f.emptyExample()).Key("snippet-code-example").OnClick(func() {
+					if !ui.Untrack(f.emptyExample) {
+						return
+					}
+					f.title.Set(loc.T("tpl.sampleName"))
+					f.aliases.Set("fn")
+					f.template.body.Set("function ${1:greet}(${2:name}) {\n  return ${3|show,log|}($2)$0\n}")
+				})
+			}
 			secondary(c, loc.T("guide.sample"), !f.emptyExample()).OnClick(func() { f.fillExample(loc) })
 		})
 	})

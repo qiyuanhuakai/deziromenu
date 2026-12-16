@@ -110,7 +110,7 @@ func (l *LauncherUI) renderLibraryPage(c *ui.Context, uk uikit.Kit, mat Material
 		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Height(style.Percent(100)), style.MinHeight(0),
 			style.Padding(float32(mat.Tokens.Padding), float32(mat.Tokens.Padding+6)), style.Gap(float32(mat.Tokens.Gap))).Children(func() {
 			ui.Row().Key("favorites-field-wrap").Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Shrink(0), style.Gap(8)).Children(func() {
-				f.filterInput = themedSearchField(c, uk, f.filter, controls.SearchFieldOptions{
+				f.filterInput = themedSearchField(c, uk, loc.T("search.clear"), f.filter, controls.SearchFieldOptions{
 					Label: loc.T("lib.filter"), Placeholder: loc.T("lib.filterHint"),
 					OnEdit: func(composing bool) { l.composing.Store(composing) },
 					OnKey:  func(k ui.TextKey) bool { return l.favoriteKey(f, k.Key, k.Mods) },

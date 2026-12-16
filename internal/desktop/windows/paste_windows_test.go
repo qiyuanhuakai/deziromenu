@@ -8,6 +8,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/qiyuanhuakai/deziromenu/internal/desktop"
 )
 
 // The receiving edit control and clipboard belong to a disposable hosted
@@ -81,7 +83,7 @@ $form.Add_Shown({
 			if paste == nil || currentEdit() != original {
 				continue
 			}
-			if !paste(ctx) {
+			if !paste(ctx, nil) {
 				t.Fatal("unchanged edit control rejected")
 			}
 			for range 60 {
@@ -99,4 +101,26 @@ $form.Add_Shown({
 		t.Fatal("hosted native EDIT receiver failed to initialize")
 	}
 	t.Skip("no interactive foreground control on this hosted runner")
+}
+
+func TestPasteInsertionPoint(t *testing.T) {
+	caret := &desktop.PasteCaret{Before: "🙂中\n", After: "a\r\nb"}
+	collapsed := func(n uint32) uint32 { return n<<16 | n }
+	for _, tc := range []struct {
+		rich  bool
+		end   uint32
+		want  uintptr
+		valid bool
+	}{
+		{false, collapsed(19), 15, true},
+		{true, collapsed(17), 14, true},
+		{false, collapsed(18), 0, false},
+		{false, 0xffffffff, 0, false},
+		{true, 16<<16 | 17, 0, false},
+	} {
+		pos, ok := pasteInsertionPoint(tc.rich, caret, 10, tc.end)
+		if ok != tc.valid || ok && pos != tc.want {
+			t.Errorf("%+v got %d,%v", tc, pos, ok)
+		}
+	}
 }

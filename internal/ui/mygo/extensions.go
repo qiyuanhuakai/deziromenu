@@ -204,6 +204,10 @@ func (l *LauncherUI) extensionDialog(c *ui.Context, uk uikit.Kit, loc i18n.Local
 	if s.CanGoBack() {
 		opt.back = func() { v.op("back") }
 	}
+	if s.Page == "query" && vm.Extensions != nil && !vm.Extensions.ReadOnly && len(s.Descriptor.Args) == 1 {
+		v.queryPanel(open, opt)
+		return
+	}
 	l.dialog(c, open, opt, func(backdrop ui.Element) {
 		v.backdrop = backdrop
 		if s.Page == "privileged" {
@@ -301,8 +305,6 @@ func (l *LauncherUI) extensionDialog(c *ui.Context, uk uikit.Kit, loc i18n.Local
 			v.primary("remove", v.t("action.delete"), func() {
 				v.send(appcore.ExtensionAction{Op: "change", Change: extension.Change{Operation: "remove", KeepData: v.draft.keep.Peek()}})
 			})
-		case "query":
-			v.queryPage()
 		case "invoke", "settings", "result":
 			v.renderPage()
 		}

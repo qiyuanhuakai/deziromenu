@@ -190,7 +190,7 @@ func TestHiddenStartupIdleAndDeferredDiscovery(t *testing.T) {
 	idle := make(chan struct{}, 1)
 	c, err := New(CoreOptions{
 		Paths: paths, Desktop: desk, StartHidden: true, DisableReconnectLoop: true,
-		OnPanelIdle: func() { idle <- struct{}{} },
+		OnPanelIdle: func(context.Context, bool) { idle <- struct{}{} },
 	})
 	if err != nil {
 		t.Fatal(err)

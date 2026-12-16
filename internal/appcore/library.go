@@ -28,6 +28,7 @@ type LibrarySheet struct {
 	BodySearch    *library.BodySearch   `json:"-"`
 	Bookmarks     *library.BookmarkPlan `json:"-"`
 	Preview, Body string                `json:"-"`
+	SlotFields    []command.Arg         `json:"-"`
 	BodyLoaded    bool
 	OpenPinned    bool
 	fromResults   bool
@@ -261,17 +262,34 @@ func (c *Core) libraryActionLocked(a Action) (err error) {
 		}
 		c.showLibraryLocked("edit", library.Entry{Kind: kind, Enabled: true}, "")
 		return nil
-	case "expand", "copy", "visit", "reveal", "back", "paste", "body":
+	case "expand", "copy", "visit", "reveal", "back", "paste", "body", "slots":
 		return c.templateActionLocked(a, entry)
 	case "duplicate":
-		if entry.ID == "" || entry.Kind != library.Quicklink {
+		if entry.ID == "" || entry.Kind != library.Quicklink && entry.Kind != library.Snippet {
 			return command.ErrUnsupported
+		}
+		if entry.Kind == library.Snippet {
+			s := vm.LibrarySheet
+			if vm.LibraryBusy || vm.TemplateBusy || vm.Library.ReadOnly || vm.Modal != ModalLibrary || s == nil || s.Page != "edit" || !s.BodyLoaded || s.Entry.ID != entry.ID || s.Entry.Revision != entry.Revision {
+				return command.ErrDenied
+			}
+			// Copy the edited draft only after the original body was opened.
+			// Keep private text private and allocate a fresh body on save.
+			entry = library.Entry{Kind: library.Snippet, Enabled: true,
+				Title: a.Entry.Title, Group: a.Entry.Group, Args: slices.Clone(a.Entry.Args),
+				Sensitive: entry.Private() || a.Entry.Sensitive}
+			if err := entry.PrepareTemplate(a.Body); err != nil {
+				return err
+			}
 		}
 		entry.ID, entry.Revision = "", ""
 		entry.Pinned = false
 		entry.RecordHistory = false
 		entry.Aliases = nil
 		c.showLibraryLocked("edit", entry, "")
+		if entry.Kind == library.Snippet {
+			vm.LibrarySheet.Body, vm.LibrarySheet.BodyLoaded = a.Body, true
+		}
 		return nil
 	case "save_query":
 		return c.savePresetLocked()

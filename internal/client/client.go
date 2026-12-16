@@ -292,6 +292,11 @@ func (c *Client) call(ctx context.Context, method string, params any, dst any) e
 		}
 	}
 
+	return c.callConnected(ctx, method, params, dst)
+}
+
+// A hidden panel must never start a daemon just to pause, trim or cancel work.
+func (c *Client) callConnected(ctx context.Context, method string, params any, dst any) error {
 	reqID := fmt.Sprintf("req-%d", c.nextReqID.Add(1))
 	frame, err := protocol.NewRequest(reqID, method, params)
 	if err != nil {
@@ -301,7 +306,7 @@ func (c *Client) call(ctx context.Context, method string, params any, dst any) e
 	respCh := make(chan protocol.Frame, 1)
 	c.mu.Lock()
 	conn := c.conn
-	if conn == nil {
+	if conn == nil || method != protocol.MethodHello && c.hello == nil {
 		c.mu.Unlock()
 		return model.NewError(model.ErrBackendUnavailable, "engine connection lost")
 	}
@@ -309,6 +314,15 @@ func (c *Client) call(ctx context.Context, method string, params any, dst any) e
 	c.mu.Unlock()
 
 	c.writeMu.Lock()
+	// An obsolete pause can otherwise supersede a newer plan after a
+	// rapid hide/show/hide. Nothing was sent, so no cancellation is due.
+	if err := ctx.Err(); err != nil {
+		c.writeMu.Unlock()
+		c.mu.Lock()
+		delete(c.pending, reqID)
+		c.mu.Unlock()
+		return requestContextError(err)
+	}
 	werr := protocol.WriteFrame(conn, frame)
 	c.writeMu.Unlock()
 	if werr != nil {
@@ -324,18 +338,13 @@ func (c *Client) call(ctx context.Context, method string, params any, dst any) e
 		c.mu.Lock()
 		delete(c.pending, reqID)
 		c.mu.Unlock()
-		// Propagate cancellation to engine for active searches (Spec QRY-005, §13.1).
-		if method == protocol.MethodSearch {
-			go func() {
-				cctx, ccancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-				defer ccancel()
-				_ = c.Cancel(cctx, protocol.CancelParams{RequestID: reqID})
-			}()
+		// The server can arm a release just before an acknowledgement is
+		// lost. Cancel by ID even in that race, as for an active search.
+		trim, _ := params.(protocol.MemoryTrimParams)
+		if method == protocol.MethodSearch || method == protocol.MethodMemoryTrim && trim.ReleaseAfterMS > 0 {
+			go c.cancelConnected(reqID)
 		}
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return model.NewError(model.ErrDeadlineExceeded, "request deadline exceeded")
-		}
-		return model.NewError(model.ErrCancelled, "request cancelled")
+		return requestContextError(ctx.Err())
 
 	case resp, ok := <-respCh:
 		if !ok {
@@ -351,6 +360,13 @@ func (c *Client) call(ctx context.Context, method string, params any, dst any) e
 		}
 		return nil
 	}
+}
+
+func requestContextError(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return model.NewError(model.ErrDeadlineExceeded, "request deadline exceeded")
+	}
+	return model.NewError(model.ErrCancelled, "request cancelled")
 }
 
 // --- appcore.EngineClient implementation ---
@@ -381,9 +397,15 @@ func (c *Client) Search(ctx context.Context, params protocol.SearchParams) (*mod
 	return &out, nil
 }
 
+func (c *Client) cancelConnected(id string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	_ = c.callConnected(ctx, protocol.MethodCancel, protocol.CancelParams{RequestID: id}, nil)
+}
+
 func (c *Client) Cancel(ctx context.Context, params protocol.CancelParams) error {
 	var out protocol.CancelResult
-	return c.call(ctx, protocol.MethodCancel, params, &out)
+	return c.callConnected(ctx, protocol.MethodCancel, params, &out)
 }
 
 func (c *Client) SourcesList(ctx context.Context) (*protocol.SourcesListResult, error) {
@@ -481,7 +503,7 @@ func (c *Client) ReleaseIdle(ctx context.Context, trim, unload bool) error {
 		return nil
 	}
 	var out protocol.MemoryTrimResult
-	return c.call(ctx, protocol.MethodMemoryTrim, protocol.MemoryTrimParams{PanelHidden: true, ReleaseWorkers: trim && unload, ClearCaches: trim, TrimWorkingSet: trim}, &out)
+	return c.callConnected(ctx, protocol.MethodMemoryTrim, protocol.MemoryTrimParams{PanelHidden: true, ReleaseWorkers: trim && unload, ClearCaches: trim, TrimWorkingSet: trim}, &out)
 }
 
 func (c *Client) TrimMemory(ctx context.Context) (*protocol.MemoryTrimResult, error) {

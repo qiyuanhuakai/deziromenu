@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/uikit"
 	"github.com/qiyuanhuakai/deziromenu/internal/appcore"
+	"github.com/qiyuanhuakai/deziromenu/internal/command"
 	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
 	"github.com/qiyuanhuakai/deziromenu/internal/library"
 )
@@ -17,7 +18,25 @@ type templateDraft struct {
 	url, body, args, description, group, warning *ui.Signal[string]
 	sensitive                                    *ui.Signal[bool]
 	values                                       map[string]*ui.Signal[string]
-	loaded                                       bool
+	loaded, slotsLoaded                          bool
+	preview                                      *ui.Signal[bool]
+}
+
+// Leave an implicit schema implicit when editing. The user can rename
+// or remove a field in the body without cleaning up a second input.
+// Any custom order, optional value or private field remains explicit.
+func templateArgSpec(e library.Entry, body string) string {
+	if e.HasSlots() {
+		return ""
+	}
+	spec := library.ArgSpec(e.Args)
+	if e.Kind == library.Snippet && spec != "" && body != "" {
+		implicit := library.Entry{Kind: library.Snippet}
+		if implicit.PrepareTemplate(body) == nil && library.ArgSpec(implicit.Args) == spec {
+			return ""
+		}
+	}
+	return spec
 }
 
 func newTemplateDraft(s *appcore.LibrarySheet) *templateDraft {
@@ -26,8 +45,14 @@ func newTemplateDraft(s *appcore.LibrarySheet) *templateDraft {
 	if icon == "" {
 		icon = "link"
 	}
-	t := &templateDraft{icon: ui.NewSignal(icon), usage: ui.NewSignal(e.RecordHistory), url: ui.NewSignal(e.Template), args: ui.NewSignal(library.ArgSpec(e.Args)), body: ui.NewSignal(s.Body), description: ui.NewSignal(e.Description), group: ui.NewSignal(e.Group), warning: ui.NewSignal(""), sensitive: ui.NewSignal(e.Sensitive), loaded: s.BodyLoaded, values: map[string]*ui.Signal[string]{}}
-	for _, a := range e.Args {
+	t := &templateDraft{icon: ui.NewSignal(icon), usage: ui.NewSignal(e.RecordHistory), url: ui.NewSignal(e.Template), args: ui.NewSignal(templateArgSpec(e, s.Body)), body: ui.NewSignal(s.Body), description: ui.NewSignal(e.Description), group: ui.NewSignal(e.Group), warning: ui.NewSignal(""), sensitive: ui.NewSignal(e.Sensitive), loaded: s.BodyLoaded, values: map[string]*ui.Signal[string]{}}
+	t.preview = ui.NewSignal(false)
+	fields := e.Args
+	if len(s.SlotFields) > 0 {
+		fields = s.SlotFields
+		t.slotsLoaded = true
+	}
+	for _, a := range fields {
 		v, _ := a.Default.(string)
 		if supplied, ok := s.Input[a.Name].(string); ok {
 			v = supplied
@@ -69,8 +94,7 @@ func (l *LauncherUI) templateEditor(c *ui.Context, uk uikit.Kit, loc i18n.Locali
 				note(loc.T("prv.busy"))
 			}
 		} else {
-			uk.SettingsLabel(c, loc.T("tpl.body")).Style(style.FontSize(func() float32 { return c.Theme().FontSize }))
-			uk.TextArea(c, t.body, loc.T("tpl.body")).Placeholder("{date}  {arg:name}  {clipboard}").Style(style.Width(style.Percent(100)), style.FontSize(func() float32 { return c.Theme().FontSize }), style.Height(86))
+			l.snippetEditor(c, uk, loc, t)
 		}
 		renderThemedCheckbox(c, t.sensitive, loc.T("tpl.private"))
 		ui.Dynamic(func() {
@@ -79,7 +103,11 @@ func (l *LauncherUI) templateEditor(c *ui.Context, uk uikit.Kit, loc i18n.Locali
 			}
 		})
 	}
-	renderUIKitLabeledTextField(c, uk, t.args, loc.T("tpl.args"), "query, lang?=zh, !token")
+	ui.Show(func() bool {
+		return e.Kind == library.Quicklink || !library.NumberedSnippet(t.body.Get()) || t.args.Get() != ""
+	}, func() {
+		renderUIKitLabeledTextField(c, uk, t.args, loc.T("tpl.args"), "query, lang?=zh, !token")
+	})
 	ui.Dynamic(func() {
 		if msg := t.warning.Get(); msg != "" {
 			note(loc.T(msg))
@@ -130,6 +158,14 @@ func (l *LauncherUI) templateInvoke(c *ui.Context, uk uikit.Kit, loc i18n.Locali
 		if link {
 			note(e.Template)
 		}
+		if e.HasSlots() && !t.slotsLoaded {
+			if vm.TemplateBusy {
+				note(loc.T("prv.busy"))
+			} else {
+				secondary(c, loc.T("tpl.form"), false).Key("snippet-form").OnClick(func() { l.libraryOp("slots", e) })
+			}
+			return
+		}
 		if e.UsesClipboard {
 			note(loc.T("tpl.read"))
 		}
@@ -143,15 +179,12 @@ func (l *LauncherUI) templateInvoke(c *ui.Context, uk uikit.Kit, loc i18n.Locali
 			}
 			l.core.Dispatch(appcore.Action{Type: appcore.ActionLibrary, LibraryOp: "expand", Entry: e, Input: args})
 		}
-		for _, field := range e.Args {
-			label := field.Name
-			if field.Required {
-				label += " *"
-			}
-			uk.SettingsLabel(c, label).Style(style.FontSize(func() float32 { return c.Theme().FontSize }))
-			uk.TextField(c, t.values[field.Name], label).Password(field.Sensitive).OnSubmit(submit).Style(style.Width(style.Percent(100)), fieldType(c), style.MinHeight(func() float32 { return controlHeight(c.Theme()) }))
+		fields := e.Args
+		if t.slotsLoaded {
+			fields = s.SlotFields
 		}
-		primary(c, loc.T("tpl.expand"), false).Key("template-expand").OnClick(submit)
+		l.renderTemplateFields(c, uk, loc, fields, t, submit)
+		primary(c, loc.T("tpl.expand"), vm.TemplateBusy).Key("template-expand").OnClick(submit)
 		return
 	}
 	if e.Private() && s.Preview == "" {
@@ -175,4 +208,40 @@ func (l *LauncherUI) templateInvoke(c *ui.Context, uk uikit.Kit, loc i18n.Locali
 			primary(c, loc.T("tpl.copy"), false).Key("template-copy").OnClick(func() { l.libraryOp("copy", e) })
 		}
 	})
+}
+
+func (l *LauncherUI) renderTemplateFields(c *ui.Context, uk uikit.Kit, loc i18n.Localizer, fields []command.Arg, t *templateDraft, submit func()) {
+	var first *ui.TextInputElement
+	for i, field := range fields {
+		label := field.Name
+		if t.slotsLoaded {
+			label = loc.Tf("tpl.slotLabel", strings.TrimPrefix(field.Title, "$"))
+		}
+		if field.Required {
+			label += " *"
+		}
+		uk.SettingsLabel(c, label).Style(style.FontSize(func() float32 { return c.Theme().FontSize }))
+		value := t.values[field.Name]
+		if field.Type == "choice" {
+			var options []uikit.SelectOption
+			for _, opt := range field.Options {
+				options = append(options, uikit.SelectOption{Value: opt, Label: opt})
+			}
+			uk.SearchSelect(c, uikit.SearchSelectOptions{Label: label, Value: value, Choices: options, Placeholder: label})
+		} else {
+			input := uk.TextField(c, value, label)
+			input.Password(field.Sensitive).OnSubmit(submit).Style(style.Width(style.Percent(100)), fieldType(c), style.MinHeight(func() float32 { return controlHeight(c.Theme()) }))
+			if i == 0 {
+				first = input
+			}
+		}
+	}
+	if first != nil {
+		l.postUI(func() {
+			if l.libraryDraft != nil && l.libraryDraft.template == t && l.vm.Peek().Modal == appcore.ModalLibrary && !l.vm.Peek().TemplateBusy {
+				first.Focus()
+				first.SetTextSelection(0, len([]rune(t.values[fields[0].Name].Peek())))
+			}
+		})
+	}
 }

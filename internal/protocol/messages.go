@@ -221,6 +221,9 @@ type MemorySnapshot struct {
 
 // MemoryTrimParams requests releasing idle caches and OS working set memory in deziromenud (v0.1.2).
 type MemoryTrimParams struct {
+	// Optional Windows extension. A pause-only request can carry a future
+	// cleanup deadline. Older engines ignore it and do not evict immediately.
+	ReleaseAfterMS int64 `json:"release_after_ms,omitempty"`
 	// Explicit worker release requires a matching cache cleanup request.
 	ReleaseWorkers bool `json:"release_workers,omitempty"`
 	// Deprecated. Ignore the old global low-memory flag.
@@ -232,6 +235,9 @@ type MemoryTrimParams struct {
 
 // MemoryTrimResult reports memory statistics before and after trimming.
 type MemoryTrimResult struct {
+	// If set, cancel this connection's scheduled release using method cancel
+	// and this exact request ID. Absent means the caller owns the delay.
+	ReleaseID         string         `json:"release_id,omitempty"`
 	Before            MemorySnapshot `json:"before"`
 	After             MemorySnapshot `json:"after"`
 	CachesCleared     int            `json:"caches_cleared"`

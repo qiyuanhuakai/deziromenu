@@ -2,6 +2,17 @@
 
 All notable changes to DeziroMenu are documented in this file.
 
+## [0.2.0-rc.7] - 2026-12-16
+
+[Seventh release candidate](docs/preview/rc.7.md). The stable channel remains on v0.1.10.
+
+- Cover native taskbar minimization on Windows. Stop cloning hidden UI state and reduce work in keyboard and taskbar callbacks. Switch the hidden menu, idle daemon and privileged controller to pressure-driven Go collection with a bounded memory allowance.
+- Transfer a cancellable standby deadline to the connected daemon. Avoid waking the menu for a second cleanup request, reconnecting solely for maintenance or repeatedly trimming idle workers. Defer retries after a lost connection until the next reveal. Keep the configured delay, unload preference and compatibility with older daemons.
+- Keep floating search detached when switching to the launchpad. Preserve Tab navigation on Commands and Favorites. Add query hints, completion and a clear button, and fix quick-access contrast.
+- Keep focus in the calculator editor and add an interactive keypad. Support numbered snippet fields, defaults, choices, mirrors, transformations, previews and an optional insertion point.
+- Improve WSL identification, allow persistent source overrides and start Windows console applications with interactive input and output.
+- Recheck online on every manual update request. Use the official release feed for previews when the API is rate limited. Preserve checksum and GitHub build provenance verification.
+
 ## [0.2.0-rc.6] - 2026-12-16
 
 [Sixth release candidate](docs/preview/rc.6.md). The stable channel remains on v0.1.10.

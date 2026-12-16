@@ -47,6 +47,7 @@ type ExecutableRef struct {
 	Args             []string `json:"args,omitempty"`
 	CWD              string   `json:"cwd,omitempty"`
 	RequiresTerminal bool     `json:"requires_terminal,omitempty"`
+	HideTerminal     bool     `json:"hide_terminal,omitempty"` // Windows only. Neither flag set means detect the PE subsystem.
 }
 
 // ShortcutRef identifies an OS shortcut entry (.lnk, .desktop file, etc.).
@@ -80,6 +81,9 @@ func (lt LaunchTarget) Validate() error {
 	case LaunchTargetExecutable:
 		if lt.Executable == nil || strings.TrimSpace(lt.Executable.Path) == "" {
 			return fmt.Errorf("executable target requires non-empty path")
+		}
+		if lt.Executable.RequiresTerminal && lt.Executable.HideTerminal {
+			return fmt.Errorf("conflicting console preferences")
 		}
 		if lt.SystemApp != nil || lt.Shortcut != nil {
 			return fmt.Errorf("executable target must not set system_app or shortcut variants")
@@ -146,6 +150,7 @@ type AppEntry struct {
 
 // AppOverride stores user customizations separately from the discovered system catalog (Spec APP-004, §12.1).
 type AppOverride struct {
+	Origin     AppOrigin `json:"origin,omitempty"` // Empty keeps the detected origin. Does not alter the launch target.
 	AppID      string    `json:"app_id"`
 	Hidden     bool      `json:"hidden,omitempty"`
 	Pinned     bool      `json:"pinned,omitempty"`

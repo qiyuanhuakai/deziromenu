@@ -104,3 +104,56 @@ func TestSubscribeShutdownWhileDelivering(t *testing.T) {
 		}
 	})
 }
+
+func TestPanelSubscriptionSkipsOnlyHiddenRevisions(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := &Core{subscribers: make(map[uint64]*subscriber), stopCh: make(chan struct{})}
+		c.publishLocked(false)
+		var panel, other []uint64
+		release := c.SubscribePanel(func(vm ViewModel) { panel = append(panel, vm.Revision) })
+		defer release()
+		stop := c.Subscribe(func(vm ViewModel) { other = append(other, vm.Revision) })
+		defer stop()
+		synctest.Wait()
+		// A window may mount before its first native show notification.
+		c.publishLocked(true)
+		synctest.Wait()
+		if len(panel) != 2 {
+			t.Fatalf("missed initial mount %v", panel)
+		}
+		c.panelHidden = true
+		for range 5 {
+			c.publishLocked(false)
+			synctest.Wait()
+		}
+		if len(panel) != 2 || len(other) != 7 {
+			t.Fatalf("hidden renderer got %v and other subscriber got %v", panel, other)
+		}
+		c.vm.PanelVisible = true
+		c.panelHidden = false
+		c.publishLocked(true)
+		synctest.Wait()
+		if len(panel) != 3 || panel[2] != c.vm.Revision {
+			t.Fatalf("stale state on show %v", panel)
+		}
+	})
+}
+
+func TestWindowStateDoesNotCopyViewCollections(t *testing.T) {
+	var c Core
+	if c.WindowState() != (WindowState{}) {
+		t.Fatal("state before first publication")
+	}
+	vm := &ViewModel{PanelVisible: true, WindowPinned: true, TaskbarResident: true, TaskbarPosition: "at:343"}
+	vm.SelectedFiles = make([]string, 2000)
+	vm.LowMemory.IdleSeconds = 7
+	c.latestSnap.Store(vm)
+	if n := testing.AllocsPerRun(100, func() {
+		got := c.WindowState()
+		if !got.PanelVisible || !got.WindowPinned || !got.TaskbarResident || got.TaskbarPosition != "at:343" || got.LowMemory.IdleSeconds != 7 {
+			t.Fatalf("bad window state %+v", got)
+		}
+	}); n != 0 {
+		t.Fatalf("native window state allocated %.2f times", n)
+	}
+}

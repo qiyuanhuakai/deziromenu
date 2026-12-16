@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
 	"github.com/qiyuanhuakai/deziromenu/internal/command"
 )
@@ -94,7 +93,25 @@ func (e *Entry) PrepareTemplate(text string) error {
 		e.Template = text
 	case Snippet:
 		e.UsesClipboard = false
-		_, err = expand(text, time.Time{}, collect, func() (string, error) { e.UsesClipboard = true; return "", nil })
+		if NumberedSnippet(text) {
+			// Store only slot identities in the catalog. Options and default
+			// text belong in the body, not in command discovery or exports.
+			if len(e.Args) > 0 && !e.HasSlots() {
+				return command.ErrInvalid
+			}
+			doc, err := parseSlots(text)
+			if err != nil {
+				return err
+			}
+			e.UsesClipboard = doc.clipboard
+			e.Args = doc.schema()
+			if e.Private() {
+				e.RecordHistory = false
+			}
+			return command.ValidateSchema(e.Args)
+		}
+		exp := snippetExpansion{read: func() (string, error) { e.UsesClipboard = true; return "", nil }}
+		_, err = exp.expand(text, collect)
 	default:
 		return command.ErrInvalid
 	}
@@ -118,27 +135,28 @@ func (e *Entry) PrepareTemplate(text string) error {
 }
 
 func (e Entry) Resolve(body string, values map[string]any, now time.Time, read func() (string, error)) (string, error) {
+	if e.Kind == Snippet {
+		result, err := e.ExpandSnippet(body, values, now, read)
+		return result.Text, err
+	}
+	if e.Kind != Quicklink {
+		return "", command.ErrInvalid
+	}
 	args, err := command.ValidateArgs(e.Args, values)
 	if err != nil {
 		return "", err
 	}
-	lookup := func(name string) (string, error) {
+	return link(e.Template, e.lookup(args))
+}
+
+func (e Entry) lookup(args map[string]any) func(string) (string, error) {
+	return func(name string) (string, error) {
 		v, ok := args[name].(string)
-		if !ok {
-			if !slices.ContainsFunc(e.Args, func(a command.Arg) bool { return a.Name == name && !a.Required }) {
-				return "", command.ErrInvalid
-			}
-			return "", nil
+		if !ok && !slices.ContainsFunc(e.Args, func(a command.Arg) bool { return a.Name == name && !a.Required }) {
+			return "", command.ErrInvalid
 		}
 		return v, nil
 	}
-	if e.Kind == Quicklink {
-		return link(e.Template, lookup)
-	}
-	if e.Kind == Snippet {
-		return expand(body, now, lookup, read)
-	}
-	return "", command.ErrInvalid
 }
 
 func link(template string, get func(string) (string, error)) (string, error) {
@@ -225,78 +243,4 @@ func link(template string, get func(string) (string, error)) (string, error) {
 		return "", command.ErrInvalid
 	}
 	return s, nil
-}
-
-func expand(text string, now time.Time, get func(string) (string, error), read func() (string, error)) (string, error) {
-	if !command.ValidText(text, MaxBody) || text == "" {
-		return "", command.ErrInvalid
-	}
-	var b strings.Builder
-	var clipboard string
-	readOnce := false
-	for len(text) > 0 {
-		switch {
-		case strings.HasPrefix(text, "{{"), strings.HasPrefix(text, "}}"):
-			b.WriteByte(text[0])
-			text = text[2:]
-		case text[0] == '{':
-			code, rest, ok := strings.Cut(text[1:], "}")
-			if !ok {
-				return "", command.ErrInvalid
-			}
-			text = rest
-			var s string
-			var err error
-			switch code {
-			case "date", "date:YYYY-MM-DD":
-				s = now.Format("2006-01-02")
-			case "date:YYYYMMDD":
-				s = now.Format("20060102")
-			case "date:YYYY/MM/DD":
-				s = now.Format("2006/01/02")
-			case "time", "time:HH:mm":
-				s = now.Format("15:04")
-			case "time:HH:mm:ss":
-				s = now.Format("15:04:05")
-			case "clipboard":
-				if read == nil {
-					return "", ErrClipboard
-				}
-				if !readOnce {
-					clipboard, err = read()
-					if err != nil || !command.ValidText(clipboard, MaxBody) {
-						return "", ErrClipboard
-					}
-					readOnce = true
-				}
-				s = clipboard
-			default:
-				k, ok := strings.CutPrefix(code, "arg:")
-				if !ok || !argPattern.MatchString(k) {
-					return "", command.ErrInvalid
-				}
-				s, err = get(k)
-			}
-			if err != nil {
-				return "", err
-			}
-			b.WriteString(s)
-		case text[0] == '}':
-			return "", command.ErrInvalid
-		default:
-			n := strings.IndexAny(text, "{}")
-			if n < 0 {
-				n = len(text)
-			}
-			b.WriteString(text[:n])
-			text = text[n:]
-		}
-		if b.Len() > MaxBody {
-			return "", command.ErrLimit
-		}
-	}
-	if !utf8.ValidString(b.String()) {
-		return "", command.ErrInvalid
-	}
-	return b.String(), nil
 }

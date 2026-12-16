@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -205,9 +206,11 @@ type clientConn struct {
 	once    sync.Once
 	wg      sync.WaitGroup
 
-	mu       sync.Mutex
-	searches map[string]*activeSearch // keyed by request_id
-	subs     map[string]context.CancelFunc
+	mu        sync.Mutex
+	idleTimer *time.Timer
+	idleID    string
+	searches  map[string]*activeSearch // keyed by request_id
+	subs      map[string]context.CancelFunc
 }
 
 func newClientConn(s *Server, conn net.Conn) *clientConn {
@@ -249,6 +252,7 @@ func (c *clientConn) close() {
 	c.once.Do(func() {
 		close(c.done)
 		c.mu.Lock()
+		c.cancelIdleLocked()
 		for _, as := range c.searches {
 			as.cancel()
 		}
@@ -353,7 +357,7 @@ func (c *clientConn) dispatch(f protocol.Frame) {
 			c.sendError(f.ID, model.NewError(model.ErrInvalidQuery, err.Error()))
 			return
 		}
-		cancelled := c.cancelSearches(p.RequestID, p.QuerySequence)
+		cancelled := c.cancelRequests(p.RequestID, p.QuerySequence)
 		c.sendResponse(f.ID, protocol.CancelResult{Cancelled: cancelled})
 
 	case protocol.MethodSourcesList:
@@ -471,12 +475,31 @@ func (c *clientConn) dispatch(f protocol.Frame) {
 			c.sendError(f.ID, model.NewError(model.ErrInvalidQuery, err.Error()))
 			return
 		}
+		var delay time.Duration
+		unload := p.ReleaseWorkers
+		if p.ReleaseAfterMS != 0 {
+			if runtime.GOOS != "windows" || !p.PanelHidden || p.TrimWorkingSet || p.ClearCaches || p.ReleaseAfterMS < 1 || p.ReleaseAfterMS > model.MaxIdleSeconds*1000 {
+				c.sendError(f.ID, model.NewError(model.ErrInvalidQuery, "invalid standby delay"))
+				return
+			}
+			delay = time.Duration(p.ReleaseAfterMS) * time.Millisecond
+			p.ReleaseWorkers = false
+			p.ReleaseAfterMS = 0
+		}
+		if p.PanelHidden {
+			c.mu.Lock()
+			c.cancelIdleLocked()
+			c.mu.Unlock()
+		}
 		tctx, tcancel := context.WithTimeout(context.Background(), 10*time.Second)
 		res, err := c.server.engine.TrimMemoryWithParams(tctx, p)
 		tcancel()
 		if err != nil {
 			c.sendError(f.ID, toAppError(err))
 			return
+		}
+		if delay > 0 && res != nil && c.scheduleIdle(f.ID, delay, unload) {
+			res.ReleaseID = f.ID
 		}
 		c.sendResponse(f.ID, res)
 
@@ -521,11 +544,55 @@ func (c *clientConn) dispatch(f protocol.Frame) {
 	}
 }
 
+// A plan belongs to this connection alone. The first request pauses the
+// workers without releasing their caches. The timer sends no further IPC
+// to the hidden launcher and is retired with the connection.
+func (c *clientConn) scheduleIdle(id string, delay time.Duration, unload bool) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	select {
+	case <-c.done:
+		return false
+	default:
+	}
+	c.idleID = id
+	var timer *time.Timer
+	timer = time.AfterFunc(delay, func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.idleTimer != timer {
+			return
+		}
+		c.idleTimer = nil
+		c.idleID = ""
+		// Windows only queues standby here. The engine rechecks searches,
+		// builds and worker acknowledgements before doing the actual trim.
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = c.server.engine.TrimMemoryWithParams(ctx, protocol.MemoryTrimParams{
+			PanelHidden: true, ClearCaches: true, TrimWorkingSet: true, ReleaseWorkers: unload,
+		})
+	})
+	c.idleTimer = timer
+	return true
+}
+
+func (c *clientConn) cancelIdleLocked() {
+	if c.idleTimer != nil {
+		c.idleTimer.Stop()
+		c.idleTimer = nil
+		c.idleID = ""
+	}
+}
+
 func (c *clientConn) handleSearch(req model.SearchRequest) {
 	// Per Spec §15.2: at most 1 active interactive query per provider/scope per client — supersede old query automatically!
 	qctx, qcancel := context.WithCancel(context.Background())
 
 	c.mu.Lock()
+	if !req.Background {
+		c.cancelIdleLocked()
+	}
 	for id, prev := range c.searches {
 		if prev.scope == req.Scope && (req.QuerySequence == 0 || prev.querySeq <= req.QuerySequence) {
 			prev.cancel()
@@ -567,10 +634,14 @@ func (c *clientConn) handleSearch(req model.SearchRequest) {
 	}()
 }
 
-func (c *clientConn) cancelSearches(reqID string, querySeq uint64) bool {
+func (c *clientConn) cancelRequests(reqID string, querySeq uint64) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	cancelled := false
+	if reqID != "" && c.idleID == reqID {
+		c.cancelIdleLocked()
+		cancelled = true
+	}
 	for id, as := range c.searches {
 		if (reqID != "" && id == reqID) || (querySeq != 0 && as.querySeq == querySeq) {
 			as.cancel()

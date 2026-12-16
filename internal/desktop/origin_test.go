@@ -73,3 +73,15 @@ func TestClassifyAppOriginManualWindowsAndWSL(t *testing.T) {
 		}
 	}
 }
+
+func TestWSLClassificationUsesLaunchTargetOnly(t *testing.T) {
+	r := &model.ExecutableRef{Path: `C:\Apps\viewer.exe`, CWD: `\\wsl$\Ubuntu\home`, Args: []string{"--help", "wsl.exe", "--distro-id"}}
+	app := model.AppEntry{SourceKind: model.AppSourceManual, Origin: model.AppOriginWSL, DisplayName: "WSL.exe documentation", LaunchTarget: model.LaunchTarget{Kind: model.LaunchTargetExecutable, Executable: r}}
+	if got := ClassifyAppOrigin(app); got != model.AppOriginWindows {
+		t.Fatal(got)
+	}
+	r.Path = `C:\Windows\System32\wsl.exe`
+	if got := ClassifyAppOrigin(app); got != model.AppOriginWSL {
+		t.Fatal(got)
+	}
+}

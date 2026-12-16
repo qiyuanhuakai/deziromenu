@@ -348,6 +348,7 @@ func main() {
 	windowsPanel, _ := deskPort.(interface {
 		ReleaseHiddenFocus(uintptr)
 		ReclaimHiddenPanel()
+		PauseHiddenPanel()
 		ResumePanel()
 	})
 
@@ -431,6 +432,9 @@ func main() {
 	const compactHeight = 76
 	expandedHeight := unifiedWindowHeight
 	collapsed, floatingLayout := false, false
+	// Placement belongs to this visible window session. Switching pages
+	// ends the temporary query, but must never dock an open floating panel.
+	floatingPanel := false
 	var floatingScreen desktop.TaskbarInfo
 	var resizeGeneration uint64
 	restoringForShow := false
@@ -438,7 +442,8 @@ func main() {
 	// PanelHidden asynchronously, sometimes after a taskbar refresh.
 	panelWanted := !flags.background
 	var focusChange uint64
-	resizeSearch := func(compact, floating bool) {
+	resizeSearch := func(compact bool) {
+		floating := floatingPanel
 		// SetContentSize on an iconic Windows window changes the small
 		// minimized rectangle, not the restored window. Do not cache that
 		// as a successful layout. Explicit show and taskbar restore both
@@ -451,6 +456,7 @@ func main() {
 		if compact && ch >= 540 {
 			expandedHeight = ch
 		}
+		wasFloating := floatingLayout
 		collapsed, floatingLayout = compact, floating
 		resizeGeneration++
 		if w.IsMaximized() {
@@ -468,7 +474,10 @@ func main() {
 		if caps.SessionType != model.SessionWayland && w.IsVisible() {
 			current := core.Snapshot()
 			if floating {
-				w.SetPosition(floatingAnchor(floatingScreen, cw, expandedHeight))
+				// Keep any position the user dragged the panel to.
+				if !wasFloating {
+					w.SetPosition(floatingAnchor(floatingScreen, cw, expandedHeight))
+				}
 			} else if current.TaskbarResident && flags.smokeCapture == "" {
 				tb := panelTaskbarBounds(deskPort.TaskbarBounds())
 				x, y, _, _ := computeTaskbarAnchor(tb, current.TaskbarPosition, cw, height)
@@ -485,7 +494,11 @@ func main() {
 
 	// Synchronous window Show/Focus + Win32 Foreground Z-order helper executed directly inside native
 	// activation callbacks (hotkey, second-instance, tray, taskbar restore) (AC-UX-06, REG-046).
-	showPanelAt := func(floating bool) {
+	showPanelAt := func(openFloating bool) {
+		floatingPanel = openFloating || (floatingPanel && panelWanted && win != nil && !win.IsDestroyed() && win.IsVisible() && !win.IsMinimized())
+		if openFloating {
+			floatingScreen = panelTaskbarBounds(deskPort.TaskbarBounds())
+		}
 		focusChange++
 		panelWanted = true
 		if windowsPanel != nil {
@@ -499,27 +512,24 @@ func main() {
 			return
 		}
 		snap := core.Snapshot()
-		if floating {
-			floatingScreen = panelTaskbarBounds(deskPort.TaskbarBounds())
-		}
 		resizeGeneration++ // cancel an in-flight taskbar reveal even at the same size
 		if w.IsMinimized() {
 			restoringForShow = true
 			w.Restore()
 			restoringForShow = false
 		}
-		resizeSearch(floating || snap.CompactCollapsed(), floating)
+		resizeSearch(openFloating || snap.CompactCollapsed())
 		winW, winH := w.ContentSize()
 		if winW < 400 {
 			winW = unifiedWindowWidth
 		}
-		if floating || snap.CompactCollapsed() {
+		if openFloating || snap.CompactCollapsed() {
 			winH = compactHeight
 		} else if winH < 320 {
 			winH = unifiedWindowHeight
 		}
-		if floating {
-			if caps.SessionType != model.SessionWayland {
+		if floatingPanel {
+			if openFloating && caps.SessionType != model.SessionWayland {
 				w.SetPosition(floatingAnchor(floatingScreen, winW, expandedHeight))
 			}
 			w.Show()
@@ -572,11 +582,12 @@ func main() {
 	hidePanelSync := func() {
 		focusChange++
 		panelWanted = false
+		floatingPanel = false
 		resizeGeneration++
 		if win == nil || win.IsDestroyed() {
 			return
 		}
-		snap := core.Snapshot()
+		snap := core.WindowState()
 		if !launcherUI.FileDragActive() && snap.LowMemory.Enabled && snap.LowMemory.DestroyWindowOnHide && flags.smokeCapture == "" && !snap.WindowPinned && !(snap.TaskbarResident && residentIcon.Native()) {
 			// Low-Memory Mode (#168): hide immediately, unsubscribe & detach UI signals, then destroy
 			// oldWin cleanly AFTER the current Win32 event callback unwinds. OnWindowAllClosed keeps the
@@ -621,7 +632,9 @@ func main() {
 			showPanelSync()
 			return
 		}
-		if toggle && snap.FloatingSearch && win != nil && !win.IsDestroyed() && win.IsVisible() && !win.IsMinimized() {
+		// A page change ends the temporary query but the floating hotkey
+		// still owns this visible window until it is hidden.
+		if toggle && floatingPanel && win != nil && !win.IsDestroyed() && win.IsVisible() && !win.IsMinimized() {
 			hidePanelSync()
 			return
 		}
@@ -732,7 +745,7 @@ func main() {
 		if quitting.Load() || flags.smokeCapture != "" {
 			return
 		}
-		vm := core.Snapshot()
+		vm := core.WindowState()
 		native := vm.TaskbarResident && residentIcon.Native()
 		if native && win == nil {
 			ensureWindow()
@@ -755,7 +768,7 @@ func main() {
 		if quitting.Load() || flags.smokeCapture != "" {
 			return
 		}
-		vm := core.Snapshot()
+		vm := core.WindowState()
 		if !vm.TaskbarResident {
 			residentIcon.Close()
 		} else {
@@ -879,13 +892,12 @@ func main() {
 		OnHidePanel: func() {
 			mygo.App.WhenReady(hidePanelSync)
 		},
-		OnPanelIdle: func() {
+		OnPanelIdle: func(ctx context.Context, trim bool) {
 			mygo.App.WhenReady(func() {
-				if quitting.Load() || flags.smokeCapture != "" || dialogOpen.Load() {
+				if ctx.Err() != nil || quitting.Load() || flags.smokeCapture != "" || dialogOpen.Load() {
 					return
 				}
-				snap := core.Snapshot()
-				if snap.PanelVisible {
+				if panelWanted || core.WindowState().PanelVisible {
 					return
 				}
 				// Keep the launcher ready for hotkeys. Only Advanced can opt
@@ -893,7 +905,11 @@ func main() {
 				if win != nil && !win.IsDestroyed() && win.IsVisible() && !win.IsMinimized() {
 					return
 				}
-				if windowsPanel != nil {
+				if !trim {
+					if windowsPanel != nil {
+						windowsPanel.PauseHiddenPanel()
+					}
+				} else if windowsPanel != nil {
 					windowsPanel.ReclaimHiddenPanel()
 				} else {
 					go func() { _ = deskPort.TrimWorkingSet() }()
@@ -928,7 +944,7 @@ func main() {
 		OnCompactChanged: func(_ bool) {
 			mygo.App.WhenReady(func() {
 				snap := core.Snapshot()
-				resizeSearch(snap.CompactCollapsed(), snap.FloatingSearch)
+				resizeSearch(snap.CompactCollapsed())
 			})
 		},
 		OnHidePanel: func() {
@@ -965,7 +981,7 @@ func main() {
 			mygo.App.WhenReady(func() {
 				syncResident()
 				snap := core.Snapshot()
-				if snap.TaskbarResident && !snap.FloatingSearch && win != nil && !win.IsDestroyed() && win.IsVisible() && !win.IsMinimized() {
+				if snap.TaskbarResident && !floatingPanel && win != nil && !win.IsDestroyed() && win.IsVisible() && !win.IsMinimized() {
 					winW, winH := win.ContentSize()
 					if winW < 400 {
 						winW = unifiedWindowWidth
@@ -975,6 +991,7 @@ func main() {
 					}
 					tb := panelTaskbarBounds(deskPort.TaskbarBounds())
 					tx, ty, _, _ := computeTaskbarAnchor(tb, pos, winW, winH)
+					resizeGeneration++ // retire any reveal targeting the old edge
 					win.SetPosition(tx, ty)
 				}
 			})
@@ -1096,7 +1113,7 @@ func main() {
 			if restoringForShow {
 				return
 			}
-			resizeSearch(cur.CompactCollapsed(), cur.FloatingSearch)
+			resizeSearch(cur.CompactCollapsed())
 			if !floatingLayout && cur.TaskbarResident && flags.smokeCapture == "" {
 				cw, ch := w.ContentSize()
 				if cw < 400 {
@@ -1118,7 +1135,21 @@ func main() {
 		// restore between two minimizations. Wait for a real activation
 		// before starting search, update checks or application discovery.
 		pendingRestore := false
-		w.OnMinimize(func() { pendingRestore = false })
+		w.OnMinimize(func() {
+			pendingRestore = false
+			// Windows can minimize a pinned window directly, without an
+			// intervening blur or our own Hide. Leave the native taskbar
+			// window intact and make the same idle transition exactly once.
+			if windowsPanel == nil || w != win || !panelWanted || quitting.Load() || flags.smokeCapture != "" {
+				return
+			}
+			focusChange++
+			resizeGeneration++
+			panelWanted = false
+			floatingPanel = false
+			windowsPanel.ReleaseHiddenFocus(w.NativeHandle())
+			launcherUI.NotifyHidden()
+		})
 		w.OnRestore(func() {
 			pendingRestore = caps.SessionType == model.SessionX11 && !panelWanted && !w.IsFocused()
 			if !pendingRestore {
@@ -1171,7 +1202,7 @@ func main() {
 
 		win = w
 		collapsed, floatingLayout = false, false
-		resizeSearch(snap.CompactCollapsed(), snap.FloatingSearch)
+		resizeSearch(snap.CompactCollapsed())
 		if cw, ch := w.ContentSize(); launcherUI != nil && cw >= 400 && ch >= 320 {
 			launcherUI.SetWindowSize(cw, ch)
 		}

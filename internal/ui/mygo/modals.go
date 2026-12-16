@@ -2,6 +2,7 @@ package mygoui
 
 import (
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/egoist/mygo/style"
@@ -154,12 +155,25 @@ func (l *LauncherUI) renderManualAppForm(c *ui.Context, uk uikit.Kit, mat Materi
 			}
 		})
 
-		// Collapsible authentic uikit.SettingsDisclosure ("高级选项") tucking away Args / CWD / Terminal!
-		uk.SettingsDisclosure(c, loc.T("modal.manual_app.advanced"), l.appFormAdvOpen, func() {
-			ui.Column().Style(style.Width(style.Percent(100)), style.Gap(8), style.Padding(6, 0)).Children(func() {
-				renderUIKitLabeledTextField(c, uk, l.appFormArgs, loc.T("modal.manual_app.args"), "--flag value")
-				renderUIKitLabeledTextField(c, uk, l.appFormCWD, loc.T("modal.manual_app.cwd"), "")
-				renderThemedCheckbox(c, l.appFormTerminal, loc.T("modal.manual_app.terminal"))
+		// Windows shortcuts use the launch settings stored in the link.
+		ui.Show(func() bool { return !windowsShortcutPath(l.appFormPath.Get()) }, func() {
+			uk.SettingsDisclosure(c, loc.T("modal.manual_app.advanced"), l.appFormAdvOpen, func() {
+				ui.Column().Style(style.Width(style.Percent(100)), style.Gap(8), style.Padding(6, 0)).Children(func() {
+					renderUIKitLabeledTextField(c, uk, l.appFormArgs, loc.T("modal.manual_app.args"), "--flag value")
+					renderUIKitLabeledTextField(c, uk, l.appFormCWD, loc.T("modal.manual_app.cwd"), "")
+					if runtime.GOOS == "windows" {
+						ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(10)).Children(func() {
+							uk.SettingsLabel(c, loc.T("modal.manual_app.terminal_mode")).Style(style.Grow(1))
+							renderThemedSelect(c, uk, l.appFormConsole, loc.T("modal.manual_app.terminal_mode"), []uikit.SelectOption{
+								{Value: "auto", Label: loc.T("action.detect")},
+								{Value: "show", Label: loc.T("modal.manual_app.terminal")},
+								{Value: "hide", Label: loc.T("modal.manual_app.hide_terminal")},
+							}, 235, false)
+						})
+					} else {
+						renderThemedCheckbox(c, l.appFormTerminal, loc.T("modal.manual_app.terminal"))
+					}
+				})
 			})
 		})
 
@@ -174,7 +188,11 @@ func (l *LauncherUI) renderManualAppForm(c *ui.Context, uk uikit.Kit, mat Materi
 					return
 				}
 				aliases := splitAliases(l.appFormAlias.Peek())
-				args := strings.Fields(strings.TrimSpace(l.appFormArgs.Peek()))
+				args := parseLaunchArgs(strings.TrimSpace(l.appFormArgs.Peek()))
+				show, hide := l.appFormTerminal.Peek(), false
+				if runtime.GOOS == "windows" {
+					show, hide = l.appFormConsole.Peek() == "show", l.appFormConsole.Peek() == "hide"
+				}
 				input := &appcore.ManualAppInput{
 					AppID:       l.appFormEditID.Peek(),
 					DisplayName: name,
@@ -186,11 +204,15 @@ func (l *LauncherUI) renderManualAppForm(c *ui.Context, uk uikit.Kit, mat Materi
 							Path:             pathVal,
 							Args:             args,
 							CWD:              strings.TrimSpace(l.appFormCWD.Peek()),
-							RequiresTerminal: l.appFormTerminal.Peek(),
+							RequiresTerminal: show,
+							HideTerminal:     hide,
 						},
 					},
 					Category: l.appFormCategory.Peek(),
 					Pinned:   l.appFormPinned.Peek(),
+				}
+				if windowsShortcutPath(pathVal) {
+					input.LaunchTarget = model.LaunchTarget{Kind: model.LaunchTargetShortcut, Shortcut: &model.ShortcutRef{Path: pathVal}}
 				}
 				actType := appcore.ActionAddManualApp
 				if vm.Modal == appcore.ModalEditApp {
@@ -204,13 +226,19 @@ func (l *LauncherUI) renderManualAppForm(c *ui.Context, uk uikit.Kit, mat Materi
 	_ = sem
 }
 
+func windowsShortcutPath(path string) bool {
+	return runtime.GOOS == "windows" && strings.EqualFold(filepath.Ext(strings.TrimSpace(path)), ".lnk")
+}
+
 // renderHiddenAppsManager renders a searchable, origin-filterable, multi-select Hidden Apps Manager modal
 // with the same icons and label aliases as the launchpad.
 func (l *LauncherUI) renderHiddenAppsManager(c *ui.Context, uk uikit.Kit, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
 	palette := c.Theme()
 
 	ui.Column().Style(style.Width(style.Percent(100)), style.Gap(10)).Children(func() {
-		uikit.SearchField(c, l.hiddenFilterText, loc.T("hidden.search"), loc.T("hidden.search"))
+		ui.Row().Style(style.Width(style.Percent(100)), style.Shrink(0)).Children(func() {
+			themedSearchField(c, uk, loc.T("search.clear"), l.hiddenFilterText, controls.SearchFieldOptions{Label: loc.T("hidden.search"), Placeholder: loc.T("hidden.search")})
+		})
 
 		ui.Dynamic(func() {
 			activeOrig := l.hiddenOriginFilt.Get()

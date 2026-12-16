@@ -1,110 +1,79 @@
 package desktop
 
 import (
-	"path/filepath"
+	"path"
 	"runtime"
 	"strings"
 
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 )
 
-// ClassifyAppOrigin determines the true OS runtime origin (AppOriginWindows, AppOriginWSL, or AppOriginLinux)
-// for any discovered or manually added AppEntry so manual apps live naturally inside Windows or WSL
-// instead of a separate "Manual" tab (v0.1.5).
+// IsWSLTarget tests the actual program or UNC host. A display name, icon
+// path, working directory or document argument is not a launch target.
+func IsWSLTarget(raw string) bool {
+	s := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(raw), `\`, "/"))
+	s = strings.TrimPrefix(s, `"`)
+	if strings.HasPrefix(s, "//wsl$/") || strings.HasPrefix(s, "//wsl.localhost/") {
+		return true
+	}
+	if i := strings.Index(s, `"`); i >= 0 {
+		s = s[:i]
+	}
+	if i := strings.Index(s, ".exe "); i >= 0 {
+		s = s[:i+4]
+	}
+	switch path.Base(s) {
+	case "wsl.exe", "wslg.exe":
+		return true
+	}
+	return false
+}
+
+func windowsTarget(s string) bool {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if len(s) >= 3 && s[0] >= 'a' && s[0] <= 'z' && s[1] == ':' && (s[2] == '\\' || s[2] == '/') {
+		return true
+	}
+	return strings.HasSuffix(s, ".exe") || strings.HasSuffix(s, ".lnk") || strings.HasSuffix(s, ".bat") || strings.HasSuffix(s, ".cmd") || strings.HasPrefix(s, "shell:appsfolder")
+}
+
+// ClassifyAppOrigin re-evaluates manual entries from the current target,
+// including after changing the executable on a previously saved WSL app.
+// System discovery has richer platform information and takes precedence.
 func ClassifyAppOrigin(entry model.AppEntry) model.AppOrigin {
-	var parts []string
-	add := func(s string) {
-		if t := strings.TrimSpace(s); t != "" {
-			parts = append(parts, t)
+	if entry.SourceKind != model.AppSourceManual {
+		switch entry.Origin {
+		case model.AppOriginWindows, model.AppOriginWSL, model.AppOriginLinux:
+			return entry.Origin
 		}
 	}
-
-	add(entry.DisplayName)
-	add(entry.PlatformID)
-	add(entry.EntryPath)
-	add(entry.ExecutablePath)
-	add(entry.CWD)
-	for _, a := range entry.Args {
-		add(a)
-	}
-	if entry.LaunchTarget.Executable != nil {
-		add(entry.LaunchTarget.Executable.Path)
-		add(entry.LaunchTarget.Executable.CWD)
-		for _, a := range entry.LaunchTarget.Executable.Args {
-			add(a)
+	target, args := entry.ExecutablePath, entry.Args
+	if ref := entry.LaunchTarget.Executable; ref != nil {
+		target, args = ref.Path, ref.Args
+	} else if ref := entry.LaunchTarget.Shortcut; ref != nil {
+		target, args = ref.TargetPath, ref.Args
+		if target == "" {
+			target = ref.Path
 		}
 	}
-	if entry.LaunchTarget.Shortcut != nil {
-		add(entry.LaunchTarget.Shortcut.Path)
-		add(entry.LaunchTarget.Shortcut.TargetPath)
-		add(entry.LaunchTarget.Shortcut.CWD)
-		for _, a := range entry.LaunchTarget.Shortcut.Args {
-			add(a)
-		}
+	if target == "" {
+		target = entry.EntryPath
 	}
-	if entry.LaunchTarget.SystemApp != nil {
-		add(entry.LaunchTarget.SystemApp.PlatformID)
-		add(entry.LaunchTarget.SystemApp.DesktopFile)
+	if target == "" {
+		target = entry.PlatformID
 	}
-
-	combined := strings.ToLower(strings.Join(parts, " "))
-	combinedSlash := strings.ToLower(filepath.ToSlash(strings.Join(parts, " ")))
-
-	// 1. WSL / WSLg markers take highest priority across all platforms.
-	if strings.Contains(combined, "wslg.exe") ||
-		strings.Contains(combined, "wsl.exe") ||
-		strings.Contains(combined, `\\wsl$`) ||
-		strings.Contains(combined, `\\wsl.localhost`) ||
-		strings.Contains(combinedSlash, "//wsl$") ||
-		strings.Contains(combinedSlash, "//wsl.localhost") ||
-		strings.Contains(combined, "--distro-id") ||
-		(strings.Contains(combined, "msrdc.exe") && strings.Contains(combined, "wsl")) {
+	if IsWSLTarget(target) {
 		return model.AppOriginWSL
 	}
-
-	if strings.Contains(combinedSlash, "/start menu/programs/") {
-		wslMarkers := []string{
-			"/programs/ubuntu",
-			"/programs/debian",
-			"/programs/arch",
-			"/programs/fedora",
-			"/programs/opensuse",
-			"/programs/kali",
-			"/programs/alpine",
-			"/programs/wsl",
-		}
-		for _, marker := range wslMarkers {
-			if strings.Contains(combinedSlash, marker) {
+	switch path.Base(strings.ReplaceAll(strings.ToLower(target), `\`, "/")) {
+	case "wt.exe", "windowsterminal.exe", "cmd.exe", "powershell.exe", "pwsh.exe":
+		for _, arg := range args {
+			if IsWSLTarget(arg) || strings.EqualFold(arg, "wsl") {
 				return model.AppOriginWSL
 			}
 		}
 	}
-
-	// Preserve explicit non-manual origin if already classified.
-	switch entry.Origin {
-	case model.AppOriginWSL:
-		return model.AppOriginWSL
-	case model.AppOriginWindows:
-		return model.AppOriginWindows
-	case model.AppOriginLinux:
-		return model.AppOriginLinux
-	}
-
-	// 2. Detect explicit Windows path / binary markers even when running cross-OS tests on Linux.
-	for _, p := range parts {
-		lp := strings.ToLower(strings.TrimSpace(p))
-		if len(lp) >= 3 && ((lp[0] >= 'a' && lp[0] <= 'z') && lp[1] == ':' && (lp[2] == '\\' || lp[2] == '/')) {
-			return model.AppOriginWindows
-		}
-		if strings.HasSuffix(lp, ".exe") || strings.HasSuffix(lp, ".lnk") ||
-			strings.HasSuffix(lp, ".bat") || strings.HasSuffix(lp, ".cmd") ||
-			strings.HasPrefix(lp, "shell:appsfolder") {
-			return model.AppOriginWindows
-		}
-	}
-
-	// 3. Fall back to host OS runtime origin.
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == "windows" || windowsTarget(target) || windowsTarget(entry.EntryPath) {
 		return model.AppOriginWindows
 	}
 	return model.AppOriginLinux

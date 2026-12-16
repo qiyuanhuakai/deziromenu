@@ -99,6 +99,7 @@ fi
 size 640 launchpad
 sleep .35
 size 640 "launchpad after initial taskbar sync"
+regular_position=$(panel | grep -E '^(X|Y)=')
 for cycle in 1 2 3; do
   xdotool key ctrl+alt+space
   size 76 "shortcut $cycle"
@@ -112,6 +113,24 @@ for cycle in 1 2 3; do
   size hidden "hide $cycle"
   echo "PASS X11 floating hotkey $cycle"
 done
+xdotool key ctrl+alt+space
+size 76 "before Tab"
+sleep .18
+position=$(panel | grep -E '^(X|Y)=')
+xdotool key Tab
+size 640 "Tab to launchpad"
+sleep .2
+[[ $(panel | grep -E '^(X|Y)=') == "$position" ]]
+xdotool key Tab
+sleep .2
+[[ $(panel | grep -E '^(X|Y)=') == "$position" ]]
+xdotool key ctrl+alt+space
+size hidden "floating shortcut hides after switching surfaces"
+launch --search
+size 640 "normal taskbar placement"
+sleep .2
+[[ $(panel | grep -E '^(X|Y)=') == "$regular_position" ]]
+echo "PASS floating placement persists across tabs and resets on hide"
 launch --floating-search
 size 76 "IPC show"
 launch --floating-search --toggle

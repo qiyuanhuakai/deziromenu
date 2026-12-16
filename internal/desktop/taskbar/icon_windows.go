@@ -73,7 +73,7 @@ type Icon struct {
 	bar, slot                                                               image.Rectangle
 	busy                                                                    []image.Rectangle
 	reading                                                                 chan measurement
-	again, hover, down, dragging, fallback                                  bool
+	again, hover, down, dragging, fallback, syncPending                     bool
 	misses                                                                  int
 	start                                                                   image.Point
 }
@@ -335,6 +335,16 @@ func (b *Icon) syncVisibility() {
 	setWindowPos.Call(b.hwnd, ^uintptr(0), 0, 0, 0, 0, 0x53)
 }
 
+// Both the foreground hook and the shell often announce the same change.
+// Keep the immediate Z-order repair and one trailing check, even while a
+// window is being dragged and keeps delivering location notifications.
+func (b *Icon) scheduleVisibilitySync() {
+	if !b.syncPending {
+		id, _, _ := setTimer.Call(b.hwnd, 2, 48, 0)
+		b.syncPending = id != 0
+	}
+}
+
 func handleEvent(hook, event, hwnd, object, child, thread, when uintptr) uintptr {
 	b := current
 	if b == nil {
@@ -342,27 +352,30 @@ func handleEvent(hook, event, hwnd, object, child, thread, when uintptr) uintptr
 	}
 	switch event {
 	case foregroundChange:
-		// A fullscreen window can move to another display without a
-		// foreground change. Watch just the active process, never poll.
-		if b.activeHook != 0 {
-			unhookEvent.Call(b.activeHook)
-			b.activeHook = 0
-		}
-		b.activeWindow = hwnd
-		if hwnd != 0 && !shellSurface(hwnd) {
-			var pid uint32
-			if _, err := windows.GetWindowThreadProcessId(windows.HWND(hwnd), &pid); err == nil && pid != 0 {
-				b.activeHook, _, _ = hookEvent.Call(locationChange, locationChange, 0, eventProc, uintptr(pid), 0, 0)
+		// A fullscreen window can move to another monitor without
+		// activation. Follow its owning thread, not every window and
+		// background UI thread in the foreground process.
+		if hwnd != b.activeWindow || b.activeHook == 0 {
+			if b.activeHook != 0 {
+				unhookEvent.Call(b.activeHook)
+				b.activeHook = 0
+			}
+			b.activeWindow = hwnd
+			if hwnd != 0 && !shellSurface(hwnd) {
+				var pid uint32
+				if thread, err := windows.GetWindowThreadProcessId(windows.HWND(hwnd), &pid); err == nil && pid != 0 && thread != 0 {
+					b.activeHook, _, _ = hookEvent.Call(locationChange, locationChange, 0, eventProc, uintptr(pid), uintptr(thread), 0)
+				}
 			}
 		}
 		b.syncAll()
-		setTimer.Call(b.hwnd, 2, 48, 0)
+		b.scheduleVisibilitySync()
 	case locationChange:
-		if int32(object) != 0 || hwnd == 0 {
+		if int32(object) != 0 || child != 0 || hwnd == 0 {
 			return 0
 		}
 		if hwnd == b.activeWindow {
-			setTimer.Call(b.hwnd, 2, 48, 0)
+			b.scheduleVisibilitySync()
 		}
 		target := b
 		if hwnd != b.shell {
@@ -434,7 +447,7 @@ func handleMessage(h, msg, w, l uintptr) uintptr {
 			// change. Reassert Z order without an expensive UIA rescan.
 			if w == 4 || w == 0x8004 {
 				b.syncAll()
-				setTimer.Call(h, 2, 32, 0)
+				b.scheduleVisibilitySync()
 			}
 			if w == 1 || w == 2 || w == 13 {
 				setTimer.Call(h, 1, 450, 0)
@@ -442,6 +455,7 @@ func handleMessage(h, msg, w, l uintptr) uintptr {
 		case 0x113: // WM_TIMER, one-shot and coalesced
 			if w == 2 {
 				killTimer.Call(h, 2)
+				b.syncPending = false
 				b.syncAll()
 				return 0
 			}

@@ -38,15 +38,15 @@ func TestX11PasteTarget(t *testing.T) {
 			t.Fatal("no input target")
 		}
 		focus(xproto.Setup(conn).DefaultScreen(conn).Root)
-		if target(t.Context()) {
+		if target(t.Context(), nil) {
 			t.Fatal("paste went to a different window")
 		}
 		focus(xproto.Window(id))
-		if !target(t.Context()) {
+		if !target(t.Context(), nil) {
 			t.Fatal("same target rejected")
 		}
 		t.Setenv("XDG_SESSION_TYPE", "wayland")
-		if p.CapturePasteTarget() != nil || target(t.Context()) {
+		if p.CapturePasteTarget() != nil || target(t.Context(), nil) {
 			t.Fatal("Wayland must decline")
 		}
 		return

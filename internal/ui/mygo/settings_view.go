@@ -1197,7 +1197,7 @@ func (l *LauncherUI) renderSettingsUpdates(c *ui.Context, uk uikit.Kit, sem Sema
 				}
 			case model.UpdateStateError:
 				if us.Error != "" {
-					uk.HotkeyError(c, loc.Tf("update.error", us.Error))
+					ui.Text(loc.Tf("update.error", us.Error)).Style(style.MinWidth(0), style.MaxWidth(style.Percent(100)), style.Wrap(true), style.TextColor(sem.Danger), style.FontSize(12))
 				}
 			case model.UpdateStateUpToDate:
 				ui.Text(loc.T("update.up_to_date")).Style(style.TextColor(sem.Success), style.FontSize(12), style.Padding(4, 0))

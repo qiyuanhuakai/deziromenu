@@ -1233,6 +1233,21 @@ func TestTabSwitchesLauncherAndCanRestoreFocusTraversal(t *testing.T) {
 	waitSurface(model.SurfaceLaunchpad)
 	tt.KeyPress(0, ui.KeyTab)
 	waitSurface(model.SurfaceSearch)
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionCommandMode})
+	waitForCond(t, tt, "commands", func() bool { return l.vm.Peek().CommandPage })
+	tt.Frame()
+	for range 2 {
+		before := tt.Access().Focus
+		tt.KeyPress(0, ui.KeyTab)
+		tt.KeyRelease(0, ui.KeyTab)
+		tt.Frame()
+		vm := core.Snapshot()
+		if !vm.CommandPage || vm.Surface != model.SurfaceSearch || tt.Access().Focus == before {
+			t.Fatal("Tab should move focus inside Commands")
+		}
+	}
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionCommandMode})
+	waitForCond(t, tt, "exit commands", func() bool { return !l.vm.Peek().CommandPage })
 	app := core.Snapshot().Config.Appearance
 	app.TabFocusNavigation = true
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionUpdateAppearance, Appearance: &app})

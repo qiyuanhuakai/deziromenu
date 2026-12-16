@@ -202,3 +202,20 @@ func TestGestureRecognizerLiveHotkeyCapture(t *testing.T) {
 		t.Fatalf("expected Escape to cancel capture cleanly")
 	}
 }
+
+func TestOrdinaryTypingDoesNotReadGestureClock(t *testing.T) {
+	calls := 0
+	r := NewGestureRecognizer(func() time.Time { calls++; return time.Now() }, false)
+	r.SetSlot("search", model.HotkeyBinding{Trigger: model.HotkeyTriggerDoubleTap, Key: "Ctrl", ThresholdMs: 300}, func() { t.Fatal("typing completed a double tap") })
+	r.ProcessEvent(KeyEvent{Key: GestureKeyCtrl, Down: true})
+	r.ProcessEvent(KeyEvent{Key: GestureKeyCtrl})
+	for range 500 {
+		r.ProcessEvent(KeyEvent{Key: GestureKeyOther, KeyName: "A", Down: true})
+		r.ProcessEvent(KeyEvent{Key: GestureKeyOther, KeyName: "A"})
+	}
+	r.ProcessEvent(KeyEvent{Key: GestureKeyCtrl, Down: true})
+	r.ProcessEvent(KeyEvent{Key: GestureKeyCtrl})
+	if calls != 4 {
+		t.Fatalf("gesture clock called %d times", calls)
+	}
+}

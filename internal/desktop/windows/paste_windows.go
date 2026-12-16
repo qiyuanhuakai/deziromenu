@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"strings"
+	"unicode/utf16"
 	"unsafe"
 
 	"github.com/qiyuanhuakai/deziromenu/internal/desktop"
@@ -16,6 +17,7 @@ var (
 )
 
 type textTarget struct {
+	rich         bool
 	window, edit windows.HWND
 	pid, tid     uint32
 }
@@ -50,20 +52,63 @@ func currentEdit() textTarget {
 	if style == 0 || style&0x820 != 0 {
 		return out
 	}
-	return textTarget{g.Active, g.Focus, pid, tid}
+	return textTarget{rich: name != "edit", window: g.Active, edit: g.Focus, pid: pid, tid: tid}
 }
 func (p *Port) CapturePasteTarget() desktop.PasteTarget {
 	original := currentEdit()
 	if original.edit == 0 {
 		return nil
 	}
-	return func(ctx context.Context) bool {
-		if ctx.Err() != nil || original != currentEdit() {
+	return func(ctx context.Context, caret *desktop.PasteCaret) bool {
+		send := func(msg, w, l uintptr) (uint32, bool) {
+			if ctx.Err() != nil || original != currentEdit() {
+				return 0, false
+			}
+			var result uintptr
+			ok, _, _ := pasteMessage.Call(uintptr(original.edit), msg, w, l, 0x02|0x20, 180, uintptr(unsafe.Pointer(&result)))
+			return uint32(result), ok != 0
+		}
+		const wmPaste, emGetSel, emSetSel = 0x302, 0xb0, 0xb1
+		var start uint32
+		var known bool
+		if caret != nil {
+			start, known = send(emGetSel, 0, 0)
+			known = known && start != 0xffffffff
+			start &= 0xffff
+		}
+		// Address only the verified control. Never send synthetic keys,
+		// change focus or retry the paste if adjustment is unsupported.
+		if _, ok := send(wmPaste, 0, 0); !ok {
 			return false
 		}
-		var result uintptr
-		// Address only the verified edit control. No keyboard injection or focus change.
-		ok, _, _ := pasteMessage.Call(uintptr(original.edit), 0x302, 0, 0, 0x02|0x20, 180, uintptr(unsafe.Pointer(&result)))
-		return ok != 0
+		if known {
+			if end, ok := send(emGetSel, 0, 0); ok {
+				if pos, ok := pasteInsertionPoint(original.rich, caret, start, end); ok {
+					send(emSetSel, pos, pos)
+				}
+			}
+		}
+		return true
 	}
+}
+
+func pasteInsertionPoint(rich bool, caret *desktop.PasteCaret, start, end uint32) (uintptr, bool) {
+	// EM_GETSEL packs two 16-bit offsets. Longer edits, partial pastes,
+	// controls that transform text or changed selections keep their caret.
+	if caret == nil || end == 0xffffffff || end>>16 != end&0xffff {
+		return 0, false
+	}
+	units := func(text string) uint32 {
+		n := 0
+		text = strings.ReplaceAll(text, "\r\n", "\n")
+		for _, r := range text {
+			n += utf16.RuneLen(r)
+			if !rich && r == '\n' {
+				n++
+			}
+		}
+		return uint32(n)
+	}
+	pos := start + units(caret.Before)
+	return uintptr(pos), pos+units(caret.After) == end&0xffff
 }

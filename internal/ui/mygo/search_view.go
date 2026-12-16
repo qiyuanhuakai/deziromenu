@@ -2,6 +2,7 @@ package mygoui
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -31,6 +32,7 @@ func (l *LauncherUI) renderSearchView(c *ui.Context, uk uikit.Kit, kit controls.
 		).Children(func() {
 		// 1. Authentic deziro-ui uikit search bar (mounted ONCE — never loses focus or IME composition!)
 		l.renderSearchInputRow(c, uk, sem, loc)
+		l.renderSyntaxHints(c, sem, loc)
 
 		// 2. Scope tabs ("综合 · 应用与文件名" | "应用" | "文件" | "内容") + live search & indexing progress indicator
 		ui.Dynamic(func() {
@@ -115,14 +117,26 @@ func (l *LauncherUI) renderSearchView(c *ui.Context, uk uikit.Kit, kit controls.
 	})
 }
 
-func themedSearchField(c *ui.Context, uk uikit.Kit, value *ui.Signal[string], options controls.SearchFieldOptions) *ui.TextInputElement {
-	frame := ui.Column().Style(style.Grow(1), style.MinWidth(0))
-	appearance := uk.ClipboardSearchAppearance(c)
-	appearance.Frame(frame)
+func themedSearchField(c *ui.Context, uk uikit.Kit, clearLabel string, value *ui.Signal[string], options controls.SearchFieldOptions) *ui.TextInputElement {
 	var field *ui.TextInputElement
-	frame.Children(func() {
-		field = controls.SearchField(value, options, appearance.Field)
-		field.Element.Style(fieldType(c))
+	ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Align(style.Center), style.Gap(4)).Children(func() {
+		frame := ui.Column().Style(style.Grow(1), style.MinWidth(0))
+		appearance := uk.ClipboardSearchAppearance(c)
+		appearance.Frame(frame)
+		frame.Children(func() {
+			field = controls.SearchField(value, options, appearance.Field)
+			field.Element.Style(fieldType(c))
+		})
+		// Never remount the text editor as the value changes. ReplaceText
+		// preserves undo, the normal edit ordering and the active scope.
+		ui.Show(func() bool { return value.Get() != "" && !field.Composing() }, func() {
+			uk.IconButton(c, "hide", clearLabel, false, false).Key("search-clear").OnClick(func() {
+				if !field.Composing() {
+					field.ReplaceText(0, math.MaxInt, "")
+					field.Focus()
+				}
+			})
+		})
 	})
 	return field
 }
@@ -134,7 +148,7 @@ func (l *LauncherUI) renderSearchInputRow(c *ui.Context, uk uikit.Kit, sem Seman
 		placeholder = loc.T("cmd.filter")
 	}
 	ui.Row().Key("search-field-wrap").Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Shrink(0), style.Gap(8)).Children(func() {
-		l.searchInput = themedSearchField(c, uk, l.queryText, controls.SearchFieldOptions{
+		l.searchInput = themedSearchField(c, uk, loc.T("search.clear"), l.queryText, controls.SearchFieldOptions{
 			Label: placeholder, Placeholder: placeholder, Focus: l.focusSearch, OnKey: l.handleSearchTextKey,
 			OnEdit: func(composing bool) {
 				l.composing.Store(composing)
@@ -142,6 +156,8 @@ func (l *LauncherUI) renderSearchInputRow(c *ui.Context, uk uikit.Kit, sem Seman
 				if composing || l.syncingQuery || vm == nil || vm.CommandPage != page || vm.ActiveView != appcore.ViewLauncher || vm.Surface != model.SurfaceSearch {
 					return
 				}
+				l.syntaxDismissed.Set(false)
+				l.syntaxOpen.Set(false)
 				next := l.queryText.Peek()
 				if page {
 					next = "> " + next
@@ -154,6 +170,26 @@ func (l *LauncherUI) renderSearchInputRow(c *ui.Context, uk uikit.Kit, sem Seman
 			vm := l.vm.Get()
 			if vm == nil || vm.CommandMode {
 				return
+			}
+			if vm.Scope != model.ScopeApps {
+				toggle := func() {
+					if l.syntaxOpen.Peek() && !vm.CompactCollapsed() {
+						l.dismissSyntax()
+						return
+					}
+					l.syntaxOpen.Set(true)
+					l.syntaxDismissed.Set(false)
+					if vm.CompactCollapsed() {
+						l.core.Dispatch(appcore.Action{Type: appcore.ActionExpandSearch, Enabled: true})
+					}
+					l.searchInput.Focus()
+				}
+				title := loc.T("search.syntax")
+				if vm.CompactCollapsed() || l.winWidth.Get() < 680 {
+					renderIconBtn("syntax-toggle", svgGuide, title, 30, c.Theme(), sem, l.syntaxOpen.Get(), false, false, toggle)
+				} else {
+					textButton(c, title, false, l.syntaxOpen.Get(), false).Key("syntax-toggle").OnClick(toggle)
+				}
 			}
 			choose := func() { l.chooseSearchDirectory(loc) }
 			if vm.CompactCollapsed() {
@@ -696,9 +732,10 @@ func (l *LauncherUI) renderSearchEmptyState(c *ui.Context, uk uikit.Kit, mat Mat
 							}
 							for _, app := range vm.PinnedApps[:limit] {
 								app := app
-								chip := ui.Row().Key("quick-pin-"+app.Entry.AppID).
+								chip := ui.ButtonBase().Key("quick-pin-"+app.Entry.AppID).Label(app.Entry.DisplayName).FocusRing(true).
 									Style(
 										style.Padding(6, 10),
+										style.MaxWidth(style.Percent(100)),
 										style.Align(style.Center),
 										style.Gap(8),
 										style.Cursor(style.CursorPointer),
@@ -709,7 +746,7 @@ func (l *LauncherUI) renderSearchEmptyState(c *ui.Context, uk uikit.Kit, mat Mat
 										ItemAction: model.ActionLaunch,
 									})
 								})
-								mat.ApplySingleLevelSurface(chip, false, palette.Accent, sem.AccentSoft, true)
+								mat.styleQuickPin(chip)
 								chip.Children(func() {
 									ui.Box().Style(style.Width(20), style.Height(20), style.Shrink(0)).Children(func() {
 										ui.Dynamic(func() {
@@ -721,7 +758,7 @@ func (l *LauncherUI) renderSearchEmptyState(c *ui.Context, uk uikit.Kit, mat Mat
 											}
 										})
 									})
-									ui.Text(app.Entry.DisplayName).Style(style.TextColor(palette.Text), style.FontSize(12))
+									ui.Text(app.Entry.DisplayName).Style(style.MinWidth(0), style.MaxLines(1), style.Ellipsis("…"), style.TextColor(palette.Text), style.FontSize(12)).PassThrough(true)
 								})
 							}
 						})

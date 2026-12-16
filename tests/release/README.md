@@ -8,7 +8,7 @@
 set -eu
 # 示例版本号，复验候选版时分别填入实际的来源版与目标版。
 prev=0.1.10
-cur=0.2.0-rc.6
+cur=0.2.0-rc.7
 repo=qiyuanhuakai/deziromenu
 for v in "$prev" "$cur"; do
   (cd "bundles/$v"
@@ -33,12 +33,12 @@ docker run --rm --network=none --user root \
 
 ## 预览版收藏、插件和权限
 
-从 Alpha.11 起可额外检查同一存储格式的两个预览版。用上面的流程分别对两个版本验签、核对清单并构建镜像，再在新的离线容器内执行。下面以 RC.5 升级到 RC.6 为例。
+从 Alpha.11 起可额外检查同一存储格式的两个预览版。用上面的流程分别对两个版本验签、核对清单并构建镜像，再在新的离线容器内执行。下面以 RC.6 升级到 RC.7 为例。
 
 ```sh
 set -eu
-prev=0.2.0-rc.5
-cur=0.2.0-rc.6
+prev=0.2.0-rc.6
+cur=0.2.0-rc.7
 repo=qiyuanhuakai/deziromenu
 curl -fsSL --retry 3 "https://github.com/$repo/archive/refs/tags/v$prev.tar.gz" -o "bundles/$prev.tar.gz"
 docker run --rm --network=none --user root \
@@ -52,17 +52,18 @@ docker run --rm --network=none --user root \
 
 ## Windows 启动台静置复测
 
-在装有 Python 和 psutil 的 Windows 上，先打开启动台再隐藏。记下任务管理器「详细信息」中 `deziromenu.exe` 的 PID。下面的命令只读该进程的系统计数器，不发送菜单请求、不触发裁剪，进程退出后停止采样。将示例中的 1234 替换为实际 PID。
+在装有 Python 和 psutil 的 Windows 上，先打开启动台再隐藏。记下任务管理器「详细信息」中 `deziromenu.exe` 和 `deziromenud.exe` 的 PID，替换下例数字。可继续添加 `--pid` 监视特权控制进程或 `seekfs.exe`。脚本只读系统计数器，不发送菜单请求、不触发裁剪。单个进程退出后停止对它采样，其他进程继续采样。不必提权，权限不足的计数器留空。
 
 ```powershell
-python -X utf8 tests/release/idle-panel-windows.py --pid 1234 --seconds 600 > launcher-idle.csv
+python -X utf8 tests/release/idle-panel-windows.py --pid 1234 --pid 5678 --seconds 600 > launcher-idle.csv
 ```
 
 采样期间保持窗口隐藏，不执行搜索或命令。用同一批应用、同一性能档和相同的任务栏设置比较版本。重点看首次回收后两分钟以上的变化，至少覆盖两次原来的回涨周期。再用热键唤起，检查同一主进程能否立即接收输入、搜索和再次隐藏。
 
 - `private_resident_MiB` 是私有驻留的估计值，`working_set_MiB` 也含共享页，`commit_MiB` 为私有提交量。三者不可混用。
+- 按 `pid` 分组，按相同时间区间汇总 `delta_cycles` 和 `delta_cpu_ms`。短时 CPU 计时的精度有限，读取为零时也可能消耗了处理器周期。
 - `delta_faults` 包括软缺页，不能等同于磁盘读取次数。结合 CPU 时间、进程读写字节及隔离测试的 Go 回收日志判读。不要仅凭一次取样推断泄漏或反复构建索引。
-- 在独立测试环境复测「平衡」「低性能」「高级」和高级档关闭「隐藏后主动裁剪工作集」。分别检查开机隐藏、展示后隐藏、快速重开和长时间静置。内存数值仅作观察，不能用固定的 MB 数作为所有设备的通过条件。
+- 在独立测试环境复测「平衡」「低性能」「高级」和高级档关闭「隐藏后主动裁剪工作集」。分别检查开机隐藏、展示后隐藏、原生最小化、快速重开和长时间静置。隐藏后在测试目录加入文档，唤回时检查文件名、正文和新增文档。平衡档保留原搜索进程，低性能档允许卸载和重启。内存数值仅作观察，不能用固定的 MB 数作为所有设备的通过条件。
 
 ## X11 启动台隐藏复测
 

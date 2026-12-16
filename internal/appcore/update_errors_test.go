@@ -27,11 +27,11 @@ func TestLocalizedUpdateLimit(t *testing.T) {
 			e    *updater.APIAccessError
 			want string
 		}{
-			{&updater.APIAccessError{StatusCode: 429, RetryAt: retry}, i18n.Tf(locale, "update.api_retry", local)},
+			{&updater.APIAccessError{StatusCode: 429, RetryAt: retry}, i18n.T(locale, "update.api_retry")},
 			{&updater.APIAccessError{StatusCode: 403}, i18n.T(locale, "update.api_denied")},
 		} {
 			c.handleUpdateCheckedLocked(internalEvent{err: fmt.Errorf("check: %w", tc.e)})
-			if c.vm.UpdateStatus.State != model.UpdateStateError || c.vm.UpdateStatus.Error != tc.want || c.vm.Toast == nil || !strings.Contains(c.vm.Toast.Message, tc.want) || !strings.Contains(tc.want, "GitHub") || (!tc.e.RetryAt.IsZero() && !strings.Contains(tc.want, local)) {
+			if c.vm.UpdateStatus.State != model.UpdateStateError || c.vm.UpdateStatus.Error != tc.want || c.vm.Toast == nil || !strings.Contains(c.vm.Toast.Message, tc.want) || !strings.Contains(tc.want, "GitHub") || strings.Contains(tc.want, local) {
 				t.Fatalf("%s %s toast=%+v", locale, c.vm.UpdateStatus.Error, c.vm.Toast)
 			}
 		}

@@ -45,10 +45,8 @@ func (c *Core) handleBackendConnectedLocked(ev internalEvent) {
 	c.backendInstanceID = ev.hello.InstanceID
 	c.lastEventSeq = ev.hello.EventSeq
 	c.reconnectAttempt = 0
-	if c.reconnectTimer != nil {
-		c.reconnectTimer.Stop()
-		c.reconnectTimer = nil
-	}
+	c.reconnectAfter = nil
+	c.reconnectOnShow = false
 
 	c.vm.BackendConnected = true
 	if c.panelHidden {
@@ -71,7 +69,7 @@ func (c *Core) handleBackendConnectedLocked(ev internalEvent) {
 	c.startEventSubscriptionLocked()
 
 	// Spec §13.4: On backend restart/reconnect, resubmit the active query cleanly!
-	if reconnected || (!c.vm.IsEmptyInput && c.vm.Scope != model.ScopeApps) {
+	if !c.panelHidden && c.vm.Surface == model.SurfaceSearch && (reconnected || (!c.vm.IsEmptyInput && c.vm.Scope != model.ScopeApps)) {
 		c.recomputeQueryLocked()
 	}
 }
@@ -79,6 +77,7 @@ func (c *Core) handleBackendConnectedLocked(ev internalEvent) {
 func (c *Core) handleBackendDisconnectedLocked(err error) {
 	c.sourceRefreshID.Add(1)
 	c.vm.BackendConnected = false
+	c.cancelIdleReleaseLocked()
 	c.recordErrorLocked(model.ErrBackendUnavailable)
 	if c.subCancel != nil {
 		c.subCancel()
@@ -96,21 +95,33 @@ func (c *Core) handleBackendDisconnectedLocked(err error) {
 	if c.opts.DisableReconnectLoop || c.engine == nil {
 		return
 	}
+	if c.panelHidden {
+		c.reconnectOnShow = true
+		return
+	}
 	delay := time.Second << min(c.reconnectAttempt, 5)
 	if delay > 30*time.Second {
 		delay = 30 * time.Second
 	}
 	c.reconnectAttempt++
-	if c.reconnectTimer != nil {
-		c.reconnectTimer.Stop()
-	}
-	c.reconnectTimer = time.AfterFunc(delay, func() {
-		select {
-		case <-c.stopCh:
-		default:
-			c.spawnBackendHandshake()
+	// Select the deadline on the owner goroutine. Losing the connection
+	// and then hiding the panel cannot leave a racing callback behind.
+	c.reconnectAfter = time.After(delay)
+}
+
+func (c *Core) setPanelHiddenLocked(hidden bool) {
+	c.panelHidden = hidden
+	if hidden {
+		if c.reconnectAfter != nil {
+			c.reconnectAfter = nil
+			c.reconnectOnShow = true
 		}
-	})
+	} else if c.reconnectOnShow {
+		c.reconnectOnShow = false
+		c.reconnectAttempt = 0
+		c.spawnBackendHandshake()
+	}
+	c.syncScanProgressPollerLocked()
 }
 
 func (c *Core) startEventSubscriptionLocked() {

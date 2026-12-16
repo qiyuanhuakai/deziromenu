@@ -224,7 +224,9 @@ func (g *GestureRecognizer) IsCapturing() bool {
 
 // ProcessEvent feeds a single key/interrupt event and returns any triggered callbacks (invoked outside lock).
 func (g *GestureRecognizer) ProcessEvent(ev KeyEvent) []string {
-	if ev.At.IsZero() {
+	// Only keys with timed gesture state need a timestamp. Ordinary
+	// typing can still invalidate a tap or complete shortcut capture.
+	if !ev.NonTargetInput && ev.Key != GestureKeyOther && ev.Key != GestureKeyNone && ev.At.IsZero() {
 		ev.At = g.nowFn()
 	}
 

@@ -61,7 +61,7 @@ func (p *Port) CapturePasteTarget() desktop.PasteTarget {
 	if target.pid == 0 {
 		return nil
 	}
-	return func(ctx context.Context) bool {
+	return func(ctx context.Context, _ *desktop.PasteCaret) bool {
 		if ctx.Err() != nil || detectSessionType() != model.SessionX11 {
 			return false
 		}

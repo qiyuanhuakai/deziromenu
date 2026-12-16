@@ -310,6 +310,7 @@ const (
 	ActionReorderApp        ActionType = "reorder_app"
 	ActionSetAppAlias       ActionType = "set_app_alias"
 	ActionSetAppAliases     ActionType = "set_app_aliases"
+	ActionSetAppOrigin      ActionType = "set_app_origin"
 	ActionSetAppCategory    ActionType = "set_app_category"
 	ActionAddCategory       ActionType = "add_category"
 	ActionRenameCategory    ActionType = "rename_category"
@@ -450,6 +451,7 @@ type Action struct {
 	AppIDs        []string
 	ManualApp     *ManualAppInput
 	CategoryID    string
+	AppOrigin     model.AppOrigin
 	OriginFilter  model.AppOrigin
 	UnifiedFilter string
 	Name          string

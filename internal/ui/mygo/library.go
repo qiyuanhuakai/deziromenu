@@ -42,7 +42,7 @@ func (l *LauncherUI) libraryDialog(c *ui.Context, uk uikit.Kit, loc i18n.Localiz
 	}
 	e := sheet.Entry
 	f := l.libraryDraft
-	if f == nil || f.page != sheet.Page || f.revision != e.Revision || f.kind != e.Kind {
+	if f == nil || f.page != sheet.Page || f.revision != e.Revision || f.kind != e.Kind || len(sheet.SlotFields) > 0 && !f.template.slotsLoaded {
 		f = &libraryDraft{template: newTemplateDraft(sheet), page: sheet.Page, revision: e.Revision, kind: e.Kind, title: ui.NewSignal(e.Title), aliases: ui.NewSignal(strings.Join(e.Aliases, ", ")), path: ui.NewSignal(""), pin: ui.NewSignal(e.Pinned), update: ui.NewSignal(false), filter: ui.NewSignal(""), offset: ui.NewSignal(0)}
 		l.libraryDraft = f
 	}
@@ -51,6 +51,9 @@ func (l *LauncherUI) libraryDialog(c *ui.Context, uk uikit.Kit, loc i18n.Localiz
 		// that first mount to a new signal, without mutating reactive state
 		// during layout or resetting edits on subsequent snapshots.
 		f.template.body = ui.NewSignal(sheet.Body)
+		if f.template.args.Peek() == library.ArgSpec(e.Args) {
+			f.template.args = ui.NewSignal(templateArgSpec(e, sheet.Body))
+		}
 		f.template.loaded = true
 	}
 	palette := c.Theme()
@@ -102,7 +105,7 @@ func (l *LauncherUI) libraryDialog(c *ui.Context, uk uikit.Kit, loc i18n.Localiz
 			case "bookmarks":
 				l.bookmarkDialog(c, uk, loc, vm, f, note, palette)
 			case "edit":
-				if e.ID == "" && (e.Kind == library.Quicklink || e.Kind == library.Snippet) {
+				if e.ID == "" && !sheet.BodyLoaded && (e.Kind == library.Quicklink || e.Kind == library.Snippet) {
 					f.example(c, loc)
 				}
 				ui.Row().Style(style.Width(style.Percent(100)), style.Gap(9), style.Wrap(true)).Children(func() {
@@ -150,6 +153,14 @@ func (l *LauncherUI) libraryDialog(c *ui.Context, uk uikit.Kit, loc i18n.Localiz
 
 						if e.Kind == library.Quicklink {
 							secondary(c, loc.T("tpl.duplicate"), vm.LibraryBusy).OnClick(func() { l.libraryOp("duplicate", e) })
+						} else if e.Kind == library.Snippet && sheet.BodyLoaded {
+							secondary(c, loc.T("tpl.copyDraft"), vm.LibraryBusy || vm.TemplateBusy).OnClick(func() {
+								draft := e
+								draft.Title = f.title.Peek()
+								if prepareTemplateDraft(f.template, &draft) {
+									l.core.Dispatch(appcore.Action{Type: appcore.ActionLibrary, LibraryOp: "duplicate", Entry: draft, Body: f.template.body.Peek()})
+								}
+							})
 						}
 						destructive(c, loc.T("action.delete"), vm.LibraryBusy).OnClick(func() { l.libraryOp("confirm", e) })
 						toggle := "lib.enable"

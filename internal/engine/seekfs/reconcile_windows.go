@@ -30,6 +30,7 @@ func (e *Engine) run() {
 	defer func() {
 		e.mu.Lock()
 		e.stopTemporaryWakeLocked()
+		e.cancelStandbyLocked()
 		e.mu.Unlock()
 	}()
 	defer func() { e.walk.stop() }()

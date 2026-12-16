@@ -3,10 +3,12 @@ package updater
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/qiyuanhuakai/deziromenu/internal/release"
 )
@@ -35,22 +37,48 @@ func (c *Client) candidate(r GitHubRelease) bool {
 	if !assets["SHA256SUMS.txt"] || !assets["deziromenu-"+v.Canonical+".sigstore.json"] {
 		return false
 	}
+	return assets[c.installAsset(v.Canonical)]
+}
+
+func (c *Client) installAsset(version string) string {
 	if c.goos == "windows" {
-		return assets["deziromenu-"+v.Canonical+"-windows-"+c.goarch+"-setup.exe"]
+		return "deziromenu-" + version + "-windows-" + c.goarch + "-setup.exe"
 	}
 	if c.linuxDistro == DistroArch {
-		return assets["PKGBUILD"]
+		return "PKGBUILD"
 	}
 	if c.linuxDistro == DistroRPM {
-		return assets["deziromenu-"+v.Canonical+"-1."+map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[c.goarch]+".rpm"]
+		return "deziromenu-" + version + "-1." + map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[c.goarch] + ".rpm"
 	}
-	return assets["deziromenu_"+v.Canonical+"_"+c.goarch+".deb"]
+	return "deziromenu_" + version + "_" + c.goarch + ".deb"
 }
 
 // Only published release objects qualify. A newer git tag alone proves
 // neither the availability of a complete installer nor its provenance.
-func (c *Client) fetchCandidates(ctx context.Context) (GitHubRelease, error) {
-	if err := c.apiCooldown(ctx); err != nil {
+func (c *Client) fetchCandidates(ctx context.Context, manual bool) (GitHubRelease, error) {
+	// Give the independent public feed time to respond even when the API
+	// host is unreachable. Keep custom repositories entirely self-contained.
+	if c.endpoint != DefaultLatestReleaseURL || c.webRepoURL != DefaultWebRepoURL {
+		return c.fetchAPIList(ctx, manual)
+	}
+	apiCtx, cancel := context.WithTimeout(ctx, 7*time.Second)
+	best, err := c.fetchAPIList(apiCtx, manual)
+	cancel()
+	if err == nil || ctx.Err() != nil {
+		return best, err
+	}
+	r, feedErr := c.fetchPublishedFeed(ctx)
+	if feedErr == nil {
+		return r, nil
+	}
+	if ctx.Err() != nil {
+		return GitHubRelease{}, ctx.Err()
+	}
+	return GitHubRelease{}, errors.Join(err, feedErr)
+}
+
+func (c *Client) fetchAPIList(ctx context.Context, manual bool) (GitHubRelease, error) {
+	if err := c.apiCooldown(ctx); !manual && err != nil {
 		return GitHubRelease{}, err
 	}
 	endpoint := strings.TrimSuffix(c.endpoint, "/latest") + "?per_page=50"
@@ -59,6 +87,9 @@ func (c *Client) fetchCandidates(ctx context.Context) (GitHubRelease, error) {
 		return GitHubRelease{}, err
 	}
 	req.Header.Set("User-Agent", c.userAgent)
+	if manual {
+		req.Header.Set("Cache-Control", "no-cache")
+	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	if c.githubToken != "" && c.endpoint == DefaultLatestReleaseURL {
 		req.Header.Set("Authorization", "Bearer "+c.githubToken)
@@ -77,6 +108,7 @@ func (c *Client) fetchCandidates(ctx context.Context) (GitHubRelease, error) {
 	switch resp.StatusCode {
 	case 304:
 		if etag != "" {
+			c.apiAccepted()
 			return saved, nil
 		}
 	case http.StatusForbidden, http.StatusTooManyRequests:
@@ -99,6 +131,7 @@ func (c *Client) fetchCandidates(ctx context.Context) (GitHubRelease, error) {
 		}
 	}
 	c.mu.Lock()
+	c.apiLimit = APIAccessError{}
 	c.listETag = resp.Header.Get("ETag")
 	c.listBest = best
 	c.mu.Unlock()

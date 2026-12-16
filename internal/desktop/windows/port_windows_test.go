@@ -79,21 +79,37 @@ func TestWindowsPortCapabilitiesAndValidation(t *testing.T) {
 
 func TestConfigureLaunchCmdNoConsoleFlash(t *testing.T) {
 	guiCmd := exec.Command("notepad.exe")
-	configureLaunchCmd(guiCmd, false)
+	configureHiddenCmd(guiCmd)
 	if guiCmd.SysProcAttr == nil || guiCmd.SysProcAttr.CreationFlags&windows.CREATE_NO_WINDOW == 0 {
 		t.Fatalf("expected CREATE_NO_WINDOW on non-terminal Windows launch, got %+v", guiCmd.SysProcAttr)
 	}
-	if guiCmd.SysProcAttr.CreationFlags&createNewConsole != 0 {
+	if guiCmd.SysProcAttr.CreationFlags&windows.CREATE_NEW_CONSOLE != 0 {
 		t.Fatalf("non-terminal launch must not set CREATE_NEW_CONSOLE")
 	}
 
-	termCmd := exec.Command("cmd.exe")
-	configureLaunchCmd(termCmd, true)
-	if termCmd.SysProcAttr == nil || termCmd.SysProcAttr.CreationFlags&createNewConsole == 0 {
-		t.Fatalf("expected CREATE_NEW_CONSOLE on requires_terminal launch, got %+v", termCmd.SysProcAttr)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if termCmd.SysProcAttr.CreationFlags&windows.CREATE_NO_WINDOW != 0 {
-		t.Fatalf("requires_terminal launch must not set CREATE_NO_WINDOW")
+	ref := &model.ExecutableRef{Path: self}
+	if !wantsConsole(ref) {
+		t.Fatal("expected Go test executable to have a console subsystem")
+	}
+	ref.HideTerminal = true
+	if wantsConsole(ref) {
+		t.Fatal("explicit hidden setting ignored")
+	}
+	ref.Path = filepath.Join(t.TempDir(), "fake.exe")
+	if err := os.WriteFile(ref.Path, []byte("MZ"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ref.HideTerminal = false
+	if wantsConsole(ref) {
+		t.Fatal("truncated file reported as console executable")
+	}
+	ref.RequiresTerminal = true
+	if !wantsConsole(ref) {
+		t.Fatal("explicit terminal request ignored")
 	}
 }
 
@@ -181,5 +197,33 @@ func TestWindowsListSystemFontsAndTaskbarBounds(t *testing.T) {
 	ForceForegroundWindow(0, true)
 	if desktop.DefaultIconCacheMaxBytes != 6<<20 {
 		t.Fatalf("expected DefaultIconCacheMaxBytes == 6 MiB, got %d", desktop.DefaultIconCacheMaxBytes)
+	}
+}
+
+func TestOriginEvidenceAndNameCollisions(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, target string
+		wsl                bool
+	}{
+		{"Archiver", `C:\Start Menu\Programs\Archiver\app.lnk`, "", false},
+		{"WSL Settings", `C:\Start Menu\Programs\WSL Settings.lnk`, "", false},
+		{"NotWSL.exe", "", `C:\Tools\notwsl.exe`, false},
+		{"native (Ubuntu)", `C:\Start Menu\Programs\Ubuntu\app.lnk`, `C:\Tools\native.exe`, false},
+		{"native", "", "tool.exe -d Ubuntu", false},
+		{"native", "", "tool.exe --distro-id {123}", false},
+		{"desktop", "", `\\wsl.localhost.example\dir\tool.exe`, false},
+		{"Linux", "", `"C:\Program Files\WSL\wslg.exe" -d Debian`, true},
+		{"Linux", `C:\Start Menu\Programs\Ubuntu\app.lnk`, "", true},
+	} {
+		if got := ClassifyWindowsAppOriginWithDistros(tc.name, "id", tc.path, tc.target, []string{"Ubuntu"}); (got == model.AppOriginWSL) != tc.wsl {
+			t.Errorf("%+v = %s", tc, got)
+		}
+	}
+	m := menuLinks{byName: map[string]model.AppOrigin{}, byPath: map[string]model.AppOrigin{}}
+	m.add(menuLink{base: "Shared", path: `C:\Ubuntu\Shared.lnk`, origin: model.AppOriginWSL})
+	m.add(menuLink{base: "shared", path: `C:\Native\Shared.lnk`, origin: model.AppOriginWindows})
+	if m.appOrigin("Shared", "id", `shell:AppsFolder\id`, nil) != model.AppOriginWindows ||
+		m.appOrigin("Shared", "id", `C:\Ubuntu\Shared.lnk`, nil) != model.AppOriginWSL {
+		t.Fatal("shortcut name collision")
 	}
 }

@@ -19,7 +19,7 @@ func (e *APIAccessError) Error() string {
 	if e.RetryAt.IsZero() {
 		return fmt.Sprintf("GitHub release API access denied (HTTP %d)", e.StatusCode)
 	}
-	return fmt.Sprintf("GitHub release API rate limit (HTTP %d). Retry after %s", e.StatusCode, e.RetryAt.Local().Format(time.DateTime))
+	return fmt.Sprintf("GitHub release API rate limit (HTTP %d)", e.StatusCode)
 }
 
 // Treat the two GitHub API endpoints as one quota. The stable web redirect
@@ -35,6 +35,15 @@ func (c *Client) apiCooldown(ctx context.Context) error {
 		return &saved
 	}
 	return nil
+}
+
+// Manual checks bypass a previous limit for one request. Clear the
+// shared cooldown only after a successful API reply, so cancellation or
+// a broken connection cannot prematurely enable background retries.
+func (c *Client) apiAccepted() {
+	c.mu.Lock()
+	c.apiLimit = APIAccessError{}
+	c.mu.Unlock()
 }
 
 func (c *Client) apiDenied(resp *http.Response) error {

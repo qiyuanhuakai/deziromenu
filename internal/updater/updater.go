@@ -206,6 +206,13 @@ func ParseLinuxDistro(content string) LinuxDistroFamily {
 	}
 }
 
+// CheckManual always revalidates over the network. A quota observed on a
+// different connection must not suppress an explicit check. Background
+// checks still honor the server's retry instructions and skipped versions.
+func (c *Client) CheckManual(ctx context.Context) (*model.UpdateInfo, bool, error) {
+	return c.check(ctx, "", true)
+}
+
 // Check queries GitHub Releases and returns (*model.UpdateInfo, true, nil) when a newer
 // non-skipped version is available, or (nil, false, nil) when already up to date.
 //
@@ -213,6 +220,13 @@ func ParseLinuxDistro(content string) LinuxDistroFamily {
 // (`/releases/latest` -> `/releases/tag/<tag>`) plus `/releases/download/<tag>/SHA256SUMS.txt`,
 // and only queries `api.github.com` as best-effort enrichment (silently ignoring HTTP 403/429).
 func (c *Client) Check(ctx context.Context, skippedVersion string) (*model.UpdateInfo, bool, error) {
+	return c.check(ctx, skippedVersion, false)
+}
+
+func (c *Client) check(ctx context.Context, skippedVersion string, manual bool) (*model.UpdateInfo, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
 	var (
 		rel  GitHubRelease
 		sums map[string]string
@@ -221,7 +235,7 @@ func (c *Client) Check(ctx context.Context, skippedVersion string) (*model.Updat
 
 	preview := c.preview.Load()
 	if preview {
-		rel, err = c.fetchCandidates(ctx)
+		rel, err = c.fetchCandidates(ctx, manual)
 		if err != nil {
 			return nil, false, err
 		}
@@ -232,14 +246,17 @@ func (c *Client) Check(ctx context.Context, skippedVersion string) (*model.Updat
 		rel, sums, err = c.checkViaWebRedirect(ctx)
 		if err != nil {
 			// Fallback to GitHub API only if web redirect itself failed (e.g. corporate mirror).
-			apiRel, apiErr := c.fetchAPIRelease(ctx)
+			apiRel, apiErr := c.fetchAPIRelease(ctx, manual)
 			if apiErr != nil {
 				return nil, false, err
 			}
 			rel = apiRel
 		} else {
 			// Best-effort enrichment for release notes / published_at / asset sizes; silently ignore 403/429/errors!
-			if apiRel, apiErr := c.fetchAPIRelease(ctx); apiErr == nil && NormalizeVersion(apiRel.TagName) == NormalizeVersion(rel.TagName) {
+			enrichCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			apiRel, apiErr := c.fetchAPIRelease(enrichCtx, manual)
+			cancel()
+			if apiErr == nil && NormalizeVersion(apiRel.TagName) == NormalizeVersion(rel.TagName) {
 				if apiRel.Body != "" {
 					rel.Body = apiRel.Body
 				}
@@ -263,7 +280,7 @@ func (c *Client) Check(ctx context.Context, skippedVersion string) (*model.Updat
 			}
 		}
 	} else {
-		rel, err = c.fetchAPIRelease(ctx)
+		rel, err = c.fetchAPIRelease(ctx, manual)
 		if err != nil {
 			return nil, false, err
 		}
@@ -410,8 +427,8 @@ func extractTagFromPath(rawPath string) string {
 	return path.Clean(rest)
 }
 
-func (c *Client) fetchAPIRelease(ctx context.Context) (GitHubRelease, error) {
-	if err := c.apiCooldown(ctx); err != nil {
+func (c *Client) fetchAPIRelease(ctx context.Context, manual bool) (GitHubRelease, error) {
+	if err := c.apiCooldown(ctx); !manual && err != nil {
 		return GitHubRelease{}, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.endpoint, nil)
@@ -419,6 +436,9 @@ func (c *Client) fetchAPIRelease(ctx context.Context) (GitHubRelease, error) {
 		return GitHubRelease{}, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
+	if manual {
+		req.Header.Set("Cache-Control", "no-cache")
+	}
 	req.Header.Set("User-Agent", c.userAgent)
 	if c.githubToken != "" && c.endpoint == DefaultLatestReleaseURL {
 		req.Header.Set("Authorization", "Bearer "+c.githubToken)
@@ -442,6 +462,7 @@ func (c *Client) fetchAPIRelease(ctx context.Context) (GitHubRelease, error) {
 		return GitHubRelease{}, c.apiDenied(resp)
 	}
 	if resp.StatusCode == http.StatusNotModified && cached != nil {
+		c.apiAccepted()
 		return *cached, nil
 	}
 	if resp.StatusCode != http.StatusOK {
@@ -453,6 +474,7 @@ func (c *Client) fetchAPIRelease(ctx context.Context) (GitHubRelease, error) {
 		return GitHubRelease{}, fmt.Errorf("decode github release: %w", err)
 	}
 
+	c.apiAccepted()
 	if newETag := resp.Header.Get("ETag"); newETag != "" {
 		cp := rel
 		c.mu.Lock()

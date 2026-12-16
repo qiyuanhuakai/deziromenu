@@ -31,15 +31,18 @@ func (c *Core) handleCheckUpdatesLocked(manual bool) error {
 	c.updateCheckID++
 	id := c.updateCheckID
 	skipped := c.config.AutoUpdate.SkippedVersion
-	if manual {
-		// Manual user check should still reveal a newer release even if previously skipped.
-		skipped = ""
-	}
 	chkCtx, cancel := context.WithTimeout(c.loopCtx, 20*time.Second)
 	c.updateCheckCancel = cancel
 	go func() {
 		defer cancel()
-		info, hasUpdate, err := c.updater.Check(chkCtx, skipped)
+		var info *model.UpdateInfo
+		var hasUpdate bool
+		var err error
+		if manual {
+			info, hasUpdate, err = c.updater.CheckManual(chkCtx)
+		} else {
+			info, hasUpdate, err = c.updater.Check(chkCtx, skipped)
+		}
 		now := c.opts.Now().UTC()
 		c.emitInternal(internalEvent{
 			kind:            evUpdateChecked,
@@ -68,7 +71,7 @@ func (c *Core) handleUpdateCheckedLocked(ev internalEvent) {
 			if access.RetryAt.IsZero() {
 				msg = i18n.T(c.vm.ActiveLocale, "update.api_denied")
 			} else {
-				msg = i18n.Tf(c.vm.ActiveLocale, "update.api_retry", access.RetryAt.Local().Format(time.DateTime))
+				msg = i18n.T(c.vm.ActiveLocale, "update.api_retry")
 			}
 		}
 		c.vm.UpdateStatus.Error = msg

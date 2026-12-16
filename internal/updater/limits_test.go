@@ -36,7 +36,7 @@ func TestReleaseRateLimit(t *testing.T) {
 			}
 			return w.Result(), nil
 		})}
-		c := New(Options{OS: "windows", Arch: "amd64", CurrentVersion: "0.2.0-beta.1", HTTPClient: hc})
+		c := New(Options{OS: "windows", Arch: "amd64", CurrentVersion: "0.2.0-beta.1", EndpointURL: "https://example.org/releases/latest", HTTPClient: hc})
 		c.SetPreview(true)
 		check := func() {
 			t.Helper()
@@ -50,7 +50,7 @@ func TestReleaseRateLimit(t *testing.T) {
 		check()
 		time.Sleep(89 * time.Second)
 		check()
-		if _, err := c.fetchAPIRelease(t.Context()); err == nil || hits != 1 {
+		if _, err := c.fetchAPIRelease(t.Context(), false); err == nil || hits != 1 {
 			t.Fatal("enrichment requested", err, hits)
 		}
 		ctx, cancel := context.WithCancel(t.Context())

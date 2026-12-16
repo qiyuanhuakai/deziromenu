@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"runtime"
 	"runtime/debug"
+	"runtime/metrics"
 	"slices"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/qiyuanhuakai/deziromenu/internal/engine/platform"
 	"github.com/qiyuanhuakai/deziromenu/internal/engine/shared"
+	"github.com/qiyuanhuakai/deziromenu/internal/idleheap"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 	"github.com/qiyuanhuakai/deziromenu/internal/persistence"
 	"github.com/qiyuanhuakai/deziromenu/internal/protocol"
@@ -58,6 +60,8 @@ type Engine struct {
 	done                     chan struct{}
 	buildCancel              context.CancelFunc
 	rebuild                  map[string]string
+	idleHeap                 *idleheap.Heap
+	trimWorkingSet           bool
 	idleRequested            bool
 	standby                  *standbyRequest
 	temporary                *temporaryWake
@@ -80,7 +84,15 @@ type Engine struct {
 
 func Open(paths persistence.Paths, id string, owner model.OwnerMode, override string) (*Engine, error) {
 	exe, _ := sibling("seekfs.exe")
-	return openWithService(paths, id, owner, override, exe)
+	e, err := openWithService(paths, id, owner, override, exe)
+	if err != nil {
+		return nil, err
+	}
+	// Only the dedicated Windows daemon owns the process-wide GC policy.
+	e.mu.Lock()
+	e.idleHeap = &idleheap.Heap{}
+	e.mu.Unlock()
+	return e, nil
 }
 func openWithService(paths persistence.Paths, id string, owner model.OwnerMode, override, exe string) (*Engine, error) {
 	if override != "" && !validPipe(override) {
@@ -278,10 +290,12 @@ func (e *Engine) Capabilities() model.EngineCapabilities {
 		NTFSAccelerationAvailable: h.Available, NTFSHelper: &h, WatcherBackend: "seekfs service", ContentSearchEnabled: enabled, ResourceLimits: limits}
 }
 func memory() protocol.MemorySnapshot {
-	var m runtime.MemStats
-	runtime.ReadMemStats(&m)
+	// A cache-preserving standby request needs just one heap counter.
+	// ReadMemStats would stop all goroutines and touch all per-P caches.
+	m := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
+	metrics.Read(m)
 	s := platform.ProcessMemoryStats()
-	return protocol.MemorySnapshot{PrivateBytes: s.PrivateBytes, WorkingSetBytes: s.WorkingSetBytes, GoHeapBytes: m.HeapAlloc}
+	return protocol.MemorySnapshot{PrivateBytes: s.PrivateBytes, WorkingSetBytes: s.WorkingSetBytes, GoHeapBytes: m[0].Value.Uint64()}
 }
 func (e *Engine) DiagnosticsSummary(unsanitized bool) model.DiagnosticsSummary {
 	c := e.Capabilities()
@@ -335,13 +349,16 @@ func (e *Engine) TrimMemoryWithParams(ctx context.Context, p protocol.MemoryTrim
 			e.stopTemporaryWakeLocked()
 			e.idleRequested = true
 			e.trimIdle = trim
+			e.trimWorkingSet = p.TrimWorkingSet
 			e.unloadIdle = unload
 			e.notifyLocked()
 		}
 		e.mu.Unlock()
-		// Never interpret an unchecked preference as the legacy trim-all
-		// default. The reconciliation loop sends the worker hints once idle.
-		if !trim {
+		// A hidden-panel request only schedules release. Trimming here would
+		// make the reply and worker acknowledgements fault pages right back
+		// in, even during a build or a query. Report the current snapshot,
+		// never claim a deferred trim has already completed.
+		if !trim || e.override == "" {
 			m := memory()
 			return &protocol.MemoryTrimResult{Before: m, After: m}, nil
 		}

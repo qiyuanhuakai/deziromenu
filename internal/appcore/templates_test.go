@@ -206,3 +206,86 @@ func TestQuicklinkUsageOptIn(t *testing.T) {
 		t.Fatal("private session recorded")
 	}
 }
+
+func TestPrivateSlotConsentAndIndependentCopy(t *testing.T) {
+	dir := t.TempDir()
+	d := &fakeText{mockDesktop: newMockDesktop()}
+	c, err := New(CoreOptions{Desktop: d, Paths: persistence.Paths{StateDir: dir, ConfigFile: filepath.Join(dir, "config.toml"), AppsStateFile: filepath.Join(dir, "apps.json"), HistoryStateFile: filepath.Join(dir, "history.json")}, DisableReconnectLoop: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Start(t.Context())
+	defer c.Close()
+	op := func(name string, e library.Entry, body string) {
+		t.Helper()
+		if err := c.DispatchSync(Action{Type: ActionLibrary, LibraryOp: name, Entry: e, Body: body}); err != nil {
+			t.Fatal(name, err)
+		}
+		waitUntil(t, time.Second, func() bool { v := c.Snapshot(); return !v.LibraryBusy && !v.TemplateBusy })
+	}
+	op("new_snippet", library.Entry{}, "")
+	draft := c.Snapshot().LibrarySheet.Entry
+	draft.Title = "Private slots"
+	draft.Aliases = []string{"secretSlots"}
+	draft.Pinned = true
+	draft.Sensitive = true
+	const body = "${1:private-body} ${2|private-choice,other|} ${CLIPBOARD}$0!"
+	op("save", draft, body)
+	e := c.Snapshot().Library.Entries[0]
+	op("run", e, "")
+	checkPrivate := func() {
+		t.Helper()
+		data, err := json.Marshal(c.Snapshot())
+		if err != nil || strings.Contains(string(data), "private-body") || strings.Contains(string(data), "private-choice") || strings.Contains(string(data), "clipboard-secret") {
+			t.Fatal("leaked metadata", err)
+		}
+	}
+	if s := c.Snapshot().LibrarySheet; s.Page != "invoke" || len(s.SlotFields) != 0 || d.reads.Load() != 0 {
+		t.Fatal("loaded on open")
+	}
+	if err := c.DispatchSync(Action{Type: ActionLibrary, LibraryOp: "expand", Entry: e}); err == nil {
+		t.Fatal("missing consent")
+	}
+	op("slots", e, "")
+	if s := c.Snapshot().LibrarySheet; len(s.SlotFields) != 2 || s.SlotFields[0].Default != "private-body" || d.reads.Load() != 0 {
+		t.Fatal("invalid form")
+	}
+	checkPrivate()
+	op("expand", e, "")
+	if s := c.Snapshot().LibrarySheet; s.Preview != "" || s.Page != "resolved" || d.reads.Load() != 1 {
+		t.Fatal("early preview")
+	}
+	op("reveal", e, "")
+	if c.Snapshot().LibrarySheet.Preview != "private-body private-choice clipboard-secret!" {
+		t.Fatal("resolution")
+	}
+	checkPrivate()
+	op("edit", e, "")
+	if err := c.DispatchSync(Action{Type: ActionLibrary, LibraryOp: "duplicate", Entry: e, Body: body}); err == nil {
+		t.Fatal("copy without opening")
+	}
+	op("body", e, "")
+	const copyBody = "${1:changed} $1"
+	op("duplicate", e, copyBody)
+	s := c.Snapshot().LibrarySheet
+	if !s.BodyLoaded || s.Body != copyBody || s.Entry.ID != "" || s.Entry.BodyRef != "" || s.Entry.Pinned || !s.Entry.Private() || len(s.Entry.Aliases) != 0 {
+		t.Fatal("invalid copy")
+	}
+	copyDraft := s.Entry
+	copyDraft.Title = "Independent"
+	op("save", copyDraft, s.Body)
+	entries := c.Snapshot().Library.Entries
+	if len(entries) != 2 || entries[0].BodyRef == entries[1].BodyRef {
+		t.Fatal("overwrote original")
+	}
+	for i, want := range []string{body, copyBody} {
+		got, err := library.ReadBody(dir, entries[i])
+		if err != nil || got != want {
+			t.Fatal(i, err)
+		}
+	}
+	op("run", entries[1], "")
+	if err := c.DispatchSync(Action{Type: ActionPanelHidden}); err != nil || c.Snapshot().LibrarySheet != nil {
+		t.Fatal("hidden form retained", err)
+	}
+}

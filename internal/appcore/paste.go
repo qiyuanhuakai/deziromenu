@@ -12,6 +12,7 @@ import (
 const ActionAllowPaste ActionType = "allow_snippet_paste"
 
 type pendingPaste struct {
+	caret    *desktop.PasteCaret
 	target   desktop.PasteTarget
 	current  func() bool
 	deadline time.Time
@@ -69,7 +70,7 @@ func (c *Core) deliverPasteLocked() {
 			return
 		case <-time.After(120 * time.Millisecond):
 		}
-		if ctx.Err() == nil && t.current() && t.target(ctx) {
+		if ctx.Err() == nil && t.current() && t.target(ctx, t.caret) {
 			return
 		}
 		if ctx.Err() == nil {

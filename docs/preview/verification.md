@@ -15,7 +15,7 @@
 | RC | 升级自 v0.1.10 或 RC.2，复验 Windows 主进程静置和重新唤起 | [RC.3](rc.3.md) · [构建](https://github.com/qiyuanhuakai/deziromenu/actions/runs/49567753076) |
 | RC | 升级自 v0.1.10 或 RC.3，复验索引恢复、键盘预览、收藏和主题 | [RC.4](rc.4.md) · [构建](https://github.com/qiyuanhuakai/deziromenu/actions/runs/49595947668) |
 | RC | 升级自 v0.1.10 或 RC.4，复验搜索进程待机和便携版特权隔离 | [RC.5](rc.5.md) · [构建](https://github.com/qiyuanhuakai/deziromenu/actions/runs/49618507053) |
-| RC | 升级自 v0.1.10 或 RC.5，复验排序和筛选、悬浮搜索、预览与插件 | [RC.6](rc.6.md) · [标签构建](https://github.com/qiyuanhuakai/deziromenu/actions/workflows/ci.yml?query=branch%3Av0.2.0-rc.6) |
+| RC | 升级自 v0.1.10 或 RC.6，复验静置与唤回、悬浮搜索、片段和更新 | [RC.7](rc.7.md) · [标签构建](https://github.com/qiyuanhuakai/deziromenu/actions/workflows/ci.yml?query=branch%3Av0.2.0-rc.7) |
 
 ## 如何阅读
 
@@ -199,3 +199,13 @@
 - **版本与升级**　Windows 资源版本 `0.2.0.40006`，DEB 和 RPM 使用 `0.2.0~rc.6`，Arch 使用 `0.2.0rc6`。升级来源为 v0.1.10 和 RC.5。测试步骤与平台边界见[分发测试](../../tests/release/README.md)。
 - **搜索和筛选**　Windows SeekFS 和 Linux DZN2 复用同一组文件名、日期、大小和路径样本，检查同名项、排除项、七种排序和连续读取。Windows 另用 500 万条模拟记录检查内存。详细数据见[文件名搜索回归](../backend-verification.md#文件名搜索回归)。
 - **界面与插件**　开发构建在 Windows 独立桌面、X11 和 Wayland 上验证选定目录、预览和重新打开。X11 另测全局组合键、失焦收起和后台登录。长文档虚拟列表、示例删除、插件和 Lua 筛选项的测试入口见[功能核对表](feature-audit.md)。
+
+### [RC.7 候选版](rc.7.md)
+
+- **版本与升级**　Windows 资源版本 `0.2.0.40007`，DEB 和 RPM 使用 `0.2.0~rc.7`，Arch 使用 `0.2.0rc7`。升级来源为 v0.1.10 和 RC.6。复测步骤见[分发测试](../../tests/release/README.md)。
+- **测试环境**　Windows amd64 独立桌面，用同一台机器对比 RC.6 安装包和 RC.7 开发构建。测试使用独立的便携配置、模拟任务栏宿主、普通权限 SeekFS、24 个文本文件和隐藏后新加的文档。确认任务栏图标附着，测量从隐藏开始的 360 秒，随后唤回，核对文件名、正文和增量，再隐藏。两组均关闭诊断日志。
+- **静置对照**　高级档设置 5 秒后清理、保留工作进程。`deziromenud.exe` 的新增缺页从 2,147 次降到 530 次，结束时工作集由 6.87 降到 1.68 MiB。`deziromenu.exe` 由 3,643 次降到 3,144 次，工作集由 13.40 降到 11.31 MiB。平衡档下服务的新增缺页由 2,044 次降到 532 次，主进程由 4,604 次降到 4,083 次。平衡档主进程在隐藏后第 4 至 18 秒不再为到期回收发出读写请求。
+- **回收后**　单看第 25 到 360 秒，高级档服务的新增缺页由 1,080 次降到 130 次，进程总 CPU 周期增量由 1,690 万降到 240 万。两版服务在该时段均无进程读写计数增长。主进程在该时段的缺页由 2,586 次降到 2,537 次，CPU 周期增量由 3,140 万升到 4,070 万。主进程的改善更多出现在进入待机的阶段，不能据此认定所有机器、所有档位的 CPU 时间都下降。
+- **原生最小化**　在系统排列的任务栏模式使用 Windows 最小化和还原操作，按上述高级档设置，核对最小化后第 30 秒。RC.6 未进入隐藏回收，主进程、普通服务和 SeekFS 的工作集分别为 99.71、16.91、32.46 MiB。本次 Windows 打包目录中分别为 7.71、1.27、1.82 MiB。原来一直驻留的页被释放后，部分页面再次访问会产生缺页。该场景与常规隐藏分开统计。
+- **边界**　缺页包括软缺页。任务栏、输入法、图形驱动和其他系统组件仍可能调入页面。以上是单机小目录样本，不能推算真实整盘 NTFS 或其他桌面的内存和 CPU。特权控制器使用独立测试通道和空卷配置验证，不更改已安装的特权服务。
+- **回归入口**　`TestReconnectSleepsWhilePanelHidden` 使用虚拟时间验证登录时不可用和重连等待期间隐藏两种情况。五分钟内均无重试，重新显示时只连接一次，失败后恢复前台重试。`TestPauseUntilCancelsOnlyOutstandingRequests`、`TestIdleReleaseOwnership` 和 `TestIdleDoesNotRestartLostDaemon` 检查提前唤回、丢失确认、兼容旧服务和断开后不主动重启。实际进程另测关闭独立服务 8 秒、手动唤回、重新连接及查询。可同时[测量多个进程](../../tests/release/README.md#windows-启动台静置复测)，分别比较回收前、回收后与再次唤起时的读写量、CPU 周期和驻留内存。

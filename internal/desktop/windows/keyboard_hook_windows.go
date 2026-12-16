@@ -94,11 +94,10 @@ func getLLHookCallback() uintptr {
 	return llHookCallback
 }
 
-func lowLevelKeyboardProc(nCode int32, wParam uintptr, lParam uintptr) uintptr {
-	if nCode >= 0 && lParam != 0 {
-		var kb kbdLLHookStruct
-		procRtlMoveMemory.Call(uintptr(unsafe.Pointer(&kb)), lParam, unsafe.Sizeof(kb))
-
+// Windows owns the event for the lifetime of this callback. Read the
+// virtual key in place and do not allocate or retain a copy for each key.
+func lowLevelKeyboardProc(nCode int32, wParam uintptr, kb *kbdLLHookStruct) uintptr {
+	if nCode >= 0 && kb != nil {
 		var down bool
 		var isKeyEvent bool
 		switch wParam {
@@ -120,15 +119,19 @@ func lowLevelKeyboardProc(nCode int32, wParam uintptr, lParam uintptr) uintptr {
 					Key:     gKey,
 					KeyName: keyName,
 					Down:    down,
-					At:      time.Now(),
 				}
 				active.recognizer.ProcessEvent(ev)
 			}
 		}
 	}
 	// CRITICAL: NEVER swallow or block normal keyboard events; always chain to CallNextHookEx!
-	ret, _, _ := procCallNextHookEx.Call(0, uintptr(nCode), wParam, lParam)
+	ret, _, _ := procCallNextHookEx.Call(0, uintptr(nCode), wParam, uintptr(unsafe.Pointer(kb)))
 	return ret
+}
+
+var functionKeyNames = [...]string{
+	"F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
+	"F13", "F14", "F15", "F16", "F17", "F18", "F19", "F20", "F21", "F22", "F23", "F24",
 }
 
 func mapVKToGestureKeyAndName(vk uint32) (desktop.GestureKey, string) {
@@ -175,16 +178,17 @@ func mapVKToGestureKeyAndName(vk uint32) (desktop.GestureKey, string) {
 		return desktop.GestureKeyOther, "Down"
 	}
 	if vk >= 0x70 && vk <= 0x87 { // F1..F24
-		name := fmt.Sprintf("F%d", vk-0x70+1)
+		name := functionKeyNames[vk-0x70]
 		return desktop.GestureKey(name), name
 	}
-	if vk >= 0x30 && vk <= 0x39 { // 0..9
-		name := string(rune(vk))
-		return desktop.GestureKeyOther, name
+	const digits, letters = "0123456789", "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	if vk >= '0' && vk <= '9' {
+		i := vk - '0'
+		return desktop.GestureKeyOther, digits[i : i+1]
 	}
-	if vk >= 0x41 && vk <= 0x5A { // A..Z
-		name := string(rune(vk))
-		return desktop.GestureKeyOther, name
+	if vk >= 'A' && vk <= 'Z' {
+		i := vk - 'A'
+		return desktop.GestureKeyOther, letters[i : i+1]
 	}
 	return desktop.GestureKeyOther, ""
 }

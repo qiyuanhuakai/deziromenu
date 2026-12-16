@@ -3,6 +3,7 @@ package appcore
 import (
 	"context"
 	"errors"
+	"maps"
 	"strings"
 	"time"
 
@@ -16,6 +17,9 @@ type templateReply struct {
 	search     *library.BodySearch
 	paste      *pendingPaste
 	sheet      *LibrarySheet
+	slots      []command.Arg
+	input      map[string]any
+	caret      int
 	op, text   string
 	seq        uint64
 	usageEpoch uint64
@@ -28,6 +32,7 @@ func (c *Core) clearTemplateLocked() {
 		c.templateCancel = nil
 	}
 	c.resolvedText = ""
+	c.resolvedCaret = -1
 	c.vm.TemplateBusy = false
 }
 
@@ -66,6 +71,14 @@ func (c *Core) startTemplateLocked(e library.Entry, req command.Request) error {
 		c.recomputeQueryLocked()
 	}
 	// Opening the form never reads the clipboard or visits a web address.
+	if e.Kind == library.Snippet && !e.Private() {
+		if e.HasSlots() {
+			return c.templateActionLocked(Action{LibraryOp: "slots"}, e)
+		}
+		if len(e.Args) == 0 && !e.UsesClipboard {
+			return c.templateActionLocked(Action{LibraryOp: "expand"}, e)
+		}
+	}
 	if e.Kind == library.Quicklink && len(e.Args) == 0 {
 		text, err := e.Resolve("", nil, c.opts.Now(), nil)
 		if err != nil {
@@ -85,6 +98,10 @@ func (c *Core) templateActionLocked(a Action, e library.Entry) error {
 		return command.ErrStale
 	}
 	switch op {
+	case "slots":
+		if !e.Enabled || s.Page != "invoke" || !e.HasSlots() || len(s.SlotFields) != 0 {
+			return command.ErrDenied
+		}
 	case "body":
 		if s.Page != "edit" || e.Kind != library.Snippet || e.ID == "" {
 			return command.ErrDenied
@@ -93,7 +110,14 @@ func (c *Core) templateActionLocked(a Action, e library.Entry) error {
 		if !e.Enabled || s.Page != "invoke" {
 			return command.ErrDenied
 		}
-		if _, err := command.ValidateArgs(e.Args, a.Input); err != nil {
+		fields := e.Args
+		if e.HasSlots() {
+			if len(s.SlotFields) == 0 {
+				return command.ErrDenied
+			}
+			fields = s.SlotFields
+		}
+		if _, err := command.ValidateArgs(fields, a.Input); err != nil {
 			cp := *s
 			cp.Error = "tpl.required"
 			c.vm.LibrarySheet = &cp
@@ -125,7 +149,7 @@ func (c *Core) templateActionLocked(a Action, e library.Entry) error {
 	default:
 		return command.ErrUnsupported
 	}
-	text := c.resolvedText
+	text, caret := c.resolvedText, c.resolvedCaret
 	ctx, cancel := context.WithTimeout(c.loopCtx, 4*time.Second)
 	c.templateCancel = cancel
 	c.vm.TemplateBusy = true
@@ -146,7 +170,7 @@ func (c *Core) templateActionLocked(a Action, e library.Entry) error {
 		result := &templateReply{sheet: s, op: op, seq: seq, usageEpoch: usageEpoch}
 		var err error
 		switch op {
-		case "body", "expand":
+		case "body", "expand", "slots":
 			var body string
 			if e.Kind == library.Snippet {
 				body, err = library.ReadBody(c.opts.Paths.StateDir, e)
@@ -155,13 +179,29 @@ func (c *Core) templateActionLocked(a Action, e library.Entry) error {
 				result.text = body
 				break
 			}
-			if err == nil {
-				result.text, err = e.Resolve(body, a.Input, now, func() (string, error) {
-					if port == nil || ctx.Err() != nil {
+			if err != nil {
+				break
+			}
+			if op == "slots" {
+				result.slots, err = e.SlotFields(body)
+				break
+			}
+			result.input = maps.Clone(a.Input)
+			result.caret = -1
+			if e.Kind == library.Quicklink {
+				result.text, err = e.Resolve("", a.Input, now, nil)
+			} else {
+				var expanded library.Expansion
+				expanded, err = e.ExpandSnippet(body, a.Input, now, func() (string, error) {
+					if !e.UsesClipboard || port == nil || ctx.Err() != nil {
 						return "", library.ErrClipboard
 					}
 					return port.ReadPlainText(ctx, library.MaxBody)
 				})
+				result.text, result.caret = expanded.Text, expanded.Caret
+				if err == nil && result.text == "" {
+					err = command.ErrInvalid
+				}
 			}
 		case "copy", "paste":
 			if target != nil {
@@ -169,6 +209,9 @@ func (c *Core) templateActionLocked(a Action, e library.Entry) error {
 				current, err = paste.CopyForPaste(ctx, text, e.Private() || e.UsesClipboard)
 				if err == nil && current != nil {
 					result.paste = &pendingPaste{target: target, current: current, deadline: time.Now().Add(time.Second)}
+					if caret >= 0 && caret < len(text) {
+						result.paste.caret = &desktop.PasteCaret{Before: text[:caret], After: text[caret:]}
+					}
 				}
 			} else if port == nil {
 				err = command.ErrUnsupported
@@ -219,11 +262,14 @@ func (c *Core) finishTemplateLocked(ev internalEvent) {
 		return
 	}
 	switch t.op {
+	case "slots":
+		cp.SlotFields = t.slots
 	case "body":
 		cp.Body = t.text
 		cp.BodyLoaded = true
 	case "expand":
-		c.resolvedText = t.text
+		c.resolvedText, c.resolvedCaret = t.text, t.caret
+		cp.Input = t.input
 		cp.Page = "resolved"
 		if !cp.Entry.Private() {
 			cp.Preview = t.text

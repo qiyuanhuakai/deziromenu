@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/controls"
@@ -197,7 +196,6 @@ type MaterialSpec struct {
 	SpecularRim     style.Color // bright top-edge refraction highlight for Liquid Glass (distinct from Acrylic!)
 	Hairline        style.Color
 	RowRadius       float32
-	GlassTint       style.Color
 	LowPerformance  bool
 	UseGlass        bool
 	UseFrostBlur    bool
@@ -372,7 +370,6 @@ func BuildDeziroKitWithOpacityReader(prefs AppearancePrefs, systemDark bool, opa
 			spec.RowHoverBg = style.RGBA(195, 224, 255, float32(0.19*rowAlphaScale))
 			spec.RowBorder = style.RGBA(200, 228, 255, 0.28)
 			spec.SpecularRim = style.RGBA(235, 246, 255, 0.42)
-			spec.GlassTint = style.RGBA(120, 175, 255, float32(0.12*rowAlphaScale))
 			spec.UseGlass = true
 			spec.RowRadius = 14
 			spec.SurfaceElevated = style.BoxShadow{X: 0, Y: 6, Blur: 20, Color: style.RGBA(0, 8, 28, 0.36)}
@@ -411,7 +408,6 @@ func BuildDeziroKitWithOpacityReader(prefs AppearancePrefs, systemDark bool, opa
 			spec.RowHoverBg = style.RGBA(255, 255, 255, float32(0.78*rowAlphaScale))
 			spec.RowBorder = style.RGBA(255, 255, 255, 0.82)
 			spec.SpecularRim = style.RGBA(255, 255, 255, 0.92)
-			spec.GlassTint = style.RGBA(185, 215, 255, float32(0.14*rowAlphaScale))
 			spec.UseGlass = true
 			spec.RowRadius = 14
 			spec.SurfaceElevated = style.BoxShadow{X: 0, Y: 5, Blur: 16, Color: style.RGBA(32, 64, 128, 0.12)}
@@ -441,47 +437,12 @@ func BuildDeziroKitWithOpacityReader(prefs AppearancePrefs, systemDark bool, opa
 	return uk, kit, spec
 }
 
-// ApplySingleLevelSurface applies crisp single-level Deziro styling to a result row or Launchpad tile
-// (ZERO nested cards — never call inside another card!).
-func (m MaterialSpec) ApplySingleLevelSurface(el ui.Element, selected bool, accent style.Color, accentSoft style.Color, interactive bool) {
-	bg := m.RowBg
-	borderCol := m.RowBorder
-	if selected {
-		bg = accentSoft
-		borderCol = accent
-	}
-	attrs := []style.Attr{
-		style.Radius(m.RowRadius),
-		style.Background(bg),
-		style.BorderWidth(1),
-		style.BorderColor(borderCol),
-	}
-	if m.SurfaceElevated.Blur > 0 {
-		attrs = append(attrs, style.Shadow(m.SurfaceElevated))
-	}
-	if interactive {
-		hoverBg := m.RowHoverBg
-		if selected {
-			hoverBg = accentSoft
-		}
-		attrs = append(attrs, style.Hover(style.Background(hoverBg)))
-	}
-	el.Style(attrs...)
-
-	if m.UseGlass {
-		tint := m.GlassTint
-		if selected {
-			tint = accent.Alpha(0.18)
-		}
-		el.Material(glass.Glass{
-			Style:       glass.Clear,
-			Tint:        tint,
-			Interactive: interactive,
-			Clarity:     0.72,
-		})
-	} else if m.UseFrostBlur {
-		el.Material(glass.Blur{Radius: 18})
-	}
+// A second glass pass over the transparent window can turn pinned apps
+// black. Match the themed fills and border of regular search rows.
+func (m MaterialSpec) styleQuickPin(el ui.Element) {
+	el.Style(style.Radius(m.RowRadius), style.Background(m.RowBg),
+		style.BorderWidth(1), style.BorderColor(m.RowBorder),
+		style.Hover(style.Background(m.RowHoverBg)))
 }
 
 // ApplyMaterialPalette overrides MyGo's opaque default Surface palette tokens after uk.Apply(c)

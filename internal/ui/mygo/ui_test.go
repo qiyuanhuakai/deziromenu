@@ -1039,14 +1039,20 @@ func TestNumericScanUpdatesNeverCloseDropdownOrRebuildShell(t *testing.T) {
 	waitForCond(t, tt, "initial launcher mounted", func() bool {
 		return lui.vmInitialized && lui.vm.Peek() != nil && lui.vm.Peek().ActiveView == appcore.ViewLauncher
 	})
+
+	// Only replay the synthetic progress stream below. Startup can still
+	// publish the catalog or recent files after the launcher first mounts.
+	// Detach, drain already posted updates, and use the mounted revision.
+	lui.unsub()
 	tt.Frame()
+	base := *lui.vm.Peek()
+	base.Revision = lui.lastRev
 
 	// Open a context menu signal and snapshot structural rebuild count + shellKey
 	menuSig := lui.contextMenuSignal("rc:test-item")
 	menuSig.Set(true)
 	beforeRebuilds := lui.StructuralRebuildCount()
 	beforeShell := lui.shellKey.Peek()
-	base := core.Snapshot()
 
 	// Fire 30 rapid telemetry-only snapshots (Revision increments, StructuralRevision stays CONSTANT!)
 	for i := 1; i <= 30; i++ {
@@ -1082,6 +1088,16 @@ func TestNumericScanUpdatesNeverCloseDropdownOrRebuildShell(t *testing.T) {
 	}
 	if got := lui.contentStatusSig.Peek().Extracted; got != 300 {
 		t.Fatalf("expected leaf contentStatusSig to update live to 300, got %d", got)
+	}
+
+	// A real surface change on the same stream must still rebuild once.
+	base.Revision += 31
+	base.StructuralRevision++
+	base.Surface = model.SurfaceLaunchpad
+	lui.applySnapshotOnUI(base)
+	tt.Frame()
+	if lui.StructuralRebuildCount() != beforeRebuilds+1 || lui.shellKey.Peek() == beforeShell {
+		t.Fatal("a structural update did not rebuild the launchpad shell exactly once")
 	}
 }
 

@@ -1,24 +1,24 @@
 # DeziroMenu
 
-Windows 11 和 Linux 上的原生启动台、文件名与正文搜索。支持 amd64 和 arm64。界面采用 Go、MyGo Native 和 DeziroUI v0.8.1，使用 `mygo_nowebview` 构建。
+Windows 11 和 Linux 上的原生启动台、文件名与正文搜索。支持 amd64 和 arm64。界面采用 Go、MyGo Native 和 DeziroUI v0.8.2，使用 `mygo_nowebview` 构建。
 
-[v0.1.10 发布页](https://github.com/qiyuanhuakai/deziromenu/releases/tag/v0.1.10) 提供 GitHub Actions 签署的构建证明和 SHA-256 清单。Windows 安装包没有 Authenticode 发布者签名。打包与签名说明见 [安装指南](packaging/README.md)，更新内容见 [变更日志](CHANGELOG.md)，后端测试方法见 [后端验证记录](docs/backend-verification.md)。
+[v0.2.0 正式版](https://github.com/qiyuanhuakai/deziromenu/releases/tag/v0.2.0) 提供 GitHub Actions 签署的构建证明和 SHA-256 清单。Windows 安装包没有 Authenticode 发布者签名。打包与签名说明见 [安装指南](packaging/README.md)，更新内容见 [变更日志](CHANGELOG.md)，后端测试方法见 [后端验证记录](docs/backend-verification.md)。
 
-## v0.2.0 候选版
+## v0.2.0 使用指南
 
-[下载 v0.2.0-rc.8](https://github.com/qiyuanhuakai/deziromenu/releases/tag/v0.2.0-rc.8) · [候选版说明](docs/preview/rc.8.md) · [各平台验收记录](docs/preview/verification.md) · [升级验证步骤](tests/release/README.md)
+[Windows x64](https://github.com/qiyuanhuakai/deziromenu/releases/download/v0.2.0/deziromenu-0.2.0-windows-amd64-setup.exe) · [Windows ARM64](https://github.com/qiyuanhuakai/deziromenu/releases/download/v0.2.0/deziromenu-0.2.0-windows-arm64-setup.exe) · [Linux 安装](packaging/README.md#linux) · [发行说明](docs/releases/v0.2.0.md) · [各平台验收记录](docs/preview/verification.md) · [升级验证步骤](tests/release/README.md)
 
 在启动台、搜索和收藏中用方向键选择，再按空格打开[全预览](docs/file-integrations.md#传输和预览)。预览中用方向键切换，空格或 Esc 关闭。输入查询时可照常打空格，按 ↑ 或 ↓ 进入结果区。收藏左侧按分类筛选，右侧可搜索、固定和编辑。二级窗口跟随当前 DeziroUI 主题。
 
 Windows 上，NTFS 日志缺口恢复期间仍可搜索可用的旧快照，修复进度显示在索引状态中。隐藏窗口后，文件和正文搜索进程分别确认待机。平衡模式保留进程，避免反复清理和重新加载。便携版的特权会话和索引与安装版分开。复测方法见 [Windows 静置检查](tests/release/README.md#windows-启动台静置复测)。
 
-顶栏可切换「搜索」「启动台」「收藏」「命令」。在综合搜索输入 `>` 也能查找命令。按 Ctrl+K 打开当前结果的操作菜单。选择「紧凑搜索」会立即收起面板，按 ↓ 或点击右侧箭头展开。详情见 [命令指南](docs/commands.md) 和 [预览升级与权限边界](docs/adr/008-command-service-and-release.md)。预览是自愿安装，v0.1.10 用户首次加入需要手动下载并核实完整标签对应的构建证明。关闭预览通道不会自动降级。每次手动「检查更新」都会重新联网。预览通道访问 GitHub 接口受限时会尝试官方发布订阅，下载后仍核验校验和与构建证明。应用运行期间请避免替换配置文件，恢复备份前先退出。
+顶栏可切换「搜索」「启动台」「收藏」「命令」。在综合搜索输入 `>` 也能查找命令。按 Ctrl+K 打开当前结果的操作菜单。选择「紧凑搜索」会立即收起面板，按 ↓ 或点击右侧箭头展开。点击最右侧的 × 隐藏窗口，托盘和全局快捷键继续可用。详情见 [命令指南](docs/commands.md) 和 [预览升级与权限边界](docs/adr/008-command-service-and-release.md)。v0.1.10 和 v0.2.0 预览版都可升级到 v0.2.0 正式版。关闭预览通道不会自动降级。每次手动「检查更新」都会重新联网。预览通道访问 GitHub 接口受限时会尝试官方发布订阅，下载后仍核验校验和与构建证明。应用运行期间请避免替换配置文件，恢复备份前先退出。
 
 - [文件操作与目录集成](docs/file-integrations.md)涵盖文件引用、批量选择、预览、临时目录浏览，以及对话框跳转的手动方式。
 - 在「收藏」管理[快捷链接和书签](docs/quicklinks.md)、[文本片段](docs/snippets.md)、保存的搜索、常用文件和命令。星标可以直接收藏选中的结果，图钉将常用项放在启动台顶部。
 - 在「命令」运行常用操作。在「设置 → 脚本与插件」创建 [Lua 命令](docs/plugin-sdk/lua.md)和管理[插件](docs/plugin-sdk/README.md)。「创建指南」提供四类示例和插件项目模板。
 - [本地 MCP 服务](docs/mcp.md)按授权公开数据。[独立选择器](docs/selector.md)从标准输入读取一组选项，原样返回所选文字。
-- 在「设置 → 历史与数据」选择「查看诊断」，检查索引进程、插件、预览和 MCP 的状态。预览版仍按性能设置决定是否清理或卸载搜索进程。
+- 在「设置 → 历史与数据」选择「查看诊断」，检查索引进程、插件、预览和 MCP 的状态。在「设置 → 性能」选择资源释放策略。
 
 ### 搜索、预览和插件
 
@@ -26,7 +26,7 @@ Windows 上，NTFS 日志缺口恢复期间仍可搜索可用的旧快照，修�
 
 在「设置 → 脚本与插件」管理插件，内置目录保留全预览，新增[离线科学计算器](docs/plugin-sdk/README.md#离线科学计算器)。插件和脚本可以[添加或隐藏筛选项](docs/plugin-sdk/manifest.md#搜索筛选栏)。[功能核对表](docs/preview/feature-audit.md)列出各阶段的可用入口与限制。
 
-### RC.8 变化
+### 外观、启动台与索引
 
 - 「设置 → 外观与语言」只保留平白和液态玻璃。平白是新安装的默认主题。旧版「跟随系统」材质和「云母」转为平白，「亚克力」转为液态玻璃。深浅色和已保存的不透明度不变。
 - 启动台自动刷新新增、改名和移除的应用。Windows 手动启动要求管理员权限的程序时，会转交系统请求授权。
@@ -123,4 +123,4 @@ docker run --rm --network=none -v "$PWD:/workspace:ro" \
 
 DeziroMenu 自 v0.2.0-rc.8 起采用 [MITNC-1.0（MIT + NO CLAUDE）](LICENSE)，标识为 `LicenseRef-MITNC-1.0`。请阅读其中的排除条款。
 
-本版按 MITNC-1.0 使用 [DeziroUI Native v0.8.1](https://github.com/qiyuanhuakai/deziro-ui/blob/v0.8.1/packages/ui-native/LICENSE)。[平白和液态玻璃](internal/ui/mygo/themes/LICENSE)使用 v0.8.0 的原始 MIT 配方，由新版组件库[自动匹配控件](https://github.com/qiyuanhuakai/deziro-ui/blob/v0.8.1/packages/ui-native/README.md#use-an-original-theme)。SeekFS、其他第三方依赖和单独声明许可的插件示例按各自的许可分发。详见[第三方声明](THIRD_PARTY_NOTICES.md)。
+本版按 MITNC-1.0 使用 [DeziroUI Native v0.8.2](https://github.com/qiyuanhuakai/deziro-ui/blob/v0.8.2/packages/ui-native/LICENSE)。[平白和液态玻璃](internal/ui/mygo/themes/LICENSE)使用 v0.8.0 的原始 MIT 配方，由新版组件库[自动匹配控件](https://github.com/qiyuanhuakai/deziro-ui/blob/v0.8.2/packages/ui-native/README.md#use-an-original-theme)。SeekFS、其他第三方依赖和单独声明许可的插件示例按各自的许可分发。详见[第三方声明](THIRD_PARTY_NOTICES.md)。

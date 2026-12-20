@@ -31,7 +31,7 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/updater"
 )
 
-// Permanent CI Historical Regression Suite (REG-001 .. REG-062).
+// Permanent CI Historical Regression Suite (REG-001 .. REG-064).
 // Every real bug fixed from v0.0.1 through v0.1.6 (and all future releases) MUST have a
 // numbered regression test here executed automatically by CI on Windows and Ubuntu Linux.
 
@@ -1590,3 +1590,5 @@ func TestREG_046_WindowsForegroundZOrderBringWindowToFront(t *testing.T) {
 // REG-060: internal/appcore TestLayoutCommandsLeaveCommandMode and internal/ui/mygo TestPrimaryTabsCommandInputAndLayout.
 // REG-061: internal/ui/mygo TestFavoritesGuidedCreationAndPin and TestPluginGuideAndBuiltinsThroughControls.
 // REG-062: internal/ui/mygo TestHistoryActionColumnTracksLocalizedLabels and TestLiquidGlassControlsRetainTintAndGeometry.
+// REG-063: internal/ui/mygo TestCompactWindowClose covers pinned compact and floating search, hide and reopen.
+// REG-064: internal/ui/mygo TestGlassIndexStatusBadge checks the light surface and single progress label.

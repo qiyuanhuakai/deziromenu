@@ -174,14 +174,20 @@ func (l *LauncherUI) renderDezirclipTopBar(c *ui.Context, uk desktopKit, mat Mat
 				style.Shrink(0),
 			)
 
-			// Close / Hide Panel Window Button (hides to tray — NEVER quits app!)
-			uk.toolbar().IconButton(c, svgClose, loc.T("window.close"), false, false).Key("topbar-close").OnClick(func() {
-				if l.hooks.OnHidePanel != nil {
-					l.hooks.OnHidePanel()
-				}
-			})
+			l.renderWindowClose(c, uk, loc, "topbar-close")
 		})
 		_ = mat
+	})
+}
+
+// Both window layouts hide through the host so temporary searches restore
+// the previous session and the tray icon and global shortcuts stay active.
+func (l *LauncherUI) renderWindowClose(c *ui.Context, uk desktopKit, loc i18n.Localizer, key string) {
+	uk.toolbar().IconButton(c, svgClose, loc.T("window.close"), false, false).
+		Key(key).Style(style.Shrink(0)).OnClick(func() {
+		if l.hooks.OnHidePanel != nil {
+			l.hooks.OnHidePanel()
+		}
 	})
 }
 

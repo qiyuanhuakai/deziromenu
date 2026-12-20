@@ -97,11 +97,11 @@ func (l *LauncherUI) renderOnboardingView(c *ui.Context, uk desktopKit, kit cont
 				uk.form().Section(c, "4. "+loc.T("onboarding.step4.title"), nil, nil, func() {
 					uk.form().Row(c, patterns.FormRowOptions{}).Children(func() {
 						uk.form().FieldLabel(c, loc.T("settings.hotkey.search"), "", FormatHotkeyBindingLoc(loc, vm.SearchHotkey))
-						patterns.StatusBadge(HotkeyStateLabelLoc(loc, vm.SearchHotkeyStatus.State), vm.SearchHotkeyStatus.State == "active")
+						uk.form().StatusBadge(HotkeyStateLabelLoc(loc, vm.SearchHotkeyStatus.State), vm.SearchHotkeyStatus.State == "active")
 					})
 					uk.form().Row(c, patterns.FormRowOptions{Last: true}).Children(func() {
 						uk.form().FieldLabel(c, loc.T("settings.hotkey.launchpad"), "", FormatHotkeyBindingLoc(loc, vm.LaunchpadHotkey))
-						patterns.StatusBadge(HotkeyStateLabelLoc(loc, vm.LaunchpadHotkeyStatus.State), vm.LaunchpadHotkeyStatus.State == "active")
+						uk.form().StatusBadge(HotkeyStateLabelLoc(loc, vm.LaunchpadHotkeyStatus.State), vm.LaunchpadHotkeyStatus.State == "active")
 					})
 				})
 

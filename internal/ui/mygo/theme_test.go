@@ -12,6 +12,7 @@ import (
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/qiyuanhuakai/deziromenu/internal/appcore"
 	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 )
@@ -177,7 +178,7 @@ func TestWindowFollowsAccessibilityWithoutChangingGlass(t *testing.T) {
 	}
 }
 
-// v0.8.0 is the last MIT distribution of these original files. v0.8.1
+// v0.8.0 is the last MIT distribution of these original files. The current library
 // recognizes the same visual rules independently of licensing metadata.
 func TestBundledRecipesMatchNativeMIT(t *testing.T) {
 	for _, tc := range []struct {
@@ -196,6 +197,51 @@ func TestBundledRecipesMatchNativeMIT(t *testing.T) {
 			if id, actualMode := kit.DesktopPreset(); id != tc.id || actualMode != string(mode) {
 				t.Errorf("%s/%s lost native desktop controls, got %q/%q", tc.id, mode, id, actualMode)
 			}
+		}
+	}
+}
+
+func TestGlassIndexStatusBadge(t *testing.T) {
+	core := newTestCore(t)
+	for _, a := range []appcore.Action{
+		{Type: appcore.ActionSetMaterial, Material: model.MaterialLiquidGlass},
+		{Type: appcore.ActionSetTheme, ColorScheme: model.ColorSchemeLight},
+		{Type: appcore.ActionSetOpacity, Opacity: 0},
+		{Type: appcore.ActionSetView, View: appcore.ViewSettings},
+	} {
+		if err := core.DispatchSync(a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l := NewLauncherUI(core, HostHooks{})
+	t.Cleanup(l.Close)
+	tt := ui.NewTester(l.Render, 760, 1450)
+	t.Cleanup(tt.Close)
+	l.SetSettingsTab("sources")
+	waitForText(t, tt, i18n.T(core.Snapshot().ActiveLocale, "settings.indexing.content_toggle"))
+	// Isolate the status stream from real startup progress.
+	l.unsub()
+	tt.Frame()
+	for _, state := range []contentStatusState{
+		{ProgressText: "Indexing content · extracted 10 / pending 5", Active: true},
+		{ProgressText: "Content index ready · 15 docs"},
+	} {
+		l.contentStatusSig.Set(state)
+		tt.Frame()
+		n := 0
+		for _, text := range tt.Texts() {
+			if text == state.ProgressText {
+				n++
+			}
+		}
+		badge, ok := tt.AccessByRole(ui.RoleStatus, state.ProgressText)
+		if !ok || n != 1 || badge.Bounds.H < 20 {
+			t.Fatalf("expected a single visible status, got %d copies, bounds %+v", n, badge.Bounds)
+		}
+		// In the badge padding a clear host must not bleed through as black.
+		p := tt.Image().RGBAAt(int(badge.Bounds.X)+8, int(badge.Bounds.Center().Y))
+		if p.A != 255 || max(p.R, p.G, p.B) < 160 {
+			t.Fatalf("unexpected light glass badge fill %v", p)
 		}
 	}
 }

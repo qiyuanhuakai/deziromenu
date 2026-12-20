@@ -30,7 +30,7 @@ func (l *LauncherUI) renderSearchView(c *ui.Context, uk desktopKit, kit controls
 			style.Gap(float32(mat.Tokens.Gap)),
 		).Children(func() {
 		// 1. Authentic deziro-ui native search bar (mounted ONCE — never loses focus or IME composition!)
-		l.renderSearchInputRow(c, uk, sem, loc)
+		l.renderSearchInputRow(c, uk, loc)
 		l.renderSyntaxHints(c, sem, loc)
 
 		// 2. Scope tabs ("综合 · 应用与文件名" | "应用" | "文件" | "内容") + live search & indexing progress indicator
@@ -135,7 +135,7 @@ func themedSearchField(c *ui.Context, uk desktopKit, clearLabel string, value *u
 	return field
 }
 
-func (l *LauncherUI) renderSearchInputRow(c *ui.Context, uk desktopKit, sem SemanticColors, loc i18n.Localizer) {
+func (l *LauncherUI) renderSearchInputRow(c *ui.Context, uk desktopKit, loc i18n.Localizer) {
 	page := l.vm.Peek().CommandPage
 	placeholder := loc.T("search.placeholder")
 	if page {
@@ -180,17 +180,18 @@ func (l *LauncherUI) renderSearchInputRow(c *ui.Context, uk desktopKit, sem Sema
 				}
 				title := loc.T("search.syntax")
 				if vm.CompactCollapsed() || l.winWidth.Get() < 680 {
-					renderIconBtn("syntax-toggle", svgGuide, title, 30, c.Theme(), sem, l.syntaxOpen.Get(), false, false, toggle)
+					uk.toolbar().IconButton(c, svgGuide, title, l.syntaxOpen.Get(), false).Key("syntax-toggle").OnClick(toggle)
 				} else {
 					textButton(c, title, false, l.syntaxOpen.Get(), false).Key("syntax-toggle").OnClick(toggle)
 				}
 			}
 			choose := func() { l.chooseSearchDirectory(loc) }
 			if vm.CompactCollapsed() {
-				renderIconBtn("search-in-folder", svgReveal, loc.T("dir.choose"), 32, c.Theme(), sem, false, false, false, choose)
-				renderIconBtn("search-expand", svgChevronDown, loc.T("cmd.expand"), 32, c.Theme(), sem, false, false, false, func() {
+				uk.toolbar().IconButton(c, svgReveal, loc.T("dir.choose"), false, false).Key("search-in-folder").OnClick(choose)
+				uk.toolbar().IconButton(c, svgChevronDown, loc.T("cmd.expand"), false, false).Key("search-expand").OnClick(func() {
 					l.core.Dispatch(appcore.Action{Type: appcore.ActionExpandSearch, Enabled: true})
 				})
+				l.renderWindowClose(c, uk, loc, "compact-close")
 				return
 			}
 			label := loc.T("dir.choose")

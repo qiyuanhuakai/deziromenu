@@ -91,8 +91,8 @@ func ResolveMaterial(mat model.ThemeMaterial) model.ThemeMaterial {
 // deziroFontStack provides crisp CJK + Latin + Esperanto diacritic rendering on Windows and Linux.
 const deziroFontStack = "Segoe UI Variable, Segoe UI, Microsoft YaHei UI, Noto Sans CJK SC, Inter, sans-serif"
 
-// Keep the unmodified MIT recipes from ui-native v0.8.0. FromRecipe in
-// v0.8.1 matches their visual rules and supplies the full desktop controls.
+// Keep the unmodified MIT recipes from ui-native v0.8.0. FromRecipe
+// matches their visual rules and supplies the full desktop controls.
 //
 //go:embed themes/macos.json
 var flatRecipe []byte

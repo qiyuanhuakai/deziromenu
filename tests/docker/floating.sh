@@ -135,6 +135,20 @@ launch --floating-search
 size 76 "IPC show"
 launch --floating-search --toggle
 size hidden "IPC hide"
+# REG-063: click the rightmost title-bar action in the 920x76 window.
+# Verify that the same process still receives the floating shortcut.
+launch --floating-search
+size 76 "before compact close"
+sleep .18
+panelid=$(panel | sed -n 's/^WINDOW=//p')
+[[ -n $panelid ]]
+xdotool mousemove --window "$panelid" 886 35 click 1
+size hidden "compact close"
+xdotool key ctrl+alt+space
+size 76 "hotkey after compact close"
+xdotool key ctrl+alt+space
+size hidden "hide after compact close"
+echo "PASS compact close and floating shortcut reopen"
 launch --search
 size 640 "regular search"
 echo "PASS normal search after floating"

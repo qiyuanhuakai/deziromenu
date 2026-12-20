@@ -10,7 +10,7 @@ require (
 	github.com/jezek/xgb v1.1.1
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/mozillazg/go-pinyin v0.21.0
-	github.com/qiyuanhuakai/deziro-ui/packages/ui-native v0.8.1
+	github.com/qiyuanhuakai/deziro-ui/packages/ui-native v0.8.2
 	github.com/sigstore/sigstore-go v1.4.1
 	github.com/xo/okage v0.26.2
 	github.com/yuchanns/moelua v0.1.6

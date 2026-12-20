@@ -2,6 +2,15 @@
 
 All notable changes to DeziroMenu are documented in this file.
 
+## [0.2.0] - 2026-12-20
+
+[Stable release notes and upgrade guide](docs/releases/v0.2.0.md).
+
+- Give compact and floating search an explicit window close button next to Expand. Hide through the same host action as the full window, including when pinned. Preserve the previous search when a temporary floating session ends.
+- Upgrade DeziroUI Native to v0.8.2. Use the form's themed status badges for NTFS, indexing and onboarding, avoid a duplicate progress label and include the upstream dynamic backdrop fix.
+- Bring directory search, multi-file actions, Space previews, Favorites, saved searches, snippets, quicklinks, commands, Lua plugins, CLI, MCP and the standalone picker to the stable channel.
+- Upgrade from v0.1.10 or a v0.2.0 preview. Keep the two MIT theme recipes, GitHub Actions build provenance and the MITNC-1.0 application license.
+
 ## [0.2.0-rc.8] - 2026-12-20
 
 [Eighth release candidate](docs/preview/rc.8.md). The stable channel remains on v0.1.10.

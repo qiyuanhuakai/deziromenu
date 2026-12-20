@@ -45,7 +45,7 @@ SOFTWARE.
 | Module | Locked Version | License | Purpose |
 | --- | --- | --- | --- |
 | `github.com/egoist/mygo` | `v1.0.0-beta.11` | MIT | Cross-platform Native UI, windowing, shell, hotkey, clipboard, tray |
-| `github.com/qiyuanhuakai/deziro-ui/packages/ui-native` | `v0.8.1` | LicenseRef-MITNC-1.0 | Native controls and desktop patterns |
+| `github.com/qiyuanhuakai/deziro-ui/packages/ui-native` | `v0.8.2` | LicenseRef-MITNC-1.0 | Native controls and desktop patterns |
 | `internal/ui/mygo/themes` | `v0.8.0` | MIT | Unmodified FlatWhite and Liquid Glass recipes |
 | `github.com/BurntSushi/toml` | `v1.6.0` | MIT | Versioned TOML configuration encoding/decoding |
 | `github.com/google/uuid` | `v1.6.0` | BSD-3-Clause | Stable UUID generation for manual apps, sources, and request IDs |
@@ -60,10 +60,10 @@ SOFTWARE.
 | `github.com/go-text/typesetting` | `v0.3.5` | Unlicense / MIT / BSD-3-Clause | Transitive text shaping/segmentation used by MyGo Native UI |
 | `golang.org/x/image` | `v0.46.0` | BSD-3-Clause | Image scaling and icon utilities |
 
-## DeziroUI Native v0.8.1
+## DeziroUI Native v0.8.2
 
 This distribution uses the MITNC-1.0 option in the
-[upstream license](https://github.com/qiyuanhuakai/deziro-ui/blob/v0.8.1/packages/ui-native/LICENSE).
+[upstream license](https://github.com/qiyuanhuakai/deziro-ui/blob/v0.8.2/packages/ui-native/LICENSE).
 Upstream also offers GPL-3.0-only as an alternative.
 
 ```text

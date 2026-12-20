@@ -9,7 +9,7 @@
 
 ## Context
 
-Upstream `seekfs` v1.12.1 places core indexing, query, and Windows service logic together under `cmd/seekfs` (`package main`), with direct Windows API calls mixed into common files. Simultaneously, our GUI uses MyGo Native UI (`v1.0.0-beta.11`, `-tags mygo_nowebview`) and `deziro-ui/packages/ui-native` (`v0.8.1`), which require main-thread UI interaction and must remain replaceable and free of backend coupling.
+Upstream `seekfs` v1.12.1 places core indexing, query, and Windows service logic together under `cmd/seekfs` (`package main`), with direct Windows API calls mixed into common files. Simultaneously, our GUI uses MyGo Native UI (`v1.0.0-beta.11`, `-tags mygo_nowebview`) and `deziro-ui/packages/ui-native` (`v0.8.2`), which require main-thread UI interaction and must remain replaceable and free of backend coupling.
 
 ## Decision
 
@@ -25,7 +25,7 @@ Upstream `seekfs` v1.12.1 places core indexing, query, and Windows service logic
 
 2. **Verified Dependency Lock (M0):**
    - `go 1.27.5`
-   - `github.com/egoist/mygo v1.0.0-beta.11` + `github.com/qiyuanhuakai/deziro-ui/packages/ui-native v0.8.1` verified to compile cleanly together with `-tags mygo_nowebview` (zero WebView2/WebKitGTK dependency).
+   - `github.com/egoist/mygo v1.0.0-beta.11` + `github.com/qiyuanhuakai/deziro-ui/packages/ui-native v0.8.2` verified to compile cleanly together with `-tags mygo_nowebview` (zero WebView2/WebKitGTK dependency).
 
 ## Consequences
 

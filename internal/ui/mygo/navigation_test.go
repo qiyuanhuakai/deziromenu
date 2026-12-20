@@ -11,6 +11,86 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 )
 
+func TestCompactWindowClose(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		floating bool
+		material model.ThemeMaterial
+	}{
+		{"compact", false, model.MaterialFlat},
+		{"floating", true, model.MaterialLiquidGlass},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			core := newTestCore(t)
+			dispatch := func(a appcore.Action) {
+				t.Helper()
+				if err := core.DispatchSync(a); err != nil {
+					t.Fatal(err)
+				}
+			}
+			dispatch(appcore.Action{Type: appcore.ActionOpenSearch})
+			dispatch(appcore.Action{Type: appcore.ActionSetMaterial, Material: tc.material})
+			dispatch(appcore.Action{Type: appcore.ActionSetFontSize, FontSize: 22})
+			dispatch(appcore.Action{Type: appcore.ActionCompactMode, Enabled: !tc.floating})
+			if tc.floating {
+				dispatch(appcore.Action{Type: appcore.ActionSetQuery, Query: "visual"})
+				dispatch(appcore.Action{Type: appcore.ActionOpenFloatingSearch})
+			}
+			// Explicit close must work even when focus loss cannot hide a pinned panel.
+			dispatch(appcore.Action{Type: appcore.ActionToggleWindowPin})
+			hidden := 0
+			var l *LauncherUI
+			l = NewLauncherUI(core, HostHooks{OnHidePanel: func() {
+				hidden++
+				l.NotifyHidden()
+			}})
+			t.Cleanup(l.Close)
+			const width, height = 760, 76
+			tt := ui.NewTester(l.Render, width, height)
+			t.Cleanup(tt.Close)
+			l.NotifyShown()
+			waitForCond(t, tt, "collapsed search", func() bool { return l.vm.Peek().CompactCollapsed() && l.vm.Peek().PanelVisible })
+			tr := func(key string) string { return i18n.T(core.Snapshot().ActiveLocale, key) }
+			closeName := tr("window.close")
+			checkClose := func() ui.Rect {
+				t.Helper()
+				var buttons []ui.Rect
+				for _, item := range tt.AccessAll() {
+					if item.Name == closeName && item.Role == ui.RoleButton {
+						buttons = append(buttons, item.Bounds)
+					}
+				}
+				if len(buttons) != 1 {
+					t.Fatalf("want exactly one window close button, got %v", buttons)
+				}
+				return buttons[0]
+			}
+			button := checkClose()
+			expand, ok := tt.Find(tr("cmd.expand"))
+			if !ok || button.W < 24 || button.H < 24 || button.X < expand.X+expand.W || button.X+button.W > width || button.Y < 0 || button.Y+button.H > height {
+				t.Fatalf("close button %+v should fit to the right of expand %+v", button, expand)
+			}
+			tt.ClickAt(button.Center())
+			waitForCond(t, tt, "hide compact window", func() bool { return !core.Snapshot().PanelVisible })
+			vm := core.Snapshot()
+			if hidden != 1 || vm.FloatingSearch || vm.Config.Appearance.CompactSearch != !tc.floating || tc.floating && vm.RawQuery != "visual" {
+				t.Fatalf("close changed session: hidden=%d floating=%v preference=%v query=%q", hidden, vm.FloatingSearch, vm.Config.Appearance.CompactSearch, vm.RawQuery)
+			}
+			dispatch(appcore.Action{Type: appcore.ActionOpenSearch})
+			l.NotifyShown()
+			tt.Resize(width, 540)
+			if !tc.floating {
+				dispatch(appcore.Action{Type: appcore.ActionExpandSearch, Enabled: true})
+			}
+			waitForCond(t, tt, "expanded search", func() bool { return l.vm.Peek().PanelVisible && !l.vm.Peek().CompactCollapsed() })
+			checkClose()
+			if _, ok := tt.Find(tr("cmd.expand")); ok {
+				t.Fatal("expanded view still shows compact actions")
+			}
+		})
+	}
+}
+
 func TestPrimaryTabsCommandInputAndLayout(t *testing.T) {
 	core := newTestCore(t)
 	var changes []bool

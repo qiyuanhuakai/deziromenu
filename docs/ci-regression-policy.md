@@ -11,7 +11,7 @@ DeziroMenu enforces a strict **"fix once, lock forever"** engineering discipline
    - Runs `go vet -tags mygo_nowebview ./internal/... ./cmd/... ./tests/integration/...`.
    - Runs the full `-race` test suite (`go test -race -count=1 -tags mygo_nowebview ./internal/... ./cmd/... ./tests/integration/...`), including:
      - Repo-wide Go AST i18n audit (`TestRepoI18nKeysAndFormatVerbs`) verifying every translation key and printf verb across `zh-CN`, `en`, and `eo`.
-     - All acceptance tests (`AC-*`) and historical bug regression tests (`REG-001`..`REG-058`+).
+     - All acceptance tests (`AC-*`) and historical bug regression tests (`REG-001`..`REG-064`+).
    - Cross-compiles eight Windows binaries (the launcher, bridge, CLI and seekfs for each of `windows/amd64` and `windows/arm64`) with `-tags mygo_nowebview` and `-H=windowsgui` on `deziromenu.exe`.
    - Runs `go run ./scripts/verify_winres.go` asserting every Windows executable contains `.rsrc` with `RT_ICON(3)`, `RT_GROUP_ICON(14)`, and `RT_VERSION(16)`, and both `deziromenu.exe` builds use `IMAGE_SUBSYSTEM_WINDOWS_GUI (Subsystem == 2)`.
 
@@ -38,7 +38,7 @@ Whenever a bug is fixed in any DeziroMenu release or PR:
    ```
 5. **Confirm GitHub Actions CI passes** on the PR / release commit (`gh run list --limit 3`).
 
-## Historical Regression Index (`REG-001` – `REG-058`)
+## Historical Regression Index (`REG-001` – `REG-064`)
 
 All regressions from `v0.0.1` through this development version are indexed in `tests/integration/regression_history_test.go` and implemented there or in the owning package. [ADR-007](adr/007-platform-indexing.md) records the retirement of the custom Windows NTFS helper and its tests. The Windows coverage now exercises the seekfs service.
 
@@ -102,3 +102,9 @@ All regressions from `v0.0.1` through this development version are indexed in `t
 | `REG-056` | Reused authorization state, stale blocked queries and unbounded temporary sort results | Windows / Search |
 | `REG-057` | Completed extraction advertised as searchable before publishing its content snapshot | Linux / Search |
 | `REG-058` | GTK tab-list warnings on custom controls and slider theme binding losing live state | Linux / Desktop |
+| `REG-059` | Excess space under the last launchpad row | UI / Launchpad |
+| `REG-060` | Compact layout commands left the panel in command mode | AppCore / Search |
+| `REG-061` | Favorites and plugin examples lacked discoverable creation paths | UI / Library |
+| `REG-062` | Misaligned settings actions and unthemed glass controls | UI / Theme |
+| `REG-063` | Collapsed search hid the window close action along with its title bar | UI / Search |
+| `REG-064` | Black status backgrounds on light glass and duplicate indexing progress | UI / Theme |

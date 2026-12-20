@@ -1,14 +1,14 @@
-# 预览版升级复验
+# 稳定版与预览版升级复验
 
 每个已发布版本使用独立目录，目录名不带 v。先核对两个目录中的官方工作流、完整 tag、签名证明及清单。Windows 上的 `TestAttestedRelease` 还会用应用自己的更新验证器检查每个文件和三个拒绝样例。在 amd64 上还会从版本发现运行至安装器交接，用进程内传输回放真实文件，拒绝错名、错标签、错摘要、落盘后损坏与预览通道关闭。只替换启动安装器的最后一步，验证时不会退出当前程序。可用 `DEZIROMENU_RELEASE_META` 指定 GitHub `releases/tags/v<版本>` 返回的完整 JSON 文件，`DEZIROMENU_UPGRADE_FROM` 指定来源版本。未发布构建使用相同格式的本地元数据。所有检查完成后再执行安装包或构建配方。
 
-针对已经发布的稳定版，还会把测试客户端的当前版本设为与之同系列的假定 `rc.1`，分别经稳定和预览通道校验到锁定安装包交接。目的版本的元数据、安装包和证明来自实际发布。跨通道替换标签必须被拒绝，即便文件名和摘要完全相同。这样可在 v0.2.0 正式发布前检验升级规则，无需制作模拟签名或发布额外标签。
+针对已经发布的稳定版，还会把测试客户端的当前版本设为与之同系列的假定 `rc.1`，分别经稳定和预览通道校验到锁定安装包交接。目的版本的元数据、安装包和证明来自实际发布。跨通道替换标签必须被拒绝，即便文件名和摘要完全相同。对 v0.2.0 设置 `DEZIROMENU_UPGRADE_FROM=0.2.0-rc.8` 可验证从最后一个候选版升级。
 
 ```sh
 set -eu
-# 示例版本号，复验候选版时分别填入实际的来源版与目标版。
+# 按需更换来源版与目标版。
 prev=0.1.10
-cur=0.2.0-rc.8
+cur=0.2.0
 repo=qiyuanhuakai/deziromenu
 for v in "$prev" "$cur"; do
   (cd "bundles/$v"
@@ -33,12 +33,12 @@ docker run --rm --network=none --user root \
 
 ## 预览版收藏、插件和权限
 
-从 Alpha.11 起可额外检查同一存储格式的两个预览版。用上面的流程分别对两个版本验签、核对清单并构建镜像，再在新的离线容器内执行。下面以 RC.7 升级到 RC.8 为例。
+从 Alpha.11 起可额外检查预览版升级到同一存储格式的后续预览版或正式版。用上面的流程分别对两个版本验签、核对清单并构建镜像，再在新的离线容器内执行。下面以 RC.8 升级到 v0.2.0 正式版 为例。
 
 ```sh
 set -eu
-prev=0.2.0-rc.7
-cur=0.2.0-rc.8
+prev=0.2.0-rc.8
+cur=0.2.0
 repo=qiyuanhuakai/deziromenu
 curl -fsSL --retry 3 "https://github.com/$repo/archive/refs/tags/v$prev.tar.gz" -o "bundles/$prev.tar.gz"
 docker run --rm --network=none --user root \

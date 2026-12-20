@@ -17,6 +17,7 @@
 | RC | 升级自 v0.1.10 或 RC.4，复验搜索进程待机和便携版特权隔离 | [RC.5](rc.5.md) · [构建](https://github.com/qiyuanhuakai/deziromenu/actions/runs/49618507053) |
 | RC | 升级自 v0.1.10 或 RC.6，复验静置与唤回、悬浮搜索、片段和更新 | [RC.7](rc.7.md) · [标签构建](https://github.com/qiyuanhuakai/deziromenu/actions/workflows/ci.yml?query=branch%3Av0.2.0-rc.7) |
 | RC | 升级自 v0.1.10 或 RC.7，复验主题迁移、启动台刷新、搜索与许可文件 | [RC.8](rc.8.md) · [标签构建](https://github.com/qiyuanhuakai/deziromenu/actions/workflows/ci.yml?query=branch%3Av0.2.0-rc.8) |
+| 正式版 | v0.1.10 和 RC.8 升级、紧凑搜索的隐藏与恢复、透明窗口状态标签 | [v0.2.0](../releases/v0.2.0.md) · [标签构建](https://github.com/qiyuanhuakai/deziromenu/actions/workflows/ci.yml?query=branch%3Av0.2.0) |
 
 ## 如何阅读
 
@@ -124,7 +125,7 @@
 - [Beta.1 构建](https://github.com/qiyuanhuakai/deziromenu/actions/runs/49513794394)对应提交 `1c0a2e7`。Windows amd64 的全量竞态、原生文件引用、文本框粘贴和隔离桌面流程通过。普通权限下两次启动 MCP，收窄目录和正文授权并验证服务断开。Ubuntu 24.04.5、GTK 4.14.5、Go 1.27.5 容器通过两个 UID、Xvfb 与 Weston 全量流程，另一用户可归档 70 个非私有测试文件。
 - 冻结后追加复测发现，运行期间外部替换配置时切换通道可能覆盖高版本或损坏的配置。预览与稳定通道来回切换时，旧请求也可能影响新的结果。Beta.1 只保留标签与构建记录，跳过公开发布。
 - Beta.2 修复上述失败。用临时文件模拟更高版本、损坏配置、不可读路径和正常切回，两端重复运行时均保留原有数据。Windows 和 Linux 分别复测取消、拒收迟到结果、错误翻译和限流恢复。没有新增配置格式或后台任务。
-- Windows 测试客户端模拟已安装 `0.1.10-rc.1`，通过两个更新通道回放 v0.1.10 官方稳定版的发布元数据、安装包及构建证明，均完成验签和锁定交接。相同文件换用其他标签的证明被拒绝。v0.2.0 的 RC 与正式版顺序另用版本测试和各分发工具确认。没有发布或验证 v0.2.0 正式版安装包。
+- Windows 测试客户端模拟已安装 `0.1.10-rc.1`，通过两个更新通道回放 v0.1.10 官方稳定版的发布元数据、安装包及构建证明，均完成验签和锁定交接。相同文件换用其他标签的证明被拒绝。v0.2.0 的 RC 与正式版顺序另用版本测试和各分发工具确认。该次验证尚未涉及 v0.2.0 正式版安装包。
 
 ### [Beta.2 构建与收藏复验](https://github.com/qiyuanhuakai/deziromenu/actions/runs/49516859640)
 
@@ -219,3 +220,9 @@
 - **系统模糊**　Windows 用隐藏的测试窗口检查系统是否接受开启和关闭模糊的请求。X11 在 Xvfb 上用另一个客户端读回窗口的模糊区域属性。Wayland 使用透明表面。截图验证应用绘制的颜色与透明度，桌面实际模糊效果取决于合成器。`TestWindowFollowsAccessibilityWithoutChangingGlass` 检查高对比度、减少透明效果和恢复原设置。
 - **启动台与底栏**　Windows 的测试开始菜单和 Linux 的临时应用目录覆盖新增、改名、删除及隐藏后唤回。对要求管理员权限的程序用测试清单复现错误 740，并测试取消、参数与工作目录。未运行用户自己的第三方程序。底栏覆盖三种界面语言、11 至 22 像素字号与 480 至 1400 的布局宽度。
 - **搜索**　以下是本轮后端改动在开发构建与 RC.7 之间的本地对照。Windows 的普通目录包含 16,000 个文件和 400 篇正文。八轮交替查询的中位耗时，文件名 `report` 由 57.1 ms 降至 16.0 ms，正文 `findtext` 由 222.8 ms 降至 105.3 ms。单字符 `r` 复测由 18.0 ms 增至 19.3 ms，正文全部就绪时间没有显著改善。Linux 在 85,624 个条目的四轮建库中，累计分配量由 193.6 MiB 降至 109.6 MiB。累计分配量与常驻内存不同。这些样本不能预测真实整盘 NTFS 或其他机器的性能。
+
+### [v0.2.0 正式版](../releases/v0.2.0.md)
+
+- `TestCompactWindowClose` 在宽 760、高 76 的置顶窗口使用 22 px 字体。普通紧凑搜索和临时悬浮搜索都只显示一个可点击的窗口关闭按钮。再次唤起时保留偏好，临时查询结束时恢复原搜索词。
+- `TestGlassIndexStatusBadge` 在浅色液态玻璃窗口不透明度为 0% 时，分别验证索引进行中和就绪的背景颜色、无障碍状态和文本数量。窗口自身的底色由 `TestRenderedWindowOpacity` 另行检查。
+- [安装与升级测试](../../tests/release/README.md)覆盖稳定版与最后一个候选版的升级路径。Windows 使用 GitHub 托管 runner 验证实际安装、降级保护和卸载。Linux 使用离线容器和隔离用户数据。ARM64 覆盖交叉构建和包内容检查，未在实机运行。

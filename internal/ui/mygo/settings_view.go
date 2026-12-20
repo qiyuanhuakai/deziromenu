@@ -760,7 +760,7 @@ func (l *LauncherUI) renderSettingsSources(c *ui.Context, uk desktopKit, mat Mat
 				available := vm.NTFSHelper != nil && vm.NTFSHelper.Available
 				l.settingsField(c, uk).Children(func() {
 					uk.form().FieldLabel(c, loc.T("settings.indexing.ntfs_helper"), "", loc.T("settings.indexing.ntfs_disclosure"))
-					patterns.StatusBadge(NTFSHelperStatusTextLoc(loc, vm.NTFSHelper), available)
+					uk.form().StatusBadge(NTFSHelperStatusTextLoc(loc, vm.NTFSHelper), available)
 				})
 				if !available {
 					uk.form().Row(c, patterns.FormRowOptions{Stacked: true}).Children(func() {
@@ -911,7 +911,7 @@ func (l *LauncherUI) renderSettingsSources(c *ui.Context, uk desktopKit, mat Mat
 			}
 		})
 
-		// Live leaf content extraction progress badge (reads ONLY l.contentStatusSig — zero rebuilds!)
+		// The badge already includes the full, accessible progress text.
 		ui.Dynamic(func() {
 			cs := l.contentStatusSig.Get()
 			if !cs.Active && cs.ProgressText == "" && cs.Extracted == 0 {
@@ -926,17 +926,7 @@ func (l *LauncherUI) renderSettingsSources(c *ui.Context, uk desktopKit, mat Mat
 				}
 			}
 			l.settingsField(c, uk).Children(func() {
-				fg := palette.TextMuted
-				if cs.Active {
-					fg = palette.Accent
-				}
-				ui.Text(txt).Key("settings-content-progress-text").Style(
-					style.Grow(1),
-					style.TextColor(fg),
-					style.FontSize(12),
-					style.FontWeight(style.Weight(500)),
-				)
-				patterns.StatusBadge(txt, !cs.Active)
+				uk.form().StatusBadge(txt, !cs.Active)
 			})
 		})
 

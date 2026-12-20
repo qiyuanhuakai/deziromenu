@@ -127,14 +127,8 @@ func materialToVibrancy(mat model.ThemeMaterial) mygo.Vibrancy {
 			return mygo.VibrancyNone
 		}
 		return mygo.VibrancyGlassClear
-	case model.MaterialMica:
-		return mygo.VibrancyMica
-	case model.MaterialAcrylic:
-		return mygo.VibrancyAcrylic
-	case model.MaterialFlat:
-		return mygo.VibrancyNone
 	default:
-		return mygo.VibrancyMica
+		return mygo.VibrancyNone
 	}
 }
 
@@ -232,17 +226,6 @@ func computeTaskbarAnchor(tb desktop.TaskbarInfo, position string, winW, winH in
 		targetY = workY
 	}
 	return targetX, targetY, startX, startY
-}
-
-func materialWindowBackground(mat model.ThemeMaterial) string {
-	switch mygoui.ResolveMaterial(mat) {
-	case model.MaterialFlat:
-		return "light-dark(#f5f6f9, #16181e)"
-	default:
-		// Translucent materials MUST use transparent window clear color so 0%..100% opacity
-		// scales linearly from pure OS vibrancy (alpha=0) to solid without an opaque veil!
-		return "transparent"
-	}
 }
 
 // trayMenuLabels returns the localized labels for the system tray menu in loc.
@@ -399,33 +382,31 @@ func main() {
 		residentIcon taskbar.Icon
 	)
 
+	opaqueDesktop := func() bool {
+		p := mygo.Theme.Preferences()
+		return p.ReduceTransparency || p.HighContrast
+	}
 	applyMaterialBackdrop := func(mat model.ThemeMaterial) {
 		if win == nil || win.IsDestroyed() {
 			return
 		}
 		resolved := mygoui.ResolveMaterial(mat)
-		dark := mygo.Theme.IsDark()
 		clear := false
 		if core != nil {
 			snap := core.Snapshot()
-			dark = mygoui.ResolveDark(snap.ColorScheme, dark)
 			clear = mygoui.ClearBackdrop(resolved, snap.Opacity, snap.Config.ReduceEffects())
 		}
+		clear = clear || opaqueDesktop()
 		if clear {
 			win.SetVibrancy(mygo.VibrancyNone)
+		} else {
+			win.SetVibrancy(materialToVibrancy(resolved))
+		}
+		if resolved == model.MaterialLiquidGlass && !clear {
+			applyLiquidGlassBackdrop(win.NativeHandle())
+		} else {
 			clearLiquidGlassBackdrop(win.NativeHandle())
-			_ = win.SetBackgroundColor("transparent")
-			return
 		}
-		if resolved == model.MaterialLiquidGlass && runtime.GOOS == "windows" {
-			win.SetVibrancy(mygo.VibrancyNone)
-			_ = win.SetBackgroundColor("transparent")
-			applyLiquidGlassBackdrop(win.NativeHandle(), dark)
-			return
-		}
-		clearLiquidGlassBackdrop(win.NativeHandle())
-		win.SetVibrancy(materialToVibrancy(resolved))
-		_ = win.SetBackgroundColor(materialWindowBackground(resolved))
 	}
 
 	var ensureWindow func() *mygo.Window
@@ -962,13 +943,6 @@ func main() {
 				applyMaterialBackdrop(mat)
 			})
 		},
-		OnThemeDarkChanged: func(_ bool) {
-			mygo.App.WhenReady(func() {
-				if core != nil {
-					applyMaterialBackdrop(core.Snapshot().Material)
-				}
-			})
-		},
 		OnPinChanged: func(pinned bool) {
 			mygo.App.WhenReady(func() {
 				if win != nil {
@@ -1041,7 +1015,7 @@ func main() {
 		usePanel := caps.WindowMode == model.WindowModePanel || caps.WindowMode == model.WindowModeLayerShell
 		snap := core.Snapshot()
 		initMat := snap.ResolvedMaterial
-		if !initMat.IsValid() || initMat == model.MaterialSystem {
+		if !initMat.IsValid() {
 			initMat = mygoui.ResolveMaterial(snap.Material)
 		}
 
@@ -1064,7 +1038,7 @@ func main() {
 			HideWindowButtons: true,
 			CornerRadius:      14,
 			Vibrancy:          materialToVibrancy(initMat),
-			BackgroundColor:   materialWindowBackground(initMat),
+			BackgroundColor:   "transparent", // The recipe paints the only window background.
 			StateKey:          "deziromenu-unified-v014",
 			Content:           launcherUI.Content(),
 		}
@@ -1291,15 +1265,16 @@ func main() {
 			ensureWindow()
 		}
 
-		// Follow OS light/dark changes live (Spec §9.3) and refresh Windows Liquid Glass tint!
+		// Light and dark use the same untinted system blur.
 		launcherUI.SetSystemDark(mygo.Theme.IsDark())
+		opaque := opaqueDesktop()
 		mygo.Theme.OnUpdated(func() {
 			launcherUI.SetSystemDark(mygo.Theme.IsDark())
-			if core != nil {
-				applyMaterialBackdrop(core.Snapshot().Material)
+			if next := opaqueDesktop(); next != opaque {
+				opaque = next
+				applyMaterialBackdrop(core.Snapshot().ResolvedMaterial)
 			}
 		})
-
 		// System tray built in the REAL resolved OS locale (zh-CN on Chinese Windows, NEVER eo by default!)
 		if flags.smokeCapture == "" {
 			loc := initialSnap.ActiveLocale
@@ -1620,7 +1595,7 @@ func runSmokeCapture(outDir string, win *mygo.Window, core *appcore.Core, uiCtrl
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetTheme, ColorScheme: model.ColorSchemeLight})
 	uiCtrl.SetHoveredResultID("")
 
-	// 2. Launchpad standard 920x640 with authentic themed uk.SearchSelect filter + folder!
+	// 2. Launchpad standard 920x640 with themed search filter and folder.
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenLaunchpad})
 	var folderID string
 	if snap := core.Snapshot(); len(snap.Launchpad.PageApps) >= 3 {
@@ -1665,17 +1640,29 @@ func runSmokeCapture(outDir string, win *mygo.Window, core *appcore.Core, uiCtrl
 		uiCtrl.SetWindowSize(unifiedWindowWidth, unifiedWindowHeight)
 	})
 
-	// 5. Tablet Folder Overlay (frosted glass + segmented sizes + authentic uk.IconButton controls!)
+	// 5. Tablet Folder Overlay (frosted glass + segmented sizes + themed toolbar controls)
 	if folderID != "" {
 		_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenLaunchpadFolder, FolderID: folderID})
 		capture("05-launchpad-v016-tablet-folder.png")
 		_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenLaunchpadFolder, FolderID: ""})
 	}
 
-	// 6. Settings — Appearance (ALL dropdowns using 100% authentic deziro-ui themed uk.SearchSelect — ZERO flat gray boxes!)
+	// 6. Check glass panels with both system palettes and live opacity.
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewSettings})
 	uiCtrl.SetSettingsTab("appearance")
 	capture("06-settings-v016-authentic-themed-selects.png")
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetOpacity, Opacity: 0.5})
+	capture("06-settings-glass-half.png")
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetOpacity, Opacity: 0})
+	capture("06-settings-glass-clear.png")
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetTheme, ColorScheme: model.ColorSchemeDark})
+	capture("06-settings-glass-dark.png")
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetOpacity, Opacity: 0.5})
+	capture("06-settings-glass-dark-half.png")
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetOpacity, Opacity: 1})
+	capture("06-settings-glass-dark-solid.png")
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetOpacity, Opacity: prevOpacity})
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetTheme, ColorScheme: model.ColorSchemeLight})
 	uiCtrl.SetSettingsTab("history")
 	capture("06-settings-history.png")
 	uiCtrl.SetSettingsTab("plugins")
@@ -1694,10 +1681,13 @@ func runSmokeCapture(outDir string, win *mygo.Window, core *appcore.Core, uiCtrl
 	capture("14-add-location.png")
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionCloseModal})
 
-	// 9. Settings — Appearance in Acrylic theme (proving uk.SearchSelect adopts Acrylic recipe dynamically!)
-	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetMaterial, Material: model.MaterialAcrylic})
+	// 9. Verify that all appearance controls switch to FlatWhite.
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetMaterial, Material: model.MaterialFlat})
 	uiCtrl.SetSettingsTab("appearance")
-	capture("09-settings-v016-acrylic-themed-selects.png")
+	capture("09-settings-flatwhite.png")
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetTheme, ColorScheme: model.ColorSchemeDark})
+	capture("09-settings-flatwhite-dark.png")
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetTheme, ColorScheme: model.ColorSchemeLight})
 
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewDiagnostics})
 	capture("10-diagnostics.png")

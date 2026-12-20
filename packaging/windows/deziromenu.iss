@@ -21,6 +21,7 @@ AppVersion={#MyAppVersion}
 VersionInfoVersion={#MyNumericVersion}
 VersionInfoProductTextVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
+AppCopyright=Copyright (c) 2026 DeziroMenu Contributors (MITNC-1.0)
 DefaultDirName={localappdata}\Programs\{#MyAppName}
 DefaultGroupName={#MyAppName}
 PrivilegesRequired=lowest

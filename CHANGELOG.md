@@ -2,6 +2,16 @@
 
 All notable changes to DeziroMenu are documented in this file.
 
+## [0.2.0-rc.8] - 2026-12-20
+
+[Eighth release candidate](docs/preview/rc.8.md). The stable channel remains on v0.1.10.
+
+- Migrate to DeziroUI Native v0.8.1 with the two original MIT recipes from v0.8.0, FlatWhite and Liquid Glass. Use the matching desktop controls and remove the extra window and compositor tints. Set the initial glass opacity to the recipe default of 65%. Preserve the system color scheme and saved opacity when migrating old material settings.
+- Adopt MITNC-1.0 (MIT + NO CLAUDE) for DeziroMenu and select the MITNC-1.0 option for DeziroUI Native. Distribute separate notices for the library and MIT recipes.
+- Use native themed confirmation dialogs and fit search hints and index status to the available footer width.
+- Refresh the launchpad when installed applications change and handle a Windows elevation request on explicit launch.
+- Reduce temporary allocations in Windows SeekFS and Linux file indexing, filtering and ranking.
+
 ## [0.2.0-rc.7] - 2026-12-16
 
 [Seventh release candidate](docs/preview/rc.7.md). The stable channel remains on v0.1.10.

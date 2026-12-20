@@ -11,7 +11,6 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/controls"
 	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/patterns"
-	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/uikit"
 	"github.com/qiyuanhuakai/deziromenu/internal/appcore"
 	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
@@ -19,7 +18,7 @@ import (
 
 // renderSearchView mounts the Search surface ONCE per surface switch so patterns.VirtualList
 // NEVER tears down or resets scroll offset on ActionSelectResult, OnHover, or automatic LoadMore (v0.1.3).
-func (l *LauncherUI) renderSearchView(c *ui.Context, uk uikit.Kit, kit controls.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer) {
+func (l *LauncherUI) renderSearchView(c *ui.Context, uk desktopKit, kit controls.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer) {
 	palette := c.Theme()
 
 	ui.Column().Key("search-surface").
@@ -30,7 +29,7 @@ func (l *LauncherUI) renderSearchView(c *ui.Context, uk uikit.Kit, kit controls.
 			style.Padding(float32(mat.Tokens.Padding), float32(mat.Tokens.Padding+6)),
 			style.Gap(float32(mat.Tokens.Gap)),
 		).Children(func() {
-		// 1. Authentic deziro-ui uikit search bar (mounted ONCE — never loses focus or IME composition!)
+		// 1. Authentic deziro-ui native search bar (mounted ONCE — never loses focus or IME composition!)
 		l.renderSearchInputRow(c, uk, sem, loc)
 		l.renderSyntaxHints(c, sem, loc)
 
@@ -112,11 +111,11 @@ func (l *LauncherUI) renderSearchView(c *ui.Context, uk uikit.Kit, kit controls.
 	})
 }
 
-func themedSearchField(c *ui.Context, uk uikit.Kit, clearLabel string, value *ui.Signal[string], options controls.SearchFieldOptions) *ui.TextInputElement {
+func themedSearchField(c *ui.Context, uk desktopKit, clearLabel string, value *ui.Signal[string], options controls.SearchFieldOptions) *ui.TextInputElement {
 	var field *ui.TextInputElement
 	ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Align(style.Center), style.Gap(4)).Children(func() {
 		frame := ui.Column().Style(style.Grow(1), style.MinWidth(0))
-		appearance := uk.ClipboardSearchAppearance(c)
+		appearance := uk.toolbar().SearchAppearance(c)
 		appearance.Frame(frame)
 		frame.Children(func() {
 			field = controls.SearchField(value, options, appearance.Field)
@@ -125,7 +124,7 @@ func themedSearchField(c *ui.Context, uk uikit.Kit, clearLabel string, value *ui
 		// Never remount the text editor as the value changes. ReplaceText
 		// preserves undo, the normal edit ordering and the active scope.
 		ui.Show(func() bool { return value.Get() != "" && !field.Composing() }, func() {
-			uk.IconButton(c, "hide", clearLabel, false, false).Key("search-clear").OnClick(func() {
+			uk.toolbar().IconButton(c, svgClose, clearLabel, false, false).Key("search-clear").OnClick(func() {
 				if !field.Composing() {
 					field.ReplaceText(0, math.MaxInt, "")
 					field.Focus()
@@ -136,7 +135,7 @@ func themedSearchField(c *ui.Context, uk uikit.Kit, clearLabel string, value *ui
 	return field
 }
 
-func (l *LauncherUI) renderSearchInputRow(c *ui.Context, uk uikit.Kit, sem SemanticColors, loc i18n.Localizer) {
+func (l *LauncherUI) renderSearchInputRow(c *ui.Context, uk desktopKit, sem SemanticColors, loc i18n.Localizer) {
 	page := l.vm.Peek().CommandPage
 	placeholder := loc.T("search.placeholder")
 	if page {
@@ -597,7 +596,7 @@ func (l *LauncherUI) renderCompactChip(key, label string, active bool, palette *
 	})
 }
 
-func (l *LauncherUI) renderIncompatibleBanner(c *ui.Context, uk uikit.Kit, palette *ui.Theme, sem SemanticColors, loc i18n.Localizer, incompat []string) {
+func (l *LauncherUI) renderIncompatibleBanner(c *ui.Context, uk desktopKit, palette *ui.Theme, sem SemanticColors, loc i18n.Localizer, incompat []string) {
 	ui.Row().Key("incompatible-banner").
 		Role(ui.RoleStatus).
 		Style(
@@ -624,7 +623,7 @@ func (l *LauncherUI) renderIncompatibleBanner(c *ui.Context, uk uikit.Kit, palet
 	})
 }
 
-func (l *LauncherUI) renderStatusBanner(c *ui.Context, uk uikit.Kit, palette *ui.Theme, sem SemanticColors, loc i18n.Localizer, banner appcore.BannerMessage) {
+func (l *LauncherUI) renderStatusBanner(c *ui.Context, uk desktopKit, palette *ui.Theme, sem SemanticColors, loc i18n.Localizer, banner appcore.BannerMessage) {
 	ui.Row().Key("status-banner").
 		Role(ui.RoleAlert).
 		Style(
@@ -660,7 +659,7 @@ func (l *LauncherUI) renderStatusBanner(c *ui.Context, uk uikit.Kit, palette *ui
 }
 
 // renderSearchEmptyState renders a crisp, minimal empty search view (Fix #1: ZERO redundant Launchpad hero bar!).
-func (l *LauncherUI) renderSearchEmptyState(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
+func (l *LauncherUI) renderSearchEmptyState(c *ui.Context, uk desktopKit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
 	palette := c.Theme()
 
 	if vm.Scope == model.ScopeContent {
@@ -783,7 +782,7 @@ func (l *LauncherUI) renderSearchEmptyState(c *ui.Context, uk uikit.Kit, mat Mat
 		})
 }
 
-func (l *LauncherUI) renderContentEmptyState(c *ui.Context, uk uikit.Kit, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
+func (l *LauncherUI) renderContentEmptyState(c *ui.Context, uk desktopKit, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
 	palette := c.Theme()
 	ui.Column().Key("content-empty").
 		Style(
@@ -842,7 +841,7 @@ func (l *LauncherUI) renderContentEmptyState(c *ui.Context, uk uikit.Kit, sem Se
 // renderStableVirtualResultsList mounts patterns.VirtualList ONCE outside vm-rebuilding Dynamic blocks (Fix #5 & #6):
 // - Clicking any lower item updates selection in-place WITHOUT tearing down the list or jumping scroll!
 // - NO "显示所有应用" cap/button, NO "加载更多结果" button; automatic pagination triggers via VirtualListOptions.Page!
-func (l *LauncherUI) renderStableVirtualResultsList(c *ui.Context, uk uikit.Kit, kit controls.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer) {
+func (l *LauncherUI) renderStableVirtualResultsList(c *ui.Context, uk desktopKit, kit controls.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer) {
 	palette := c.Theme()
 
 	wrap := ui.Column().Key("results-card-list").
@@ -968,7 +967,7 @@ func (l *LauncherUI) isAppPinned(appID string) bool {
 }
 
 // Both the search list and Favorites use this row for selection, spacing,
-// hover, elevation and the accessible list-item role.
+// hover and the accessible list-item role.
 func resultRow(key, title string, palette *ui.Theme, mat MaterialSpec, sem SemanticColors, isSelected func() bool) ui.Element {
 	return ui.Column().Key(key).
 		Role(ui.RoleListItem).
@@ -989,14 +988,6 @@ func resultRow(key, title string, palette *ui.Theme, mat MaterialSpec, sem Seman
 						style.Hover(style.Background(sem.AccentSoft)),
 					)
 				}
-				if mat.SurfaceElevated.Blur > 0 {
-					return style.Of(
-						style.Background(mat.RowBg),
-						style.BorderColor(mat.RowBorder),
-						style.Shadow(mat.SurfaceElevated),
-						style.Hover(style.Background(mat.RowHoverBg)),
-					)
-				}
 				return style.Of(
 					style.Background(mat.RowBg),
 					style.BorderColor(mat.RowBorder),
@@ -1006,7 +997,7 @@ func resultRow(key, title string, palette *ui.Theme, mat MaterialSpec, sem Seman
 		)
 }
 
-func (l *LauncherUI) renderResultRowCard(c *ui.Context, uk uikit.Kit, kit controls.Kit, palette *ui.Theme, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, item model.SearchItem) {
+func (l *LauncherUI) renderResultRowCard(c *ui.Context, uk desktopKit, kit controls.Kit, palette *ui.Theme, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, item model.SearchItem) {
 	var pressMods ui.Modifiers
 	rightClickOpen := l.contextMenuSignal("rc:" + item.ResultID)
 	moreMenuOpen := l.contextMenuSignal("more:" + item.ResultID)
@@ -1056,7 +1047,7 @@ func (l *LauncherUI) renderResultRowCard(c *ui.Context, uk uikit.Kit, kit contro
 				})
 
 			l.bindFileGesture(rowEl, item, &pressMods)
-			uk.AttachContextMenu(c, rowEl, rightClickOpen, func() []uikit.MenuAction {
+			uk.AttachContextMenu(c, rowEl, rightClickOpen, func() []controls.ContextAction {
 				return l.buildItemContextActions(loc, item, l.isAppPinned(item.AppID))
 			})
 
@@ -1251,7 +1242,7 @@ func (l *LauncherUI) renderResultRowCard(c *ui.Context, uk uikit.Kit, kit contro
 							moreMenuOpen,
 							palette,
 							mat,
-							func() []uikit.MenuAction {
+							func() []controls.ContextAction {
 								return l.buildItemContextActions(loc, item, l.isAppPinned(item.AppID))
 							},
 						)

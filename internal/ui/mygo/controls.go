@@ -59,25 +59,3 @@ func helperText(p *ui.Theme, text string) {
 		ui.Text(text).Style(style.Width(style.Percent(100)), style.FontSize(max(12, p.FontSize-1)), style.TextColor(p.TextMuted))
 	}
 }
-
-// Keep the same 38 × 22 track used by the settings kit. A stock MyGo
-// switch scales its track with spacing, doubling it at comfortable density.
-func settingsSwitch(c *ui.Context, on *ui.Signal[bool], label string) {
-	p := ui.Untrack(c.Theme)
-	ui.SwitchBase(on).Label(label).FocusRing(true).Style(
-		style.Width(38), style.Height(22), style.Shrink(0), style.Radius(11), style.Cursor(style.CursorPointer),
-		style.Background(func() style.Color {
-			if on.Get() {
-				return p.Accent
-			}
-			return p.Text.Alpha(.18)
-		}),
-	).Children(func() {
-		ui.Box().PassThrough(true).Style(style.Position(style.Absolute), style.Top(2), style.Left(func() float32 {
-			if on.Get() {
-				return 18
-			}
-			return 2
-		}), style.Width(18), style.Height(18), style.Background(p.AccentText), style.Radius(9))
-	})
-}

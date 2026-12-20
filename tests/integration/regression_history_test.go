@@ -499,8 +499,8 @@ func TestREG_022_LightModeCheckboxAndUniformButtonsContract(t *testing.T) {
 		t.Errorf("REG-022 REGRESSION: custom_icons.go missing renderThemedCheckbox for high-contrast Light-mode checkboxes")
 	}
 	lp := readRepoSource(t, "internal", "ui", "mygo", "launchpad_view.go")
-	if !strings.Contains(lp, "renderToolbarIconBtn") && !strings.Contains(lp, "uk.IconButton(") {
-		t.Errorf("REG-022 REGRESSION: launchpad_view.go missing uniform toolbar icon buttons (uk.IconButton / renderToolbarIconBtn)")
+	if !strings.Contains(lp, "renderToolbarIconBtn") && !strings.Contains(lp, "uk.toolbar().IconButton(") {
+		t.Errorf("REG-022 REGRESSION: launchpad_view.go missing uniform toolbar icon buttons (uk.toolbar().IconButton / renderToolbarIconBtn)")
 	}
 }
 
@@ -576,7 +576,7 @@ func TestREG_025_LaunchpadSummonFocusesSearchBarContract(t *testing.T) {
 // REG-026: Secondary/toolbar/folder/modal buttons rendered as flat opaque #ffffff boxes under Liquid Glass.
 func TestREG_026_LiquidGlassPaletteAndZeroFlatWhiteButtons(t *testing.T) {
 	themeSrc := readRepoSource(t, "internal", "ui", "mygo", "theme.go")
-	for _, tok := range []string{"func ApplyMaterialPalette(", "model.MaterialLiquidGlass", "pal.Surface = style.RGBA("} {
+	for _, tok := range []string{"func ApplyMaterialPalette(", "model.MaterialLiquidGlass", `mat.kit.DesktopPaint("button",`, "pal.Surface = button("} {
 		if !strings.Contains(themeSrc, tok) {
 			t.Errorf("REG-026 REGRESSION: theme.go missing %q for translucent Liquid Glass palette", tok)
 		}
@@ -618,12 +618,12 @@ func TestREG_026_LiquidGlassPaletteAndZeroFlatWhiteButtons(t *testing.T) {
 // REG-027: Dropdown Select wrapping mid-word & Font Family picker not scrollable/searchable across all system fonts.
 func TestREG_027_NoWrapSelectAndScrollableFontPicker(t *testing.T) {
 	iconsSrc := readRepoSource(t, "internal", "ui", "mygo", "custom_icons.go")
-	if !strings.Contains(iconsSrc, "func renderThemedSelect(") || !strings.Contains(iconsSrc, "uk.SearchSelect(") {
-		t.Errorf("REG-027 REGRESSION: custom_icons.go must provide renderThemedSelect backed by authentic uk.SearchSelect")
+	if !strings.Contains(iconsSrc, "func renderThemedSelect(") || !strings.Contains(iconsSrc, "uk.inputs().SearchSelect(") {
+		t.Errorf("REG-027 REGRESSION: custom_icons.go must provide renderThemedSelect backed by authentic uk.inputs().SearchSelect")
 	}
 	settingsSrc := readRepoSource(t, "internal", "ui", "mygo", "settings_view.go")
-	if !strings.Contains(settingsSrc, "uk.SearchSelect(") {
-		t.Errorf("REG-027 REGRESSION: settings_view.go must use uk.SearchSelect for scrollable/searchable Font Family picker")
+	if !strings.Contains(settingsSrc, "uk.inputs().SearchSelect(") {
+		t.Errorf("REG-027 REGRESSION: settings_view.go must use uk.inputs().SearchSelect for scrollable/searchable Font Family picker")
 	}
 	if strings.Count(settingsSrc, "renderThemedSelect(") < 5 {
 		t.Errorf("REG-027 REGRESSION: settings_view.go must use renderThemedSelect for Material/Scheme/Language/TaskbarPosition/IndexMode/Trigger")
@@ -1402,8 +1402,8 @@ func TestREG_040_AuthenticThemedSelectZeroHandDrawnGrayBox(t *testing.T) {
 	if strings.Contains(iconsSrc, "func renderNoWrapSelect(") {
 		t.Errorf("REG-040 REGRESSION: custom_icons.go must delete hand-drawn flat gray renderNoWrapSelect")
 	}
-	if !strings.Contains(iconsSrc, "func renderThemedSelect(") || !strings.Contains(iconsSrc, "uk.SearchSelect(") {
-		t.Errorf("REG-040 REGRESSION: custom_icons.go must route selects through authentic uk.SearchSelect")
+	if !strings.Contains(iconsSrc, "func renderThemedSelect(") || !strings.Contains(iconsSrc, "uk.inputs().SearchSelect(") {
+		t.Errorf("REG-040 REGRESSION: custom_icons.go must route selects through authentic uk.inputs().SearchSelect")
 	}
 	for _, rel := range [][]string{
 		{"internal", "ui", "mygo", "settings_view.go"},

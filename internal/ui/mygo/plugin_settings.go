@@ -5,7 +5,7 @@ import (
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/uikit"
+
 	"github.com/qiyuanhuakai/deziromenu/internal/appcore"
 	"github.com/qiyuanhuakai/deziromenu/internal/extension"
 	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
@@ -63,9 +63,9 @@ func (l *LauncherUI) openPluginSettings() {
 	l.core.Dispatch(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewSettings})
 }
 
-func (l *LauncherUI) renderSettingsPlugins(c *ui.Context, uk uikit.Kit, loc i18n.Localizer) {
+func (l *LauncherUI) renderSettingsPlugins(c *ui.Context, uk desktopKit, loc i18n.Localizer) {
 	p := c.Theme()
-	uk.SettingsSectionCard(c, loc.T("ext.title"), nil, func() {
+	uk.form().Section(c, loc.T("ext.title"), nil, nil, func() {
 		settingsStack(func() {
 			helperText(p, loc.T("ext.settingsHint"))
 			ui.Row().Style(style.Gap(8), style.Wrap(true), style.Align(style.Center), style.Width(style.Percent(100))).Children(func() {
@@ -75,7 +75,7 @@ func (l *LauncherUI) renderSettingsPlugins(c *ui.Context, uk uikit.Kit, loc i18n
 			})
 		})
 	})
-	uk.SettingsSectionCard(c, loc.T("builtin.title"), nil, func() {
+	uk.form().Section(c, loc.T("builtin.title"), nil, nil, func() {
 		ui.Dynamic(func() {
 			vm := l.vm.Get()
 			if vm == nil {
@@ -85,7 +85,7 @@ func (l *LauncherUI) renderSettingsPlugins(c *ui.Context, uk uikit.Kit, loc i18n
 			settingsStack(func() { v.builtins(vm.Extensions) })
 		})
 	})
-	uk.SettingsSectionCard(c, loc.T("ext.installed"), nil, func() {
+	uk.form().Section(c, loc.T("ext.installed"), nil, nil, func() {
 		ui.Dynamic(func() {
 			vm := l.vm.Get()
 			if vm == nil || vm.Extensions == nil || len(vm.Extensions.Items) == 0 {
@@ -98,7 +98,7 @@ func (l *LauncherUI) renderSettingsPlugins(c *ui.Context, uk uikit.Kit, loc i18n
 					state = loc.T("ext.enabled")
 				}
 				l.settingsField(c, uk).Children(func() {
-					uk.SettingsFieldLabel(c, pluginDisplayName(i, loc), "", i.Manifest.Version+" · "+state)
+					uk.form().FieldLabel(c, pluginDisplayName(i, loc), "", i.Manifest.Version+" · "+state)
 					secondary(c, loc.T("builtin.manage"), vm.ExtensionBusy).Key("installed-" + i.Manifest.ID).OnClick(func() { l.extensionOp(nil, appcore.ExtensionAction{Op: "manage", ID: i.Manifest.ID}) })
 				})
 			}

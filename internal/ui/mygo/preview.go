@@ -10,7 +10,6 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/controls"
-	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/uikit"
 	"github.com/qiyuanhuakai/deziromenu/internal/appcore"
 	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
 	"github.com/qiyuanhuakai/deziromenu/internal/library"
@@ -19,7 +18,7 @@ import (
 
 // Keep one modal and one focus owner as the selection changes. Only the
 // viewer's content (including its bitmap, zoom and scroll state) is replaced.
-func (l *LauncherUI) previewViewer(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer) {
+func (l *LauncherUI) previewViewer(c *ui.Context, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer) {
 	ui.Show(func() bool { return l.previewSig.Get() != nil }, func() {
 		open := ui.NewSignal(true)
 		closeViewer := func() { l.core.Dispatch(appcore.Action{Type: appcore.ActionPreview}) }
@@ -57,7 +56,7 @@ func (l *LauncherUI) previewViewer(c *ui.Context, uk uikit.Kit, mat MaterialSpec
 					if v == nil {
 						return
 					}
-					l.drawPreview(c, uk, mat, sem, loc, v, closeViewer, &documentScroll)
+					l.drawPreview(c, mat, sem, loc, v, closeViewer, &documentScroll)
 				})
 			})
 		})
@@ -86,7 +85,7 @@ func (l *LauncherUI) openPreviewItem(v *appcore.PreviewPanel) {
 	}
 }
 
-func (l *LauncherUI) drawPreview(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, v *appcore.PreviewPanel, closeViewer func(), documentScroll **previewScroller) {
+func (l *LauncherUI) drawPreview(c *ui.Context, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, v *appcore.PreviewPanel, closeViewer func(), documentScroll **previewScroller) {
 	p := c.Theme()
 	title := v.Item.DisplayName
 	if title == "" && v.Path != "" {
@@ -99,18 +98,18 @@ func (l *LauncherUI) drawPreview(c *ui.Context, uk uikit.Kit, mat MaterialSpec, 
 	if v.Item.Kind == model.ItemKindApp {
 		info = loc.T("action.launch")
 	}
-	bar := uikit.ViewerToolbarOptions{Title: title, Actions: []uikit.ViewerToolbarAction{
+	bar := controls.ViewerToolbarOptions{Title: title, Actions: []controls.ViewerToolbarAction{
 		{Icon: "back", Label: loc.T("prv.previous"), Run: func() { l.stepPreview(v, 0) }},
 		{Icon: "forward", Label: loc.T("prv.next"), Run: func() { l.stepPreview(v, 1) }},
 		{Icon: "open", Label: info, Disabled: v.Item.Offline || v.Item.Unavailable || v.Item.Stale, Run: func() { l.openPreviewItem(v) }},
 		{Icon: "close", Label: loc.T("nav.close"), Run: closeViewer},
 	}}
 	d := v.Data
-	var img uikit.PreviewImage
+	var img controls.ImageViewport
 	mode := previewFormat(v)
 	code := ui.NewSignal(mode == "" || mode == "svg" && len(d.Image) == 0 || (mode == "typst" || mode == "json") && d.Rendered == "")
 	if d != nil && (d.Kind == "image" || mode == "svg" && len(d.Image) > 0) {
-		bar.Zoom = &uikit.ViewerMagnification{Labels: uikit.ImageZoomLabels{In: loc.T("prv.zoomIn"), Out: loc.T("prv.zoomOut"), Actual: loc.T("prv.actual"), Fit: loc.T("prv.fit"), FitLabel: loc.T("prv.fitLabel")}, Change: img.SetZoom, Scale: func() float32 { z, _ := img.Zoom(); return z }, Fit: func() bool { _, fit := img.Zoom(); return fit }}
+		bar.Zoom = img.Magnification(controls.ViewerZoomLabels{In: loc.T("prv.zoomIn"), Out: loc.T("prv.zoomOut"), Actual: loc.T("prv.actual"), Fit: loc.T("prv.fit"), FitLabel: loc.T("prv.fitLabel")})
 	}
 	// Search providers may add results while the viewer is already open.
 	// Refresh just the controls, preserving image zoom and reading position.
@@ -123,7 +122,7 @@ func (l *LauncherUI) drawPreview(c *ui.Context, uk uikit.Kit, mat MaterialSpec, 
 		if mode == "svg" && code.Get() {
 			toolbar.Zoom = nil
 		}
-		uk.ViewerToolbar(c, toolbar).Key("preview-toolbar").Style(style.Shrink(0))
+		mat.kit.ViewerToolbar(c, toolbar).Key("preview-toolbar").Style(style.Shrink(0))
 	})
 	ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(8), style.Shrink(0)).Children(func() {
 		if v.EntryKind != "" {
@@ -157,7 +156,7 @@ func (l *LauncherUI) drawPreview(c *ui.Context, uk uikit.Kit, mat MaterialSpec, 
 				l.renderCompactChip("preview-source", loc.T("prv.source"), source, p, sem, func() { code.Set(true) })
 			})
 		} else if d != nil && d.Modified != 0 {
-			uikit.PreviewMetadataIcon(c, "clock")
+			controls.MetadataIcon("clock")
 			ui.Text(time.Unix(0, d.Modified).Local().Format("2006-01-02 15:04")).Style(style.TextColor(p.TextMuted), style.FontSize(12), style.Shrink(0))
 		}
 		if !v.Native && v.Plugin != "" {
@@ -250,7 +249,7 @@ func (l *LauncherUI) drawPreview(c *ui.Context, uk uikit.Kit, mat MaterialSpec, 
 			}
 		}
 		if source != "" {
-			uikit.PreviewMetadataIcon(c, "source")
+			controls.MetadataIcon("source")
 		}
 		ui.Text(source).Tooltip(source).Style(style.Grow(1), style.MinWidth(0), style.TextColor(p.TextMuted), style.FontSize(12), style.MaxLines(1), style.Ellipsis("…"))
 		ui.Text(func() string {

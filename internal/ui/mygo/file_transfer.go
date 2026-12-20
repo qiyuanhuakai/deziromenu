@@ -8,7 +8,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
-	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/uikit"
+	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/controls"
 	"github.com/qiyuanhuakai/deziromenu/internal/appcore"
 	"github.com/qiyuanhuakai/deziromenu/internal/desktop"
 	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
@@ -19,19 +19,19 @@ func fileResult(k model.SearchItemKind) bool {
 	return k == model.ItemKindFile || k == model.ItemKindFolder || k == model.ItemKindContentHit
 }
 func (l *LauncherUI) FileDragActive() bool { return l.fileDrag.Load() }
-func (l *LauncherUI) fileActions(loc i18n.Localizer, id string) []uikit.MenuAction {
-	actions := []uikit.MenuAction{}
+func (l *LauncherUI) fileActions(loc i18n.Localizer, id string) []controls.ContextAction {
+	actions := []controls.ContextAction{}
 	for _, a := range []struct {
 		key  string
 		kind model.ActionKind
 	}{{"files.copy", model.ActionCopyFiles}, {"files.path", model.ActionCopyPath}, {"files.open", model.ActionOpen}} {
-		actions = append(actions, uikit.MenuAction{Label: loc.T(a.key), Run: func() {
+		actions = append(actions, controls.ContextAction{Label: loc.T(a.key), Run: func() {
 			l.core.Dispatch(appcore.Action{Type: appcore.ActionFileTransfer, ResultID: id, ItemAction: a.kind})
 		}})
 	}
 	return actions
 }
-func (l *LauncherUI) selectionToolbar(c *ui.Context, uk uikit.Kit, vm *appcore.ViewModel, loc i18n.Localizer) {
+func (l *LauncherUI) selectionToolbar(c *ui.Context, uk desktopKit, vm *appcore.ViewModel, loc i18n.Localizer) {
 	if !vm.FileSelectMode {
 		return
 	}

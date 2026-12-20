@@ -380,7 +380,6 @@ func New(opts CoreOptions) (*Core, error) {
 	}
 	activeLocale := i18n.ResolveLocale(cfg.Appearance.Language, i18n.DetectSystemLocale())
 	resolvedTheme := resolveColorScheme(cfg.Appearance.ColorScheme, opts.Desktop.SystemTheme(context.Background()))
-	resolvedMaterial := resolveThemeMaterial(cfg.Appearance.Material, &deskCap)
 
 	c.vm = ViewModel{
 		Revision:               1,
@@ -395,7 +394,7 @@ func New(opts CoreOptions) (*Core, error) {
 		AppsExpanded:           true, // v0.1.3: show all matching apps directly without 5-item cap
 		Config:                 cfg,
 		Material:               cfg.Appearance.Material,
-		ResolvedMaterial:       resolvedMaterial,
+		ResolvedMaterial:       cfg.Appearance.Material,
 		Opacity:                cfg.Appearance.Opacity,
 		LaunchpadIconSize:      cfg.Appearance.LaunchpadIconSize,
 		LaunchpadLabelMaxChars: cfg.Appearance.LaunchpadLabelMaxChars,
@@ -1910,7 +1909,6 @@ func (c *Core) handleInternalEventLocked(ev internalEvent) bool {
 		if ev.desktopCap != nil {
 			cp := *ev.desktopCap
 			c.vm.Capabilities.Desktop = &cp
-			c.vm.ResolvedMaterial = resolveThemeMaterial(c.config.Appearance.Material, &cp)
 		}
 		return true
 
@@ -2120,19 +2118,6 @@ func (c *Core) refreshCatalogViewsAndQueryLocked() {
 	if !c.vm.CommandMode && !c.vm.IsEmptyInput && (c.vm.Scope == model.ScopeAll || c.vm.Scope == model.ScopeApps) {
 		c.runLocalAppSearchLocked()
 		c.rebuildFlatResultsLocked()
-	}
-}
-
-func resolveThemeMaterial(mat model.ThemeMaterial, deskCap *model.DesktopCapabilities) model.ThemeMaterial {
-	switch mat {
-	case model.MaterialFlat, model.MaterialLiquidGlass, model.MaterialMica, model.MaterialAcrylic:
-		return mat
-	default:
-		// MaterialSystem (or empty): follow OS native desktop aesthetic — Mica on Windows 11, Flat on Linux/other.
-		if deskCap != nil && deskCap.SessionType == model.SessionWindows {
-			return model.MaterialMica
-		}
-		return model.MaterialFlat
 	}
 }
 

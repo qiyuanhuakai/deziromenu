@@ -5,7 +5,7 @@ import (
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/uikit"
+
 	"github.com/qiyuanhuakai/deziromenu/internal/appcore"
 	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
@@ -23,8 +23,8 @@ func surfaceSwitchRoles() (ui.AccessRole, ui.AccessRole) {
 
 // renderDezirclipTopBar renders the sleek custom frameless top bar (v0.1.3):
 // App Icon + unified Search|Launchpad tabs (or Back + title) + DragWindow() spacer +
-// authentic deziro-ui uikit.IconButton controls: Pin/Unpin, Settings, Close (NO Minimize button!).
-func (l *LauncherUI) renderDezirclipTopBar(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
+// authentic deziro-ui IconButton controls: Pin/Unpin, Settings, Close (NO Minimize button!).
+func (l *LauncherUI) renderDezirclipTopBar(c *ui.Context, uk desktopKit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
 	palette := c.Theme()
 
 	ui.Row().Key("dezirclip-topbar").
@@ -108,7 +108,7 @@ func (l *LauncherUI) renderDezirclipTopBar(c *ui.Context, uk uikit.Kit, mat Mate
 			})
 		} else {
 			if vm.ActiveView != appcore.ViewOnboarding {
-				uk.IconButton(c, "back", loc.T("nav.back"), false, false).Key("topbar-back").OnClick(func() {
+				uk.toolbar().IconButton(c, svgBack, loc.T("nav.back"), false, false).Key("topbar-back").OnClick(func() {
 					l.core.Dispatch(appcore.Action{Type: appcore.ActionViewBack})
 				})
 			}
@@ -146,18 +146,18 @@ func (l *LauncherUI) renderDezirclipTopBar(c *ui.Context, uk uikit.Kit, mat Mate
 		// Right cluster: Pin/Unpin window + Settings + Close/Hide (NO Minimize, NO Light/Dark toggle, NO Diagnostics!)
 		ui.Row().Key("topbar-actions").Style(style.Align(style.Center), style.Gap(4), style.Shrink(0)).Children(func() {
 			// Window Pin / Unpin (stays Always-On-Top & disables click-outside hide while pinned!)
-			pinIcon := "pin"
+			pinIcon := svgPin
 			pinLabel := loc.T("window.pin")
 			if vm.WindowPinned {
-				pinIcon = "unpin"
+				pinIcon = svgUnpin
 				pinLabel = loc.T("window.unpin")
 			}
-			uk.IconButton(c, pinIcon, pinLabel, vm.WindowPinned, false).Key("topbar-pin").OnClick(func() {
+			uk.toolbar().IconButton(c, pinIcon, pinLabel, vm.WindowPinned, false).Key("topbar-pin").OnClick(func() {
 				l.core.Dispatch(appcore.Action{Type: appcore.ActionToggleWindowPin})
 			})
 
-			// Settings Icon Button (authentic deziro-ui uikit.IconButton)
-			uk.IconButton(c, "settings", loc.T("nav.settings"), vm.ActiveView == appcore.ViewSettings, false).Key("topbar-settings").OnClick(func() {
+			// Settings Icon Button (authentic deziro-ui IconButton)
+			uk.toolbar().IconButton(c, svgSettings, loc.T("nav.settings"), vm.ActiveView == appcore.ViewSettings, false).Key("topbar-settings").OnClick(func() {
 				if vm.ActiveView == appcore.ViewSettings {
 					l.core.Dispatch(appcore.Action{Type: appcore.ActionViewBack})
 				} else {
@@ -175,7 +175,7 @@ func (l *LauncherUI) renderDezirclipTopBar(c *ui.Context, uk uikit.Kit, mat Mate
 			)
 
 			// Close / Hide Panel Window Button (hides to tray — NEVER quits app!)
-			uk.IconButton(c, "hide", loc.T("window.close"), false, false).Key("topbar-close").OnClick(func() {
+			uk.toolbar().IconButton(c, svgClose, loc.T("window.close"), false, false).Key("topbar-close").OnClick(func() {
 				if l.hooks.OnHidePanel != nil {
 					l.hooks.OnHidePanel()
 				}

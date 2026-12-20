@@ -9,7 +9,6 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/controls"
 	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/patterns"
-	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/uikit"
 	"github.com/qiyuanhuakai/deziromenu/internal/appcore"
 	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
 	"github.com/qiyuanhuakai/deziromenu/internal/library"
@@ -37,7 +36,7 @@ func favoriteType(e library.Entry) string {
 	return e.Kind
 }
 
-func (l *LauncherUI) renderLibraryPage(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer) {
+func (l *LauncherUI) renderLibraryPage(c *ui.Context, uk desktopKit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer) {
 	p := c.Theme()
 	if l.libraryList == nil {
 		category := ""
@@ -84,9 +83,9 @@ func (l *LauncherUI) renderLibraryPage(c *ui.Context, uk uikit.Kit, mat Material
 	ui.Row().Key("favorites-page").Style(style.Width(style.Percent(100)), style.Height(style.Percent(100)), style.MinHeight(0), style.Overflow(style.Clip)).Children(func() {
 		ui.Dynamic(func() {
 			counts := favoriteCounts(catalog.Get())
-			var sections []uikit.SettingsSection
+			var sections []patterns.FormSection
 			for _, g := range favoriteGroups() {
-				sections = append(sections, uikit.SettingsSection{ID: "favorites-" + g.label, Label: fmt.Sprintf("%s  %d", loc.T(g.label), counts[g.key])})
+				sections = append(sections, patterns.FormSection{ID: "favorites-" + g.label, Label: fmt.Sprintf("%s  %d", loc.T(g.label), counts[g.key])})
 			}
 			settingsRail(c, uk, sem, "favorites-rail", loc.T("lib.title"), func() string {
 				for _, g := range favoriteGroups() {

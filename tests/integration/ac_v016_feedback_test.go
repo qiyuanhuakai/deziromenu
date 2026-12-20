@@ -54,13 +54,13 @@ func verifyDistributionVersion(t *testing.T) {
 	}
 	for file, wants := range map[string][]string{
 		"windows/build-installer.ps1": {"scripts\\version.go", "-H=windowsgui", "NUMERIC_VERSION"},
-		"windows/deziromenu.nsi":      {"VIProductVersion", "NUMERIC_VERSION", "ProductVersion"},
-		"windows/deziromenu.iss":      {"MyAppVersion", "MyNumericVersion"},
+		"windows/deziromenu.nsi":      {"VIProductVersion", "NUMERIC_VERSION", "ProductVersion", "MITNC-1.0"},
+		"windows/deziromenu.iss":      {"MyAppVersion", "MyNumericVersion", "MITNC-1.0"},
 		"linux/build-deb.sh":          {"scripts/version.go", "PKG_VERSION"},
 		"linux/build-rpm.sh":          {"scripts/version.go", "PKG_VERSION"},
-		"linux/deziromenu.spec":       {"%{_version}"},
-		"linux/aur/PKGBUILD":          {"_appver=" + v.Canonical, "pkgver=" + v.Arch()},
-		"linux/aur/.SRCINFO":          {"tags/v" + v.Canonical + ".tar.gz", "pkgver = " + v.Arch()},
+		"linux/deziromenu.spec":       {"%{_version}", "LicenseRef-MITNC-1.0"},
+		"linux/aur/PKGBUILD":          {"_appver=" + v.Canonical, "pkgver=" + v.Arch(), "LicenseRef-MITNC-1.0"},
+		"linux/aur/.SRCINFO":          {"tags/v" + v.Canonical + ".tar.gz", "pkgver = " + v.Arch(), "LicenseRef-MITNC-1.0"},
 		"README.md":                   {"GitHub"},
 	} {
 		src := readRepoSource(t, "packaging", file)

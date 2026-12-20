@@ -55,7 +55,7 @@ func (v extView) access(vm appcore.ViewModel) {
 			})
 			v.row(func() {
 				ui.Text(v.t("mcp.limit")).Style(style.Grow(1), style.MinWidth(0), style.TextColor(v.palette.Text), style.FontSize(v.palette.FontSize))
-				v.uk.TextField(v.c, d.limit, "1–50").Style(style.Width(78))
+				v.uk.inputs().TextField(v.c, d.limit, "1–50").Style(style.Width(78))
 				v.button("save-limit", v.t("modal.save"), func() {
 					n, e := strconv.Atoi(d.limit.Peek())
 					if e != nil || n < 1 || n > 50 {
@@ -72,7 +72,7 @@ func (v extView) access(vm appcore.ViewModel) {
 			}
 		case 1:
 			v.note(v.t("mcp.items"))
-			v.uk.TextField(v.c, d.filter, v.t("sel.filter")).Style(style.Width(style.Percent(100)))
+			v.uk.inputs().TextField(v.c, d.filter, v.t("sel.filter")).Style(style.Width(style.Percent(100)))
 			ui.Dynamic(func() {
 				q := strings.ToLower(strings.TrimSpace(d.filter.Get()))
 				var found []appcore.AccessChoice

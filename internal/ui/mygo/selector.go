@@ -5,8 +5,8 @@ import (
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/controls"
 	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/patterns"
-	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/uikit"
 	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 	"github.com/qiyuanhuakai/deziromenu/internal/selector"
@@ -112,12 +112,11 @@ func (x *Selector) Render() {
 	c := ui.Current()
 	prefs := DefaultAppearancePrefs()
 	prefs.Material = model.MaterialFlat
-	uk, kit, mat := BuildDeziroKit(prefs, x.dark)
-	uk.Apply(c)
-	p := *c.Theme()
-	ApplyMaterialPalette(&p, mat)
-	c.SetTheme(&p)
-	sem := DeriveSemanticColors(mat.Dark, kit.Theme(c))
+	uk, _, mat := BuildDeziroKit(prefs, x.dark)
+	mat = mat.forDisplay(c)
+	mat.apply(c)
+	p := c.Theme()
+	sem := DeriveSemanticColors(mat.Dark, p)
 	c.SetMotion(ui.MotionReduced)
 	ui.Column().Key("select").Role(ui.RoleRegion).Label(x.prompt).Style(
 		style.Width(style.Percent(100)), style.Height(style.Percent(100)), style.Padding(14, 16), style.Gap(9),
@@ -130,14 +129,14 @@ func (x *Selector) Render() {
 				n := len(x.page.Get().indices)
 				ui.Text(fmt.Sprintf("%d / %d", min(x.current.Get()+1, n), n)).Style(style.TextColor(p.TextMuted), style.FontSize(12))
 			})
-			uk.IconButton(c, "hide", x.loc.T("nav.close"), false, false).Key("cancel").OnClick(func() { x.selectIndex(-1) })
+			uk.toolbar().IconButton(c, svgClose, x.loc.T("nav.close"), false, false).Key("cancel").OnClick(func() { x.selectIndex(-1) })
 		})
-		uk.ClipboardSearch(c, uikit.HeaderOptions{Query: x.input, FocusQuery: x.focus, Placeholder: x.loc.T("sel.filter"), OnQueryKey: x.key, OnQueryEdit: func(composing bool) {
+		uk.toolbar().Search(c, x.input, controls.SearchFieldOptions{Label: x.prompt, Focus: x.focus, Placeholder: x.loc.T("sel.filter"), OnKey: x.key, OnEdit: func(composing bool) {
 			x.composing = composing
 			if !composing {
 				x.filter()
 			}
-		}})
+		}}, nil, nil)
 		patterns.VirtualList(&x.list, patterns.VirtualListOptions{
 			Items: func() []any { return x.page.Get().keys },
 			Label: x.prompt, Gap: 2,

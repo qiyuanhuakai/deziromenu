@@ -39,69 +39,50 @@ type dwmMargins struct {
 const (
 	wcaAccentPolicyAttrib         = 19
 	accentDisabled                = 0
+	accentEnableBlurBehind        = 3
 	accentEnableAcrylicBlurBehind = 4
 	dwmwaSystemBackdropType       = 38
 	dwmsbtNone                    = 1
 )
 
-func liquidGlassComposition(dark bool) (dwmMargins, wcaAccentPolicy) {
-	// AccentFlags=2 opts into an additional opaque system tint on recent
-	// Windows builds. The UI controls its own tint above this light blur.
-	gradColor := uint32(0x10FFF8F2)
-	if dark {
-		gradColor = 0x1828150D
-	}
-	policy := wcaAccentPolicy{
-		AccentState:   accentEnableAcrylicBlurBehind,
-		AccentFlags:   0,
-		GradientColor: gradColor,
-	}
-	return dwmMargins{}, policy
+// Windows 11 can acknowledge legacy blur-behind without drawing it.
+// Acrylic requires a nonzero alpha to enable blur. Use the minimum (1/255)
+// with no RGB tint or tint flag, identically in light and dark. Clear
+// glass (0%) always bypasses this policy and disables the effect entirely.
+func liquidGlassComposition() (dwmMargins, wcaAccentPolicy) {
+	return dwmMargins{}, wcaAccentPolicy{AccentState: accentEnableAcrylicBlurBehind, GradientColor: 1 << 24}
 }
 
 // MyGo presents a premultiplied DirectComposition surface. Extending a
 // full sheet of DWM glass behind it can fill the transparent pixels with
 // white (including at 0% opacity). Let WCA do the blur on its own.
-func applyLiquidGlassBackdrop(hwnd uintptr, dark bool) {
-	if hwnd == 0 {
-		return
+func applyLiquidGlassBackdrop(hwnd uintptr) bool {
+	if hwnd == 0 || procSetWindowCompositionAttrib.Find() != nil {
+		return false
 	}
-	// Clear DWM system backdrop first so Windows 11 DWM does NOT override WCA or drop blur on unfocus.
-	none := int32(dwmsbtNone)
-	_, _, _ = procDwmSetWindowAttribute.Call(hwnd, dwmwaSystemBackdropType, uintptr(unsafe.Pointer(&none)), 4)
-
-	m, policy := liquidGlassComposition(dark)
-	_, _, _ = procDwmExtendFrameIntoClient.Call(hwnd, uintptr(unsafe.Pointer(&m)))
-
-	data := windowCompositionAttribData{
-		Attrib: wcaAccentPolicyAttrib,
-		Data:   &policy,
-		Size:   unsafe.Sizeof(policy),
+	frame, policy := liquidGlassComposition()
+	resetDWMBackdrop(hwnd, frame)
+	if setWindowAccent(hwnd, policy) {
+		return true
 	}
-	if procSetWindowCompositionAttrib.Find() != nil {
-		return
-	}
-	if ok, _, _ := procSetWindowCompositionAttrib.Call(hwnd, uintptr(unsafe.Pointer(&data))); ok == 0 {
-		// Older systems can still provide blur without acrylic. If neither
-		// works, preserve the window's alpha rather than paint a solid sheet.
-		policy.AccentState = 3
-		_, _, _ = procSetWindowCompositionAttrib.Call(hwnd, uintptr(unsafe.Pointer(&data)))
-	}
+	return setWindowAccent(hwnd, wcaAccentPolicy{AccentState: accentEnableBlurBehind})
 }
 
-// clearLiquidGlassBackdrop resets WCA accent policy to ACCENT_DISABLED before switching to Mica/Acrylic/Flat.
 func clearLiquidGlassBackdrop(hwnd uintptr) bool {
 	if hwnd == 0 || procSetWindowCompositionAttrib.Find() != nil {
 		return false
 	}
-	// Reset both layers. A zero-alpha canvas cannot undo DWM's blur.
+	resetDWMBackdrop(hwnd, dwmMargins{})
+	return setWindowAccent(hwnd, wcaAccentPolicy{AccentState: accentDisabled})
+}
+
+func resetDWMBackdrop(hwnd uintptr, margins dwmMargins) {
 	none := int32(dwmsbtNone)
-	procDwmSetWindowAttribute.Call(hwnd, dwmwaSystemBackdropType, uintptr(unsafe.Pointer(&none)), 4)
-	var margins dwmMargins
+	procDwmSetWindowAttribute.Call(hwnd, dwmwaSystemBackdropType, uintptr(unsafe.Pointer(&none)), unsafe.Sizeof(none))
 	procDwmExtendFrameIntoClient.Call(hwnd, uintptr(unsafe.Pointer(&margins)))
-	policy := wcaAccentPolicy{
-		AccentState: accentDisabled,
-	}
+}
+
+func setWindowAccent(hwnd uintptr, policy wcaAccentPolicy) bool {
 	data := windowCompositionAttribData{
 		Attrib: wcaAccentPolicyAttrib,
 		Data:   &policy,

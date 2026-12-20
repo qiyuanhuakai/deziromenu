@@ -10,8 +10,7 @@ require (
 	github.com/jezek/xgb v1.1.1
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/mozillazg/go-pinyin v0.21.0
-	github.com/qiyuanhuakai/deziro-ui/packages/ui-native v0.6.3
-	github.com/qiyuanhuakai/deziro-ui/packages/ui-presets v0.6.3
+	github.com/qiyuanhuakai/deziro-ui/packages/ui-native v0.8.1
 	github.com/sigstore/sigstore-go v1.4.1
 	github.com/xo/okage v0.26.2
 	github.com/yuchanns/moelua v0.1.6
@@ -70,7 +69,6 @@ require (
 	github.com/sigstore/rekor-tiles/v2 v2.4.2 // indirect
 	github.com/sigstore/sigstore v1.11.4 // indirect
 	github.com/sigstore/timestamp-authority/v2 v2.2.0 // indirect
-	github.com/tdewolff/parse/v2 v2.25.0 // indirect
 	github.com/theupdateframework/go-tuf/v2 v2.4.2 // indirect
 	github.com/transparency-dev/formats v0.1.1 // indirect
 	github.com/transparency-dev/merkle v0.0.2 // indirect

@@ -17,7 +17,7 @@ func TestSearchFooterFitsOnResize(t *testing.T) {
 		for _, size := range []int{11, 15, 22} {
 			t.Run(fmt.Sprintf("%s/%d", lang, size), func(t *testing.T) {
 				prefs := AppearancePrefs{Material: model.MaterialLiquidGlass, FontSize: size}
-				uk, kit, mat := BuildDeziroKit(prefs, false)
+				_, kit, mat := BuildDeziroKit(prefs, false)
 				loc := i18n.New(lang, "")
 				vm := &appcore.ViewModel{ActionShortcuts: model.DefaultActionShortcuts(), SearchHotkey: model.HotkeyBinding{Trigger: model.HotkeyTriggerCombo, Combo: "Alt+Space"}}
 				vm.ActionShortcuts[model.ShortcutRevealItem] = model.HotkeyBinding{Trigger: model.HotkeyTriggerCombo, Combo: "Alt+R"}
@@ -26,10 +26,7 @@ func TestSearchFooterFitsOnResize(t *testing.T) {
 				l := &LauncherUI{vm: ui.NewSignal(vm), scanStatusSig: ui.NewSignal(sc), contentStatusSig: ui.NewSignal(contentStatusState{})}
 				tt := ui.NewTester(func() {
 					c := ui.Current()
-					uk.Apply(c)
-					pal := *c.Theme()
-					ApplyMaterialPalette(&pal, mat)
-					c.SetTheme(&pal)
+					mat.apply(c)
 					p := kit.Theme(c)
 					ui.Column().Style(style.Width(style.Percent(100)), style.Padding(8, 22), style.Background(p.Surface)).Children(func() {
 						l.renderSearchFooter(c, p, DeriveSemanticColors(mat.Dark, p), mat, loc)
@@ -81,10 +78,7 @@ func TestToastClearsFooterAndPager(t *testing.T) {
 	msg := "The requested operation requires elevation. Please select the application again to continue. (Test GUI.exe)"
 	tt := ui.NewTester(func() {
 		c := ui.Current()
-		uk.Apply(c)
-		pal := *c.Theme()
-		ApplyMaterialPalette(&pal, mat)
-		c.SetTheme(&pal)
+		mat.apply(c)
 		ui.Box().Style(style.Width(style.Percent(100)), style.Height(style.Percent(100)))
 		l.renderToast(c, uk, mat, DeriveSemanticColors(mat.Dark, kit.Theme(c)), toastState{Seq: 1, Severity: "error", Message: msg})
 	}, 900, 590)

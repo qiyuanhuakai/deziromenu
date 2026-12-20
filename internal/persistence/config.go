@@ -32,7 +32,7 @@ type AppearanceConfig struct {
 	Material               model.ThemeMaterial `toml:"material" json:"material"`
 	Language               model.Language      `toml:"language" json:"language"`
 	FontFamily             string              `toml:"font_family" json:"font_family"`                             // "" = follow system
-	Opacity                float64             `toml:"opacity" json:"opacity"`                                     // 0.00..1.00 (default 0.92)
+	Opacity                float64             `toml:"opacity" json:"opacity"`                                     // 0.00..1.00 (default 0.65)
 	LaunchpadIconSize      int                 `toml:"launchpad_icon_size" json:"launchpad_icon_size"`             // 28..64 (default 40)
 	LaunchpadLabelMaxChars int                 `toml:"launchpad_label_max_chars" json:"launchpad_label_max_chars"` // 6..28 (default 12)
 	Density                string              `toml:"density" json:"density"`                                     // "comfortable", "compact"
@@ -109,10 +109,10 @@ func DefaultConfig() Config {
 		Appearance: AppearanceConfig{
 			Theme:                  string(model.ColorSchemeSystem),
 			ColorScheme:            model.ColorSchemeSystem,
-			Material:               model.MaterialSystem,
+			Material:               model.MaterialFlat,
 			Language:               model.LangSystem,
 			FontFamily:             "",
-			Opacity:                0.92,
+			Opacity:                model.DefaultGlassOpacity,
 			LaunchpadIconSize:      40,
 			LaunchpadLabelMaxChars: 12,
 			Density:                "comfortable",
@@ -164,9 +164,7 @@ func (c *Config) Validate() error {
 	}
 	c.Appearance.Theme = string(c.Appearance.ColorScheme)
 
-	if c.Appearance.Material == "" {
-		c.Appearance.Material = model.MaterialSystem
-	}
+	c.Appearance.Material = c.Appearance.Material.Migrate()
 	if !c.Appearance.Material.IsValid() {
 		return fmt.Errorf("invalid appearance.material %q", c.Appearance.Material)
 	}
@@ -178,7 +176,7 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("invalid appearance.language %q", c.Appearance.Language)
 	}
 	if math.IsNaN(c.Appearance.Opacity) || math.IsInf(c.Appearance.Opacity, 0) {
-		c.Appearance.Opacity = 0.92
+		c.Appearance.Opacity = model.DefaultGlassOpacity
 	}
 	if c.Appearance.Opacity < 0.00 {
 		c.Appearance.Opacity = 0.00

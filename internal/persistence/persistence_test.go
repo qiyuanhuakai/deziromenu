@@ -117,10 +117,10 @@ func TestConfigLoadSaveMigrationAndDowngradeProtection(t *testing.T) {
 		cfg.Startup.FloatingHotkey.Combo != "Ctrl+Alt+Space" || cfg.Startup.DisableFloatingHotkey ||
 		cfg.Startup.LaunchpadHotkey.Trigger != model.HotkeyTriggerDoubleTap ||
 		cfg.Startup.LaunchpadHotkey.Key != "Alt" ||
-		cfg.Appearance.Material != model.MaterialSystem ||
+		cfg.Appearance.Material != model.MaterialFlat ||
 		cfg.Appearance.ColorScheme != model.ColorSchemeSystem ||
 		cfg.Appearance.Language != model.LangSystem ||
-		cfg.Appearance.Opacity != 0.92 ||
+		cfg.Appearance.Opacity != model.DefaultGlassOpacity ||
 		cfg.Appearance.LaunchpadIconSize != 40 ||
 		cfg.Appearance.LaunchpadLabelMaxChars != 12 ||
 		cfg.Appearance.FontFamily != "" ||
@@ -134,7 +134,7 @@ func TestConfigLoadSaveMigrationAndDowngradeProtection(t *testing.T) {
 
 	// Save and reload (including full 0% opacity + v0.1.4 font_family/label_max_chars/taskbar_resident)
 	cfg.Appearance.ColorScheme = model.ColorSchemeDark
-	cfg.Appearance.Material = model.MaterialMica
+	cfg.Appearance.Material = model.MaterialLiquidGlass
 	cfg.Appearance.Language = model.LangEo
 	cfg.Appearance.Opacity = 0.0
 	cfg.Appearance.FontFamily = "Microsoft YaHei UI"
@@ -152,7 +152,7 @@ func TestConfigLoadSaveMigrationAndDowngradeProtection(t *testing.T) {
 	reloaded, err := persistence.LoadConfig(cfgPath)
 	if err != nil || reloaded.Appearance.ColorScheme != model.ColorSchemeDark ||
 		reloaded.Appearance.Theme != "dark" ||
-		reloaded.Appearance.Material != model.MaterialMica ||
+		reloaded.Appearance.Material != model.MaterialLiquidGlass ||
 		reloaded.Appearance.Language != model.LangEo ||
 		reloaded.Appearance.Opacity != 0.0 ||
 		reloaded.Appearance.FontFamily != "Microsoft YaHei UI" ||
@@ -468,5 +468,53 @@ func TestPortableIPCProfilesStayIsolated(t *testing.T) {
 	local, e := persistence.ResolvePaths(persistence.PathOptions{PortableDir: "profile"})
 	if e != nil || !filepath.IsAbs(local.StateDir) {
 		t.Fatal("relative portable state")
+	}
+}
+
+func TestLegacyMaterialsSurviveConfigRoundTrip(t *testing.T) {
+	for old, want := range map[string]model.ThemeMaterial{
+		"": model.MaterialFlat, "system": model.MaterialFlat, "mica": model.MaterialFlat,
+		"flat": model.MaterialFlat, "macos": model.MaterialFlat,
+		"acrylic": model.MaterialLiquidGlass, "liquid_glass": model.MaterialLiquidGlass,
+		"liquid-glass": model.MaterialLiquidGlass,
+	} {
+		t.Run(old, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.toml")
+			raw := fmt.Sprintf(`schema_version = %d
+[appearance]
+material = %q
+opacity = 0.0
+color_scheme = "dark"
+density = "compact"
+font_family = "Example CJK"
+font_size = 17
+`, model.ConfigSchemaVersion, old)
+			if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for i := 0; i < 2; i++ {
+				cfg, err := persistence.LoadConfig(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				a := cfg.Appearance
+				if a.Material != want || a.Opacity != 0 || a.ColorScheme != model.ColorSchemeDark ||
+					a.Density != "compact" || a.FontFamily != "Example CJK" || a.FontSize != 17 {
+					t.Fatalf("load %d of %q changed appearance: %+v", i, old, a)
+				}
+				if err := persistence.SaveConfig(path, cfg); err != nil {
+					t.Fatal(err)
+				}
+				out, err := os.ReadFile(path)
+				if err != nil || !strings.Contains(string(out), fmt.Sprintf("material = %q", want)) {
+					t.Fatalf("noncanonical material after saving %q: %v", old, err)
+				}
+			}
+		})
+	}
+	cfg := persistence.DefaultConfig()
+	cfg.Appearance.Material = "other"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("unknown theme should fail validation")
 	}
 }

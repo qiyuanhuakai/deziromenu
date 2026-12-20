@@ -34,7 +34,7 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "ProductName" "DeziroMenu"
 VIAddVersionKey "FileDescription" "DeziroMenu Setup"
 VIAddVersionKey "FileVersion" "${NUMERIC_VERSION}"
-VIAddVersionKey "LegalCopyright" "DeziroMenu contributors"
+VIAddVersionKey "LegalCopyright" "Copyright (c) 2026 DeziroMenu Contributors (MITNC-1.0)"
 
 Icon "${ICON_PATH}"
 UninstallIcon "${ICON_PATH}"

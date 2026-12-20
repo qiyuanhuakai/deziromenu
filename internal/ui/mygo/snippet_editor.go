@@ -8,24 +8,24 @@ import (
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/uikit"
+
 	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
 	"github.com/qiyuanhuakai/deziromenu/internal/library"
 )
 
-func (l *LauncherUI) snippetEditor(c *ui.Context, uk uikit.Kit, loc i18n.Localizer, t *templateDraft) {
+func (l *LauncherUI) snippetEditor(c *ui.Context, uk desktopKit, loc i18n.Localizer, t *templateDraft) {
 	p := ui.Untrack(c.Theme)
 	sem := DeriveSemanticColors(p.Dark, p)
 	code := ui.NewMemo(func() bool { return library.NumberedSnippet(t.body.Get()) })
 	canStartCode := ui.NewMemo(func() bool { return !strings.Contains(t.body.Get(), "{") && strings.TrimSpace(t.args.Get()) == "" })
 	ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(6)).Children(func() {
-		uk.SettingsLabel(c, loc.T("tpl.body")).Style(style.Grow(1), style.FontSize(p.FontSize))
+		uk.form().Label(c, loc.T("tpl.body")).Style(style.Grow(1), style.FontSize(p.FontSize))
 		ui.Dynamic(func() {
 			on := t.preview.Get()
 			l.renderCompactChip("snippet-preview", loc.T("tpl.samplePreview"), on, p, sem, func() { t.preview.Set(!on) })
 		})
 	})
-	editor := uk.TextArea(c, t.body, loc.T("tpl.body"))
+	editor := uk.inputs().TextArea(c, t.body, loc.T("tpl.body"))
 	editor.Placeholder("{date}  {arg:name}  {clipboard}").Key("snippet-body").Style(style.Width(style.Percent(100)), style.FontSize(p.FontSize), style.Height(110))
 	ui.Row().Key("snippet-tools").Role(ui.RoleToolbar).Label(loc.T("tpl.snipTools")).Style(style.Width(style.Percent(100)), style.Gap(5), style.Align(style.Center), style.Wrap(true)).Children(func() {
 		ui.Text(loc.T("tpl.insert")).Style(style.TextColor(p.TextMuted), style.FontSize(12))
@@ -115,7 +115,7 @@ func (l *LauncherUI) snippetEditor(c *ui.Context, uk uikit.Kit, loc i18n.Localiz
 				helperText(p, loc.T("tpl.failArgs"))
 				return
 			}
-			uk.TextArea(c, ui.NewSignal(text), loc.T("tpl.samplePreview")).ReadOnly(true).Style(style.Width(style.Percent(100)), style.Height(100), style.FontSize(p.FontSize))
+			uk.inputs().TextArea(c, ui.NewSignal(text), loc.T("tpl.samplePreview")).ReadOnly(true).Style(style.Width(style.Percent(100)), style.Height(100), style.FontSize(p.FontSize))
 		})
 	})
 }

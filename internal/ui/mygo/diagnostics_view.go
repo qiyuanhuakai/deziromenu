@@ -7,14 +7,14 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/controls"
-	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/uikit"
+	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/patterns"
 	"github.com/qiyuanhuakai/deziromenu/internal/appcore"
 	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 )
 
-// renderDiagnosticsView renders the flat, zero-nesting Diagnostics page using authentic uikit sections.
-func (l *LauncherUI) renderDiagnosticsView(c *ui.Context, uk uikit.Kit, kit controls.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
+// renderDiagnosticsView renders the flat, zero-nesting Diagnostics page using authentic native sections.
+func (l *LauncherUI) renderDiagnosticsView(c *ui.Context, uk desktopKit, kit controls.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
 	palette := c.Theme()
 	ver := model.CurrentVersionInfo()
 
@@ -37,9 +37,9 @@ func (l *LauncherUI) renderDiagnosticsView(c *ui.Context, uk uikit.Kit, kit cont
 				})
 
 				if vm.Diagnostics != nil && len(vm.Diagnostics.Processes) > 0 {
-					uk.SettingsSectionCard(c, loc.T("diag.processes"), nil, func() {
+					uk.form().Section(c, loc.T("diag.processes"), nil, nil, func() {
 						tableRow := func(name, ws, private, cpu string, header, last bool) {
-							uk.SettingsField(c, uikit.SettingsFieldOptions{Last: last}).Children(func() {
+							uk.form().Row(c, patterns.FormRowOptions{Last: last}).Children(func() {
 								color := palette.Text
 								if header {
 									color = palette.TextMuted
@@ -63,7 +63,7 @@ func (l *LauncherUI) renderDiagnosticsView(c *ui.Context, uk uikit.Kit, kit cont
 				}
 				if vm.Diagnostics != nil && vm.Diagnostics.Tasks != nil {
 					d := vm.Diagnostics.Tasks
-					uk.SettingsSectionCard(c, loc.T("diag.tasks"), nil, func() {
+					uk.form().Section(c, loc.T("diag.tasks"), nil, nil, func() {
 						show := func(key string, n, pid int) {
 							s := loc.Tf("diag.active", n)
 							if pid > 0 {
@@ -96,14 +96,14 @@ func (l *LauncherUI) renderDiagnosticsView(c *ui.Context, uk uikit.Kit, kit cont
 					})
 				}
 				// Versions & Protocol
-				uk.SettingsSectionCard(c, loc.T("diag.versions"), nil, func() {
+				uk.form().Section(c, loc.T("diag.versions"), nil, nil, func() {
 					l.diagKV(c, uk, loc.T("diag.app"), fmt.Sprintf("%s %s (%s)", ver.AppName, ver.AppVersion, ver.AppID), false)
 					l.diagKV(c, uk, loc.T("diag.protocol"), fmt.Sprintf("v%d / v%d", ver.ProtocolVersion, ver.ConfigSchemaVersion), false)
 					l.diagKV(c, uk, loc.T("diag.backend"), fmt.Sprintf("%s/%s · %s", ver.Platform, ver.Arch, ver.BackendLabel()), true)
 				})
 
 				// Platform Capabilities & NTFS Helper
-				uk.SettingsSectionCard(c, loc.T("diag.capabilities"), nil, func() {
+				uk.form().Section(c, loc.T("diag.capabilities"), nil, nil, func() {
 					if dc := vm.Capabilities.Desktop; dc != nil {
 						l.diagKV(c, uk, loc.T("diag.session"), fmt.Sprintf("%s / %s", dc.SessionType, dc.WindowMode), false)
 						l.diagKV(c, uk, loc.T("settings.hotkey.search"), fmt.Sprintf("%s (%s)", FormatHotkeyBindingLoc(loc, vm.SearchHotkey), HotkeyStateLabelLoc(loc, vm.SearchHotkeyStatus.State)), false)
@@ -118,7 +118,7 @@ func (l *LauncherUI) renderDiagnosticsView(c *ui.Context, uk uikit.Kit, kit cont
 				})
 
 				// Memory & Cache Budgets
-				uk.SettingsSectionCard(c, loc.T("diag.memory"), nil, func() {
+				uk.form().Section(c, loc.T("diag.memory"), nil, nil, func() {
 					gpuB := l.GPUTextureBytes()
 					l.diagKV(c, uk, loc.T("diag.gpu"), FormatBytes(&gpuB), false)
 					l.diagKV(c, uk, loc.T("diag.formats"), strings.Join(defaultContentFormatsForSources(vm.Sources), ", "), true)
@@ -130,9 +130,9 @@ func (l *LauncherUI) renderDiagnosticsView(c *ui.Context, uk uikit.Kit, kit cont
 	_ = mat
 }
 
-func (l *LauncherUI) diagKV(c *ui.Context, uk uikit.Kit, k, v string, last bool) {
+func (l *LauncherUI) diagKV(c *ui.Context, uk desktopKit, k, v string, last bool) {
 	palette := c.Theme()
-	uk.SettingsField(c, uikit.SettingsFieldOptions{Last: last}).Children(func() {
+	uk.form().Row(c, patterns.FormRowOptions{Last: last}).Children(func() {
 		ui.Text(k).Style(style.TextColor(palette.TextMuted), style.FontSize(12), style.Shrink(0))
 		ui.Text(v).Tooltip(v).Style(style.TextColor(palette.Text), style.FontSize(12), style.MaxLines(1), style.Ellipsis("…"), style.MinWidth(0))
 	})

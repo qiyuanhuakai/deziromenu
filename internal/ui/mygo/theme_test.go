@@ -1,15 +1,22 @@
 package mygoui
 
 import (
+	"crypto/sha256"
+	"fmt"
+	"image/color"
+	"image/png"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 )
 
-func TestAllFourCompiledMaterialsLightAndDark(t *testing.T) {
+func TestMITMaterialsLightAndDark(t *testing.T) {
 	if !ResolveDark(ThemeDark, false) {
 		t.Fatalf("ThemeDark should resolve to dark")
 	}
@@ -20,12 +27,7 @@ func TestAllFourCompiledMaterialsLightAndDark(t *testing.T) {
 		t.Fatalf("ThemeFollowSystem should follow systemDark")
 	}
 
-	materials := []model.ThemeMaterial{
-		model.MaterialFlat,
-		model.MaterialLiquidGlass,
-		model.MaterialMica,
-		model.MaterialAcrylic,
-	}
+	materials := model.ValidThemeMaterials()
 	for _, mat := range materials {
 		for _, mode := range []ThemeMode{ThemeLight, ThemeDark} {
 			prefs := AppearancePrefs{
@@ -34,7 +36,6 @@ func TestAllFourCompiledMaterialsLightAndDark(t *testing.T) {
 				Density:        DensityCompact,
 				FontSize:       15,
 				LowPerformance: true,
-				BlurAvailable:  true,
 			}
 			_, spec := BuildMaterialKit(prefs, false)
 			if spec.Dark != (mode == ThemeDark) {
@@ -54,8 +55,8 @@ func TestAllFourCompiledMaterialsLightAndDark(t *testing.T) {
 			}
 		}
 	}
-	if got := len(loadCompiledThemes()); got != 4 {
-		t.Fatalf("expected all 4 compiled deziro-ui themes loaded, got %d", got)
+	if got := len(loadCompiledThemes()); got != len(materials) {
+		t.Fatalf("expected both compiled DeziroUI themes loaded, got %d", got)
 	}
 }
 
@@ -129,7 +130,142 @@ func TestFormatHelpersAndIcons(t *testing.T) {
 }
 
 func TestClearBackdropEndpoints(t *testing.T) {
-	if !ClearBackdrop(model.MaterialLiquidGlass, 0, false) || ClearBackdrop(model.MaterialLiquidGlass, 0.92, false) || ClearBackdrop(model.MaterialAcrylic, 0, false) || !ClearBackdrop(model.MaterialMica, 0.92, true) || ClearBackdrop(model.MaterialFlat, 0, true) {
-		t.Fatal("unexpected native backdrop policy")
+	for _, material := range model.ValidThemeMaterials() {
+		for _, low := range []bool{false, true} {
+			for _, alpha := range []float64{0, .01, .65, .92, .99, 1} {
+				want := material == model.MaterialLiquidGlass && (low || alpha == 0 || alpha == 1)
+				if ClearBackdrop(material, alpha, low) != want {
+					t.Errorf("material %s low=%t opacity=%.2f, want clear=%t", material, low, alpha, want)
+				}
+			}
+		}
+	}
+}
+
+func TestWindowFollowsAccessibilityWithoutChangingGlass(t *testing.T) {
+	for _, mode := range []ThemeMode{ThemeLight, ThemeDark} {
+		_, m := BuildMaterialKit(AppearancePrefs{Material: model.MaterialLiquidGlass, ThemeMode: mode, OpacitySet: true}, false)
+		var current MaterialSpec
+		tt := ui.NewTester(func() {
+			c := ui.Current()
+			ui.Dynamic(func() {
+				current = m.forDisplay(c)
+				current.apply(c)
+				ui.Box().Style(style.Width(80), style.Height(80), style.Background(current.CanvasBgForOpacity(0)))
+			})
+		}, 80, 80)
+		contrast := style.Hex("#ffffff")
+		if mode == ThemeDark {
+			contrast = style.Hex("#000000")
+		}
+		for _, tc := range []struct {
+			prefs ui.Preferences
+			want  style.Color
+		}{
+			{ui.Preferences{}, style.Transparent},
+			{ui.Preferences{ReduceTransparency: true}, recipeColor(m.kit.DesktopWindow(false).Fill)},
+			{ui.Preferences{HighContrast: true}, contrast},
+			{ui.Preferences{}, style.Transparent},
+		} {
+			tt.SetPreferences(tc.prefs)
+			tt.Frame()
+			if got := current.CanvasBgForOpacity(0); got != tc.want || current.UseGlass != (tc.want.A == 0) {
+				t.Errorf("%s: display %+v got %+v, want %+v", mode, tc.prefs, got, tc.want)
+			}
+		}
+		tt.Close()
+	}
+}
+
+// v0.8.0 is the last MIT distribution of these original files. v0.8.1
+// recognizes the same visual rules independently of licensing metadata.
+func TestBundledRecipesMatchNativeMIT(t *testing.T) {
+	for _, tc := range []struct {
+		mat     model.ThemeMaterial
+		id, sum string
+		raw     []byte
+	}{
+		{model.MaterialFlat, "macos", "aef72e319287c14111bdf9c088d0ec4fec83e0ee08d465b4d1f60f5d10c7730c", flatRecipe},
+		{model.MaterialLiquidGlass, "liquid-glass", "a68143fa70dd0324abcb656ea6aa4c07ec0e6cd2e3d9352b9482fb6917b9055e", glassRecipe},
+	} {
+		if got := fmt.Sprintf("%x", sha256.Sum256(tc.raw)); got != tc.sum {
+			t.Errorf("%s differs from the original MIT recipe: %s", tc.id, got)
+		}
+		for _, mode := range []ThemeMode{ThemeLight, ThemeDark} {
+			kit, _ := BuildMaterialKit(AppearancePrefs{Material: tc.mat, ThemeMode: mode}, false)
+			if id, actualMode := kit.DesktopPreset(); id != tc.id || actualMode != string(mode) {
+				t.Errorf("%s/%s lost native desktop controls, got %q/%q", tc.id, mode, id, actualMode)
+			}
+		}
+	}
+}
+
+func TestNativeThemeLicenseDistributed(t *testing.T) {
+	read := func(path string) string {
+		t.Helper()
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(strings.ReplaceAll(string(b), "\r\n", "\n"))
+	}
+	notice := read(filepath.Join("..", "..", "..", "THIRD_PARTY_NOTICES.md"))
+	nativeLicense := strings.Replace(read(filepath.Join("..", "..", "..", "LICENSE")), "2026 DeziroMenu Contributors", "2026 qiyuanhuakai", 1)
+	if !strings.Contains(notice, nativeLicense) {
+		t.Fatal("distribute the full MITNC-1.0 notice for the native library")
+	}
+	license := read(filepath.Join("themes", "LICENSE"))
+	if !strings.HasPrefix(license, "MIT License") || !strings.Contains(notice, license) {
+		t.Fatal("include the original DeziroUI MIT license in the distributed third-party notices")
+	}
+}
+
+// The desktop runner supplies captures from a clean portable profile.
+// Check the exported frame as well as the recipes. A second root fill,
+// backdrop or bottom strip would slip through a palette-only assertion.
+func TestRenderedWindowOpacity(t *testing.T) {
+	dir := os.Getenv("DEZIROMENU_SMOKE_DIR")
+	if dir == "" {
+		t.Skip("requires native --smoke-capture frames")
+	}
+	for _, tc := range []struct {
+		file     string
+		material model.ThemeMaterial
+		mode     ThemeMode
+		opacity  float64
+	}{
+		{"06-settings-v016-authentic-themed-selects", model.MaterialLiquidGlass, ThemeLight, model.DefaultGlassOpacity},
+		{"06-settings-glass-half", model.MaterialLiquidGlass, ThemeLight, .5},
+		{"06-settings-glass-clear", model.MaterialLiquidGlass, ThemeLight, 0},
+		{"06-settings-glass-dark", model.MaterialLiquidGlass, ThemeDark, 0},
+		{"06-settings-glass-dark-half", model.MaterialLiquidGlass, ThemeDark, .5},
+		{"06-settings-glass-dark-solid", model.MaterialLiquidGlass, ThemeDark, 1},
+		{"09-settings-flatwhite", model.MaterialFlat, ThemeLight, 1},
+		{"09-settings-flatwhite-dark", model.MaterialFlat, ThemeDark, 1},
+	} {
+		t.Run(tc.file, func(t *testing.T) {
+			f, err := os.Open(filepath.Join(dir, tc.file+".png"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			im, err := png.Decode(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			kit, _ := BuildMaterialKit(AppearancePrefs{Material: tc.material, ThemeMode: tc.mode}, false)
+			rgb := kit.DesktopWindow(true).Fill
+			alpha := uint8(tc.opacity*255 + .5)
+			// Converting premultiplied half-opacity pixels back to straight
+			// alpha may lose one level in an RGB channel.
+			closeByte := func(a, b uint8) bool { return max(a, b)-min(a, b) <= 1 }
+			w, h := im.Bounds().Dx(), im.Bounds().Dy()
+			for _, y := range []int{h / 8, h / 2, h - 10} {
+				got := color.NRGBAModel.Convert(im.At(w-5, y)).(color.NRGBA)
+				if got.A != alpha || alpha != 0 && (!closeByte(got.R, rgb[0]) || !closeByte(got.G, rgb[1]) || !closeByte(got.B, rgb[2])) {
+					t.Errorf("window at %d,%d: got %v, expected recipe RGB %v alpha %d", w-5, y, got, rgb[:3], alpha)
+				}
+			}
+		})
 	}
 }

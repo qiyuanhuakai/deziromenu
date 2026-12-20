@@ -94,7 +94,7 @@ func (v extView) guide() {
 }
 
 func (v extView) project() {
-	v.uk.TextField(v.c, ui.NewSignal(v.s.ProjectPath), v.t("guide.created")).ReadOnly(true).Style(style.Width(style.Percent(100)))
+	v.uk.inputs().TextField(v.c, ui.NewSignal(v.s.ProjectPath), v.t("guide.created")).ReadOnly(true).Style(style.Width(style.Percent(100)))
 	v.steps("plugin", 2)
 	v.row(func() {
 		v.primary("project-review", v.t("guide.review"), func() { v.op("inspect") })

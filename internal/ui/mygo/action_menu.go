@@ -1,20 +1,22 @@
 package mygoui
 
 import (
+	"strings"
+
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/uikit"
+	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/controls"
+	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/patterns"
 	"github.com/qiyuanhuakai/deziromenu/internal/appcore"
 	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
-	"strings"
 )
 
 var svgCommand = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="4"/><path d="m6 9 3 3-3 3m6 0h5"/></svg>`)
 
 // Resolve the captured ID on every activation, including keyboard activation.
 // An asynchronous batch must never retarget the action sheet by row number.
-func (l *LauncherUI) actionsForTarget(vm *appcore.ViewModel, loc i18n.Localizer) (model.SearchItem, []uikit.MenuAction) {
+func (l *LauncherUI) actionsForTarget(vm *appcore.ViewModel, loc i18n.Localizer) (model.SearchItem, []controls.ContextAction) {
 	if vm != nil {
 		for _, item := range vm.FlatResults {
 			if item.ResultID == l.actionTarget {
@@ -57,14 +59,14 @@ func (l *LauncherUI) actionKey(k ui.TextKey) bool {
 	}
 	return true
 }
-func (l *LauncherUI) renderActions(c *ui.Context, uk uikit.Kit, loc i18n.Localizer, vm appcore.ViewModel) {
+func (l *LauncherUI) renderActions(c *ui.Context, uk desktopKit, loc i18n.Localizer, vm appcore.ViewModel) {
 	open := l.contextMenuSignal("actions")
 	if !open.Get() {
 		return
 	}
 	item, actions := l.actionsForTarget(&vm, loc)
 	palette := c.Theme()
-	l.editorPanel(c, open, uikit.DialogViewOptions{Title: loc.T("cmd.actions"), CloseLabel: loc.T("nav.close"), Layout: uikit.EditorDialog}, func() {
+	l.editorPanel(c, open, patterns.DialogViewOptions{Title: loc.T("cmd.actions"), CloseLabel: loc.T("nav.close"), Layout: patterns.EditorDialog}, func() {
 		ui.Column().Style(style.Width(style.Percent(100)), style.Gap(6)).Children(func() {
 			if len(actions) == 0 {
 				ui.Text(loc.T("cmd.changed")).Style(style.TextColor(palette.TextMuted))

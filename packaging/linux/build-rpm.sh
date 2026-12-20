@@ -44,8 +44,7 @@ cp "${ROOT_DIR}/packaging/README.md" "${RPMBUILD_TOP}/SOURCES/"
 for sz in 64 128 256 512; do
   cp "${ROOT_DIR}/packaging/icons/hicolor/${sz}x${sz}.png" "${RPMBUILD_TOP}/SOURCES/"
 done
-[[ -f "${ROOT_DIR}/LICENSE" ]] && cp "${ROOT_DIR}/LICENSE" "${RPMBUILD_TOP}/SOURCES/"
-[[ -f "${ROOT_DIR}/THIRD_PARTY_NOTICES.md" ]] && cp "${ROOT_DIR}/THIRD_PARTY_NOTICES.md" "${RPMBUILD_TOP}/SOURCES/"
+cp "${ROOT_DIR}/LICENSE" "${ROOT_DIR}/THIRD_PARTY_NOTICES.md" "${RPMBUILD_TOP}/SOURCES/"
 cp "${ROOT_DIR}/packaging/linux/deziromenu.spec" "${RPMBUILD_TOP}/SPECS/"
 
 rpmbuild -bb \

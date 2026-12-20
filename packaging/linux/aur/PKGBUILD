@@ -1,12 +1,12 @@
 # Maintainer: DeziroMenu Maintainers <maintainers@deziro.io>
 pkgname=deziromenu
-pkgver=0.2.0rc7
-_appver=0.2.0-rc.7
+pkgver=0.2.0rc8
+_appver=0.2.0-rc.8
 pkgrel=1
 pkgdesc='Native cross-platform application launchpad and local file/content search (zero WebView)'
 arch=('x86_64' 'aarch64')
 url='https://github.com/qiyuanhuakai/deziromenu'
-license=('MIT')
+license=('LicenseRef-MITNC-1.0')
 depends=('gtk4' 'glibc' 'libxi' 'libx11')
 makedepends=('go>=1.27' 'pkgconf')
 optdepends=(

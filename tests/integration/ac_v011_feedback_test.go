@@ -21,7 +21,7 @@ import (
 
 // TestV011_FollowSystemDefaultsAndOSLocale verifies v0.1.1 user feedback requirements:
 // - AppVersion is "0.1.1"
-// - Material, ColorScheme (Theme), and Language ALL default to "system" (Follow System)
+// - FlatWhite is the default material. ColorScheme and Language follow the system.
 // - Real OS locale detection queries Win32 GetUserDefaultLocaleName on Windows (never falsely defaulting to Esperanto)
 // - Unknown/empty locale strings safely fall back to English (never Esperanto)
 // - All v0.1.1 i18n keys exist across zh-CN, en, and eo.
@@ -31,8 +31,8 @@ func TestV011_FollowSystemDefaultsAndOSLocale(t *testing.T) {
 	}
 
 	cfg := persistence.DefaultConfig()
-	if cfg.Appearance.Material != model.MaterialSystem {
-		t.Errorf("DEFAULT VIOLATION: DefaultConfig().Appearance.Material=%q, want %q", cfg.Appearance.Material, model.MaterialSystem)
+	if cfg.Appearance.Material != model.MaterialFlat {
+		t.Errorf("DEFAULT VIOLATION: DefaultConfig().Appearance.Material=%q, want %q", cfg.Appearance.Material, model.MaterialFlat)
 	}
 	if cfg.Appearance.ColorScheme != model.ColorSchemeSystem {
 		t.Errorf("DEFAULT VIOLATION: DefaultConfig().Appearance.ColorScheme=%q, want %q", cfg.Appearance.ColorScheme, model.ColorSchemeSystem)
@@ -47,10 +47,10 @@ func TestV011_FollowSystemDefaultsAndOSLocale(t *testing.T) {
 		t.Fatalf("DefaultConfig().Validate() failed: %v", err)
 	}
 
-	// Verify MaterialSystem is first in ValidThemeMaterials.
+	// Verify the two MIT materials and display order.
 	mats := model.ValidThemeMaterials()
-	if len(mats) < 5 || mats[0] != model.MaterialSystem {
-		t.Errorf("expected ValidThemeMaterials to start with %q, got %v", model.MaterialSystem, mats)
+	if len(mats) != 2 || mats[0] != model.MaterialFlat || mats[1] != model.MaterialLiquidGlass {
+		t.Errorf("expected ValidThemeMaterials to start with %q, got %v", model.MaterialFlat, mats)
 	}
 
 	// Verify unknown/C/POSIX locale strings fall back safely to English, NEVER Esperanto.
@@ -80,8 +80,10 @@ func TestV011_FollowSystemDefaultsAndOSLocale(t *testing.T) {
 
 	// Verify all v0.1.1 i18n keys are populated across zh-CN, en, eo.
 	v011Keys := []string{
-		"settings.material.system",
-		"settings.material.system.desc",
+		"settings.material.flat",
+		"settings.material.liquid_glass",
+		"settings.material.flat.desc",
+		"settings.material.liquid_glass.desc",
 		"window.minimize",
 		"window.close",
 		"window.theme_toggle",
@@ -186,8 +188,8 @@ func TestV011_WindowsGUISubsystemNoConsole(t *testing.T) {
 
 // TestV011_UIOverhaulContracts verifies structural UI guarantees:
 // - Launchpad has ZERO vertical ScrollView (fixed non-scrolling 6x4 paged viewport grid)
-// - Settings uses authentic deziro-ui uikit controls (SettingsRail, Select, SettingsToggleField, HotkeyBindingWithOptions, Slider, Checkbox)
-// - Search & Launchpad wire authentic uikit.AttachContextMenu right-click menus
+// - Settings uses authentic deziro-ui native controls
+// - Search & Launchpad wire authentic controls.Kit.AttachContextMenu right-click menus
 // - Custom frameless dezirclip-style top bar uses TitleBarHidden + HideWindowButtons + DragWindow.
 func TestV011_UIOverhaulContracts(t *testing.T) {
 	root := repoRoot(t)
@@ -205,7 +207,7 @@ func TestV011_UIOverhaulContracts(t *testing.T) {
 		t.Errorf("LAUNCHPAD VIOLATION: launchpad_view.go grid contains ui.ScrollView() (must be non-scrolling paged viewport!)")
 	}
 	if !strings.Contains(lpSrc, "uk.AttachContextMenu(") {
-		t.Errorf("CONTEXT MENU VIOLATION: launchpad_view.go missing uikit.AttachContextMenu on tiles")
+		t.Errorf("CONTEXT MENU VIOLATION: launchpad_view.go missing controls.Kit.AttachContextMenu on tiles")
 	}
 
 	searchBytes, err := os.ReadFile(filepath.Join(root, "internal", "ui", "mygo", "search_view.go"))
@@ -213,7 +215,7 @@ func TestV011_UIOverhaulContracts(t *testing.T) {
 		t.Fatalf("read search_view.go: %v", err)
 	}
 	if !strings.Contains(string(searchBytes), "uk.AttachContextMenu(") {
-		t.Errorf("CONTEXT MENU VIOLATION: search_view.go missing uikit.AttachContextMenu on result rows")
+		t.Errorf("CONTEXT MENU VIOLATION: search_view.go missing controls.Kit.AttachContextMenu on result rows")
 	}
 
 	settingsBytes, err := os.ReadFile(filepath.Join(root, "internal", "ui", "mygo", "settings_view.go"))
@@ -222,20 +224,20 @@ func TestV011_UIOverhaulContracts(t *testing.T) {
 	}
 	settingsSrc := string(settingsBytes)
 	for _, token := range []string{
-		"uk.SettingsRail(",
-		"uk.SettingsToggleField(",
-		"uk.Slider(",
-		"uk.HotkeyBindingWithOptions(",
+		"uk.form().Rail(",
+		"uk.form().ToggleField(",
+		"uk.inputs().Slider(",
+		"uk.form().Shortcuts(runtime.GOOS).Binding(",
 	} {
 		if !strings.Contains(settingsSrc, token) {
-			t.Errorf("UIKIT CONTROLS VIOLATION: settings_view.go missing authentic control %s", token)
+			t.Errorf("NATIVE CONTROLS VIOLATION: settings_view.go missing authentic control %s", token)
 		}
 	}
-	if !strings.Contains(settingsSrc, "uk.Select(") && !strings.Contains(settingsSrc, "renderNoWrapSelect(") && !strings.Contains(settingsSrc, "renderThemedSelect(") && !strings.Contains(settingsSrc, "uk.SearchSelect(") {
-		t.Errorf("UIKIT CONTROLS VIOLATION: settings_view.go missing authentic select control (uk.Select / uk.SearchSelect / renderThemedSelect)")
+	if !strings.Contains(settingsSrc, "uk.inputs().Select(") && !strings.Contains(settingsSrc, "renderNoWrapSelect(") && !strings.Contains(settingsSrc, "renderThemedSelect(") && !strings.Contains(settingsSrc, "uk.inputs().SearchSelect(") {
+		t.Errorf("NATIVE CONTROLS VIOLATION: settings_view.go missing authentic select control (uk.inputs().Select / uk.inputs().SearchSelect / renderThemedSelect)")
 	}
-	if !strings.Contains(settingsSrc, "uk.Checkbox(") && !strings.Contains(settingsSrc, "renderThemedCheckbox(") {
-		t.Errorf("UIKIT CONTROLS VIOLATION: settings_view.go missing themed checkbox control")
+	if !strings.Contains(settingsSrc, "uk.inputs().Checkbox(") && !strings.Contains(settingsSrc, "renderThemedCheckbox(") {
+		t.Errorf("NATIVE CONTROLS VIOLATION: settings_view.go missing themed checkbox control")
 	}
 
 	topbarBytes, err := os.ReadFile(filepath.Join(root, "internal", "ui", "mygo", "topbar.go"))
@@ -259,7 +261,7 @@ func TestV011_UIOverhaulContracts(t *testing.T) {
 }
 
 // TestV011_AppCoreFollowSystemLocaleCallbackAndO1LaunchpadPaging verifies:
-// - AppCore initializes ActiveLocale from real OS locale (never falsely eo), ResolvedMaterial follows OS (mica on Windows, flat on Linux)
+// - AppCore initializes ActiveLocale from real OS locale (never falsely eo), ResolvedMaterial defaults to FlatWhite
 // - OnLocaleChanged callback triggers dynamically on every language switch (for tray menu re-localization)
 // - Unified tabbed surface switching (Search <-> Launchpad <-> Settings)
 // - Fixed 6x4 (PageSize=24) Launchpad viewport with O(1) instant page switching (<16ms across 800 apps).
@@ -323,9 +325,9 @@ func TestV011_AppCoreFollowSystemLocaleCallbackAndO1LaunchpadPaging(t *testing.T
 	if vm.ActiveLocale == model.LangEo {
 		t.Errorf("APPCORE LOCALE VIOLATION: ActiveLocale falsely resolved to eo")
 	}
-	// stubDesktop reports SessionWindows, so MaterialSystem resolves to MaterialMica deterministically on both Windows and Linux.
-	if vm.ResolvedMaterial != model.MaterialMica {
-		t.Errorf("MATERIAL VIOLATION: ResolvedMaterial=%q (SessionWindows stub), want %q", vm.ResolvedMaterial, model.MaterialMica)
+	// Material selection is independent of the session type.
+	if vm.ResolvedMaterial != model.MaterialFlat {
+		t.Errorf("MATERIAL VIOLATION: ResolvedMaterial=%q (SessionWindows stub), want %q", vm.ResolvedMaterial, model.MaterialFlat)
 	}
 	if vm.Launchpad.PageSize != 24 {
 		t.Errorf("LAUNCHPAD VIOLATION: default PageSize=%d, want 24 (6x4 grid)", vm.Launchpad.PageSize)

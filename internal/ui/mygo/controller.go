@@ -12,8 +12,8 @@ import (
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/controls"
 	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/patterns"
-	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/uikit"
 	"github.com/qiyuanhuakai/deziromenu/internal/appcore"
 	"github.com/qiyuanhuakai/deziromenu/internal/desktop"
 	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
@@ -35,7 +35,6 @@ type HostHooks struct {
 	OnPinChanged             func(bool)
 	OnTaskbarResidentChanged func(bool)
 	OnTaskbarPositionChanged func(string)
-	OnThemeDarkChanged       func(bool)
 	PickDirectory            func(title string) (string, bool)
 	PickFile                 func(title string) (string, bool)
 	SaveFile                 func(title, defaultName string) (string, bool)
@@ -74,7 +73,7 @@ type toastState struct {
 	Message  string
 }
 
-// LauncherUI owns all MyGo reactive UI state and renders DeziroMenu using authentic deziro-ui uikit + presets.
+// LauncherUI owns all MyGo reactive UI state and renders DeziroMenu using DeziroUI native controls and patterns.
 // It ONLY talks to appcore.Core (ViewModel snapshots + Action dispatch) and desktop.DesktopPort.
 type LauncherUI struct {
 	extensionDraft *extensionDraft
@@ -192,7 +191,7 @@ type LauncherUI struct {
 	setLMTrimEngSig       *ui.Signal[bool]
 	setLMSoftRenderSig    *ui.Signal[bool]
 
-	// Shared context menu open signals for Search rows & Launchpad tiles (deziro-ui uikit.AttachContextMenu)
+	// Shared context menu open signals for Search rows & Launchpad tiles (deziro-ui AttachContextMenu)
 	menuSignalsMu sync.Mutex
 	menuSignals   map[string]*ui.Signal[bool]
 
@@ -232,8 +231,6 @@ type LauncherUI struct {
 	lastAppliedPinned          bool
 	lastAppliedTaskbarResident bool
 	lastAppliedTaskbarPosition string
-	lastAppliedDark            bool
-	lastAppliedDarkInit        bool
 	lastIconsReadySeq          uint64
 	overlayMaterial            MaterialSpec
 	lastThemeKey               string
@@ -376,7 +373,7 @@ func NewLauncherUI(core *appcore.Core, hooks HostHooks) *LauncherUI {
 		aliasModalAppID:     ui.NewSignal(""),
 		aliasModalName:      ui.NewSignal(""),
 		aliasModalInput:     ui.NewSignal(""),
-		setMatSig:           ui.NewSignal(string(initial.Material)),
+		setMatSig:           ui.NewSignal(string(ResolveMaterial(initial.Material))),
 		setSchemeSig:        ui.NewSignal(string(initial.ColorScheme)),
 		setLangSig:          ui.NewSignal(string(initial.Language)),
 		setFontFamilySig:    ui.NewSignal(initial.FontFamily),
@@ -464,7 +461,7 @@ func (l *LauncherUI) ResetWindowBinding() {
 	l.menuSignalsMu.Unlock()
 }
 
-// contextMenuSignal returns a stable *ui.Signal[bool] keyed by item/tile ID for uikit.AttachContextMenu.
+// contextMenuSignal returns a stable *ui.Signal[bool] keyed by item/tile ID for AttachContextMenu.
 func (l *LauncherUI) contextMenuSignal(key string) *ui.Signal[bool] {
 	l.menuSignalsMu.Lock()
 	defer l.menuSignalsMu.Unlock()
@@ -761,13 +758,13 @@ func (l *LauncherUI) Content() *ui.Content {
 
 func (l *LauncherUI) computeShellKey(vm appcore.ViewModel, sysDark bool) string {
 	mat := vm.ResolvedMaterial
-	if !mat.IsValid() || mat == model.MaterialSystem {
+	if !mat.IsValid() {
 		mat = ResolveMaterial(vm.Material)
 	}
 	dark := ResolveDark(vm.ColorScheme, sysDark)
 	fontSize := vm.Config.Appearance.FontSize
 	// NOTE: Opacity is intentionally EXCLUDED from shellKey! Opacity repaints live at 60fps via
-	// WithSurfaceOpacityReader + reactive CanvasBgForOpacity with ZERO widget remounts!
+	// desktop.Options.SurfaceOpacity and CanvasBgForOpacity with ZERO widget remounts!
 	// Surface IS included so Search's VirtualList mounts ONCE and NEVER resets scroll on ActionSelectResult!
 	return fmt.Sprintf("%s|%s|%s|%v|%s|%s|%s|%d|%v|%v",
 		vm.ActiveView, vm.Surface, mat, dark, vm.ActiveLocale,
@@ -856,19 +853,18 @@ func (l *LauncherUI) Render() {
 		}
 		loc := i18n.New(vm.ActiveLocale, "")
 
-		// Apply authentic deziro-ui theme tokens + translucent material surface palette (v0.1.5 REG-026)
-		themeKey := fmt.Sprintf("%s:%v:%d:%d:%s", mat.Material, mat.Dark, mat.Tokens.FontSize, mat.Tokens.Gap, prefs.FontFamily)
+		mat = mat.forDisplay(c)
+		display := c.Preferences()
+		themeKey := fmt.Sprintf("%s:%v:%d:%d:%s:%v:%v:%v", mat.Material, mat.Dark, mat.Tokens.FontSize,
+			mat.Tokens.Gap, prefs.FontFamily, prefs.LowPerformance, display.HighContrast, display.ReduceTransparency)
 		if l.lastThemeKey != themeKey {
 			l.lastThemeKey = themeKey
-			uk.Apply(c)
-			pal := *c.Theme()
-			ApplyMaterialPalette(&pal, mat)
-			c.SetTheme(&pal)
+			mat.apply(c)
 		}
-		palette := kit.Theme(c)
+		palette := c.Theme()
 		sem := DeriveSemanticColors(mat.Dark, palette)
 
-		// Single unified window surface with live 0%..100% reactive backdrop alpha + Liquid Glass specular rim!
+		// Keep the native window clear. The recipe provides the only window tint.
 		rootAttrs := []style.Attr{
 			style.Width(style.Percent(100)),
 			style.Height(style.Percent(100)),
@@ -885,13 +881,6 @@ func (l *LauncherUI) Render() {
 			style.Font(mat.FontStack),
 			style.FontSize(float32(mat.Tokens.FontSize)),
 			style.Overflow(style.Clip),
-		}
-		if mat.Material == model.MaterialLiquidGlass && mat.SpecularRim.A > 0 {
-			// Crisp bright optical specular edge highlight distinguishing Liquid Glass from matte Acrylic!
-			rootAttrs = append(rootAttrs,
-				style.BorderWidth(1.5, 1, 1, 1),
-				style.BorderColor(mat.SpecularRim),
-			)
 		}
 		root := ui.Column().Key("deziromenu-root").
 			Role(ui.RoleRegion).
@@ -970,28 +959,24 @@ func (l *LauncherUI) Render() {
 					return
 				}
 				cur := l.vm.Peek()
-				overlay := mat
-				overlay.Opacity = cur.Opacity
-				l.overlayMaterial = overlay
-				l.renderModals(c, uk, overlay, sem, loc, *cur)
+				l.overlayMaterial = mat
+				l.renderModals(c, uk, mat, sem, loc, *cur)
 			})
 			ui.Dynamic(func() {
 				cur := l.vm.Get()
 				if cur == nil || queryID.Get() != "" {
 					return
 				}
-				overlay := mat
-				overlay.Opacity = cur.Opacity
-				l.overlayMaterial = overlay
-				l.renderModals(c, uk, overlay, sem, loc, *cur)
+				l.overlayMaterial = mat
+				l.renderModals(c, uk, mat, sem, loc, *cur)
 				l.renderAliasModal(c, uk, loc)
 				l.renderActions(c, uk, loc, *cur)
 				if cur.Modal == appcore.ModalNone && cur.Surface == model.SurfaceLaunchpad && cur.ActiveView == appcore.ViewLauncher {
-					l.renderFolderOverlay(c, uk, overlay, sem, loc, *cur)
+					l.renderFolderOverlay(c, uk, mat, sem, loc, *cur)
 				}
 			})
 
-			l.previewViewer(c, uk, mat, sem, loc)
+			l.previewViewer(c, mat, sem, loc)
 
 			// 4. Leaf Toast overlay (reads ONLY l.toastSig so toast pop/dismiss NEVER tears down modals/menus!)
 			ui.Dynamic(func() {
@@ -1004,16 +989,12 @@ func (l *LauncherUI) Render() {
 
 func (l *LauncherUI) appearancePrefs(vm appcore.ViewModel) AppearancePrefs {
 	mat := vm.ResolvedMaterial
-	if !mat.IsValid() || mat == model.MaterialSystem {
+	if !mat.IsValid() {
 		mat = ResolveMaterial(vm.Material)
 	}
 	scheme := vm.ColorScheme
 	if scheme == "" {
 		scheme = ParseThemeMode(vm.Config.Appearance.Theme)
-	}
-	blur := false
-	if vm.Capabilities.Desktop != nil {
-		blur = vm.Capabilities.Desktop.BlurAvailable
 	}
 	opacity := vm.Opacity
 	if opacity < 0 {
@@ -1039,7 +1020,6 @@ func (l *LauncherUI) appearancePrefs(vm appcore.ViewModel) AppearancePrefs {
 		OpacitySet:        true,
 		LaunchpadIconSize: iconSz,
 		LowPerformance:    vm.Config.ReduceEffects(),
-		BlurAvailable:     blur,
 	}
 }
 
@@ -1167,7 +1147,7 @@ func (l *LauncherUI) applySnapshotOnUI(snap appcore.ViewModel) {
 
 	// Notify host window when resolved Material changes so native OS Vibrancy updates live
 	effectiveMat := snap.ResolvedMaterial
-	if !effectiveMat.IsValid() || effectiveMat == model.MaterialSystem {
+	if !effectiveMat.IsValid() {
 		effectiveMat = ResolveMaterial(snap.Material)
 	}
 	clearBackdrop := ClearBackdrop(effectiveMat, snap.Opacity, snap.Config.ReduceEffects())
@@ -1266,16 +1246,6 @@ func (l *LauncherUI) applySnapshotOnUI(snap appcore.ViewModel) {
 		}
 	}
 
-	// Notify host when resolved Dark/Light mode changes so Windows Liquid Glass tint updates live (v0.1.6 REG-043)
-	resolvedDark := ResolveDark(snap.ColorScheme, l.systemDark.Peek())
-	if !l.lastAppliedDarkInit || resolvedDark != l.lastAppliedDark {
-		l.lastAppliedDarkInit = true
-		l.lastAppliedDark = resolvedDark
-		if l.hooks.OnThemeDarkChanged != nil {
-			l.hooks.OnThemeDarkChanged(resolvedDark)
-		}
-	}
-
 	// Sync Launchpad non-scrolling PageSize whenever window size, IconSize, OR LabelMaxChars changes (v0.1.6 REG-039)
 	if snap.Surface == model.SurfaceLaunchpad {
 		cols, rows, _, _ := configuredGridDims(l.winWidth.Peek(), l.winHeight.Peek(), snap)
@@ -1369,10 +1339,7 @@ func (l *LauncherUI) syncSettingsSignalsFromVM(vm appcore.ViewModel) {
 		}
 	}
 
-	mat := vm.Material
-	if mat == "" {
-		mat = model.MaterialSystem
-	}
+	mat := ResolveMaterial(vm.Material)
 	scheme := vm.ColorScheme
 	if scheme == "" {
 		scheme = model.ColorSchemeSystem
@@ -2192,19 +2159,19 @@ func (l *LauncherUI) executeSelectedCopy() {
 	})
 }
 
-// buildItemContextActions constructs localized uikit.MenuAction entries for a Search result row right-click menu.
-func (l *LauncherUI) buildItemContextActions(loc i18n.Localizer, item model.SearchItem, isPinned bool) []uikit.MenuAction {
+// buildItemContextActions constructs localized controls.ContextAction entries for a Search result row right-click menu.
+func (l *LauncherUI) buildItemContextActions(loc i18n.Localizer, item model.SearchItem, isPinned bool) []controls.ContextAction {
 	if vm := l.vm.Peek(); vm != nil && slices.Contains(vm.SelectedFiles, item.ResultID) {
 		return l.fileActions(loc, item.ResultID)
 	}
-	var actions []uikit.MenuAction
+	var actions []controls.ContextAction
 	for _, act := range item.AvailableActions {
 		act := act
 		label := ActionLabelLoc(loc, act)
 		if act == model.ActionPin && isPinned {
 			label = loc.T("action.unpin")
 		}
-		actions = append(actions, uikit.MenuAction{
+		actions = append(actions, controls.ContextAction{
 			Label: label,
 			Run: func() {
 				l.dispatchItemAction(item, act, isPinned)
@@ -2214,17 +2181,17 @@ func (l *LauncherUI) buildItemContextActions(loc i18n.Localizer, item model.Sear
 	// A declarative previewer uses the same viewer as Space. Give it
 	// the existing preview slot so installing it never duplicates the row.
 	previewIndex := len(actions)
-	actions = append(actions, uikit.MenuAction{Label: loc.T("shortcut.preview"), Run: func() {
+	actions = append(actions, controls.ContextAction{Label: loc.T("shortcut.preview"), Run: func() {
 		l.core.Dispatch(appcore.Action{Type: appcore.ActionPreview, Enabled: true, ResultID: item.ResultID, ItemAction: model.ActionOpen})
 	}})
 	if item.Kind == model.ItemKindFile || item.Kind == model.ItemKindFolder || item.Kind == model.ItemKindContentHit {
-		actions = append(actions, uikit.MenuAction{Label: loc.T("files.copy"), Run: func() { l.dispatchItemAction(item, model.ActionCopyFiles, false) }})
+		actions = append(actions, controls.ContextAction{Label: loc.T("files.copy"), Run: func() { l.dispatchItemAction(item, model.ActionCopyFiles, false) }})
 		label := loc.T("dir.parent")
 		if item.Kind == model.ItemKindFolder {
 			label = loc.T("dir.inside")
 		}
-		actions = append(actions, uikit.MenuAction{Label: label, Run: func() { l.dispatchItemAction(item, model.ActionSearchInside, false) }})
-		actions = append(actions, uikit.MenuAction{Label: loc.T("folder.jump"), Run: func() {
+		actions = append(actions, controls.ContextAction{Label: label, Run: func() { l.dispatchItemAction(item, model.ActionSearchInside, false) }})
+		actions = append(actions, controls.ContextAction{Label: loc.T("folder.jump"), Run: func() {
 			l.core.Dispatch(appcore.Action{Type: appcore.ActionFolderTools, FolderOp: "jump", ResultID: item.ResultID})
 		}})
 	}
@@ -2235,12 +2202,12 @@ func (l *LauncherUI) buildItemContextActions(loc i18n.Localizer, item model.Sear
 				label = "lib.edit"
 			}
 		}
-		actions = append(actions, uikit.MenuAction{Label: loc.T(label), Run: func() {
+		actions = append(actions, controls.ContextAction{Label: loc.T(label), Run: func() {
 			l.core.Dispatch(appcore.Action{Type: appcore.ActionLibrary, LibraryOp: "favorite", ResultID: item.ResultID})
 		}})
 	}
 	if item.Kind == model.ItemKindApp && item.AppID != "" {
-		actions = append(actions, uikit.MenuAction{
+		actions = append(actions, controls.ContextAction{
 			Label: loc.T("action.set_alias"),
 			Run: func() {
 				l.openAliasModal(item.AppID, item.DisplayName)
@@ -2261,7 +2228,7 @@ func (l *LauncherUI) buildItemContextActions(loc i18n.Localizer, item model.Sear
 			if choice.Preview {
 				label = loc.T("shortcut.preview") + "  ·  " + label
 			}
-			action := uikit.MenuAction{Label: label, Run: func() {
+			action := controls.ContextAction{Label: label, Run: func() {
 				a := appcore.Action{Type: appcore.ActionExtension, ResultID: item.ResultID, Enabled: true, Extension: appcore.ExtensionAction{Op: "context", ID: choice.ID, Revision: choice.Revision, ItemID: item.ResultID}}
 				if choice.Preview {
 					a.Type = appcore.ActionPreview
@@ -2281,11 +2248,11 @@ func (l *LauncherUI) buildItemContextActions(loc i18n.Localizer, item model.Sear
 }
 
 // The checked item records the override. The parent shows the effective origin.
-func (l *LauncherUI) appendOriginMenu(actions []uikit.MenuAction, loc i18n.Localizer, app appcore.AppItemView) []uikit.MenuAction {
+func (l *LauncherUI) appendOriginMenu(actions []controls.ContextAction, loc i18n.Localizer, app appcore.AppItemView) []controls.ContextAction {
 	if app.Entry.Origin != model.AppOriginWindows && app.Entry.Origin != model.AppOriginWSL {
 		return actions
 	}
-	menu := uikit.MenuAction{Label: loc.T("action.origin") + " · " + map[model.AppOrigin]string{model.AppOriginWindows: "Windows", model.AppOriginWSL: "WSL"}[app.Entry.Origin]}
+	menu := controls.ContextAction{Label: loc.T("action.origin") + " · " + map[model.AppOrigin]string{model.AppOriginWindows: "Windows", model.AppOriginWSL: "WSL"}[app.Entry.Origin]}
 	for _, o := range []struct {
 		origin model.AppOrigin
 		name   string
@@ -2295,19 +2262,19 @@ func (l *LauncherUI) appendOriginMenu(actions []uikit.MenuAction, loc i18n.Local
 		if active {
 			label = "✓ " + label
 		}
-		menu.Children = append(menu.Children, uikit.MenuAction{Label: label, Disabled: active, Run: func() {
+		menu.Children = append(menu.Children, controls.ContextAction{Label: label, Disabled: active, Run: func() {
 			l.core.Dispatch(appcore.Action{Type: appcore.ActionSetAppOrigin, AppID: app.Entry.AppID, AppOrigin: o.origin})
 		}})
 	}
 	return append(actions, menu)
 }
 
-func (l *LauncherUI) buildAppTileContextActions(loc i18n.Localizer, app appcore.AppItemView) []uikit.MenuAction {
+func (l *LauncherUI) buildAppTileContextActions(loc i18n.Localizer, app appcore.AppItemView) []controls.ContextAction {
 	pinLabel := loc.T("action.pin")
 	if app.Override.Pinned {
 		pinLabel = loc.T("action.unpin")
 	}
-	actions := []uikit.MenuAction{
+	actions := []controls.ContextAction{
 		{
 			Label: loc.T("action.launch"),
 			Run: func() {
@@ -2353,7 +2320,7 @@ func (l *LauncherUI) buildAppTileContextActions(loc i18n.Localizer, app appcore.
 	}
 	actions = l.appendOriginMenu(actions, loc, app)
 	if app.Entry.SourceKind == model.AppSourceManual {
-		actions = append(actions, uikit.MenuAction{
+		actions = append(actions, controls.ContextAction{
 			Label: loc.T("action.edit_app"),
 			Run: func() {
 				l.core.Dispatch(appcore.Action{
@@ -2366,7 +2333,7 @@ func (l *LauncherUI) buildAppTileContextActions(loc i18n.Localizer, app appcore.
 	}
 	// Compact "移入文件夹 ▸" submenu (v0.1.6 REG-044: NEVER flattens N folders onto the top-level menu!)
 	if snap := l.vm.Peek(); snap != nil {
-		folderChildren := []uikit.MenuAction{
+		folderChildren := []controls.ContextAction{
 			{
 				Label: loc.T("folder.new_from_app"),
 				Run: func() {
@@ -2380,7 +2347,7 @@ func (l *LauncherUI) buildAppTileContextActions(loc i18n.Localizer, app appcore.
 		}
 		for _, fv := range snap.Launchpad.Folders {
 			fv := fv
-			folderChildren = append(folderChildren, uikit.MenuAction{
+			folderChildren = append(folderChildren, controls.ContextAction{
 				Label: fv.Folder.Name,
 				Run: func() {
 					l.core.Dispatch(appcore.Action{
@@ -2391,12 +2358,12 @@ func (l *LauncherUI) buildAppTileContextActions(loc i18n.Localizer, app appcore.
 				},
 			})
 		}
-		actions = append(actions, uikit.MenuAction{
+		actions = append(actions, controls.ContextAction{
 			Label:    loc.T("folder.move_to_submenu"),
 			Children: folderChildren,
 		})
 	}
-	actions = append(actions, uikit.MenuAction{
+	actions = append(actions, controls.ContextAction{
 		Label: loc.T("action.hide_app"),
 		Run: func() {
 			l.core.Dispatch(appcore.Action{
@@ -2411,8 +2378,8 @@ func (l *LauncherUI) buildAppTileContextActions(loc i18n.Localizer, app appcore.
 	return actions
 }
 
-func (l *LauncherUI) removeManualAction(loc i18n.Localizer, id string) uikit.MenuAction {
-	return uikit.MenuAction{Label: loc.T("manual.remove"), Run: func() {
+func (l *LauncherUI) removeManualAction(loc i18n.Localizer, id string) controls.ContextAction {
+	return controls.ContextAction{Label: loc.T("manual.remove"), Run: func() {
 		l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenModal, Modal: appcore.ModalRemoveApp, AppID: id})
 	}}
 }
@@ -2735,7 +2702,7 @@ func indexStatusMapsEqual(a, b map[string]model.IndexStatus) bool {
 	return true
 }
 
-func (l *LauncherUI) renderToast(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, ts toastState) {
+func (l *LauncherUI) renderToast(c *ui.Context, uk desktopKit, mat MaterialSpec, sem SemanticColors, ts toastState) {
 	if ts.Message == "" {
 		return
 	}

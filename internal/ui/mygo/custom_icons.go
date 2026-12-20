@@ -3,7 +3,8 @@ package mygoui
 import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/uikit"
+	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/controls"
+	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/patterns"
 )
 
 // Crisp custom vector SVG icons (24x24 viewBox, 1.85px round stroke) rendered natively via MyGo ui.Icon,
@@ -119,15 +120,13 @@ func renderIconBtn(key string, icon *ui.SVG, label string, size float32, palette
 	return btn
 }
 
-// renderThemedSelect renders an authentic deziro-ui uikit.SearchSelect using the active theme's exact
-// builtin-select-appearance.json recipe (Liquid Glass specular border & translucent fill, Acrylic, Mica, Flat)
-// with guaranteed single-line display, dynamic matching popup width, and bounded ScrollView (v0.1.6 REG-040).
-func renderThemedSelect(c *ui.Context, uk uikit.Kit, selected *ui.Signal[string], label string, options []uikit.SelectOption, width float32, disabled bool) ui.Element {
+// renderThemedSelect uses the current native theme for the field and its searchable popup.
+func renderThemedSelect(c *ui.Context, uk desktopKit, selected *ui.Signal[string], label string, options []patterns.SelectOption, width float32, disabled bool) ui.Element {
 	if width < 150 {
 		width = 220
 	}
 	return ui.Box().Style(style.Width(width), style.Shrink(0)).Children(func() {
-		uk.SearchSelect(c, uikit.SearchSelectOptions{
+		uk.inputs().SearchSelect(c, patterns.SearchSelectOptions{
 			Label:       label,
 			Placeholder: label,
 			Value:       selected,
@@ -140,7 +139,7 @@ func renderThemedSelect(c *ui.Context, uk uikit.Kit, selected *ui.Signal[string]
 // renderAnchoredMoreMenu attaches an accessible ui.MenuBase directly to the clicked "..." trigger button
 // so the dropdown ALWAYS opens anchored right beside the "..." button (clamped inside window bounds!)
 // instead of jumping to (0,0) (v0.1.5 REG-034).
-func renderAnchoredMoreMenu(key, label string, open *ui.Signal[bool], palette *ui.Theme, mat MaterialSpec, actions func() []uikit.MenuAction) ui.Element {
+func renderAnchoredMoreMenu(key, label string, open *ui.Signal[bool], palette *ui.Theme, mat MaterialSpec, actions func() []controls.ContextAction) ui.Element {
 	m := ui.MenuBase(open)
 	m.Trigger.
 		Key(key).
@@ -227,7 +226,7 @@ func renderAnchoredMoreMenu(key, label string, open *ui.Signal[bool], palette *u
 
 // renderThemedCheckbox renders MyGo's native accessible CheckboxBase with guaranteed high-contrast
 // solid accent fill behind a crisp white checkmark in BOTH Light and Dark modes (Fix #1 Image 1:
-// eliminates uikit.Checkbox's FillRange grey-on-white bleed AND eliminates the reactive signal warning!).
+// eliminates Checkbox's FillRange grey-on-white bleed AND eliminates the reactive signal warning!).
 func renderThemedCheckbox(c *ui.Context, checked *ui.Signal[bool], label string) ui.Element {
 	// The parent rebuilds these controls when its theme changes. A dialog body may mount outside a signal binding.
 	palette := ui.Untrack(c.Theme)

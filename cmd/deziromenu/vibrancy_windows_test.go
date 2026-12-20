@@ -11,14 +11,9 @@ import (
 )
 
 func TestLiquidGlassComposition(t *testing.T) {
-	for _, dark := range []bool{false, true} {
-		frame, policy := liquidGlassComposition(dark)
-		if frame != (dwmMargins{}) || policy.AccentFlags != 0 || policy.AccentState != accentEnableAcrylicBlurBehind {
-			t.Fatalf("double backdrop for dark=%t: margins=%+v policy=%+v", dark, frame, policy)
-		}
-		if alpha := policy.GradientColor >> 24; alpha == 0 || alpha > 0x20 {
-			t.Fatalf("invalid acrylic tint for dark=%t: alpha=%d", dark, alpha)
-		}
+	frame, policy := liquidGlassComposition()
+	if frame != (dwmMargins{}) || policy != (wcaAccentPolicy{AccentState: accentEnableAcrylicBlurBehind, GradientColor: 1 << 24}) {
+		t.Fatalf("expected blur without tint or extended frame: margins=%+v policy=%+v", frame, policy)
 	}
 }
 
@@ -35,10 +30,12 @@ func TestClearGlassDisablesNativeBlur(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer user32DLL.NewProc("DestroyWindow").Call(h)
-	for _, dark := range []bool{false, true} {
-		applyLiquidGlassBackdrop(h, dark)
+	for i := range 2 {
+		if !applyLiquidGlassBackdrop(h) {
+			t.Fatalf("Windows rejected native blur on cycle %d", i)
+		}
 		if !clearLiquidGlassBackdrop(h) {
-			t.Fatalf("Windows rejected accent reset for dark=%v", dark)
+			t.Fatalf("Windows rejected accent reset on cycle %d", i)
 		}
 	}
 }

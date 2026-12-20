@@ -23,3 +23,6 @@ PKGBUILD text eol=lf
 # Bundled plugin identity is the digest of the exact bytes embedded on each OS.
 docs/plugin-sdk/examples/**/*.lua text eol=lf
 docs/plugin-sdk/examples/**/*.toml text eol=lf
+
+# Keep vendored MIT recipes byte-identical to the ui-native module.
+internal/ui/mygo/themes/* text eol=lf

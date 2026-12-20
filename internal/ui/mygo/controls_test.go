@@ -69,21 +69,20 @@ func TestLiquidGlassControlsRetainTintAndGeometry(t *testing.T) {
 }
 
 func TestResizableDialogsUseDeziroUIRecipe(t *testing.T) {
-	loadCompiledThemes()
-	for _, mat := range []model.ThemeMaterial{model.MaterialLiquidGlass, model.MaterialAcrylic, model.MaterialMica, model.MaterialFlat} {
+	for _, mat := range model.ValidThemeMaterials() {
 		for _, mode := range []string{"light", "dark"} {
-			if _, err := dialogThemes[mat].Kit(mode); err != nil {
+			if _, err := loadCompiledThemes()[mat].Kit(mode); err != nil {
 				t.Fatalf("missing dialog theme %s/%s: %v", mat, mode, err)
 			}
 			for _, low := range []bool{false, true} {
 				prefs := AppearancePrefs{Material: mat, ThemeMode: model.ColorScheme(mode), FontSize: 16, OpacitySet: true, LowPerformance: low}
-				uk, _, m := BuildDeziroKit(prefs, false)
-				if m.LowPerformance != low || low && (m.UseGlass || m.UseFrostBlur) {
+				_, _, m := BuildDeziroKit(prefs, false)
+				if m.LowPerformance != low || low && m.UseGlass {
 					t.Fatal("low performance dialog")
 				}
 				tt := ui.NewTester(func() {
 					c := ui.Current()
-					uk.Apply(c)
+					m.apply(c)
 					ui.Row().Style(style.Width(400)).Children(func() {
 						for _, rgb := range []string{"#ee2000", "#0020ee"} {
 							ui.Box().Style(style.Background(style.Hex(rgb)), style.Width(200), style.Height(100)).Children(func() {
@@ -188,7 +187,7 @@ func TestConfirmationsUseThemedControls(t *testing.T) {
 					vm := appcore.ViewModel{Modal: tc.modal, EditingApp: &model.AppEntry{SourceKind: model.AppSourceManual, DisplayName: "Example"}}
 					tt := ui.NewTester(func() {
 						c := ui.Current()
-						uk.Apply(c)
+						mat.apply(c)
 						ui.Row().Style(style.Width(700), style.Height(460)).Children(func() {
 							for _, rgb := range []string{"#df2020", "#2020df"} {
 								ui.Box().Style(style.Width(350), style.Height(460), style.Background(style.Hex(rgb)))
@@ -212,6 +211,68 @@ func TestConfirmationsUseThemedControls(t *testing.T) {
 					}
 				})
 			}
+		}
+	}
+}
+
+// Paint both halves of a settings card over saturated colors to catch RGB
+// conversions that silently flatten the native card alpha.
+func TestSettingsPanelsPreserveNativeOpacity(t *testing.T) {
+	for _, mat := range model.ValidThemeMaterials() {
+		for _, mode := range []ThemeMode{ThemeLight, ThemeDark} {
+			t.Run(string(mat)+"/"+string(mode), func(t *testing.T) {
+				pct := ui.NewSignal(0)
+				uk, _, m := BuildDeziroKitWithOpacityReader(AppearancePrefs{
+					Material: mat, ThemeMode: mode, FontSize: 13, OpacitySet: true,
+				}, false, pct.Get)
+				tt := ui.NewTester(func() {
+					c := ui.Current()
+					m.apply(c)
+					ui.Row().Style(style.Width(400)).Children(func() {
+						for _, rgb := range []string{"#ee0000", "#0000ee"} {
+							ui.Column().Style(style.Width(200), style.Background(style.Hex(rgb))).Children(func() {
+								ui.Column().Style(style.Width(200), style.Background(func() style.Color {
+									return m.CanvasBgForOpacity(float64(pct.Get()) / 100)
+								})).Children(func() {
+									uk.form().Section(c, "Test", nil, nil, func() { ui.Box().Style(style.Height(80)) })
+								})
+							})
+						}
+					})
+				}, 400, 140)
+				defer tt.Close()
+				var flat color.RGBA
+				for _, v := range []int{0, 65, 100, 0} {
+					pct.Set(v)
+					tt.Frame()
+					im := tt.Image()
+					a, b := im.RGBAAt(100, 72), im.RGBAAt(300, 72)
+					if mat == model.MaterialFlat || v == 100 {
+						if a != b {
+							t.Fatalf("%d%% must be opaque, colors %v %v", v, a, b)
+						}
+						if mat == model.MaterialFlat {
+							if flat.A != 0 && flat != a {
+								t.Fatalf("FlatWhite changed with opacity: %v -> %v", flat, a)
+							}
+							flat = a
+						}
+						continue
+					}
+					if v == 0 {
+						// The native section is fully clear. A host tint or
+						// minimum card opacity would alter these colors.
+						if a != (color.RGBA{R: 238, A: 255}) || b != (color.RGBA{B: 238, A: 255}) {
+							t.Fatalf("unexpected bottom layer at 0%%: %v vs %v", a, b)
+						}
+						continue
+					}
+					diff := int(a.R) - int(b.R)
+					if diff < 1 || diff >= 84 {
+						t.Fatalf("glass panel at %d%%: %v vs %v", v, a, b)
+					}
+				}
+			})
 		}
 	}
 }

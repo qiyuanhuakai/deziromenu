@@ -16,6 +16,7 @@
 | RC | 升级自 v0.1.10 或 RC.3，复验索引恢复、键盘预览、收藏和主题 | [RC.4](rc.4.md) · [构建](https://github.com/qiyuanhuakai/deziromenu/actions/runs/49595947668) |
 | RC | 升级自 v0.1.10 或 RC.4，复验搜索进程待机和便携版特权隔离 | [RC.5](rc.5.md) · [构建](https://github.com/qiyuanhuakai/deziromenu/actions/runs/49618507053) |
 | RC | 升级自 v0.1.10 或 RC.6，复验静置与唤回、悬浮搜索、片段和更新 | [RC.7](rc.7.md) · [标签构建](https://github.com/qiyuanhuakai/deziromenu/actions/workflows/ci.yml?query=branch%3Av0.2.0-rc.7) |
+| RC | 升级自 v0.1.10 或 RC.7，复验主题迁移、启动台刷新、搜索与许可文件 | [RC.8](rc.8.md) · [标签构建](https://github.com/qiyuanhuakai/deziromenu/actions/workflows/ci.yml?query=branch%3Av0.2.0-rc.8) |
 
 ## 如何阅读
 
@@ -209,3 +210,11 @@
 - **原生最小化**　在系统排列的任务栏模式使用 Windows 最小化和还原操作，按上述高级档设置，核对最小化后第 30 秒。RC.6 未进入隐藏回收，主进程、普通服务和 SeekFS 的工作集分别为 99.71、16.91、32.46 MiB。本次 Windows 打包目录中分别为 7.71、1.27、1.82 MiB。原来一直驻留的页被释放后，部分页面再次访问会产生缺页。该场景与常规隐藏分开统计。
 - **边界**　缺页包括软缺页。任务栏、输入法、图形驱动和其他系统组件仍可能调入页面。以上是单机小目录样本，不能推算真实整盘 NTFS 或其他桌面的内存和 CPU。特权控制器使用独立测试通道和空卷配置验证，不更改已安装的特权服务。
 - **回归入口**　`TestReconnectSleepsWhilePanelHidden` 使用虚拟时间验证登录时不可用和重连等待期间隐藏两种情况。五分钟内均无重试，重新显示时只连接一次，失败后恢复前台重试。`TestPauseUntilCancelsOnlyOutstandingRequests`、`TestIdleReleaseOwnership` 和 `TestIdleDoesNotRestartLostDaemon` 检查提前唤回、丢失确认、兼容旧服务和断开后不主动重启。实际进程另测关闭独立服务 8 秒、手动唤回、重新连接及查询。可同时[测量多个进程](../../tests/release/README.md#windows-启动台静置复测)，分别比较回收前、回收后与再次唤起时的读写量、CPU 周期和驻留内存。
+
+### [RC.8 候选版](rc.8.md)
+
+- **主题**　`TestBundledRecipesMatchNativeMIT` 对照 v0.8.0 原始 MIT 文件的 SHA-256，并检查 v0.8.1 能否识别两套配方的浅色和深色模式。`TestNativeThemeLicenseDistributed` 核对组件和配方各自的许可全文。`TestLegacyMaterialsSurviveConfigRoundTrip` 从 TOML 读取旧材质，保存后再读，覆盖 0% 不透明度、自定义字体、紧凑布局和深色。
+- **透明度**　Windows 隔离桌面捕获 39 个界面状态。`TestRenderedWindowOpacity` 对照配方检查八张原生截图的窗口边缘和底部。液态玻璃在 0%、50%、65% 和 100% 时，空白处的 alpha 分别为 0、128、166 和 255。平白的深浅色都为 255。`TestSettingsPanelsPreserveNativeOpacity` 检查 0% 时设置卡片的空白处能原样透出红蓝底图。`TestZeroPercentOpacityAlphaAndNoMinimizeButton` 覆盖滑块实时变化及来回切换主题。
+- **系统模糊**　Windows 用隐藏的测试窗口检查系统是否接受开启和关闭模糊的请求。X11 在 Xvfb 上用另一个客户端读回窗口的模糊区域属性。Wayland 使用透明表面。截图验证应用绘制的颜色与透明度，桌面实际模糊效果取决于合成器。`TestWindowFollowsAccessibilityWithoutChangingGlass` 检查高对比度、减少透明效果和恢复原设置。
+- **启动台与底栏**　Windows 的测试开始菜单和 Linux 的临时应用目录覆盖新增、改名、删除及隐藏后唤回。对要求管理员权限的程序用测试清单复现错误 740，并测试取消、参数与工作目录。未运行用户自己的第三方程序。底栏覆盖三种界面语言、11 至 22 像素字号与 480 至 1400 的布局宽度。
+- **搜索**　以下是本轮后端改动在开发构建与 RC.7 之间的本地对照。Windows 的普通目录包含 16,000 个文件和 400 篇正文。八轮交替查询的中位耗时，文件名 `report` 由 57.1 ms 降至 16.0 ms，正文 `findtext` 由 222.8 ms 降至 105.3 ms。单字符 `r` 复测由 18.0 ms 增至 19.3 ms，正文全部就绪时间没有显著改善。Linux 在 85,624 个条目的四轮建库中，累计分配量由 193.6 MiB 降至 109.6 MiB。累计分配量与常驻内存不同。这些样本不能预测真实整盘 NTFS 或其他机器的性能。

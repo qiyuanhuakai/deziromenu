@@ -8,13 +8,13 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/controls"
-	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/uikit"
+	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/patterns"
 	"github.com/qiyuanhuakai/deziromenu/internal/appcore"
 	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 )
 
-func (l *LauncherUI) renderModals(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
+func (l *LauncherUI) renderModals(c *ui.Context, uk desktopKit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
 	if vm.Modal == appcore.ModalNone {
 		return
 	}
@@ -69,37 +69,37 @@ func (l *LauncherUI) renderModals(c *ui.Context, uk uikit.Kit, mat MaterialSpec,
 		if vm.Modal == appcore.ModalEditApp {
 			title = loc.T("modal.manual_app.edit")
 		}
-		l.editorPanel(c, openSig, uikit.DialogViewOptions{
+		l.editorPanel(c, openSig, patterns.DialogViewOptions{
 			Title:      title,
 			CloseLabel: loc.T("nav.close"),
-			Layout:     uikit.EditorDialog,
+			Layout:     patterns.EditorDialog,
 		}, func() {
 			l.renderManualAppForm(c, uk, mat, sem, loc, vm)
 		}, nil)
 
 	case appcore.ModalHiddenApps:
-		l.editorPanel(c, openSig, uikit.DialogViewOptions{
+		l.editorPanel(c, openSig, patterns.DialogViewOptions{
 			Title:      loc.T("hidden.title"),
 			CloseLabel: loc.T("nav.close"),
-			Layout:     uikit.EditorDialog,
+			Layout:     patterns.EditorDialog,
 		}, func() {
 			l.renderHiddenAppsManager(c, uk, sem, loc, vm)
 		}, nil)
 
 	case appcore.ModalManageCategories:
-		l.editorPanel(c, openSig, uikit.DialogViewOptions{
+		l.editorPanel(c, openSig, patterns.DialogViewOptions{
 			Title:      loc.T("launchpad.manage_categories"),
 			CloseLabel: loc.T("nav.close"),
-			Layout:     uikit.EditorDialog,
+			Layout:     patterns.EditorDialog,
 		}, func() {
 			l.renderCategoryManager(c, uk, sem, loc, vm)
 		}, nil)
 
 	case appcore.ModalContentSetup:
-		l.editorPanel(c, openSig, uikit.DialogViewOptions{
+		l.editorPanel(c, openSig, patterns.DialogViewOptions{
 			Title:      loc.T("settings.indexing.content_toggle"),
 			CloseLabel: loc.T("nav.close"),
-			Layout:     uikit.EditorDialog,
+			Layout:     patterns.EditorDialog,
 		}, func() {
 			l.renderContentSetupModal(c, uk, sem, loc)
 		}, nil)
@@ -138,17 +138,17 @@ func (l *LauncherUI) confirmation(c *ui.Context, open *ui.Signal[bool], loc i18n
 	})
 }
 
-func renderUIKitLabeledTextField(c *ui.Context, uk uikit.Kit, value *ui.Signal[string], label, placeholder string) {
+func renderUIKitLabeledTextField(c *ui.Context, uk desktopKit, value *ui.Signal[string], label, placeholder string) {
 	ui.Column().Style(style.Width(style.Percent(100)), style.Gap(4)).Children(func() {
-		uk.SettingsLabel(c, label).Style(style.FontSize(func() float32 { return c.Theme().FontSize }))
-		uk.TextField(c, value, label).Placeholder(placeholder).Style(style.Width(style.Percent(100)), fieldType(c), style.MinHeight(func() float32 { return controlHeight(c.Theme()) }))
+		uk.form().Label(c, label).Style(style.FontSize(func() float32 { return c.Theme().FontSize }))
+		uk.inputs().TextField(c, value, label).Placeholder(placeholder).Style(style.Width(style.Percent(100)), fieldType(c), style.MinHeight(func() float32 { return controlHeight(c.Theme()) }))
 	})
 }
 
-// renderManualAppForm provides an effortless portable-app workflow using 100% authentic uikit widgets:
+// renderManualAppForm provides an effortless portable-app workflow using 100% authentic native widgets:
 // prominent "选择程序 (.exe / .lnk)" button auto-filling Display Name + Path + Working Directory,
-// uikit.TextField inputs, uikit.Checkbox, uikit.Select, and uikit.SettingsDisclosure("高级选项")!
-func (l *LauncherUI) renderManualAppForm(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
+// TextField inputs, Checkbox, Select, and SettingsDisclosure("高级选项")!
+func (l *LauncherUI) renderManualAppForm(c *ui.Context, uk desktopKit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
 	ui.Column().Style(style.Width(style.Percent(100)), style.Gap(10)).Children(func() {
 		// Prominent 1-click native file picker for portable apps (.exe / .lnk / scripts)
 		ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(8)).Children(func() {
@@ -179,9 +179,9 @@ func (l *LauncherUI) renderManualAppForm(c *ui.Context, uk uikit.Kit, mat Materi
 				renderThemedCheckbox(c, l.appFormPinned, loc.T("action.pin"))
 			})
 			if len(vm.Categories) > 0 {
-				catOpts := []uikit.SelectOption{{Value: "", Label: loc.T("launchpad.category.all")}}
+				catOpts := []patterns.SelectOption{{Value: "", Label: loc.T("launchpad.category.all")}}
 				for _, cat := range vm.Categories {
-					catOpts = append(catOpts, uikit.SelectOption{Value: cat.ID, Label: cat.Name})
+					catOpts = append(catOpts, patterns.SelectOption{Value: cat.ID, Label: cat.Name})
 				}
 				ui.Box().Style(style.Grow(1))
 				renderThemedSelect(c, uk, l.appFormCategory, loc.T("modal.manual_app.category"), catOpts, 210, false)
@@ -190,14 +190,14 @@ func (l *LauncherUI) renderManualAppForm(c *ui.Context, uk uikit.Kit, mat Materi
 
 		// Windows shortcuts use the launch settings stored in the link.
 		ui.Show(func() bool { return !windowsShortcutPath(l.appFormPath.Get()) }, func() {
-			uk.SettingsDisclosure(c, loc.T("modal.manual_app.advanced"), l.appFormAdvOpen, func() {
+			uk.form().Disclosure(c, loc.T("modal.manual_app.advanced"), l.appFormAdvOpen, func() {
 				ui.Column().Style(style.Width(style.Percent(100)), style.Gap(8), style.Padding(6, 0)).Children(func() {
 					renderUIKitLabeledTextField(c, uk, l.appFormArgs, loc.T("modal.manual_app.args"), "--flag value")
 					renderUIKitLabeledTextField(c, uk, l.appFormCWD, loc.T("modal.manual_app.cwd"), "")
 					if runtime.GOOS == "windows" {
 						ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.Center), style.Gap(10)).Children(func() {
-							uk.SettingsLabel(c, loc.T("modal.manual_app.terminal_mode")).Style(style.Grow(1))
-							renderThemedSelect(c, uk, l.appFormConsole, loc.T("modal.manual_app.terminal_mode"), []uikit.SelectOption{
+							uk.form().Label(c, loc.T("modal.manual_app.terminal_mode")).Style(style.Grow(1))
+							renderThemedSelect(c, uk, l.appFormConsole, loc.T("modal.manual_app.terminal_mode"), []patterns.SelectOption{
 								{Value: "auto", Label: loc.T("action.detect")},
 								{Value: "show", Label: loc.T("modal.manual_app.terminal")},
 								{Value: "hide", Label: loc.T("modal.manual_app.hide_terminal")},
@@ -265,7 +265,7 @@ func windowsShortcutPath(path string) bool {
 
 // renderHiddenAppsManager renders a searchable, origin-filterable, multi-select Hidden Apps Manager modal
 // with the same icons and label aliases as the launchpad.
-func (l *LauncherUI) renderHiddenAppsManager(c *ui.Context, uk uikit.Kit, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
+func (l *LauncherUI) renderHiddenAppsManager(c *ui.Context, uk desktopKit, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
 	palette := c.Theme()
 
 	ui.Column().Style(style.Width(style.Percent(100)), style.Gap(10)).Children(func() {
@@ -337,8 +337,8 @@ func (l *LauncherUI) renderHiddenAppsManager(c *ui.Context, uk uikit.Kit, sem Se
 								style.Height(88), style.MinWidth(0), style.Radius(12), style.Background(bg), style.BorderWidth(1), style.BorderColor(border),
 								style.Justify(style.Center), style.Align(style.Center), style.Cursor(style.CursorPointer), style.Hover(style.Background(palette.SurfaceHover)),
 							).OnClick(func() { toggleSelection(l.hiddenSelectedIDs, id) })
-							uk.AttachContextMenu(c, tile, l.contextMenuSignal("hidden:"+id), func() []uikit.MenuAction {
-								return []uikit.MenuAction{{Label: loc.T("action.restore"), Run: func() {
+							uk.AttachContextMenu(c, tile, l.contextMenuSignal("hidden:"+id), func() []controls.ContextAction {
+								return []controls.ContextAction{{Label: loc.T("action.restore"), Run: func() {
 									if (*l.hiddenSelectedIDs.Peek())[id] {
 										toggleSelection(l.hiddenSelectedIDs, id)
 									}
@@ -390,15 +390,15 @@ func (l *LauncherUI) renderHiddenAppsManager(c *ui.Context, uk uikit.Kit, sem Se
 	})
 }
 
-// renderAliasModal renders a sleek uikit.DialogView for editing an app's custom search aliases.
-func (l *LauncherUI) renderAliasModal(c *ui.Context, uk uikit.Kit, loc i18n.Localizer) {
+// renderAliasModal renders a sleek DialogView for editing an app's custom search aliases.
+func (l *LauncherUI) renderAliasModal(c *ui.Context, uk desktopKit, loc i18n.Localizer) {
 	if !l.aliasModalOpen.Get() {
 		return
 	}
-	l.editorPanel(c, l.aliasModalOpen, uikit.DialogViewOptions{
+	l.editorPanel(c, l.aliasModalOpen, patterns.DialogViewOptions{
 		Title:      loc.T("modal.alias.title"),
 		CloseLabel: loc.T("nav.close"),
-		Layout:     uikit.EditorDialog,
+		Layout:     patterns.EditorDialog,
 	}, func() {
 		palette := c.Theme()
 		ui.Column().Style(style.Width(style.Percent(100)), style.Gap(10)).Children(func() {
@@ -428,15 +428,15 @@ func (l *LauncherUI) renderAliasModal(c *ui.Context, uk uikit.Kit, loc i18n.Loca
 	}, nil)
 }
 
-// renderCategoryManager uses 100% authentic uikit.TextField, uikit.Button, uikit.SettingsRemoveButton.
-func (l *LauncherUI) renderCategoryManager(c *ui.Context, uk uikit.Kit, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
+// renderCategoryManager uses 100% authentic TextField, Button, SettingsRemoveButton.
+func (l *LauncherUI) renderCategoryManager(c *ui.Context, uk desktopKit, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
 	palette := c.Theme()
 	ui.Column().Key("modal-category-mgr").Style(style.Width(style.Percent(100)), style.Gap(10)).Children(func() {
 		ui.Row().Style(style.Width(style.Percent(100)), style.Align(style.End), style.Gap(8)).Children(func() {
 			ui.Box().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
 				renderUIKitLabeledTextField(c, uk, l.catNewName, loc.T("launchpad.manage_categories"), "Dev / Design / Media")
 			})
-			uk.IconButton(c, "add", loc.T("launchpad.manage_categories"), true, false).Key("cat-add-btn").OnClick(func() {
+			uk.toolbar().IconButton(c, svgAdd, loc.T("launchpad.manage_categories"), true, false).Key("cat-add-btn").OnClick(func() {
 				n := strings.TrimSpace(l.catNewName.Peek())
 				if n == "" {
 					return
@@ -475,10 +475,10 @@ func (l *LauncherUI) renderCategoryManager(c *ui.Context, uk uikit.Kit, sem Sema
 	})
 }
 
-// renderContentSetupModal renders Content Indexing setup inside a themed uikit.DialogView.
-func (l *LauncherUI) renderContentSetupModal(c *ui.Context, uk uikit.Kit, sem SemanticColors, loc i18n.Localizer) {
+// renderContentSetupModal renders Content Indexing setup inside a themed DialogView.
+func (l *LauncherUI) renderContentSetupModal(c *ui.Context, uk desktopKit, sem SemanticColors, loc i18n.Localizer) {
 	ui.Column().Key("modal-content-setup").Style(style.Width(style.Percent(100)), style.Gap(10)).Children(func() {
-		uk.SettingsToggleField(c, l.setContentEnabledSig, loc.T("settings.indexing.content_toggle"), "", loc.T("search.content.unconfigured.desc"), nil)
+		uk.form().ToggleField(c, patterns.FormRowOptions{}, l.setContentEnabledSig, loc.T("settings.indexing.content_toggle"), "", loc.T("search.content.unconfigured.desc"), nil)
 		l.renderContentFormatGrid(c, uk, loc)
 	})
 	_ = sem

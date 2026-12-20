@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/uikit"
+	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/controls"
 	"github.com/qiyuanhuakai/deziromenu/internal/appcore"
 	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
@@ -39,7 +39,7 @@ func TestSourceMenusAndConsoleDraft(t *testing.T) {
 	waitForCond(t, tt, "manual app", func() bool { return app().Entry.Origin == model.AppOriginWindows })
 	id := app().Entry.AppID
 	loc := i18n.New(model.LangZhCN, "")
-	choose := func(menu []uikit.MenuAction, label string) {
+	choose := func(menu []controls.ContextAction, label string) {
 		t.Helper()
 		for _, a := range menu {
 			for _, o := range a.Children {

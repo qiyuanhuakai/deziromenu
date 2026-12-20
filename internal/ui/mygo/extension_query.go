@@ -26,7 +26,7 @@ func (v extView) queryPanel(open *ui.Signal[bool], opt panelOptions) {
 		if calc {
 			label = v.t("calc.expression")
 		}
-		input := v.uk.TextField(v.c, sig, label)
+		input := v.uk.inputs().TextField(v.c, sig, label)
 		input.Password(field.Sensitive).Key("ext-query").Style(style.Width(style.Percent(100)), fieldType(v.c), style.Height(controlHeight(v.palette)+5))
 		type edit struct {
 			text      string

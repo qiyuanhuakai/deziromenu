@@ -6,7 +6,7 @@ import (
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/uikit"
+	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/patterns"
 	"github.com/qiyuanhuakai/deziromenu/internal/appcore"
 	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
 	"github.com/qiyuanhuakai/deziromenu/internal/library"
@@ -35,7 +35,7 @@ func aliases(text string) []string {
 	}
 	return names
 }
-func (l *LauncherUI) libraryDialog(c *ui.Context, uk uikit.Kit, loc i18n.Localizer, open *ui.Signal[bool], vm appcore.ViewModel) {
+func (l *LauncherUI) libraryDialog(c *ui.Context, uk desktopKit, loc i18n.Localizer, open *ui.Signal[bool], vm appcore.ViewModel) {
 	sheet := vm.LibrarySheet
 	if sheet == nil {
 		return
@@ -87,7 +87,7 @@ func (l *LauncherUI) libraryDialog(c *ui.Context, uk uikit.Kit, loc i18n.Localiz
 			})
 		}
 	}
-	l.editorPanel(c, open, uikit.DialogViewOptions{Title: label, CloseLabel: loc.T("nav.close"), Layout: uikit.EditorDialog}, func() {
+	l.editorPanel(c, open, patterns.DialogViewOptions{Title: label, CloseLabel: loc.T("nav.close"), Layout: patterns.EditorDialog}, func() {
 		ui.Column().Key("library-"+sheet.Page).Style(style.Gap(9), style.Width(style.Percent(100))).Children(func() {
 			note := func(s string) {
 				helperText(palette, s)
@@ -200,7 +200,7 @@ func pinnedShortcuts(vm appcore.ViewModel) []library.Entry {
 	}
 	return out
 }
-func (l *LauncherUI) launchpadShortcuts(c *ui.Context, uk uikit.Kit, loc i18n.Localizer, vm appcore.ViewModel) {
+func (l *LauncherUI) launchpadShortcuts(c *ui.Context, uk desktopKit, loc i18n.Localizer, vm appcore.ViewModel) {
 	entries := pinnedShortcuts(vm)
 	if len(entries) == 0 {
 		return
@@ -218,7 +218,7 @@ func (l *LauncherUI) launchpadShortcuts(c *ui.Context, uk uikit.Kit, loc i18n.Lo
 	})
 }
 
-func (l *LauncherUI) bookmarkDialog(c *ui.Context, uk uikit.Kit, loc i18n.Localizer, vm appcore.ViewModel, f *libraryDraft, note func(string), theme *ui.Theme) {
+func (l *LauncherUI) bookmarkDialog(c *ui.Context, uk desktopKit, loc i18n.Localizer, vm appcore.ViewModel, f *libraryDraft, note func(string), theme *ui.Theme) {
 	sheet := vm.LibrarySheet
 	plan := sheet.Bookmarks
 	if plan == nil {

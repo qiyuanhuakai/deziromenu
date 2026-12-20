@@ -33,6 +33,7 @@ def size(name):
 if not (50<=size('11-compact.png')[1]<150 and size('12-commands.png')[1]>=500):
     raise ValueError("window did not collapse or expand")
 PY
+DEZIROMENU_SMOKE_DIR="$out" go test -race -count=1 -tags mygo_nowebview ./internal/ui/mygo -run '^TestRenderedWindowOpacity$'
 timeout 15s python3 tests/docker/cli-replace.py desktop
 timeout 35s bash tests/docker/menu.sh
 DEZIROMENU_SMOKE_DRAG=1 ARTIFACTS="$out" timeout -k 3s 55s "$BIN_DIR/workflow"

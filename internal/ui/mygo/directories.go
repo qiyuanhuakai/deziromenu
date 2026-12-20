@@ -3,7 +3,7 @@ package mygoui
 import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/uikit"
+	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/patterns"
 	"github.com/qiyuanhuakai/deziromenu/internal/appcore"
 	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
@@ -31,7 +31,7 @@ func (l *LauncherUI) applySearchDirectory(path string) {
 	}
 }
 
-func (l *LauncherUI) directoryChip(c *ui.Context, uk uikit.Kit, loc i18n.Localizer, vm *appcore.ViewModel) {
+func (l *LauncherUI) directoryChip(c *ui.Context, uk desktopKit, loc i18n.Localizer, vm *appcore.ViewModel) {
 	if vm.Directory == "" {
 		return
 	}
@@ -50,15 +50,15 @@ func (l *LauncherUI) directoryChip(c *ui.Context, uk uikit.Kit, loc i18n.Localiz
 				l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenModal, Modal: appcore.ModalAddSource, NativeRoot: vm.Directory})
 			})
 		}
-		uk.IconButton(c, "hide", loc.T("dir.clear"), false, false).Key("dir-clear").OnClick(func() {
+		uk.toolbar().IconButton(c, svgClose, loc.T("dir.clear"), false, false).Key("dir-clear").OnClick(func() {
 			l.applySearchDirectory("")
 		})
 	})
 }
-func (l *LauncherUI) sourceDialog(c *ui.Context, uk uikit.Kit, loc i18n.Localizer, open *ui.Signal[bool], vm appcore.ViewModel) {
+func (l *LauncherUI) sourceDialog(c *ui.Context, uk desktopKit, loc i18n.Localizer, open *ui.Signal[bool], vm appcore.ViewModel) {
 	path := vm.SourceCandidate
 	palette := c.Theme()
-	l.editorPanel(c, open, uikit.DialogViewOptions{Title: loc.T("settings.indexing.add_source"), CloseLabel: loc.T("nav.close"), Layout: uikit.EditorDialog}, func() {
+	l.editorPanel(c, open, patterns.DialogViewOptions{Title: loc.T("settings.indexing.add_source"), CloseLabel: loc.T("nav.close"), Layout: patterns.EditorDialog}, func() {
 		ui.Column().Style(style.Width(style.Percent(100)), style.Gap(10)).Children(func() {
 			ui.Text(loc.T("dir.confirm")).Style(style.TextColor(palette.TextMuted), style.FontSize(13), style.MaxLines(3))
 			if path != "" {
@@ -105,7 +105,7 @@ func (l *LauncherUI) sourceDialog(c *ui.Context, uk uikit.Kit, loc i18n.Localize
 	}, nil)
 }
 
-func (l *LauncherUI) folderDialog(c *ui.Context, uk uikit.Kit, loc i18n.Localizer, open *ui.Signal[bool], vm appcore.ViewModel) {
+func (l *LauncherUI) folderDialog(c *ui.Context, uk desktopKit, loc i18n.Localizer, open *ui.Signal[bool], vm appcore.ViewModel) {
 	s := vm.FolderSheet
 	if s == nil {
 		return
@@ -118,7 +118,7 @@ func (l *LauncherUI) folderDialog(c *ui.Context, uk uikit.Kit, loc i18n.Localize
 	act := func(op, target string) {
 		l.core.Dispatch(appcore.Action{Type: appcore.ActionFolderTools, FolderFrom: s, FolderOp: op, NativeRoot: target})
 	}
-	l.editorPanel(c, open, uikit.DialogViewOptions{Title: title, CloseLabel: loc.T("nav.close"), Layout: uikit.EditorDialog}, func() {
+	l.editorPanel(c, open, patterns.DialogViewOptions{Title: title, CloseLabel: loc.T("nav.close"), Layout: patterns.EditorDialog}, func() {
 		ui.Column().Style(style.Width(style.Percent(100)), style.Gap(10)).Children(func() {
 			note := func(text string) {
 				ui.Text(text).Tooltip(text).Style(style.TextColor(p.TextMuted), style.Width(style.Percent(100)), style.FontSize(13), style.MaxLines(4), style.Ellipsis("…"))

@@ -9,7 +9,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/controls"
-	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/uikit"
+	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/patterns"
 	"github.com/qiyuanhuakai/deziromenu/internal/appcore"
 	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
@@ -234,7 +234,7 @@ func (l *LauncherUI) applyLPFilterSelection(val string) {
 // Keep the editor mounted through selection, icon loads, page changes
 // and previews. Replacing it underneath a dialog loses the caret and
 // breaks the toolkit's focus restoration when the dialog closes.
-func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer) {
+func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk desktopKit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer) {
 	ui.Column().Key("launchpad-surface").
 		Style(
 			style.Width(style.Percent(100)),
@@ -287,18 +287,18 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, mat Materi
 
 				// Build ONE unified filter dropdown options list (v0.1.5 REG-029: NO separate "手动" tab —
 				// manual apps live naturally inside Windows or WSL based on their target!).
-				filterOpts := []uikit.SelectOption{
+				filterOpts := []patterns.SelectOption{
 					{Value: "all", Label: loc.T("launchpad.category.all")},
 					{Value: "pinned", Label: loc.T("launchpad.category.pinned")},
 				}
 				if hasWSL {
 					filterOpts = append(filterOpts,
-						uikit.SelectOption{Value: "origin:" + string(model.AppOriginWindows), Label: loc.T("category.windows")},
-						uikit.SelectOption{Value: "origin:" + string(model.AppOriginWSL), Label: loc.T("category.wsl")},
+						patterns.SelectOption{Value: "origin:" + string(model.AppOriginWindows), Label: loc.T("category.windows")},
+						patterns.SelectOption{Value: "origin:" + string(model.AppOriginWSL), Label: loc.T("category.wsl")},
 					)
 				}
 				for _, cat := range vm.Categories {
-					filterOpts = append(filterOpts, uikit.SelectOption{
+					filterOpts = append(filterOpts, patterns.SelectOption{
 						Value: "cat:" + cat.ID,
 						Label: cat.Name,
 					})
@@ -308,22 +308,22 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, mat Materi
 					renderThemedSelect(c, uk, l.lpFilterModeSig, loc.T("launchpad.category.all"), filterOpts, 185, false)
 				})
 
-				// Authentic deziro-ui Liquid Glass uikit.IconButton toolbar controls (v0.1.5 REG-026: ZERO flat white boxes!)
+				// Authentic deziro-ui Liquid Glass IconButton toolbar controls (v0.1.5 REG-026: ZERO flat white boxes!)
 				ui.Row().Key("lp-toolbar-icons").Style(style.Align(style.Center), style.Gap(5), style.Shrink(0)).Children(func() {
-					uk.IconButton(c, "more", loc.T("launchpad.multiselect.toggle"), multiSelect, false).Key("lp-multi-toggle").OnClick(func() {
+					uk.toolbar().IconButton(c, svgMore, loc.T("launchpad.multiselect.toggle"), multiSelect, false).Key("lp-multi-toggle").OnClick(func() {
 						l.ToggleLaunchpadMultiSelect(!multiSelect)
 					})
-					uk.IconButton(c, "reveal", loc.T("hidden.title"), false, false).Key("lp-hidden-mgr").OnClick(func() {
+					uk.toolbar().IconButton(c, svgRestoreEye, loc.T("hidden.title"), false, false).Key("lp-hidden-mgr").OnClick(func() {
 						l.hiddenFilterText.Set("")
 						l.hiddenOriginFilt.Set("")
 						empty := make(map[string]bool)
 						l.hiddenSelectedIDs.Set(&empty)
 						l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenModal, Modal: appcore.ModalHiddenApps})
 					})
-					uk.IconButton(c, "tag", loc.T("launchpad.manage_categories"), false, false).Key("lp-manage-cats").OnClick(func() {
+					uk.toolbar().IconButton(c, svgTags, loc.T("launchpad.manage_categories"), false, false).Key("lp-manage-cats").OnClick(func() {
 						l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenModal, Modal: appcore.ModalManageCategories})
 					})
-					uk.IconButton(c, "add", loc.T("launchpad.add_app"), false, false).Key("lp-add-app").OnClick(func() {
+					uk.toolbar().IconButton(c, svgAdd, loc.T("launchpad.add_app"), false, false).Key("lp-add-app").OnClick(func() {
 						l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenModal, Modal: appcore.ModalAddApp})
 					})
 				})
@@ -337,7 +337,7 @@ func (l *LauncherUI) renderLaunchpadView(c *ui.Context, uk uikit.Kit, mat Materi
 	})
 }
 
-func (l *LauncherUI) renderLaunchpadPage(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
+func (l *LauncherUI) renderLaunchpadPage(c *ui.Context, uk desktopKit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
 	palette := c.Theme()
 	lp := vm.Launchpad
 	iconSize := vm.LaunchpadIconSize
@@ -498,7 +498,7 @@ func (l *LauncherUI) renderLaunchpadPage(c *ui.Context, uk uikit.Kit, mat Materi
 		}
 	}
 
-	uikit.WheelHotZone(c, func(ev ui.ScrollEvent) {
+	controls.WheelHotZone(c, func(ev ui.ScrollEvent) {
 		if l.HasOpenContextMenu() || vm.Modal != appcore.ModalNone || lp.OpenFolderID != "" {
 			return
 		}
@@ -528,7 +528,7 @@ func (l *LauncherUI) renderLaunchpadPage(c *ui.Context, uk uikit.Kit, mat Materi
 			style.Gap(10),
 			style.Shrink(0),
 		).Children(func() {
-		prev := uk.IconButton(c, "back", loc.T("launchpad.prev_page"), false, lp.Page <= 0).Key("lp-prev").OnClick(func() {
+		prev := uk.toolbar().IconButton(c, svgBack, loc.T("launchpad.prev_page"), false, lp.Page <= 0).Key("lp-prev").OnClick(func() {
 			l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPage, Page: lp.Page - 1})
 		})
 
@@ -579,7 +579,7 @@ func (l *LauncherUI) renderLaunchpadPage(c *ui.Context, uk uikit.Kit, mat Materi
 			)
 		})
 
-		next := uk.IconButton(c, "forward", loc.T("launchpad.next_page"), false, lp.Page+1 >= lp.TotalPages).Key("lp-next").OnClick(func() {
+		next := uk.toolbar().IconButton(c, svgChevronRight, loc.T("launchpad.next_page"), false, lp.Page+1 >= lp.TotalPages).Key("lp-next").OnClick(func() {
 			l.core.Dispatch(appcore.Action{Type: appcore.ActionLaunchpadSetPage, Page: lp.Page + 1})
 		})
 		l.pageDrop(next, lp, lp.Page+1)
@@ -596,7 +596,7 @@ func effectiveLaunchpadLabel(app appcore.AppItemView) string {
 	return app.Entry.DisplayName
 }
 
-func (l *LauncherUI) renderLaunchpadTile(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, app appcore.AppItemView, iconSize int, labelMaxChars int, tileW float32, multiSelect bool, checked bool) {
+func (l *LauncherUI) renderLaunchpadTile(c *ui.Context, uk desktopKit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, app appcore.AppItemView, iconSize int, labelMaxChars int, tileW float32, multiSelect bool, checked bool) {
 	palette := c.Theme()
 	item := app.SearchItem
 	menuKey := "lp:" + app.Entry.AppID
@@ -660,7 +660,7 @@ func (l *LauncherUI) renderLaunchpadTile(c *ui.Context, uk uikit.Kit, mat Materi
 	})
 
 	l.gridDrop(tile, lpDragApp{AppID: app.Entry.AppID}, dropKey, loc)
-	uk.AttachContextMenu(c, tile, menuOpen, func() []uikit.MenuAction {
+	uk.AttachContextMenu(c, tile, menuOpen, func() []controls.ContextAction {
 		return l.buildAppTileContextActions(loc, app)
 	})
 
@@ -710,7 +710,7 @@ func (l *LauncherUI) renderLaunchpadTile(c *ui.Context, uk uikit.Kit, mat Materi
 }
 
 // renderLaunchpadFolderTile renders a macOS/iPadOS Launchpad Folder in 1x1, 2x1, or 2x2 size.
-func (l *LauncherUI) renderLaunchpadFolderTile(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, fv appcore.LaunchpadFolderView, iconSize int, labelMaxChars int, colSpan int, tileW, tileH float32) {
+func (l *LauncherUI) renderLaunchpadFolderTile(c *ui.Context, uk desktopKit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, fv appcore.LaunchpadFolderView, iconSize int, labelMaxChars int, colSpan int, tileW, tileH float32) {
 	palette := c.Theme()
 	folder := fv.Folder
 	dropKey := "folder:" + folder.ID
@@ -751,8 +751,8 @@ func (l *LauncherUI) renderLaunchpadFolderTile(c *ui.Context, uk uikit.Kit, mat 
 	})
 
 	l.gridDrop(tile, lpDragApp{FolderID: folder.ID}, dropKey, loc)
-	uk.AttachContextMenu(c, tile, menuOpen, func() []uikit.MenuAction {
-		return []uikit.MenuAction{
+	uk.AttachContextMenu(c, tile, menuOpen, func() []controls.ContextAction {
+		return []controls.ContextAction{
 			{
 				Label: loc.T("folder.rename"),
 				Run: func() {
@@ -897,10 +897,10 @@ func (l *LauncherUI) activateFolderApp(app appcore.AppItemView) {
 	l.core.Dispatch(appcore.Action{Type: appcore.ActionInvokeItem, ResultID: app.SearchItem.ResultID, ItemAction: model.ActionLaunch})
 }
 
-func (l *LauncherUI) attachFolderActions(c *ui.Context, uk uikit.Kit, tile ui.Element, loc i18n.Localizer, folderID string, app appcore.AppItemView, scope string) {
+func (l *LauncherUI) attachFolderActions(c *ui.Context, uk desktopKit, tile ui.Element, loc i18n.Localizer, folderID string, app appcore.AppItemView, scope string) {
 	id := app.Entry.AppID
-	uk.AttachContextMenu(c, tile, l.contextMenuSignal(scope+":"+folderID+":"+id), func() []uikit.MenuAction {
-		actions := []uikit.MenuAction{
+	uk.AttachContextMenu(c, tile, l.contextMenuSignal(scope+":"+folderID+":"+id), func() []controls.ContextAction {
+		actions := []controls.ContextAction{
 			{Label: loc.T("action.launch"), Run: func() {
 				l.core.Dispatch(appcore.Action{Type: appcore.ActionInvokeItem, ResultID: app.SearchItem.ResultID, ItemAction: model.ActionLaunch})
 			}},
@@ -916,7 +916,7 @@ func (l *LauncherUI) attachFolderActions(c *ui.Context, uk uikit.Kit, tile ui.El
 	})
 }
 
-func (l *LauncherUI) renderFolderOverlay(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
+func (l *LauncherUI) renderFolderOverlay(c *ui.Context, uk desktopKit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
 	openID := vm.Launchpad.OpenFolderID
 	if openID == "" {
 		return
@@ -993,7 +993,7 @@ func (l *LauncherUI) renderFolderOverlay(c *ui.Context, uk uikit.Kit, mat Materi
 						ui.Dynamic(func() {
 							if l.folderRenaming.Get() {
 								ui.Row().Key("tablet-folder-rename-row").Style(style.Grow(1), style.MinWidth(0), style.Align(style.Center), style.Gap(6)).Children(func() {
-									inp := uk.TextField(c, l.folderRenameInput, loc.T("folder.rename")).
+									inp := uk.inputs().TextField(c, l.folderRenameInput, loc.T("folder.rename")).
 										Placeholder(loc.T("folder.default_name")).
 										AutoFocus()
 									inp.Style(style.Grow(1), style.MinWidth(0))
@@ -1044,12 +1044,12 @@ func (l *LauncherUI) renderFolderOverlay(c *ui.Context, uk uikit.Kit, mat Materi
 						// Authentic deziro-ui segmented 1x1 / 2x1 / 2x2 size switcher (v0.1.5 REG-026)
 						if width >= 490 {
 							ui.Box().Key("tablet-folder-sizes").Hidden(l.folderRenaming.Get).Style(style.Shrink(0)).Children(func() {
-								sizeOpts := []uikit.SelectOption{
+								sizeOpts := []controls.RadioOption{
 									{Value: string(model.FolderSize1x1), Label: loc.T("folder.size.1x1")},
 									{Value: string(model.FolderSize2x1), Label: loc.T("folder.size.2x1")},
 									{Value: string(model.FolderSize2x2), Label: loc.T("folder.size.2x2")},
 								}
-								uk.SettingsChoices(c, loc.T("folder.size"), func() string {
+								uk.form().Choices(c, loc.T("folder.size"), func() string {
 									return string(active.Folder.Size)
 								}, sizeOpts, true, nil, func(val string) {
 									l.core.Dispatch(appcore.Action{
@@ -1062,10 +1062,10 @@ func (l *LauncherUI) renderFolderOverlay(c *ui.Context, uk uikit.Kit, mat Materi
 
 						}
 						// Authentic deziro-ui Liquid Glass top-right Dissolve & single Close icon buttons!
-						uk.IconButton(c, "clear", loc.T("folder.ungroup"), false, false).Key("folder-ungroup-btn").OnClick(func() {
+						uk.toolbar().IconButton(c, svgUngroup, loc.T("folder.ungroup"), false, false).Key("folder-ungroup-btn").OnClick(func() {
 							l.core.Dispatch(appcore.Action{Type: appcore.ActionDeleteLaunchpadFolder, FolderID: active.Folder.ID})
 						})
-						uk.IconButton(c, "hide", loc.T("nav.close"), false, false).Key("folder-close-btn").OnClick(func() {
+						uk.toolbar().IconButton(c, svgClose, loc.T("nav.close"), false, false).Key("folder-close-btn").OnClick(func() {
 							l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenLaunchpadFolder, FolderID: ""})
 						})
 					})

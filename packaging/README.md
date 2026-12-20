@@ -1,5 +1,7 @@
 # DeziroMenu 安装与验证
 
+本版 DeziroMenu 采用 MITNC-1.0（MIT + NO CLAUDE）。DeziroUI Native v0.8.1 选用 MITNC-1.0。平白和液态玻璃使用 v0.8.0 的原始 MIT 配方，SeekFS 保留 MIT 许可。完整条款和第三方声明随安装包提供，见 `LICENSE` 和 `THIRD_PARTY_NOTICES.md`。
+
 ## 选择版本
 
 从[发布页](https://github.com/qiyuanhuakai/deziromenu/releases)选择稳定版或标注为 Pre-release 的预览版。下文的 `<版本>` 取自标签，去掉开头的 `v`，保留完整后缀。程序、安装器和证明要来自同一份 Release。不要按源码标签猜测可安装版本。

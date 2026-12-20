@@ -140,9 +140,9 @@ func TestDefaultsAndAppError(t *testing.T) {
 		t.Fatalf("unexpected eo long-press keycap label: %q", got)
 	}
 
-	// Verify v0.1.1 appearance (including MaterialSystem), surface, hotkey, and updater contracts.
-	if len(model.ValidThemeMaterials()) != 5 {
-		t.Fatalf("expected 5 theme materials (system + 4), got %d", len(model.ValidThemeMaterials()))
+	// Verify appearance, surface, hotkey, and updater contracts.
+	if len(model.ValidThemeMaterials()) != 2 {
+		t.Fatalf("expected exactly two theme materials, got %d", len(model.ValidThemeMaterials()))
 	}
 	for _, m := range model.ValidThemeMaterials() {
 		if !m.IsValid() {

@@ -7,7 +7,7 @@ import (
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/uikit"
+	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/patterns"
 	"github.com/qiyuanhuakai/deziromenu/internal/appcore"
 	"github.com/qiyuanhuakai/deziromenu/internal/command"
 	"github.com/qiyuanhuakai/deziromenu/internal/extension"
@@ -77,7 +77,7 @@ type extView struct {
 	backdrop ui.Element
 	l        *LauncherUI
 	c        *ui.Context
-	uk       uikit.Kit
+	uk       desktopKit
 	loc      i18n.Localizer
 	s        *appcore.ExtensionSheet
 	draft    *extensionDraft
@@ -135,19 +135,19 @@ func (v extView) primary(key, label string, click func()) {
 	primary(v.c, label, false).Key(key).OnClick(click)
 }
 func (v extView) selectValue(sig *ui.Signal[string], label string, keys []string, labels []string) {
-	options := make([]uikit.SelectOption, 0, len(keys))
+	options := make([]patterns.SelectOption, 0, len(keys))
 	for i, key := range keys {
 		title := key
 		if len(labels) > i {
 			title = labels[i]
 		}
-		options = append(options, uikit.SelectOption{Value: key, Label: title})
+		options = append(options, patterns.SelectOption{Value: key, Label: title})
 	}
 	renderThemedSelect(v.c, v.uk, sig, label, options, 207, v.busy)
 }
 func (v extView) picker(signal *ui.Signal[string], dir bool) {
 	ui.Row().Style(style.Align(style.Center), style.Gap(6), style.Width(style.Percent(100))).Children(func() {
-		v.uk.TextField(v.c, signal, v.t("ext.path")).Style(style.Grow(1), style.MinWidth(0))
+		v.uk.inputs().TextField(v.c, signal, v.t("ext.path")).Style(style.Grow(1), style.MinWidth(0))
 		v.button("pick", v.t("ext.path"), func() {
 			pick := v.l.pickFile
 			if dir {
@@ -162,7 +162,7 @@ func (v extView) picker(signal *ui.Signal[string], dir bool) {
 	})
 }
 
-func (l *LauncherUI) extensionDialog(c *ui.Context, uk uikit.Kit, loc i18n.Localizer, open *ui.Signal[bool], vm appcore.ViewModel) {
+func (l *LauncherUI) extensionDialog(c *ui.Context, uk desktopKit, loc i18n.Localizer, open *ui.Signal[bool], vm appcore.ViewModel) {
 	s := vm.ExtensionSheet
 	if s == nil {
 		return
@@ -264,7 +264,7 @@ func (l *LauncherUI) extensionDialog(c *ui.Context, uk uikit.Kit, loc i18n.Local
 		case "shortcut":
 			v.note(s.Descriptor.Title + "  ·  " + s.Descriptor.ID)
 			v.note(v.t("ext.shortcutHint"))
-			v.uk.TextField(v.c, v.draft.path, "Ctrl+Alt+P").Style(style.Width(style.Percent(100)))
+			v.uk.inputs().TextField(v.c, v.draft.path, "Ctrl+Alt+P").Style(style.Width(style.Percent(100)))
 			if vm.ShortcutConflicts[s.Descriptor.ID] {
 				v.note(v.t("ext.shortcutBusy"))
 				v.note(`deziromenu --query "> ` + s.Descriptor.ID + `"`)
@@ -294,7 +294,7 @@ func (l *LauncherUI) extensionDialog(c *ui.Context, uk uikit.Kit, loc i18n.Local
 			if s.Confirm.Kind == "clipboard.write_text" {
 				target = s.Confirm.Text
 			}
-			v.uk.TextArea(v.c, ui.NewSignal(target), v.t("ext.scope")).ReadOnly(true).Style(style.Width(style.Percent(100)), style.Height(132))
+			v.uk.inputs().TextArea(v.c, ui.NewSignal(target), v.t("ext.scope")).ReadOnly(true).Style(style.Width(style.Percent(100)), style.Height(132))
 			v.row(func() {
 				v.button("decline", v.t("modal.cancel"), func() { v.op("back") })
 				v.primary("accept", v.t("ext.run"), func() { v.op("accept_action") })

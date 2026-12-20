@@ -1,11 +1,11 @@
 pkgbase = deziromenu
 	pkgdesc = Native cross-platform application launchpad and local file/content search (zero WebView)
-	pkgver = 0.2.0rc7
+	pkgver = 0.2.0rc8
 	pkgrel = 1
 	url = https://github.com/qiyuanhuakai/deziromenu
 	arch = x86_64
 	arch = aarch64
-	license = MIT
+	license = LicenseRef-MITNC-1.0
 	makedepends = go>=1.27
 	makedepends = pkgconf
 	depends = gtk4
@@ -14,7 +14,7 @@ pkgbase = deziromenu
 	depends = libx11
 	optdepends = gtk4-layer-shell: Wayland overlay panel support on KDE/wlroots
 	optdepends = xdg-desktop-portal: Wayland global shortcuts support
-	source = deziromenu-0.2.0-rc.7.tar.gz::https://github.com/qiyuanhuakai/deziromenu/archive/refs/tags/v0.2.0-rc.7.tar.gz
+	source = deziromenu-0.2.0-rc.8.tar.gz::https://github.com/qiyuanhuakai/deziromenu/archive/refs/tags/v0.2.0-rc.8.tar.gz
 	sha256sums = SKIP
 
 pkgname = deziromenu

@@ -193,7 +193,7 @@ type ViewModel struct {
 	// Settings (4 groups), Appearance (v0.1.2 Follow-System + Opacity + IconSize + LowMemory + i18n), Dual Hotkeys, Auto-Update
 	Config                 persistence.Config             `json:"config"`
 	Material               model.ThemeMaterial            `json:"material"`
-	ResolvedMaterial       model.ThemeMaterial            `json:"resolved_material"` // concrete "flat", "liquid_glass", "mica", or "acrylic"
+	ResolvedMaterial       model.ThemeMaterial            `json:"resolved_material"` // "flat" or "liquid_glass"
 	Opacity                float64                        `json:"opacity"`           // [0.00, 1.00]
 	LaunchpadIconSize      int                            `json:"launchpad_icon_size"`
 	LaunchpadLabelMaxChars int                            `json:"launchpad_label_max_chars"`

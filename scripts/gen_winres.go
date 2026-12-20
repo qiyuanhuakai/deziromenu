@@ -223,7 +223,7 @@ func buildVersionInfo(ver string, t binaryTarget) []byte {
 	_ = binary.Write(&fixed, binary.LittleEndian, uint32(0x00000000))            // dwFileDateMS
 	_ = binary.Write(&fixed, binary.LittleEndian, uint32(0x00000000))            // dwFileDateLS
 
-	product, copyright := "DeziroMenu", "Copyright (c) DeziroMenu Contributors (MIT License)"
+	product, copyright := "DeziroMenu", "Copyright (c) 2026 DeziroMenu Contributors (MITNC-1.0)"
 	if t.InternalName == "seekfs" {
 		product, copyright = "seekfs", "Copyright (c) 2026 seekfs contributors (MIT License)"
 	}

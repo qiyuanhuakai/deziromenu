@@ -61,7 +61,7 @@ func (v extView) editor() {
 			if v.s.Plugin.Revision == "" {
 				v.note(v.t("guide.lua.2") + " " + v.t("guide.lua.3"))
 			}
-			v.uk.TextArea(v.c, d.source, "Lua").Style(style.Width(style.Percent(100)), style.Height(178))
+			v.uk.inputs().TextArea(v.c, d.source, "Lua").Style(style.Width(style.Percent(100)), style.Height(178))
 			renderUIKitLabeledTextField(v.c, v.uk, d.input, v.t("ext.testArgs"), `{"text":"Hello"}`)
 			if v.s.Note == "ext.tested" {
 				result := v.s.Result
@@ -87,8 +87,8 @@ func (v extView) editor() {
 					}
 					v.selectValue(d.symbol, v.t("ext.symbol"), keys, icons)
 				})
-				v.uk.SettingsLabel(v.c, v.t("ext.schema"))
-				v.uk.TextArea(v.c, d.schema, v.t("ext.schema")).Placeholder(`[{"name":"text","type":"text"}]`).Style(style.Width(style.Percent(100)), style.Height(74))
+				v.uk.form().Label(v.c, v.t("ext.schema"))
+				v.uk.inputs().TextArea(v.c, d.schema, v.t("ext.schema")).Placeholder(`[{"name":"text","type":"text"}]`).Style(style.Width(style.Percent(100)), style.Height(74))
 				renderThemedCheckbox(v.c, d.cli, v.t("ext.expose"))
 			})
 		case 3:

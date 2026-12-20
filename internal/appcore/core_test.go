@@ -1141,7 +1141,7 @@ func TestCoreThemesMaterialsI18nGestureHotkeysAndUpdater(t *testing.T) {
 	core.Start(context.Background())
 	defer core.Close()
 
-	// 1. Cycle all 4 materials, light/dark, and all 3 languages (zh-CN, en, eo).
+	// 1. Cycle both materials, light/dark, and all 3 languages (zh-CN, en, eo).
 	for _, mat := range model.ValidThemeMaterials() {
 		if err := core.DispatchSync(Action{Type: ActionSetMaterial, Material: mat}); err != nil {
 			t.Fatalf("ActionSetMaterial(%s) failed: %v", mat, err)
@@ -1221,12 +1221,12 @@ func TestCoreFollowSystemDefaultsLocaleCallbackAndInstantLaunchpadPaging(t *test
 	core := newTestCore(t, desk, nil)
 	vm := core.Snapshot()
 
-	// 1. ALL appearance defaults are Follow System (v0.1.1); NEVER Esperanto by default!
-	if vm.Material != model.MaterialSystem {
-		t.Fatalf("expected default Material=system, got %q", vm.Material)
+	// 1. FlatWhite with system light/dark mode and locale.
+	if vm.Material != model.MaterialFlat {
+		t.Fatalf("expected default Material=flat, got %q", vm.Material)
 	}
-	if vm.ResolvedMaterial != model.MaterialMica {
-		t.Fatalf("expected Windows MaterialSystem resolved to mica, got %q", vm.ResolvedMaterial)
+	if vm.ResolvedMaterial != model.MaterialFlat {
+		t.Fatalf("expected FlatWhite on Windows, got %q", vm.ResolvedMaterial)
 	}
 	if vm.ColorScheme != model.ColorSchemeSystem || vm.ResolvedTheme != "dark" {
 		t.Fatalf("expected default ColorScheme=system resolved to mock dark, got scheme=%q resolved=%q", vm.ColorScheme, vm.ResolvedTheme)

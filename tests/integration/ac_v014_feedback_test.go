@@ -338,8 +338,8 @@ func TestV014_UIOverhaulAndPackagingContracts(t *testing.T) {
 			t.Errorf("LAUNCHPAD V014 VIOLATION: launchpad_view.go missing %s", tok)
 		}
 	}
-	if !strings.Contains(lp, "renderToolbarIconBtn") && !strings.Contains(lp, "uk.IconButton(") {
-		t.Errorf("LAUNCHPAD V014 VIOLATION: launchpad_view.go missing uniform toolbar icon buttons (uk.IconButton / renderToolbarIconBtn)")
+	if !strings.Contains(lp, "renderToolbarIconBtn") && !strings.Contains(lp, "uk.toolbar().IconButton(") {
+		t.Errorf("LAUNCHPAD V014 VIOLATION: launchpad_view.go missing uniform toolbar icon buttons (uk.toolbar().IconButton / renderToolbarIconBtn)")
 	}
 
 	verifyDistributionVersion(t)

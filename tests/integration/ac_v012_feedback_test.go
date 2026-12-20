@@ -27,7 +27,7 @@ import (
 
 // TestV012_ContractsDefaultsAndHotkeyDisplayLabels verifies v0.1.2 model/persistence contracts:
 // - AppVersion == "0.1.2"
-// - Appearance.Opacity defaults to 0.92 (clamped 0.20..1.00)
+// - Appearance.Opacity follows the Liquid Glass recipe (clamped 0.00..1.00)
 // - Appearance.LaunchpadIconSize defaults to 40 (clamped 28..64)
 // - LowMemoryConfig defaults to opt-in (all false) and round-trips through TOML
 // - HotkeyBinding.DisplayLabel renders clean keycaps WITHOUT "(350ms)" clutter across zh-CN/en/eo
@@ -38,8 +38,8 @@ func TestV012_ContractsDefaultsAndHotkeyDisplayLabels(t *testing.T) {
 	}
 
 	cfg := persistence.DefaultConfig()
-	if cfg.Appearance.Opacity < 0.90 || cfg.Appearance.Opacity > 0.95 {
-		t.Errorf("DEFAULT VIOLATION: Opacity=%.2f, want ~0.92", cfg.Appearance.Opacity)
+	if cfg.Appearance.Opacity != model.DefaultGlassOpacity {
+		t.Errorf("DEFAULT VIOLATION: Opacity=%.2f, want the Liquid Glass default", cfg.Appearance.Opacity)
 	}
 	if cfg.Appearance.LaunchpadIconSize != 40 {
 		t.Errorf("DEFAULT VIOLATION: LaunchpadIconSize=%d, want 40", cfg.Appearance.LaunchpadIconSize)

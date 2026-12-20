@@ -53,13 +53,10 @@ install -m 0644 "${ROOT_DIR}/packaging/linux/deziromenud.service" \
 go run ./scripts/stage_guides.go "${PKG_DIR}/usr/share/doc/deziromenu"
 install -m 0644 "${ROOT_DIR}/packaging/README.md" \
   "${PKG_DIR}/usr/share/doc/deziromenu/README.md"
-if [[ -f "${ROOT_DIR}/LICENSE" ]]; then
-  install -m 0644 "${ROOT_DIR}/LICENSE" "${PKG_DIR}/usr/share/doc/deziromenu/LICENSE"
-fi
-if [[ -f "${ROOT_DIR}/THIRD_PARTY_NOTICES.md" ]]; then
-  install -m 0644 "${ROOT_DIR}/THIRD_PARTY_NOTICES.md" \
-    "${PKG_DIR}/usr/share/doc/deziromenu/THIRD_PARTY_NOTICES.md"
-fi
+docs="${PKG_DIR}/usr/share/doc/deziromenu"
+install -m 0644 "${ROOT_DIR}/LICENSE" "${ROOT_DIR}/THIRD_PARTY_NOTICES.md" "$docs/"
+cat "$docs/LICENSE" "$docs/THIRD_PARTY_NOTICES.md" > "$docs/copyright"
+chmod 0644 "$docs/copyright"
 
 cat > "${PKG_DIR}/DEBIAN/control" <<EOF
 Package: deziromenu

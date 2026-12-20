@@ -9,6 +9,9 @@ work=$(mktemp -d)
 cd "$work"
 cp /new/PKGBUILD .
 cp "${SOURCE_ARCHIVE:-/workspace/.scratch/deziromenu-$CUR.tar.gz}" "deziromenu-$CUR.tar.gz"
+for file in LICENSE THIRD_PARTY_NOTICES.md; do
+  tar -xOf "deziromenu-$CUR.tar.gz" "deziromenu-$CUR/$file" >"$file"
+done
 pacman -Dk
 makepkg --printsrcinfo >actual
 diff -u /new/default.SRCINFO actual
@@ -18,8 +21,8 @@ check_tree() {
   local root=$1 arch=$2 type=$3
   local docs="$root/usr/share/doc/deziromenu" license="$root/usr/share/doc/deziromenu"
   if [[ $type == arch ]]; then license="$root/usr/share/licenses/deziromenu"; fi
-  test -s "$license/LICENSE"
-  test -s "$license/THIRD_PARTY_NOTICES.md"
+  cmp "$work/LICENSE" "$license/LICENSE"
+  cmp "$work/THIRD_PARTY_NOTICES.md" "$license/THIRD_PARTY_NOTICES.md"
   test -s "$docs/README.md"
   test -s "$root/usr/share/applications/io.deziro.DeziroMenu.desktop"
   test -s "$root/usr/lib/systemd/user/deziromenud.service"

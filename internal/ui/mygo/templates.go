@@ -5,7 +5,7 @@ import (
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/uikit"
+	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/patterns"
 	"github.com/qiyuanhuakai/deziromenu/internal/appcore"
 	"github.com/qiyuanhuakai/deziromenu/internal/command"
 	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
@@ -61,7 +61,7 @@ func newTemplateDraft(s *appcore.LibrarySheet) *templateDraft {
 	}
 	return t
 }
-func (l *LauncherUI) templateEditor(c *ui.Context, uk uikit.Kit, loc i18n.Localizer, s *appcore.LibrarySheet, t *templateDraft, note func(string)) {
+func (l *LauncherUI) templateEditor(c *ui.Context, uk desktopKit, loc i18n.Localizer, s *appcore.LibrarySheet, t *templateDraft, note func(string)) {
 	e := s.Entry
 	if e.Kind == library.Quicklink {
 		renderUIKitLabeledTextField(c, uk, t.url, loc.T("tpl.url"), "https://example.org/?q={query}")
@@ -72,8 +72,8 @@ func (l *LauncherUI) templateEditor(c *ui.Context, uk uikit.Kit, loc i18n.Locali
 		})
 		renderUIKitLabeledTextField(c, uk, t.description, loc.T("tpl.note"), "")
 		ui.Row().Style(style.Width(style.Percent(100)), style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
-			uk.SettingsLabel(c, loc.T("ext.symbol"))
-			renderThemedSelect(c, uk, t.icon, loc.T("ext.symbol"), []uikit.SelectOption{
+			uk.form().Label(c, loc.T("ext.symbol"))
+			renderThemedSelect(c, uk, t.icon, loc.T("ext.symbol"), []patterns.SelectOption{
 				{Value: "link", Label: loc.T("lib.quicklink")},
 				{Value: "search", Label: loc.T("tpl.searchIcon")},
 				{Value: "apps", Label: loc.T("search.scope.apps")},
@@ -143,7 +143,7 @@ func prepareTemplateDraft(t *templateDraft, e *library.Entry) bool {
 	return true
 }
 
-func (l *LauncherUI) templateInvoke(c *ui.Context, uk uikit.Kit, loc i18n.Localizer, vm appcore.ViewModel, t *templateDraft, note func(string)) {
+func (l *LauncherUI) templateInvoke(c *ui.Context, uk desktopKit, loc i18n.Localizer, vm appcore.ViewModel, t *templateDraft, note func(string)) {
 	s := vm.LibrarySheet
 	e := s.Entry
 	link := e.Kind == library.Quicklink
@@ -191,7 +191,7 @@ func (l *LauncherUI) templateInvoke(c *ui.Context, uk uikit.Kit, loc i18n.Locali
 		secondary(c, loc.T("tpl.show"), false).Key("template-reveal").OnClick(func() { l.libraryOp("reveal", e) })
 	} else {
 		// Display literal text in a read-only editor. No rich content, link or HTML renderer.
-		uk.TextArea(c, ui.NewSignal(s.Preview), loc.T("shortcut.preview")).ReadOnly(true).Style(style.Width(style.Percent(100)), style.FontSize(func() float32 { return c.Theme().FontSize }), style.Height(134))
+		uk.inputs().TextArea(c, ui.NewSignal(s.Preview), loc.T("shortcut.preview")).ReadOnly(true).Style(style.Width(style.Percent(100)), style.FontSize(func() float32 { return c.Theme().FontSize }), style.Height(134))
 	}
 	ui.Row().Style(style.Gap(6), style.Width(style.Percent(100)), style.Wrap(true)).Children(func() {
 		if len(e.Args) > 0 || e.UsesClipboard {
@@ -210,7 +210,7 @@ func (l *LauncherUI) templateInvoke(c *ui.Context, uk uikit.Kit, loc i18n.Locali
 	})
 }
 
-func (l *LauncherUI) renderTemplateFields(c *ui.Context, uk uikit.Kit, loc i18n.Localizer, fields []command.Arg, t *templateDraft, submit func()) {
+func (l *LauncherUI) renderTemplateFields(c *ui.Context, uk desktopKit, loc i18n.Localizer, fields []command.Arg, t *templateDraft, submit func()) {
 	var first *ui.TextInputElement
 	for i, field := range fields {
 		label := field.Name
@@ -220,16 +220,16 @@ func (l *LauncherUI) renderTemplateFields(c *ui.Context, uk uikit.Kit, loc i18n.
 		if field.Required {
 			label += " *"
 		}
-		uk.SettingsLabel(c, label).Style(style.FontSize(func() float32 { return c.Theme().FontSize }))
+		uk.form().Label(c, label).Style(style.FontSize(func() float32 { return c.Theme().FontSize }))
 		value := t.values[field.Name]
 		if field.Type == "choice" {
-			var options []uikit.SelectOption
+			var options []patterns.SelectOption
 			for _, opt := range field.Options {
-				options = append(options, uikit.SelectOption{Value: opt, Label: opt})
+				options = append(options, patterns.SelectOption{Value: opt, Label: opt})
 			}
-			uk.SearchSelect(c, uikit.SearchSelectOptions{Label: label, Value: value, Choices: options, Placeholder: label})
+			uk.inputs().SearchSelect(c, patterns.SearchSelectOptions{Label: label, Value: value, Choices: options, Placeholder: label})
 		} else {
-			input := uk.TextField(c, value, label)
+			input := uk.inputs().TextField(c, value, label)
 			input.Password(field.Sensitive).OnSubmit(submit).Style(style.Width(style.Percent(100)), fieldType(c), style.MinHeight(func() float32 { return controlHeight(c.Theme()) }))
 			if i == 0 {
 				first = input

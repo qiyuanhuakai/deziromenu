@@ -180,11 +180,11 @@ func TestPreviewImageToolbar(t *testing.T) {
 	im := image.NewRGBA(image.Rect(0, 0, 50, 32))
 	v := &appcore.PreviewPanel{Target: "fixture", Path: "picture.png", Native: true, Item: model.SearchItem{Kind: model.ItemKindFile, DisplayName: "picture.png"}, Data: &worker.Preview{Kind: "image", Width: 50, Height: 32, Image: im.Pix, OriginalWidth: 50, OriginalHeight: 32}}
 	l := &LauncherUI{previewSig: ui.NewSignal(v), vm: ui.NewSignal(&appcore.ViewModel{Preview: v})}
-	uk, _, mat := BuildDeziroKit(DefaultAppearancePrefs(), false)
+	_, _, mat := BuildDeziroKit(DefaultAppearancePrefs(), false)
 	tt := ui.NewTester(func() {
 		c := ui.Current()
-		uk.Apply(c)
-		l.previewViewer(c, uk, mat, DeriveSemanticColors(mat.Dark, c.Theme()), i18n.New(model.LangZhCN, ""))
+		mat.apply(c)
+		l.previewViewer(c, mat, DeriveSemanticColors(mat.Dark, c.Theme()), i18n.New(model.LangZhCN, ""))
 	}, 920, 640)
 	t.Cleanup(tt.Close)
 	tt.Frame()
@@ -337,11 +337,11 @@ func virtualPreviewFixture(t *testing.T, d *worker.Preview) *ui.Tester {
 	t.Helper()
 	v := &appcore.PreviewPanel{Target: "fixture", Path: d.Name, Native: true, Item: model.SearchItem{Kind: model.ItemKindFile, DisplayName: d.Name}, Data: d}
 	l := &LauncherUI{previewSig: ui.NewSignal(v), vm: ui.NewSignal(&appcore.ViewModel{Preview: v})}
-	uk, _, mat := BuildDeziroKit(DefaultAppearancePrefs(), false)
+	_, _, mat := BuildDeziroKit(DefaultAppearancePrefs(), false)
 	tt := ui.NewTester(func() {
 		c := ui.Current()
-		uk.Apply(c)
-		l.previewViewer(c, uk, mat, DeriveSemanticColors(mat.Dark, c.Theme()), i18n.New(model.LangZhCN, ""))
+		mat.apply(c)
+		l.previewViewer(c, mat, DeriveSemanticColors(mat.Dark, c.Theme()), i18n.New(model.LangZhCN, ""))
 	}, 920, 640)
 	t.Cleanup(tt.Close)
 	tt.Frame()

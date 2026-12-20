@@ -6,7 +6,7 @@ import (
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/uikit"
+
 	"github.com/qiyuanhuakai/deziromenu/internal/appcore"
 	"github.com/qiyuanhuakai/deziromenu/internal/extension"
 	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
@@ -143,9 +143,9 @@ func (l *LauncherUI) renderExtensionFilters(p *ui.Theme, sem SemanticColors, loc
 	}
 }
 
-func (l *LauncherUI) renderSettingsFilters(c *ui.Context, uk uikit.Kit, sem SemanticColors, loc i18n.Localizer) {
+func (l *LauncherUI) renderSettingsFilters(c *ui.Context, uk desktopKit, sem SemanticColors, loc i18n.Localizer) {
 	p := c.Theme()
-	uk.SettingsSectionCard(c, loc.T("filter.bar"), nil, func() {
+	uk.form().Section(c, loc.T("filter.bar"), nil, nil, func() {
 		settingsStack(func() {
 			helperText(p, loc.T("filter.manageHint"))
 			ui.Dynamic(func() {
@@ -187,7 +187,7 @@ func (l *LauncherUI) renderSettingsFilters(c *ui.Context, uk uikit.Kit, sem Sema
 			})
 		})
 	})
-	uk.SettingsSectionCard(c, loc.T("filter.luaTitle"), nil, func() {
+	uk.form().Section(c, loc.T("filter.luaTitle"), nil, nil, func() {
 		settingsStack(func() {
 			helperText(p, loc.T("filter.luaExample"))
 			ui.Column().Style(style.Width(style.Percent(100)), style.Padding(10, 12), style.Radius(9), style.Background(sem.SurfaceAlt)).Children(func() {

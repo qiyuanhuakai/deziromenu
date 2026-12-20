@@ -71,7 +71,7 @@ func (v extView) form() {
 		}
 		ui.Column().Key("param-"+a.Name).Style(style.Width(style.Percent(100)), style.Gap(5)).Children(func() {
 			if a.Type != "boolean" {
-				v.uk.SettingsLabel(v.c, label)
+				v.uk.form().Label(v.c, label)
 			}
 			switch a.Type {
 			case "boolean":
@@ -90,7 +90,7 @@ func (v extView) form() {
 						v.submit("", v.s.Result.Actions[0].ID)
 					}
 				}
-				v.uk.TextField(v.c, d.values[a.Name], label).Password(a.Sensitive).OnSubmit(submit).Style(style.Width(style.Percent(100)))
+				v.uk.inputs().TextField(v.c, d.values[a.Name], label).Password(a.Sensitive).OnSubmit(submit).Style(style.Width(style.Percent(100)))
 			}
 		})
 	}
@@ -121,7 +121,7 @@ func (v extView) renderPage() {
 	}
 	v.scroll("ext-content", 250, func() {
 		if o.Text != "" {
-			v.uk.TextArea(v.c, ui.NewSignal(o.Text), v.t("ext.titleView")).ReadOnly(true).Style(style.Width(style.Percent(100)), style.Height(170))
+			v.uk.inputs().TextArea(v.c, ui.NewSignal(o.Text), v.t("ext.titleView")).ReadOnly(true).Style(style.Width(style.Percent(100)), style.Height(170))
 		}
 		if len(o.Fields) > 0 {
 			v.form()

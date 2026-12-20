@@ -125,6 +125,7 @@ go build -tags mygo_nowebview -o "$BIN_DIR/transfer" ./tests/desktop/transfer
 go build -tags mygo_nowebview -o "$BIN_DIR/workflow" ./tests/desktop/workflow
 export GSK_RENDERER=cairo LIBGL_ALWAYS_SOFTWARE=1 GTK_A11Y=none
 if [[ $TEST_DISPLAY != wayland ]]; then
+  GDK_BACKEND=x11 DEZIROMENU_XVFB_TEST=1 xvfb-run -a go test -race -count=1 -tags mygo_nowebview ./cmd/deziromenu -run '^TestX11GlassWindowHint$'
   for pkg in linux taskbar; do
     DEZIROMENU_XVFB_TEST=1 xvfb-run -a -s "-screen 0 1280x960x24 -noreset" go test -race -count=3 -tags mygo_nowebview ./internal/desktop/"$pkg" -run '^TestX11'
   done

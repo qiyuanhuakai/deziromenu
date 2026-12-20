@@ -1042,7 +1042,7 @@ func (c *Core) handleSetMaterialLocked(mat model.ThemeMaterial) error {
 	c.config.Appearance.Material = mat
 	c.vm.Config = c.config
 	c.vm.Material = mat
-	c.vm.ResolvedMaterial = resolveThemeMaterial(mat, c.vm.Capabilities.Desktop)
+	c.vm.ResolvedMaterial = mat
 	c.persistConfigLocked()
 	return nil
 }
@@ -1426,7 +1426,7 @@ func (c *Core) handleSetLanguageLocked(lang model.Language) error {
 func (c *Core) syncAppearanceViewLocked() {
 	prevLocale := c.vm.ActiveLocale
 	c.vm.Material = c.config.Appearance.Material
-	c.vm.ResolvedMaterial = resolveThemeMaterial(c.config.Appearance.Material, c.vm.Capabilities.Desktop)
+	c.vm.ResolvedMaterial = c.config.Appearance.Material
 	c.vm.Opacity = c.config.Appearance.Opacity
 	c.vm.LaunchpadIconSize = c.config.Appearance.LaunchpadIconSize
 	c.vm.LaunchpadLabelMaxChars = c.config.Appearance.LaunchpadLabelMaxChars

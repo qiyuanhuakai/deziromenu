@@ -295,7 +295,7 @@ func TestLauncherUIViewsSeparatedSurfacesI18nAndIMEGuard(t *testing.T) {
 	}
 	lui.composing.Store(false)
 
-	// 3. Search renders matched app in VirtualList & right-click uikit context menu works
+	// 3. Search renders matched app in VirtualList & right-click native context menu works
 	if err := core.DispatchSync(appcore.Action{Type: appcore.ActionSetQuery, Query: "Code"}); err != nil {
 		t.Fatalf("SetQuery: %v", err)
 	}
@@ -316,8 +316,8 @@ func TestLauncherUIViewsSeparatedSurfacesI18nAndIMEGuard(t *testing.T) {
 		return lastSurface == model.SurfaceLaunchpad
 	})
 
-	// 5. Switch materials & verify OnMaterialChanged fires across all 4 materials
-	for _, mat := range []model.ThemeMaterial{model.MaterialFlat, model.MaterialMica, model.MaterialAcrylic, model.MaterialLiquidGlass} {
+	// 5. Switch materials & verify OnMaterialChanged fires across both materials
+	for _, mat := range []model.ThemeMaterial{model.MaterialLiquidGlass, model.MaterialFlat} {
 		if err := core.DispatchSync(appcore.Action{Type: appcore.ActionSetMaterial, Material: mat}); err != nil {
 			t.Fatalf("SetMaterial %s: %v", mat, err)
 		}
@@ -327,7 +327,7 @@ func TestLauncherUIViewsSeparatedSurfacesI18nAndIMEGuard(t *testing.T) {
 		})
 	}
 
-	// 6. Settings View with uikit SettingsRail + Select + HotkeyRecorder (clean labels, NO 已生效, NO vv0.1.2) + live i18n
+	// 6. Settings View with native settings rail + Select + HotkeyRecorder (clean labels, NO 已生效, NO vv0.1.2) + live i18n
 	if err := core.DispatchSync(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewSettings}); err != nil {
 		t.Fatalf("SetView Settings: %v", err)
 	}
@@ -589,7 +589,7 @@ func TestZeroPercentOpacityAlphaAndNoMinimizeButton(t *testing.T) {
 
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetLanguage, Language: model.LangZhCN})
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionCompleteOnboarding, Onboarding: &appcore.OnboardingInput{}})
-	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetMaterial, Material: model.MaterialAcrylic})
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetMaterial, Material: model.MaterialLiquidGlass})
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewSettings})
 	lui.SetSettingsTab("appearance")
 	waitForText(t, tt, "窗口不透明度")
@@ -627,19 +627,33 @@ func TestZeroPercentOpacityAlphaAndNoMinimizeButton(t *testing.T) {
 	}
 
 	_, _, spec := BuildDeziroKit(AppearancePrefs{
-		Material:   model.MaterialAcrylic,
+		Material:   model.MaterialLiquidGlass,
 		ThemeMode:  ThemeLight,
 		Opacity:    0.0,
 		OpacitySet: true,
 	}, false)
-	if spec.CanvasBg.A != 0 {
-		t.Fatalf("at 0%% opacity, translucent MaterialSpec.CanvasBg.A must be 0, got %d", spec.CanvasBg.A)
+	if spec.CanvasBgForOpacity(0).A != 0 {
+		t.Fatalf("glass at 0%% opacity should be transparent, got alpha %d", spec.CanvasBgForOpacity(0).A)
 	}
 
 	// Wait for 150ms debounced async persistence to commit 0.00 to AppCore!
 	waitForCond(t, tt, "debounced Opacity=0.00 persisted to AppCore", func() bool {
 		return core.Snapshot().Opacity == 0.0
 	})
+	// Switch through the real setting. FlatWhite hides the slider without
+	// discarding a 0% preference for the next switch back to Liquid Glass.
+	lui.setMatSig.Set(string(model.MaterialFlat))
+	waitForCond(t, tt, "switch to FlatWhite", func() bool { return lui.lastAppliedMaterial == model.MaterialFlat })
+	for _, n := range tt.Access().Nodes {
+		if n.Role == ui.RoleSlider && n.Label == "窗口不透明度" {
+			t.Fatal("opacity shown for an opaque theme")
+		}
+	}
+	lui.setMatSig.Set(string(model.MaterialLiquidGlass))
+	waitForCond(t, tt, "switch to glass", func() bool { return lui.lastAppliedMaterial == model.MaterialLiquidGlass })
+	if _, v := slider(); v != 0 || core.Snapshot().Opacity != 0 {
+		t.Fatalf("opacity changed on material switch: %v", v)
+	}
 }
 
 func TestLaunchpadFoldersAndSingleRowToolbar(t *testing.T) {
@@ -834,7 +848,7 @@ func TestLaunchpadFocusesSearchInputOnOpen(t *testing.T) {
 	})
 }
 
-func TestAliasLabelTruncationAndLiquidGlassDistinctFromAcrylic(t *testing.T) {
+func TestAliasLabelTruncationAndLiquidGlassDistinctFromFlatWhite(t *testing.T) {
 	// Verify label truncation respects LaunchpadLabelMaxChars (default 12)
 	if got := truncateLabelRunes("Administrative Tools", 12); got != "Administrat…" {
 		t.Fatalf("truncateLabelRunes(12) = %q, want Administrat…", got)
@@ -843,7 +857,7 @@ func TestAliasLabelTruncationAndLiquidGlassDistinctFromAcrylic(t *testing.T) {
 		t.Fatalf("short label should not truncate, got %q", got)
 	}
 
-	// Verify Liquid Glass vs Acrylic are visually distinct (clearer opacity, specular rim, elevated shadow, UseGlass vs UseFrostBlur)
+	// Compare the composited window and the card paint from the two recipes.
 	_, _, glassSpec := BuildDeziroKit(AppearancePrefs{
 		Material:   model.MaterialLiquidGlass,
 		ThemeMode:  ThemeLight,
@@ -851,26 +865,23 @@ func TestAliasLabelTruncationAndLiquidGlassDistinctFromAcrylic(t *testing.T) {
 		OpacitySet: true,
 		FontFamily: "Inter",
 	}, false)
-	_, _, acrylicSpec := BuildDeziroKit(AppearancePrefs{
-		Material:   model.MaterialAcrylic,
+	_, _, flatSpec := BuildDeziroKit(AppearancePrefs{
+		Material:   model.MaterialFlat,
 		ThemeMode:  ThemeLight,
 		Opacity:    0.80,
 		OpacitySet: true,
 	}, false)
-	if !glassSpec.UseGlass || glassSpec.UseFrostBlur {
-		t.Fatalf("Liquid Glass must use glass.Glass (UseGlass=true, UseFrostBlur=false)")
+	if !glassSpec.UseGlass {
+		t.Fatalf("Liquid Glass must enable the compositor")
 	}
-	if !acrylicSpec.UseFrostBlur || acrylicSpec.UseGlass {
-		t.Fatalf("Acrylic must use frosted blur (UseFrostBlur=true, UseGlass=false)")
+	if flatSpec.CanvasBgForOpacity(.8).A != 255 || flatSpec.UseGlass {
+		t.Fatalf("FlatWhite must be opaque without glass effects")
 	}
-	if glassSpec.SpecularRim.A == 0 {
-		t.Fatalf("Liquid Glass must have luminous SpecularRim highlight")
+	if glassSpec.kit.DesktopWindow(true).BackdropBlur <= 0 || flatSpec.kit.DesktopWindow(true).BackdropBlur != 0 {
+		t.Fatal("unexpected blur in the selected desktop recipes")
 	}
-	if acrylicSpec.SpecularRim.A != 0 {
-		t.Fatalf("Acrylic should remain matte without Liquid Glass SpecularRim")
-	}
-	if glassSpec.CanvasBg.A >= acrylicSpec.CanvasBg.A {
-		t.Fatalf("Liquid Glass CanvasBg.A (%d) should be clearer than matte Acrylic (%d) at equal opacity", glassSpec.CanvasBg.A, acrylicSpec.CanvasBg.A)
+	if glassSpec.CanvasBgForOpacity(.8).A >= flatSpec.CanvasBgForOpacity(.8).A {
+		t.Fatalf("expected lower glass alpha at 80%%, got glass=%d flat=%d", glassSpec.CanvasBgForOpacity(.8).A, flatSpec.CanvasBgForOpacity(.8).A)
 	}
 	if glassSpec.FontStack[:5] != "Inter" {
 		t.Fatalf("expected custom FontFamily prepended to FontStack, got %q", glassSpec.FontStack)
@@ -1198,16 +1209,18 @@ func TestLiquidGlassSlider(t *testing.T) {
 		_, _, spec := BuildDeziroKit(AppearancePrefs{
 			ThemeMode: mode, Material: model.MaterialLiquidGlass, OpacitySet: true,
 		}, mode == ThemeDark)
-		if spec.CanvasBg.A != 0 || spec.CanvasBgForOpacity(1).A != 255 {
+		if spec.CanvasBgForOpacity(0).A != 0 || spec.CanvasBgForOpacity(1).A != 255 {
 			t.Fatalf("%v: endpoints should be clear and opaque", mode)
 		}
-		prev := 0
-		for i := 1; i <= 100; i++ {
-			a := int(spec.CanvasBgForOpacity(float64(i) / 100).A)
-			if a < prev || a-prev > 16 {
-				t.Fatalf("%v: discontinuity at %d%%, alpha %d -> %d", mode, i, prev, a)
+		ref := spec.kit.DesktopWindow(true).Fill
+		if def := spec.CanvasBgForOpacity(model.DefaultGlassOpacity); def != recipeColor(ref) {
+			t.Fatalf("%v: default tint %v differs from recipe %v", mode, def, ref)
+		}
+		for i := 0; i <= 100; i++ {
+			got := spec.CanvasBgForOpacity(float64(i) / 100)
+			if int(got.A) != (255*i+50)/100 || i > 0 && (got.R != ref[0] || got.G != ref[1] || got.B != ref[2]) {
+				t.Fatalf("%v: expected a single recipe tint at %d%%, got %v", mode, i, got)
 			}
-			prev = a
 		}
 	}
 }
@@ -1274,7 +1287,7 @@ func TestConfiguredFontDensityAndRendering(t *testing.T) {
 	}
 	prefs := AppearancePrefs{Material: model.MaterialLiquidGlass, FontSize: 18, LowPerformance: true}
 	_, mat := BuildMaterialKit(prefs, false)
-	if mat.Tokens.FontSize != 18 || mat.UseGlass || mat.UseFrostBlur || mat.SurfaceElevated.Blur != 0 || mat.Tokens.TransitionMs != 0 {
+	if mat.Tokens.FontSize != 18 || mat.UseGlass || mat.Tokens.TransitionMs != 0 {
 		t.Fatal("low-performance material retained expensive effects or lost font size")
 	}
 }
@@ -1289,15 +1302,15 @@ func TestNativeBackdropFollowsZeroAndPerformance(t *testing.T) {
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetMaterial, Material: model.MaterialLiquidGlass})
 	waitForCond(t, tt, "material", func() bool { return l.lastAppliedMaterial == model.MaterialLiquidGlass })
 	start := calls
-	for _, opacity := range []float64{0, 0.5, 0.7} {
+	for _, opacity := range []float64{0, 0.5, 0.7, 1, 0.7} {
 		_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetOpacity, Opacity: opacity})
 		waitForCond(t, tt, "opacity", func() bool { return l.lastAppliedOpacity == opacity })
-		if l.lastClearBackdrop != (opacity == 0) {
+		if l.lastClearBackdrop != (opacity == 0 || opacity == 1) {
 			t.Fatalf("native backdrop for opacity %v", opacity)
 		}
 	}
-	if calls-start != 2 {
-		t.Fatalf("expected only two boundary crossings, got %d", calls-start)
+	if calls-start != 4 {
+		t.Fatalf("expected only four boundary crossings, got %d", calls-start)
 	}
 	a := core.Snapshot().Config.Appearance
 	a.LowPerformance = true

@@ -4,7 +4,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/controls"
-	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/uikit"
+	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/patterns"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 )
 
@@ -37,24 +37,12 @@ func (m MaterialSpec) underlay(c *ui.Context, covered func() bool) style.Attr {
 }
 
 func (m MaterialSpec) dialogSurface(c *ui.Context) ui.Element {
-	mode := "light"
-	if m.Dark {
-		mode = "dark"
-	}
-	loadCompiledThemes()
-	kit, err := dialogThemes[m.Material].Kit(mode)
-	if err != nil {
-		kit = controls.NewKit(m.Tokens, m.Dark)
-	}
-	// Kit returns an independent palette. Set the local type scale before
-	// WithInterfaceFont makes its font-specific copy. Otherwise the themed
-	// scope resets custom labels and buttons to the preset's default size.
-	pal := ui.Untrack(func() *ui.Theme { return kit.Theme(c) })
-	pal.FontSize, pal.Spacing = float32(m.Tokens.FontSize), float32(m.Tokens.Gap)
-	if m.LowPerformance {
-		kit = kit.WithOpaqueOverlays()
-	}
-	return kit.WithInterfaceFont(m.FontStack).WindowSurface(c).Style(style.FontSize(float32(m.Tokens.FontSize)))
+	// PaintDialog applies the native overlay, including contrast and reduced
+	// transparency, to a host-sized panel without changing its layout.
+	return m.kit.PaintDialog(c, ui.Column()).Style(
+		style.Font(m.FontStack), style.FontSize(float32(m.Tokens.FontSize)),
+		style.FontWeight(style.Weight(400)), style.LineHeight(1.35),
+	)
 }
 
 type panelOptions struct {
@@ -103,6 +91,6 @@ func (l *LauncherUI) dialog(c *ui.Context, open *ui.Signal[bool], opt panelOptio
 	})
 }
 
-func (l *LauncherUI) editorPanel(c *ui.Context, open *ui.Signal[bool], opt uikit.DialogViewOptions, body, footer func()) {
+func (l *LauncherUI) editorPanel(c *ui.Context, open *ui.Signal[bool], opt patterns.DialogViewOptions, body, footer func()) {
 	l.dialog(c, open, panelOptions{key: opt.Title, title: opt.Title, closeLabel: opt.CloseLabel, footer: footer}, func(ui.Element) { body() })
 }

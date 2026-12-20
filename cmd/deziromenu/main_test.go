@@ -52,15 +52,13 @@ func TestMaterialToVibrancyAndLocalizedTrayMenu(t *testing.T) {
 	} else if got != mygo.VibrancyGlassClear {
 		t.Fatalf("non-windows liquid_glass vibrancy = %q, want VibrancyGlassClear", got)
 	}
-	if got := materialToVibrancy(model.MaterialMica); got != mygo.VibrancyMica {
-		t.Fatalf("mica vibrancy = %q, want VibrancyMica", got)
+	for _, old := range []model.ThemeMaterial{"system", "mica", "invalid"} {
+		if got := materialToVibrancy(old); got != mygo.VibrancyNone {
+			t.Fatalf("old or unsupported material %q uses %q", old, got)
+		}
 	}
-	if got := materialToVibrancy(model.MaterialAcrylic); got != mygo.VibrancyAcrylic {
-		t.Fatalf("acrylic vibrancy = %q, want VibrancyAcrylic", got)
-	}
-	if got := materialToVibrancy(model.MaterialSystem); got == "" {
-		// On Linux MaterialSystem resolves to Flat (VibrancyNone); on Windows to Mica.
-		// Just confirm no panic and deterministic mapping.
+	if materialToVibrancy("acrylic") != materialToVibrancy(model.MaterialLiquidGlass) {
+		t.Fatal("legacy acrylic must use the Liquid Glass compositor")
 	}
 
 	// Verify tray menu dynamically localizes across zh-CN, en, eo (never stuck on eo!)

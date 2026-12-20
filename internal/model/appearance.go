@@ -6,35 +6,37 @@ import (
 	"time"
 )
 
-// ThemeMaterial identifies the 4 supported DeziroMenu surface materials (v0.1.0).
+// DefaultGlassOpacity matches the DeziroUI Liquid Glass window recipe.
+// It applies only when no value is stored. Explicit 0% remains transparent.
+const DefaultGlassOpacity = 0.65
+
+// ThemeMaterial selects a surface independently of the system color scheme.
 type ThemeMaterial string
 
 const (
-	MaterialSystem      ThemeMaterial = "system"       // 跟随系统
 	MaterialFlat        ThemeMaterial = "flat"         // 平白
 	MaterialLiquidGlass ThemeMaterial = "liquid_glass" // 液态玻璃
-	MaterialMica        ThemeMaterial = "mica"         // 云母
-	MaterialAcrylic     ThemeMaterial = "acrylic"      // 亚克力
 )
 
-// ValidThemeMaterials returns all 5 supported material presets (system + 4 explicit) in display order.
+// ValidThemeMaterials lists the two supported MIT themes in display order.
 func ValidThemeMaterials() []ThemeMaterial {
-	return []ThemeMaterial{
-		MaterialSystem,
-		MaterialFlat,
-		MaterialLiquidGlass,
-		MaterialMica,
-		MaterialAcrylic,
-	}
+	return []ThemeMaterial{MaterialFlat, MaterialLiquidGlass}
 }
 
-// IsValid reports whether m is a recognized ThemeMaterial.
 func (m ThemeMaterial) IsValid() bool {
+	return m == MaterialFlat || m == MaterialLiquidGlass
+}
+
+// Migrate translates stored theme IDs, retaining the opacity of the old
+// translucent acrylic surface. Leave unknown values for config validation.
+func (m ThemeMaterial) Migrate() ThemeMaterial {
 	switch m {
-	case MaterialSystem, MaterialFlat, MaterialLiquidGlass, MaterialMica, MaterialAcrylic:
-		return true
+	case "", "system", "mica", "macos":
+		return MaterialFlat
+	case "acrylic", "liquid-glass":
+		return MaterialLiquidGlass
 	default:
-		return false
+		return m
 	}
 }
 

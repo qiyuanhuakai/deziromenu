@@ -203,7 +203,10 @@ type Core struct {
 	commandCancel   context.CancelFunc
 	ownerReads      chan access
 	catalogReady    chan struct{}
-	catalogOnce     sync.Once
+	appWatchOnce    sync.Once
+	appChanges      chan struct{}
+	appRefreshAfter <-chan time.Time
+	appRescan       bool
 	indexWriteDone  <-chan struct{}
 	modifiedReadAt  time.Time
 	modifiedFiles   []model.SearchItem
@@ -345,7 +348,7 @@ func New(opts CoreOptions) (*Core, error) {
 		catalog:    NewAppCatalog(appsSt),
 		history:    histStore,
 		config:     cfg,
-		ownerReads: make(chan access), catalogReady: make(chan struct{}),
+		ownerReads: make(chan access), appChanges: make(chan struct{}, 1),
 		actionCh:                  make(chan actionEnvelope, 128),
 		eventCh:                   make(chan internalEvent, 256),
 		stopCh:                    make(chan struct{}),
@@ -449,10 +452,6 @@ func (c *Core) Start(ctx context.Context) {
 		c.loopCtx, c.loopStop = context.WithCancel(ctx)
 		go c.run()
 
-		// Kick off non-blocking startup tasks (apps, autostart status, engine handshake).
-		if !c.opts.StartHidden {
-			c.spawnAppDiscovery()
-		}
 		c.spawnAutostartProbe()
 		if c.engine != nil {
 			c.spawnBackendHandshake()
@@ -682,6 +681,8 @@ func (c *Core) run() {
 	// schedule cleanup, and the first summon cancels this same timer.
 	if c.panelHidden {
 		c.scheduleIdleGCLocked()
+	} else {
+		c.spawnAppDiscovery()
 	}
 
 	for {
@@ -690,6 +691,20 @@ func (c *Core) run() {
 			return
 		case <-c.loopCtx.Done():
 			return
+		case <-c.appChanges:
+			// Installers create, replace and rename many entries in one burst.
+			// A hidden launcher only needs to remember that its catalog is stale.
+			c.deferredDiscovery = true
+			if !c.panelHidden {
+				c.appRefreshAfter = time.After(appChangeDelay)
+			}
+		case <-c.appRefreshAfter:
+			c.appRefreshAfter = nil
+			if c.catalogReady == nil {
+				c.spawnAppDiscovery()
+			}
+			// When already reading, keep the dirty bit until the read
+			// completes. Hiding the panel can still defer this refresh.
 		case <-c.reconnectAfter:
 			c.reconnectAfter = nil
 			c.spawnBackendHandshake()
@@ -809,12 +824,6 @@ func (c *Core) publishLocked(structural bool) {
 }
 
 func (c *Core) handleActionLocked(a Action) error {
-	if c.deferredDiscovery && (a.Type == ActionPanelShown || a.Type == ActionOpenFloatingSearch || a.Type == ActionOpenSearch || a.Type == ActionOpenLaunchpad || a.Type == ActionRefreshApps) {
-		c.deferredDiscovery = false
-		if a.Type != ActionRefreshApps {
-			c.spawnAppDiscovery()
-		}
-	}
 	switch a.Type {
 	case ActionAllowPaste:
 		c.config.Startup.AllowPaste = a.Enabled
@@ -1825,7 +1834,7 @@ func (c *Core) handleInternalEventLocked(ev internalEvent) bool {
 		c.finishCommandLocked(ev.command, ev.err)
 		return true
 	case evAppsDiscovered:
-		defer c.catalogOnce.Do(func() { close(c.catalogReady) })
+		defer c.finishAppDiscoveryLocked()
 		if ev.err != nil {
 			c.recordErrorLocked(model.ErrInternal)
 			return false
@@ -2240,18 +2249,6 @@ func (c *Core) recordErrorLocked(code model.ErrorCode) {
 		return
 	}
 	c.recentErrors[code]++
-}
-
-func (c *Core) spawnAppDiscovery() {
-	ctx := c.loopCtx
-	go func() {
-		apps, err := c.desktop.DiscoverApps(ctx)
-		c.emitInternal(internalEvent{
-			kind:           evAppsDiscovered,
-			discoveredApps: apps,
-			err:            err,
-		})
-	}()
 }
 
 func (c *Core) spawnAutostartProbe() {

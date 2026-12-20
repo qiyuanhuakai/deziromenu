@@ -214,10 +214,11 @@ var typeExtTable = map[string]model.TypeGroup{
 	"scr":      model.TypeGroupApp,
 }
 
-// compoundExtsOrdered holds all compound extensions (those containing '.') sorted longest first.
-var compoundExtsOrdered []string
+// Only try compounds with the observed final extension, longest first.
+var compoundByLast = make(map[string][]string)
 
 func init() {
+	var compoundExtsOrdered []string
 	for ext := range typeExtTable {
 		if strings.Contains(ext, ".") {
 			compoundExtsOrdered = append(compoundExtsOrdered, ext)
@@ -229,6 +230,10 @@ func init() {
 		}
 		return compoundExtsOrdered[i] < compoundExtsOrdered[j]
 	})
+	for _, ext := range compoundExtsOrdered {
+		last := ext[strings.LastIndexByte(ext, '.')+1:]
+		compoundByLast[last] = append(compoundByLast[last], ext)
+	}
 }
 
 // ParseTypeGroup parses English or Chinese type group aliases into a canonical model.TypeGroup.
@@ -269,20 +274,19 @@ func ClassifyFile(nameOrPath string, isDir bool) FileClassification {
 	if base == "" || base == "." || base == ".." {
 		return FileClassification{TypeGroup: model.TypeGroupOther}
 	}
-	// Unicode case conversion can change UTF-8 byte lengths (e.g. İ).
-	// Locate the separator in the same string we will slice.
-	lowerTrimmed := strings.ToLower(strings.TrimPrefix(base, "."))
-	dotIdx := strings.LastIndexByte(lowerTrimmed, '.')
-	if dotIdx < 0 || dotIdx == len(lowerTrimmed)-1 {
+	// Locate separators before lowercasing. A long or mixed-case basename
+	// need not be copied just to look up a short suffix.
+	base = strings.TrimPrefix(base, ".")
+	dotIdx := strings.LastIndexByte(base, '.')
+	if dotIdx < 0 || dotIdx == len(base)-1 {
 		return FileClassification{TypeGroup: model.TypeGroupOther}
 	}
 
-	lastExt := lowerTrimmed[dotIdx+1:]
+	lastExt := strings.ToLower(base[dotIdx+1:])
 
-	// Check longest registered compound extension first.
-	for _, cext := range compoundExtsOrdered {
-		suffix := "." + cext
-		if strings.HasSuffix(lowerTrimmed, suffix) && len(lowerTrimmed) > len(suffix) {
+	// Check only compounds ending with this extension, longest first.
+	for _, cext := range compoundByLast[lastExt] {
+		if hasCompoundSuffix(base, cext) {
 			return FileClassification{
 				TypeGroup:   typeExtTable[cext],
 				CompoundExt: cext,
@@ -315,19 +319,28 @@ func MatchExtension(nameOrPath string, isDir bool, requestedExt string) bool {
 	if want == "" {
 		return false
 	}
-	fc := ClassifyFile(nameOrPath, false)
-	if fc.LastExt == "" {
+	base := strings.TrimPrefix(extractBaseName(nameOrPath), ".")
+	dot := strings.LastIndexByte(base, '.')
+	if dot < 0 || dot == len(base)-1 {
 		return false
 	}
-	if fc.CompoundExt == want || fc.LastExt == want {
-		return true
-	}
-	// Also support arbitrary multi-part ext matching if user explicitly wrote ext:foo.bar.
 	if strings.Contains(want, ".") {
-		base := strings.ToLower(strings.TrimPrefix(extractBaseName(nameOrPath), "."))
-		return strings.HasSuffix(base, "."+want) && len(base) > len(want)+1
+		return hasCompoundSuffix(base, want)
 	}
-	return false
+	return strings.ToLower(base[dot+1:]) == want
+}
+
+// Use dot boundaries instead of measuring the folded suffix in bytes.
+// Unicode lowercasing can change its width (e.g. İ).
+func hasCompoundSuffix(base, want string) bool {
+	dot := len(base)
+	for n := strings.Count(want, "."); n >= 0; n-- {
+		dot = strings.LastIndexByte(base[:dot], '.')
+		if dot <= 0 {
+			return false
+		}
+	}
+	return strings.ToLower(base[dot+1:]) == want
 }
 
 // extractBaseName splits on '/' and '\' only for extension inspection without rewriting original paths.

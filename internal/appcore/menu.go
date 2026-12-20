@@ -124,20 +124,21 @@ func (c *Core) menuApps(ctx context.Context, q menuapi.Request) (menuapi.Respons
 	if err != nil || !q.Sort.ValidFor(model.ScopeApps) || !ast.Filters.IsEmpty() {
 		return out, command.ErrInvalid
 	}
+	var ready <-chan struct{}
 	if err = c.withOwner(ctx, func() {
-		if c.deferredDiscovery {
-			c.deferredDiscovery = false
-			c.spawnAppDiscovery()
-		}
+		c.refreshAppsIfNeededLocked()
+		ready = c.catalogReady
 	}); err != nil {
 		return menuapi.Response{}, err
 	}
-	select {
-	case <-c.catalogReady:
-	case <-ctx.Done():
-		return out, ctx.Err()
-	case <-c.doneCh:
-		return out, menuapi.ErrUnavailable
+	if ready != nil {
+		select {
+		case <-ready:
+		case <-ctx.Done():
+			return out, ctx.Err()
+		case <-c.doneCh:
+			return out, menuapi.ErrUnavailable
+		}
 	}
 	err = c.withOwner(ctx, func() {
 		items := c.catalog.SearchApps(ast, nil, q.Sort)

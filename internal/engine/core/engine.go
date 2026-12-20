@@ -2052,8 +2052,11 @@ func (e *Engine) recomputeContentPrune() bool {
 	globalContentEx := append([]string(nil), e.globalContentExcludeGlobs...)
 	pruned := false
 
-	extractedBySrc := make(map[string]int64, len(e.sources))
-	truncatedBySrc := make(map[string]int64, len(e.sources))
+	// Keep the recount separate from drops, which adjust the live counters.
+	counts := make(map[string]*model.IndexCounts, len(e.sources))
+	for id := range e.sources {
+		counts[id] = &model.IndexCounts{}
+	}
 	for entryID, doc := range e.contentDocs {
 		path := doc.FileRef.CurrentNativePath
 		cm := EffectiveContentScope(path, allSources, globalContentEx, e.protectedPaths)
@@ -2062,16 +2065,11 @@ func (e *Engine) recomputeContentPrune() bool {
 			pruned = true
 			continue
 		}
-		if doc.Status == model.ContentStatusIndexed || doc.Status == model.ContentStatusTruncated {
-			extractedBySrc[cm.Source.SourceID]++
-			if doc.Status == model.ContentStatusTruncated {
-				truncatedBySrc[cm.Source.SourceID]++
-			}
-		}
+		adjustContentCounts(counts[cm.Source.SourceID], doc.Status, 1)
 	}
 	for id, sr := range e.sources {
-		sr.status.Counts.Extracted = extractedBySrc[id]
-		sr.status.Counts.Truncated = truncatedBySrc[id]
+		c := counts[id]
+		sr.status.Counts.Extracted, sr.status.Counts.Truncated, sr.status.Counts.StaleContent = c.Extracted, c.Truncated, c.StaleContent
 		if !sr.source.ContentPolicy.Enabled {
 			sr.status.Counts.PendingExtract = 0
 		}
@@ -2079,27 +2077,35 @@ func (e *Engine) recomputeContentPrune() bool {
 	return pruned
 }
 
-// markContentDocStaleLocked marks doc stale and decrements per-source Extracted/Truncated counts
-// in O(1) so re-extraction or format-group narrowing never double-counts or drifts.
-func (e *Engine) markContentDocStaleLocked(doc *model.ContentDocument) {
-	if doc == nil || doc.Status == model.ContentStatusStale {
+// These three counters describe the current documents, including stale
+// documents awaiting repair. They are not cumulative extraction attempts.
+func adjustContentCounts(c *model.IndexCounts, status model.ContentDocStatus, delta int64) {
+	switch status {
+	case model.ContentStatusIndexed, model.ContentStatusTruncated:
+		c.Extracted = max(0, c.Extracted+delta)
+		if status == model.ContentStatusTruncated {
+			c.Truncated = max(0, c.Truncated+delta)
+		}
+	case model.ContentStatusStale:
+		c.StaleContent = max(0, c.StaleContent+delta)
+	}
+}
+
+func (e *Engine) changeContentStatusLocked(doc *model.ContentDocument, next model.ContentDocStatus) {
+	if doc == nil || doc.Status == next {
 		return
 	}
-	wasExtracted := doc.Status == model.ContentStatusIndexed || doc.Status == model.ContentStatusTruncated
-	wasTruncated := doc.Status == model.ContentStatusTruncated
-	doc.Status = model.ContentStatusStale
-	if wasExtracted {
-		for _, sid := range doc.FileRef.SourceMemberships {
-			if sr, ok := e.sources[sid]; ok && sr.source.Incarnation == doc.SourceIncarnation {
-				if sr.status.Counts.Extracted > 0 {
-					sr.status.Counts.Extracted--
-				}
-				if wasTruncated && sr.status.Counts.Truncated > 0 {
-					sr.status.Counts.Truncated--
-				}
-			}
+	for _, sid := range doc.FileRef.SourceMemberships {
+		if sr := e.sources[sid]; sr != nil && sr.source.Incarnation == doc.SourceIncarnation {
+			adjustContentCounts(&sr.status.Counts, doc.Status, -1)
+			adjustContentCounts(&sr.status.Counts, next, 1)
 		}
 	}
+	doc.Status = next
+}
+
+func (e *Engine) markContentDocStaleLocked(doc *model.ContentDocument) {
+	e.changeContentStatusLocked(doc, model.ContentStatusStale)
 }
 
 func (e *Engine) removeEntryLocked(entryID string) {
@@ -2110,7 +2116,7 @@ func (e *Engine) removeEntryLocked(entryID string) {
 func (e *Engine) dropContentLocked(entryID string) bool {
 	dropped := false
 	if doc, hadDoc := e.contentDocs[entryID]; hadDoc {
-		e.markContentDocStaleLocked(doc)
+		e.changeContentStatusLocked(doc, "")
 		dropped = true
 		delete(e.contentDocs, entryID)
 		e.contentDirty = true
@@ -2369,6 +2375,8 @@ func (e *Engine) processContentTask(t contentTask) bool {
 		ExtractorID:      out.ExtractorID,
 		ExtractorVersion: out.ExtractorVersion,
 		SourceVersion:    out.Version,
+		SourceDeviceID:   out.DeviceID,
+		SourceFileID:     out.FileID,
 		Coverage: model.ContentCoverage{
 			IndexedBytes: out.IndexedBytes,
 			TotalBytes:   &totalRaw,
@@ -2402,14 +2410,7 @@ func (e *Engine) processContentTask(t contentTask) bool {
 	e.contentDirty = true
 
 	if prevDoc != nil && sr.source.Incarnation == prevDoc.SourceIncarnation {
-		if prevDoc.Status == model.ContentStatusIndexed || prevDoc.Status == model.ContentStatusTruncated {
-			if sr.status.Counts.Extracted > 0 {
-				sr.status.Counts.Extracted--
-			}
-		}
-		if prevDoc.Status == model.ContentStatusTruncated && sr.status.Counts.Truncated > 0 {
-			sr.status.Counts.Truncated--
-		}
+		adjustContentCounts(&sr.status.Counts, prevDoc.Status, -1)
 	}
 	sr.contentAwaitingPublish = true
 	if sr.status.Counts.PendingExtract > 0 {
@@ -2417,11 +2418,8 @@ func (e *Engine) processContentTask(t contentTask) bool {
 	}
 	sr.refreshContentStageLocked()
 	switch out.Status {
-	case model.ContentStatusIndexed:
-		sr.status.Counts.Extracted++
-	case model.ContentStatusTruncated:
-		sr.status.Counts.Extracted++
-		sr.status.Counts.Truncated++
+	case model.ContentStatusIndexed, model.ContentStatusTruncated, model.ContentStatusStale:
+		adjustContentCounts(&sr.status.Counts, out.Status, 1)
 	case model.ContentStatusEncodingUnsupported:
 		sr.status.Counts.EncodingUnsupported++
 		sr.status.Counts.Skipped++
@@ -2610,12 +2608,10 @@ func (e *Engine) publishSnapshot() error {
 		contentBytes int64
 		contentMap   platform.MappedFile
 		contentView  *MappedTrigramView
-		decodedDocs  []ContentRecord
 	)
 	if len(contentRecs) > 0 {
 		contentFile = fmt.Sprintf("gen_%d_content.dzc", gen)
 		contentSHA, contentBytes, err = writeContentShardFile(e.indexDir, contentFile, contentRecs, contentTG)
-		contentRecs = nil
 		contentTG = nil
 		if err != nil {
 			if nameIndex != nil {
@@ -2625,9 +2621,10 @@ func (e *Engine) publishSnapshot() error {
 		}
 	} else if !contentMutated && previous != nil {
 		contentFile, contentSHA = previous.ContentShardFile, previous.ContentShardSHA256
+		contentRecs = previous.ContentDocs
 	}
 	if contentFile != "" {
-		contentMap, contentView, err = openContentShardMapped(filepath.Join(e.indexDir, contentFile), contentSHA, &decodedDocs)
+		contentMap, contentView, err = openContentShardMapped(filepath.Join(e.indexDir, contentFile), contentSHA, nil)
 		if err != nil {
 			if nameIndex != nil {
 				_ = nameIndex.Close()
@@ -2649,7 +2646,7 @@ func (e *Engine) publishSnapshot() error {
 		NameEntryCount:     nameCount,
 		ContentShardFile:   contentFile,
 		ContentShardSHA256: contentSHA,
-		ContentDocCount:    len(decodedDocs),
+		ContentDocCount:    len(contentRecs),
 		PublishedAt:        time.Now().UTC(),
 	}
 	if err := WriteManifestAtomically(e.indexDir, manifest); err != nil {
@@ -2672,7 +2669,7 @@ func (e *Engine) publishSnapshot() error {
 		ContentEpoch:       ce,
 		NameIndex:          nameIndex,
 		NameTrigrams:       nameTGView,
-		ContentDocs:        decodedDocs,
+		ContentDocs:        contentRecs,
 		ContentTrigrams:    contentView,
 		ContentShardFile:   contentFile,
 		ContentShardSHA256: contentSHA,
@@ -2825,7 +2822,7 @@ func (e *Engine) loadCommittedGeneration() error {
 	}
 	snap := &Snapshot{
 		Generation:         manifest.Generation,
-		PolicyRevision:     e.policyRevision,
+		PolicyRevision:     manifest.PolicyRevision,
 		ContentEpoch:       e.contentEpoch,
 		NameIndex:          nameIndex,
 		NameTrigrams:       nameTGView,
@@ -2849,14 +2846,15 @@ func (e *Engine) loadCommittedGeneration() error {
 		for _, sid := range nameIndex.Sources() {
 			shardSources[sid] = struct{}{}
 		}
-		extractedBySrc := make(map[string]int64)
 		e.mu.Lock()
+		for _, sr := range e.sources {
+			c := &sr.status.Counts
+			c.Extracted, c.Truncated, c.StaleContent = 0, 0, 0
+		}
 		for _, doc := range e.contentDocs {
-			if doc.Status == model.ContentStatusIndexed || doc.Status == model.ContentStatusTruncated {
-				for _, sid := range doc.FileRef.SourceMemberships {
-					if sr := e.sources[sid]; sr != nil && sr.source.Incarnation == doc.SourceIncarnation {
-						extractedBySrc[sid]++
-					}
+			for _, sid := range doc.FileRef.SourceMemberships {
+				if sr := e.sources[sid]; sr != nil && sr.source.Incarnation == doc.SourceIncarnation {
+					adjustContentCounts(&sr.status.Counts, doc.Status, 1)
 				}
 			}
 		}
@@ -2875,7 +2873,6 @@ func (e *Engine) loadCommittedGeneration() error {
 				if cachedCnt := e.countEntriesForSourceLocked(id); cachedCnt > 0 {
 					sr.status.Counts.Indexed = cachedCnt
 				}
-				sr.status.Counts.Extracted = extractedBySrc[id]
 				sr.status.Coverage = model.Coverage{
 					Complete: true,
 					State:    model.CoverageComplete,

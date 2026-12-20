@@ -821,10 +821,10 @@ func (e *Engine) compactNames(remapSources bool) error {
 	contentSHA := baseSnap.ContentShardSHA256
 	var contentMap platform.MappedFile
 	var contentView *MappedTrigramView
-	var contentDocs []ContentRecord
+	contentDocs := baseSnap.ContentDocs
 	var contentBytes int64
 	if contentFile != "" {
-		contentMap, contentView, err = openContentShardMapped(filepath.Join(e.indexDir, contentFile), contentSHA, &contentDocs)
+		contentMap, contentView, err = openContentShardMapped(filepath.Join(e.indexDir, contentFile), contentSHA, nil)
 		if err != nil {
 			_ = nameIndex.Close()
 			return err
@@ -1393,7 +1393,9 @@ func (e *Engine) publishCompactScan(
 	// Reuse current content shard if present.
 	e.snapMu.RLock()
 	var contentFile, contentSHA string
+	var contentDocs []ContentRecord
 	if e.currentSnap != nil {
+		contentDocs = e.currentSnap.ContentDocs
 		contentFile = e.currentSnap.ContentShardFile
 		contentSHA = e.currentSnap.ContentShardSHA256
 	}
@@ -1401,10 +1403,9 @@ func (e *Engine) publishCompactScan(
 
 	var contentMap platform.MappedFile
 	var contentView *MappedTrigramView
-	var contentDocs []ContentRecord
 	var contentBytes int64
 	if pubErr == nil && contentFile != "" {
-		contentMap, contentView, pubErr = openContentShardMapped(filepath.Join(e.indexDir, contentFile), contentSHA, &contentDocs)
+		contentMap, contentView, pubErr = openContentShardMapped(filepath.Join(e.indexDir, contentFile), contentSHA, nil)
 		if pubErr == nil && contentMap != nil {
 			contentBytes = contentMap.Size()
 		}

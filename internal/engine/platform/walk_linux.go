@@ -7,11 +7,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
-// WalkDirectory enumerates opts.Root iteratively using os.ReadDir + lstat Info()
+// WalkDirectory enumerates opts.Root iteratively using os.ReadDir and non-following lstat
 // with cooperative background pacing and mount-boundary device IDs.
 func WalkDirectory(ctx context.Context, opts WalkOptions, fn func(ent WalkEntry, err error) error) error {
 	root := filepath.Clean(opts.Root)
@@ -89,27 +90,21 @@ func WalkDirectory(ctx context.Context, opts WalkOptions, fn func(ent WalkEntry,
 			}
 			name := de.Name()
 			childPath := joinUnixPath(dir, name)
-			info, ierr := de.Info()
-			if ierr != nil {
-				if cbErr := fn(WalkEntry{Path: childPath, ParentPath: dir, Name: name, IsDir: de.IsDir()}, ierr); cbErr != nil && cbErr != ErrSkipDir {
+			// Reuse the path needed by the consumer. DirEntry.Info rebuilds
+			// the same string and allocates an os.FileInfo for every file.
+			var st unix.Stat_t
+			if ierr := unix.Lstat(childPath, &st); ierr != nil {
+				err := &os.PathError{Op: "lstat", Path: childPath, Err: ierr}
+				if cbErr := fn(WalkEntry{Path: childPath, ParentPath: dir, Name: name, IsDir: de.IsDir()}, err); cbErr != nil && cbErr != ErrSkipDir {
 					return cbErr
 				}
 				continue
 			}
 
-			mode := info.Mode()
-			isSymlink := mode&os.ModeSymlink != 0
-			isDir := info.IsDir() && !isSymlink
-			var devID, objID uint64
-			var ctimeNano int64
-			idStable := false
-			if st, ok := info.Sys().(*syscall.Stat_t); ok && st != nil {
-				devID = uint64(st.Dev)
-				objID = st.Ino
-				ctimeNano = st.Ctim.Nano()
-				idStable = st.Ino != 0
-			}
-			modNano := info.ModTime().UnixNano()
+			isSymlink := st.Mode&unix.S_IFMT == unix.S_IFLNK
+			isDir := st.Mode&unix.S_IFMT == unix.S_IFDIR
+			modNano := st.Mtim.Nano()
+			ctimeNano := st.Ctim.Nano()
 			if ctimeNano == 0 {
 				ctimeNano = modNano
 			}
@@ -118,15 +113,15 @@ func WalkDirectory(ctx context.Context, opts WalkOptions, fn func(ent WalkEntry,
 				Path:               childPath,
 				ParentPath:         dir,
 				Name:               name,
-				SizeBytes:          info.Size(),
+				SizeBytes:          st.Size,
 				SizeKnown:          !isDir,
 				ModTimeUnixNano:    modNano,
 				ChangeTimeUnixNano: ctimeNano,
 				IsDir:              isDir,
 				IsSymlink:          isSymlink,
-				DeviceID:           devID,
-				ObjectID:           objID,
-				IdentityStable:     idStable,
+				DeviceID:           uint64(st.Dev),
+				ObjectID:           uint64(st.Ino),
+				IdentityStable:     st.Ino != 0,
 			}
 			cbErr := fn(ent, nil)
 			if cbErr == ErrSkipDir {

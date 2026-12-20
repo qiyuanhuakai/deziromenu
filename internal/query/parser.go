@@ -969,7 +969,7 @@ func pathUnderPrefix(nativePath, prefix string, caseSensitive bool) bool {
 	if pp == "/" {
 		return strings.HasPrefix(np, "/")
 	}
-	return strings.HasPrefix(np, pp+"/")
+	return len(np) > len(pp) && np[len(pp)] == '/' && strings.HasPrefix(np, pp)
 }
 
 func appendUniqueType(slice []model.TypeGroup, v model.TypeGroup) []model.TypeGroup {

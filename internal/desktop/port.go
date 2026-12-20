@@ -240,3 +240,16 @@ type FileTransferPort interface {
 	CopyFiles(context.Context, []string) error
 	FileTransferCapabilities() FileTransferCapabilities
 }
+
+// InteractiveAppLauncher is for an explicit launch from the local UI only.
+// Extensions keep using LaunchApp and cannot initiate an elevation retry.
+type InteractiveAppLauncher interface {
+	LaunchAppInteractive(context.Context, model.AppEntry) error
+}
+
+// AppChangeSource is optional. Install native notifications before returning,
+// call changed for catalog invalidations, and release watches when ctx ends.
+// The core coalesces notifications and decides when to enumerate applications.
+type AppChangeSource interface {
+	WatchAppChanges(ctx context.Context, changed func())
+}

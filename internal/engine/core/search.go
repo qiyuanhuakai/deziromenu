@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 	"unsafe"
 
+	"github.com/qiyuanhuakai/deziromenu/internal/engine/shared"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 	"github.com/qiyuanhuakai/deziromenu/internal/protocol"
 	"github.com/qiyuanhuakai/deziromenu/internal/query"
@@ -150,10 +151,25 @@ func (e *Engine) Search(ctx context.Context, req model.SearchRequest) model.Sear
 		req = cur.Resume(req)
 	}
 
+	var result model.SearchBatch
 	if req.Scope == model.ScopeContent {
-		return e.searchContent(qctx, req, snap, curPolRev, curContentEpoch, offset, baseBatch)
+		result = e.searchContent(qctx, req, snap, curPolRev, curContentEpoch, offset, baseBatch)
+	} else {
+		result = e.searchFilenames(qctx, req, snap, curPolRev, offset, baseBatch)
 	}
-	return e.searchFilenames(qctx, req, snap, curPolRev, offset, baseBatch)
+	// Check revocation after ranking and page construction too. Discard
+	// counts, cursors and snippets from any superseded policy.
+	e.mu.RLock()
+	revoked := e.policyRevision != curPolRev || (req.Scope == model.ScopeContent && e.contentEpoch != curContentEpoch)
+	e.mu.RUnlock()
+	if revoked {
+		baseBatch.Completion = model.CompletionPartial
+		baseBatch.Coverage.Complete = false
+		baseBatch.Coverage.Partial = true
+		baseBatch.Count = model.ResultCount{Kind: model.CountUnknown}
+		return baseBatch
+	}
+	return result
 }
 
 // scoredDoc is an 8-byte lightweight candidate record kept during scanning/sorting.
@@ -164,11 +180,12 @@ type scoredDoc struct {
 }
 
 type preparedQueryAST struct {
-	phrases  []string
-	terms    []string
-	orGroups [][]string
-	hasText  bool
-	literal  string
+	phrases          []string
+	terms            []string
+	orGroups         [][]string
+	hasText          bool
+	literal          string
+	nameBuf, pathBuf []byte
 }
 
 func prepareQueryAST(ast model.QueryAST) preparedQueryAST {
@@ -230,102 +247,12 @@ func (e *Engine) searchFilenames(
 	pq := prepareQueryAST(req.Query)
 	filters := req.Query.Filters
 	hasFilters := !filters.IsEmpty()
-	needFullPath := len(filters.InPaths) > 0 || req.IncludePathMatch
 	pathScratch := make([]byte, 0, 512)
 
-	var matches []scoredDoc
-
-	evalDoc := func(docID uint32) {
-		if deltaSnap != nil && deltaSnap.IsMasked(docID) {
-			return
-		}
-		nameView := ni.NameView(docID)
-		isDir := ni.IsDir(docID)
-
-		// Apply ALL Query AST filters BEFORE top-K selection (Spec QRY-003, AC-QRY-01) with zero struct alloc!
-		if hasFilters {
-			if !matchesFiltersZeroAlloc(ni, docID, nameView, isDir, filters, &pathScratch) {
-				return
-			}
-		}
-
-		var pathView string
-		if req.IncludePathMatch {
-			pb := ni.NativePathInto(docID, pathScratch)
-			if len(pb) > 0 {
-				pathView = unsafe.String(unsafe.SliceData(pb), len(pb))
-			}
-		}
-		_ = needFullPath
-
-		ok, score := matchFilenameZeroAlloc(nameView, pathView, ni.IsDir(docID), pq, req.IncludePathMatch, req.EnableFuzzy)
-		if !ok {
-			return
-		}
-		matches = append(matches, scoredDoc{docID: docID, score: score})
-	}
-
-	if hasBase {
-		totalDocs := ni.Count()
-		if usedIndex {
-			for i, docID := range candidates {
-				if i&1023 == 0 && ctx.Err() != nil {
-					return finishInterruptedBatch(ctx, batch)
-				}
-				if int(docID) < totalDocs {
-					evalDoc(docID)
-				}
-			}
-		} else {
-			for i := 0; i < totalDocs; i++ {
-				if i&1023 == 0 && ctx.Err() != nil {
-					return finishInterruptedBatch(ctx, batch)
-				}
-				evalDoc(uint32(i))
-			}
-		}
-	}
-
-	// Step 1b: Evaluate lightweight live delta overlay entries (< 4096 items; zero full-shard rebuild).
-	if hasDelta {
-		for idx, ent := range deltaSnap.Upserts {
-			if idx&255 == 0 && ctx.Err() != nil {
-				return finishInterruptedBatch(ctx, batch)
-			}
-			if hasFilters && !matchesFiltersIndexedEntry(ent, filters) {
-				continue
-			}
-			var pathView string
-			if req.IncludePathMatch {
-				pathView = ent.FileRef.CurrentNativePath
-			}
-			ok, score := matchFilenameZeroAlloc(ent.Name, pathView, ent.FileRef.IsDir, pq, req.IncludePathMatch, req.EnableFuzzy)
-			if !ok {
-				continue
-			}
-			matches = append(matches, scoredDoc{docID: deltaDocFlag | uint32(idx), score: score})
-		}
-	}
-
-	if ctx.Err() != nil {
-		return finishInterruptedBatch(ctx, batch)
-	}
-
-	// Revocation fence before returning results (Spec TXT-005).
 	e.mu.RLock()
-	latestPolRev := e.policyRevision
 	sources := e.searchSourcesLocked()
 	globalNameEx := e.globalNameExcludeGlobs
 	e.mu.RUnlock()
-	if latestPolRev != curPolRev {
-		batch.Completion = model.CompletionPartial
-		batch.Coverage.Complete = false
-		batch.Coverage.Partial = true
-		batch.NextCursor = ""
-		return batch
-	}
-
-	// Sort with deterministic tie-breaker (DZN2 entries are pre-sorted by NativePath; Spec QRY-004).
 	// Apply private/paused membership before counting, sorting or slicing
 	// the page. A hidden hit must never displace a visible result.
 	allowed := make(map[string]bool, len(sources))
@@ -357,40 +284,138 @@ func (e *Engine) searchFilenames(
 			}
 		}
 	}
-	kept := matches[:0]
-	for _, m := range matches {
-		if m.docID&deltaDocFlag != 0 {
-			if !visible(deltaSnap.Upserts[m.docID&^deltaDocFlag].FileRef.SourceMemberships) {
-				continue
+
+	// Count every visible hit, but only retain the prefix needed by the
+	// cursor. Clamp against the number of candidates before adding offset
+	// and limit, so even an out-of-range cursor cannot force an allocation.
+	var available int
+	if usedIndex {
+		available = len(candidates)
+	} else if hasBase {
+		available = ni.Count()
+	}
+	if hasDelta {
+		available += len(deltaSnap.Upserts)
+	}
+	// While a policy update is rebuilding the index, an unchanged source
+	// ID can have narrower path rules. Evaluate them before the bounded
+	// heap so a revoked result cannot consume a slot or affect the count.
+	checkPaths := snap.PolicyRevision != curPolRev
+	allowedPath := func(path string) bool {
+		// Mounts were checked during indexing and are checked again for
+		// the winning page. Do not issue a statfs per matching candidate.
+		return len(shared.EffectiveNameMembershipForLocalPath(path, sources, globalNameEx, e.protectedPaths)) != 0
+	}
+	keep := 0
+	if offset < available {
+		keep = offset + min(available-offset, req.Limit)
+	}
+	top := topDocs{limit: keep, less: docLess(ni, deltaSnap, req.Sort)}
+	evalDoc := func(docID uint32) {
+		if deltaSnap != nil && deltaSnap.IsMasked(docID) {
+			return
+		}
+		code := ni.SourceMask(docID)
+		if groups == nil {
+			if code&mask == 0 {
+				return
 			}
-		} else {
-			code := ni.SourceMask(m.docID)
-			if groups == nil {
-				if code&mask == 0 {
-					continue
-				}
-			} else if uint64(code) >= uint64(len(groups)) || !groups[code] {
-				continue
+		} else if uint64(code) >= uint64(len(groups)) || !groups[code] {
+			return
+		}
+		nameView := ni.NameView(docID)
+		isDir := ni.IsDir(docID)
+
+		// Apply ALL Query AST filters BEFORE top-K selection (Spec QRY-003, AC-QRY-01) with zero struct alloc!
+		if hasFilters {
+			if !matchesFiltersZeroAlloc(ni, docID, nameView, isDir, filters, &pathScratch) {
+				return
 			}
 		}
-		kept = append(kept, m)
-	}
-	matches = kept
-	sortScoredDocs(ni, deltaSnap, matches, req.Sort)
 
-	totalMatched := int64(len(matches))
+		var pathView string
+		if req.IncludePathMatch {
+			// An in: filter already reconstructed this path in the same buffer.
+			if len(filters.InPaths) == 0 {
+				pathScratch = ni.NativePathInto(docID, pathScratch)
+			}
+			pathView = scratchView(pathScratch)
+		}
+
+		ok, score := pq.matchFilename(nameView, pathView, isDir, req.EnableFuzzy)
+		if !ok {
+			return
+		}
+		if checkPaths {
+			if !req.IncludePathMatch && len(filters.InPaths) == 0 {
+				pathScratch = ni.NativePathInto(docID, pathScratch)
+			}
+			if !allowedPath(scratchView(pathScratch)) {
+				return
+			}
+		}
+		top.add(scoredDoc{docID: docID, score: score})
+	}
+
+	if hasBase {
+		totalDocs := ni.Count()
+		if usedIndex {
+			for i, docID := range candidates {
+				if i&1023 == 0 && ctx.Err() != nil {
+					return finishInterruptedBatch(ctx, batch)
+				}
+				if int(docID) < totalDocs {
+					evalDoc(docID)
+				}
+			}
+		} else {
+			for i := 0; i < totalDocs; i++ {
+				if i&1023 == 0 && ctx.Err() != nil {
+					return finishInterruptedBatch(ctx, batch)
+				}
+				evalDoc(uint32(i))
+			}
+		}
+	}
+
+	// Step 1b: Evaluate lightweight live delta overlay entries (< 4096 items; zero full-shard rebuild).
+	if hasDelta {
+		for idx, ent := range deltaSnap.Upserts {
+			if idx&255 == 0 && ctx.Err() != nil {
+				return finishInterruptedBatch(ctx, batch)
+			}
+			if !visible(ent.FileRef.SourceMemberships) || (hasFilters && !matchesFiltersIndexedEntry(ent, filters)) {
+				continue
+			}
+			var pathView string
+			if req.IncludePathMatch {
+				pathView = ent.FileRef.CurrentNativePath
+			}
+			ok, score := pq.matchFilename(ent.Name, pathView, ent.FileRef.IsDir, req.EnableFuzzy)
+			if !ok || checkPaths && !allowedPath(ent.FileRef.CurrentNativePath) {
+				continue
+			}
+			top.add(scoredDoc{docID: deltaDocFlag | uint32(idx), score: score})
+		}
+	}
+
+	if ctx.Err() != nil {
+		return finishInterruptedBatch(ctx, batch)
+	}
+
+	matches := top.sorted()
+	if ctx.Err() != nil {
+		return finishInterruptedBatch(ctx, batch)
+	}
+	totalMatched := int64(top.count)
 	if offset >= len(matches) {
 		batch.Items = []model.SearchItem{}
 		batch.Count = model.ResultCount{Matched: &totalMatched, Shown: 0, Kind: model.CountExact}
 		return batch
 	}
-	end := offset + req.Limit
-	if end > len(matches) {
-		end = len(matches)
-	}
 
 	// Materialize full SearchItems ONLY for the final winning page (<= 50 items)!
-	page := matches[offset:end]
+	page := matches[offset:]
 	items := make([]model.SearchItem, 0, len(page))
 	matScratch := make([]byte, 0, 512)
 	for _, m := range page {
@@ -425,7 +450,7 @@ func (e *Engine) searchFilenames(
 		batch.Coverage.Partial = true
 		batch.Completion = model.CompletionPartial
 	}
-	if end < len(matches) {
+	if end := len(matches); end < top.count && batch.Completion == model.CompletionComplete {
 		batch.NextCursor = EncodeCursor(SearchCursor{
 			SnapshotGeneration: snap.Generation,
 			PolicyRevision:     curPolRev,
@@ -554,7 +579,7 @@ func matchesFiltersZeroAlloc(
 	if len(f.InPaths) > 0 {
 		pb := ni.NativePathInto(docID, *pathScratch)
 		*pathScratch = pb
-		nativePath := string(pb)
+		nativePath := scratchView(pb)
 		fc := query.FilterCandidate{
 			Name:          nameView,
 			NativePath:    nativePath,
@@ -569,19 +594,30 @@ func matchesFiltersZeroAlloc(
 	return true
 }
 
-func matchFilenameZeroAlloc(nameView, pathView string, isDir bool, pq preparedQueryAST, includePath, enableFuzzy bool) (bool, float32) {
+// scratchView is valid only until the caller reuses the per-query buffer.
+// Search results and retained heap entries must never reference its contents.
+func scratchView(buf []byte) string {
+	return unsafe.String(unsafe.SliceData(buf), len(buf))
+}
+
+func (pq *preparedQueryAST) matchFilename(nameView, pathView string, isDir, enableFuzzy bool) (bool, float32) {
 	if !pq.hasText {
 		return true, 1.0
 	}
 
+	// Fold each name once for all terms, exact/stem bonuses and fuzzy
+	// matching. Fold a path only after a term actually misses the name.
+	pq.nameBuf = foldNameInto(nameView, pq.nameBuf)
+	nameView = scratchView(pq.nameBuf)
+	pathFolded := false
 	var score float32
 	weakest := float32(115)
 	matchOne := func(foldedNeedle string, isPhrase bool) (bool, float32) {
-		if idx, ok := containsFoldZeroAlloc(nameView, foldedNeedle); ok {
+		if idx := strings.Index(nameView, foldedNeedle); idx >= 0 {
 			var bonus float32 = 10.0
-			if equalFoldZeroAlloc(nameView, foldedNeedle) {
+			if nameView == foldedNeedle {
 				bonus = 100.0
-			} else if idx == 0 && !isDir && equalFoldZeroAlloc(strings.TrimSuffix(nameView, filepath.Ext(nameView)), foldedNeedle) {
+			} else if idx == 0 && !isDir && strings.TrimSuffix(nameView, filepath.Ext(nameView)) == foldedNeedle {
 				bonus = 80.0
 			} else if idx == 0 {
 				bonus = 50.0
@@ -591,13 +627,18 @@ func matchFilenameZeroAlloc(nameView, pathView string, isDir bool, pq preparedQu
 			}
 			return true, bonus
 		}
-		if includePath && pathView != "" {
-			if _, ok := containsFoldZeroAlloc(pathView, foldedNeedle); ok {
+		if pathView != "" {
+			if !pathFolded {
+				pq.pathBuf = foldNameInto(pathView, pq.pathBuf)
+				pathView = scratchView(pq.pathBuf)
+				pathFolded = true
+			}
+			if strings.Contains(pathView, foldedNeedle) {
 				return true, 3.0
 			}
 		}
 		if enableFuzzy && !isPhrase {
-			if ok, fscore := fuzzySubsequenceMatch(FoldMatchKey(nameView), foldedNeedle); ok {
+			if ok, fscore := fuzzySubsequenceMatch(nameView, foldedNeedle); ok {
 				return true, float32(fscore)
 			}
 		}
@@ -647,12 +688,12 @@ func matchFilenameZeroAlloc(nameView, pathView string, isDir bool, pq preparedQu
 	// directory's suffix: a folder named "notes.old" isn't a notes file.
 	if pq.literal != "" {
 		switch {
-		case equalFoldZeroAlloc(nameView, pq.literal):
+		case nameView == pq.literal:
 			return true, 100
-		case !isDir && equalFoldZeroAlloc(strings.TrimSuffix(nameView, filepath.Ext(nameView)), pq.literal):
+		case !isDir && strings.TrimSuffix(nameView, filepath.Ext(nameView)) == pq.literal:
 			return true, 90
 		case len(pq.terms)+len(pq.phrases) > 1:
-			if pos, ok := containsFoldZeroAlloc(nameView, pq.literal); ok {
+			if pos := strings.Index(nameView, pq.literal); pos >= 0 {
 				if pos == 0 {
 					return true, 75
 				}
@@ -691,7 +732,7 @@ func matchesFiltersIndexedEntry(ent *IndexedEntry, f model.QueryFilters) bool {
 	return query.MatchesFilters(fc, f)
 }
 
-func sortScoredDocs(ni *MappedNameIndex, delta *DeltaSnapshot, items []scoredDoc, order model.SortOrder) {
+func docLess(ni *MappedNameIndex, delta *DeltaSnapshot, order model.SortOrder) func(a, b scoredDoc) bool {
 	hasDelta := delta != nil && len(delta.Upserts) > 0
 	getName := func(docID uint32) string {
 		if hasDelta && docID&deltaDocFlag != 0 {
@@ -725,8 +766,7 @@ func sortScoredDocs(ni *MappedNameIndex, delta *DeltaSnapshot, items []scoredDoc
 		return len(ni.NameBytes(docID))
 	}
 
-	sort.Slice(items, func(i, j int) bool {
-		a, b := items[i], items[j]
+	return func(a, b scoredDoc) bool {
 		switch order {
 		case model.SortNameAsc:
 			if c := compareFoldZeroAlloc(getName(a.docID), getName(b.docID)); c != 0 {
@@ -785,7 +825,58 @@ func sortScoredDocs(ni *MappedNameIndex, delta *DeltaSnapshot, items []scoredDoc
 		}
 		// Stable deterministic tie-breaker (DZN2 docIDs and delta Upserts are both sorted by NativePath).
 		return a.docID < b.docID
-	})
+	}
+}
+
+// topDocs keeps the worst retained document at the root of a max heap.
+// The first page of a broad search needs O(limit) memory, even when every
+// name matches. Narrow queries avoid heap work altogether.
+type topDocs struct {
+	items        []scoredDoc
+	less         func(a, b scoredDoc) bool
+	count, limit int
+}
+
+func (t *topDocs) add(doc scoredDoc) {
+	t.count++
+	if t.limit == 0 {
+		return
+	}
+	if len(t.items) < t.limit {
+		t.items = append(t.items, doc)
+		return
+	}
+	if t.count == t.limit+1 {
+		for i := len(t.items)/2 - 1; i >= 0; i-- {
+			t.down(i)
+		}
+	}
+	if t.less(doc, t.items[0]) {
+		t.items[0] = doc
+		t.down(0)
+	}
+}
+
+func (t *topDocs) down(i int) {
+	for {
+		child := 2*i + 1
+		if child >= len(t.items) {
+			return
+		}
+		if child+1 < len(t.items) && t.less(t.items[child], t.items[child+1]) {
+			child++
+		}
+		if !t.less(t.items[i], t.items[child]) {
+			return
+		}
+		t.items[i], t.items[child] = t.items[child], t.items[i]
+		i = child
+	}
+}
+
+func (t *topDocs) sorted() []scoredDoc {
+	sort.Slice(t.items, func(i, j int) bool { return t.less(t.items[i], t.items[j]) })
+	return t.items
 }
 
 type scoredEntry struct {
@@ -837,13 +928,16 @@ func (e *Engine) narrowNameCandidates(req model.SearchRequest, snap *Snapshot) (
 			break
 		}
 	}
-	e.nameQueryCache.Put(cacheKey, cur, int64(len(cur)*4+len(cacheKey)+64))
+	if len(cur)*4 < cap(cur) {
+		cur = append([]uint32(nil), cur...)
+	}
+	e.nameQueryCache.Put(cacheKey, cur, int64(cap(cur)*4+len(cacheKey)+64))
 	return cur, true
 }
 
 type scoredContent struct {
-	doc       model.ContentDocument
-	entry     IndexedEntry
+	doc       *model.ContentDocument
+	name      string
 	score     float64
 	snippets  []model.Snippet
 	truncated bool
@@ -900,12 +994,10 @@ func (e *Engine) searchContent(
 		}
 	}
 
+	candidateCount := len(candidateDocIDs)
 	if !usedTrigram {
 		shortQueryFallback = true
-		candidateDocIDs = make([]uint32, 0, len(snap.ContentDocs))
-		for i := range snap.ContentDocs {
-			candidateDocIDs = append(candidateDocIDs, uint32(i))
-		}
+		candidateCount = len(snap.ContentDocs)
 	}
 
 	maxCandidates := e.limits.MaxVerifyCandidates
@@ -936,7 +1028,12 @@ func (e *Engine) searchContent(
 	globalContentEx := append([]string(nil), e.globalContentExcludeGlobs...)
 	e.mu.RUnlock()
 
-	for _, docID := range candidateDocIDs {
+	queryHash := ComputeQueryHash(req)
+	for i := 0; i < candidateCount; i++ {
+		docID := uint32(i)
+		if usedTrigram {
+			docID = candidateDocIDs[i]
+		}
 		if ctx.Err() != nil {
 			if ctx.Err() == context.Canceled {
 				return finishInterruptedBatch(ctx, batch)
@@ -947,31 +1044,19 @@ func (e *Engine) searchContent(
 		if int(docID) >= len(snap.ContentDocs) {
 			continue
 		}
-		rec := snap.ContentDocs[docID]
-		doc := rec.Document
+		// The snapshot remains pinned through sorting and materialization.
+		doc := &snap.ContentDocs[docID].Document
 
 		if doc.Status != model.ContentStatusIndexed && doc.Status != model.ContentStatusTruncated {
 			continue
 		}
 
 		cm := EffectiveContentScope(doc.FileRef.CurrentNativePath, allSources, globalContentEx, e.protectedPaths)
-		if !documentCurrent(&doc, cm, curContentEpoch) {
+		if !documentCurrent(doc, cm, curContentEpoch) {
 			continue
 		}
 
 		name := filepath.Base(doc.FileRef.CurrentNativePath)
-		parent := filepath.Dir(doc.FileRef.CurrentNativePath)
-		cls := query.ClassifyFile(name, false)
-		ent := IndexedEntry{
-			FileRef:       doc.FileRef,
-			Name:          name,
-			NameFold:      FoldMatchKey(name),
-			ParentPath:    parent,
-			TypeGroup:     cls.TypeGroup,
-			Extension:     cls.CompoundExt,
-			CaseSensitive: cm.Source.FilesystemIdentity.CaseSensitive,
-		}
-
 		var szPtr *int64
 		if doc.SourceVersion.SizeKnown {
 			sz := doc.SourceVersion.SizeBytes
@@ -983,10 +1068,10 @@ func (e *Engine) searchContent(
 			modPtr = &mt
 		}
 		fc := query.FilterCandidate{
-			Name:          ent.Name,
+			Name:          name,
 			NativePath:    doc.FileRef.CurrentNativePath,
 			IsDir:         false,
-			CaseSensitive: ent.CaseSensitive,
+			CaseSensitive: cm.Source.FilesystemIdentity.CaseSensitive,
 			SizeBytes:     szPtr,
 			ModTime:       modPtr,
 		}
@@ -1000,24 +1085,8 @@ func (e *Engine) searchContent(
 		}
 		checkedCandidates++
 
-		fresh, _, verr := e.extractor.VerifyVersion(ctx, doc.FileRef.CurrentNativePath, cm.AllowedRoot, doc.SourceVersion)
-		if verr != nil {
-			if ctx.Err() != nil {
-				if ctx.Err() == context.Canceled {
-					return finishInterruptedBatch(ctx, batch)
-				}
-				deadlineHit = true
-				break
-			}
-			e.markContentDocStale(doc.FileRef.OpaqueEntryID)
-			continue
-		}
-		if !fresh {
-			e.markContentDocStale(doc.FileRef.OpaqueEntryID)
-			e.queueDocument(ctx, documentTask(doc.FileRef, cm, curPolRev, curContentEpoch))
-			continue
-		}
-
+		// Extract performs one handle-bound read with pre/post identity,
+		// scope and fingerprint checks. Never re-open a just-verified path.
 		out, exErr := e.extractor.Extract(ctx, ExtractInput{
 			NativePath:            doc.FileRef.CurrentNativePath,
 			AllowedRoot:           cm.AllowedRoot,
@@ -1029,25 +1098,29 @@ func (e *Engine) searchContent(
 			MaxContainerTextBytes: cm.Source.ContentPolicy.MaxContainerTextBytes,
 			Priority:              PriorityInteractive,
 		})
-		if exErr != nil {
-			if ctx.Err() != nil {
-				if ctx.Err() == context.Canceled {
-					return finishInterruptedBatch(ctx, batch)
-				}
-				deadlineHit = true
-				break
+		if ctx.Err() != nil {
+			if ctx.Err() == context.Canceled {
+				return finishInterruptedBatch(ctx, batch)
+			}
+			deadlineHit = true
+			break
+		}
+		if out != nil {
+			rawReadBytes += max(out.IndexedBytes, out.Version.CoveredBytes)
+			extractedBytes += int64(len(out.Text))
+		}
+		// Transient read failures leave the published version unverified.
+		// Only a successful read of a different version warrants a repair.
+		if exErr != nil || out == nil || out.Version.Fingerprint == "" {
+			continue
+		}
+		if !sameContentVersion(doc, out) {
+			if e.markContentDocStale(doc) {
+				e.queueDocument(ctx, documentTask(doc.FileRef, cm, curPolRev, curContentEpoch))
 			}
 			continue
 		}
-		if out == nil || (out.Status != model.ContentStatusIndexed && out.Status != model.ContentStatusTruncated) {
-			continue
-		}
-
-		rawReadBytes += out.IndexedBytes
-		extractedBytes += int64(len(out.Text))
-
-		if doc.SourceVersion.Fingerprint != "" && out.Version.Fingerprint != "" && out.Version.Fingerprint != doc.SourceVersion.Fingerprint {
-			e.markContentDocStale(doc.FileRef.OpaqueEntryID)
+		if out.Status != model.ContentStatusIndexed && out.Status != model.ContentStatusTruncated {
 			continue
 		}
 
@@ -1056,7 +1129,7 @@ func (e *Engine) searchContent(
 			continue
 		}
 
-		snipKey := fmt.Sprintf("%s:%s:%s", doc.FileRef.OpaqueEntryID, doc.SourceVersion.Fingerprint, ComputeQueryHash(req))
+		snipKey := doc.FileRef.OpaqueEntryID + ":" + doc.SourceVersion.Fingerprint + ":" + queryHash
 		snips, ok := e.snippetCache.Get(snipKey)
 		if !ok {
 			snips = e.extractor.BuildSnippets(out, req.Query.Terms, req.Query.Phrases, 2)
@@ -1072,23 +1145,11 @@ func (e *Engine) searchContent(
 		}
 		results = append(results, scoredContent{
 			doc:       doc,
-			entry:     ent,
+			name:      name,
 			score:     score,
 			snippets:  snips,
 			truncated: doc.Coverage.Truncated || out.Truncated,
 		})
-	}
-
-	e.mu.RLock()
-	latestPolRev := e.policyRevision
-	latestCE := e.contentEpoch
-	e.mu.RUnlock()
-	if latestPolRev != curPolRev || latestCE != curContentEpoch {
-		batch.Completion = model.CompletionPartial
-		batch.Coverage.Complete = false
-		batch.Coverage.Partial = true
-		batch.NextCursor = ""
-		return batch
 	}
 
 	sortScoredContent(results, req.Sort)
@@ -1151,19 +1212,23 @@ func (e *Engine) searchContent(
 	return batch
 }
 
-func (e *Engine) markContentDocStale(entryOpaqueID string) {
+// A background extraction may have replaced the document during a slow
+// verification. Never invalidate that replacement using the old snapshot.
+func (e *Engine) markContentDocStale(expected *model.ContentDocument) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if doc, ok := e.contentDocs[entryOpaqueID]; ok {
-		if doc.Status != model.ContentStatusStale {
-			doc.Status = model.ContentStatusStale
-			for _, sid := range doc.FileRef.SourceMemberships {
-				if sr, ok := e.sources[sid]; ok {
-					sr.status.Counts.StaleContent++
-				}
-			}
-		}
+	doc := e.contentDocs[expected.FileRef.OpaqueEntryID]
+	if doc == nil || doc.Generation != expected.Generation ||
+		doc.SourceIncarnation != expected.SourceIncarnation || doc.ContentEpoch != expected.ContentEpoch ||
+		doc.PolicyRevision != expected.PolicyRevision || doc.SourceVersion != expected.SourceVersion ||
+		doc.SourceDeviceID != expected.SourceDeviceID || doc.SourceFileID != expected.SourceFileID ||
+		doc.FileRef.CurrentNativePath != expected.FileRef.CurrentNativePath {
+		return false
 	}
+	e.markContentDocStaleLocked(doc)
+	// A previous repair may have timed out before it reached the queue.
+	// The queue coalesces concurrent retries by entry ID.
+	return true
 }
 
 func (e *Engine) buildSourceCoverageLocked(scope model.SearchScope) model.Coverage {
@@ -1379,7 +1444,7 @@ func fuzzySubsequenceMatch(haystack, needle string) (bool, float64) {
 
 func sortScoredContent(items []scoredContent, order model.SortOrder) {
 	sort.Slice(items, func(i, j int) bool {
-		a, b := items[i], items[j]
+		a, b := &items[i], &items[j]
 		switch order {
 		case model.SortSizeAsc, model.SortSizeDesc:
 			if a.doc.SourceVersion.SizeKnown != b.doc.SourceVersion.SizeKnown {
@@ -1392,12 +1457,12 @@ func sortScoredContent(items []scoredContent, order model.SortOrder) {
 		}
 		switch order {
 		case model.SortNameAsc:
-			if a.entry.NameFold != b.entry.NameFold {
-				return a.entry.NameFold < b.entry.NameFold
+			if c := compareFoldZeroAlloc(a.name, b.name); c != 0 {
+				return c < 0
 			}
 		case model.SortNameDesc:
-			if a.entry.NameFold != b.entry.NameFold {
-				return a.entry.NameFold > b.entry.NameFold
+			if c := compareFoldZeroAlloc(a.name, b.name); c != 0 {
+				return c > 0
 			}
 		case model.SortModifiedDesc:
 			if a.doc.SourceVersion.ModTimeUnixNano != b.doc.SourceVersion.ModTimeUnixNano {
@@ -1471,6 +1536,7 @@ func entryToSearchItem(m scoredEntry) model.SearchItem {
 }
 
 func contentToSearchItem(r scoredContent) model.SearchItem {
+	cls := query.ClassifyFile(r.name, false)
 	fr := r.doc.FileRef
 	var szPtr *int64
 	if r.doc.SourceVersion.SizeKnown {
@@ -1487,11 +1553,11 @@ func contentToSearchItem(r scoredContent) model.SearchItem {
 		Provider:    "content",
 		Kind:        model.ItemKindContentHit,
 		TargetRef:   model.TargetRef{Kind: model.ItemKindContentHit, FileRef: &fr, OpaqueTargetID: fr.OpaqueEntryID},
-		DisplayName: r.entry.Name,
-		DisplayPath: r.entry.ParentPath,
+		DisplayName: r.name,
+		DisplayPath: filepath.Dir(fr.CurrentNativePath),
 		NativePath:  fr.CurrentNativePath,
-		Type:        r.entry.TypeGroup,
-		Extension:   r.entry.Extension,
+		Type:        cls.TypeGroup,
+		Extension:   cls.CompoundExt,
 		SizeBytes:   szPtr,
 		ModTime:     modPtr,
 		Offline:     fr.IsOffline,

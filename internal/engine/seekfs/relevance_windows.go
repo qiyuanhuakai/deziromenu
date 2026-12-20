@@ -125,8 +125,8 @@ func (r nameRanking) promote(ctx context.Context, ep endpoint, in request, end, 
 	}
 }
 
-func (r nameRanking) score(it *model.SearchItem, window, prefixWindow int) {
-	name := strings.ToLower(it.DisplayName)
+func (r nameRanking) score(it *searchCandidate, window, prefixWindow int) {
+	name := strings.ToLower(it.name)
 	var tier float64
 	pos, literal := -1, ""
 	for _, alt := range r.literals {
@@ -135,7 +135,7 @@ func (r nameRanking) score(it *model.SearchItem, window, prefixWindow int) {
 		switch {
 		case name == alt:
 			score = 100
-		case i == 0 && it.Kind == model.ItemKindFile && strings.TrimSuffix(name, filepath.Ext(name)) == alt:
+		case i == 0 && !it.isDir && strings.TrimSuffix(name, filepath.Ext(name)) == alt:
 			score = 90
 		case i == 0:
 			score = 75
@@ -151,9 +151,9 @@ func (r nameRanking) score(it *model.SearchItem, window, prefixWindow int) {
 		for _, group := range r.clauses {
 			if !slices.ContainsFunc(group, func(w string) bool { return strings.Contains(name, w) }) {
 				tier = 10
-				path := strings.ToLower(it.DisplayPath)
+				path := strings.ToLower(filepath.Dir(it.path))
 				if slices.ContainsFunc(group, func(w string) bool { return strings.Contains(path, w) }) {
-					it.MatchInfo.MatchedField = "path"
+					it.pathMatch = true
 				}
 				break
 			}
@@ -168,9 +168,9 @@ func (r nameRanking) score(it *model.SearchItem, window, prefixWindow int) {
 	if window > 0 {
 		score = 1 / (float64(window) + 1 - score/110)
 	}
-	it.MatchInfo.Score = score
+	it.score = score
 	if pos >= 0 {
 		start := utf8.RuneCountInString(name[:pos])
-		it.MatchInfo.NameHighlights = []model.TextRange{{Start: start, End: start + utf8.RuneCountInString(literal)}}
+		it.highlight = model.TextRange{Start: start, End: start + utf8.RuneCountInString(literal)}
 	}
 }

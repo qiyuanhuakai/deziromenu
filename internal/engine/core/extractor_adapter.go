@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"fmt"
 	"sync"
 
 	"github.com/qiyuanhuakai/deziromenu/internal/extractor"
@@ -19,9 +18,6 @@ type ExtractorPoolAdapter struct {
 	pool       *extractor.Pool
 	cfg        *extractor.PoolConfig
 	poolClosed bool
-
-	mu       sync.RWMutex
-	identMap map[string]struct{ dev, fid uint64 }
 }
 
 // NewExtractorPoolAdapter wraps an *extractor.Pool as a core.ContentExtractor.
@@ -30,8 +26,7 @@ func NewExtractorPoolAdapter(pool *extractor.Pool) *ExtractorPoolAdapter {
 		pool = extractor.NewPool(extractor.DefaultPoolConfig())
 	}
 	return &ExtractorPoolAdapter{
-		pool:     pool,
-		identMap: make(map[string]struct{ dev, fid uint64 }),
+		pool: pool,
 	}
 }
 
@@ -41,9 +36,8 @@ func NewExtractorPoolAdapter(pool *extractor.Pool) *ExtractorPoolAdapter {
 func NewExtractorPoolAdapterWithConfig(cfg extractor.PoolConfig) *ExtractorPoolAdapter {
 	cp := cfg
 	return &ExtractorPoolAdapter{
-		pool:     extractor.NewPool(cp),
-		cfg:      &cp,
-		identMap: make(map[string]struct{ dev, fid uint64 }),
+		pool: extractor.NewPool(cp),
+		cfg:  &cp,
 	}
 }
 
@@ -113,15 +107,6 @@ func (a *ExtractorPoolAdapter) Extract(ctx context.Context, in ExtractInput) (*E
 		return nil, nil
 	}
 
-	if res.Version.DeviceID != 0 || res.Version.FileID != 0 {
-		a.mu.Lock()
-		a.identMap[in.NativePath] = struct{ dev, fid uint64 }{
-			dev: res.Version.DeviceID,
-			fid: res.Version.FileID,
-		}
-		a.mu.Unlock()
-	}
-
 	return &ExtractOutput{
 		Text:             res.Text,
 		Status:           res.Status.ToModelStatus(),
@@ -133,40 +118,11 @@ func (a *ExtractorPoolAdapter) Extract(ctx context.Context, in ExtractInput) (*E
 		ExtractorID:      res.ExtractorID,
 		ExtractorVersion: res.ExtractorVersion,
 		Version:          res.Version.ToModelVersion(),
+		DeviceID:         res.Version.DeviceID,
+		FileID:           res.Version.FileID,
 		PlainTextLines:   res.HasVerifiedLines,
 		RawResult:        res,
 	}, nil
-}
-
-func (a *ExtractorPoolAdapter) VerifyVersion(ctx context.Context, nativePath, allowedRoot string, expected model.FileVersion) (bool, model.FileVersion, error) {
-	a.mu.RLock()
-	ident, hasIdent := a.identMap[nativePath]
-	a.mu.RUnlock()
-
-	expInfo := extractor.FileVersionInfo{
-		DeviceID:       ident.dev,
-		FileID:         ident.fid,
-		Size:           expected.SizeBytes,
-		ModUnixNano:    expected.ModTimeUnixNano,
-		ChangeUnixNano: expected.ChangeTimeUnixNano,
-		Fingerprint:    expected.Fingerprint,
-		CoveredBytes:   expected.CoveredBytes,
-	}
-
-	match, cur, st, reason := a.ensurePool().VerifyVersion(ctx, nativePath, allowedRoot, expInfo)
-	if st != extractor.StatusOK && st != extractor.StatusMutatedDuringRead {
-		return false, model.FileVersion{}, fmt.Errorf("%s: %s", st, reason)
-	}
-	curModel := cur.ToModelVersion()
-	if hasIdent {
-		return match, curModel, nil
-	}
-	// If engine restarted from disk manifest without in-memory dev/fid cache, verify size, mtime, ctime, and SHA-256 fingerprint.
-	fresh := cur.Size == expected.SizeBytes &&
-		cur.ModUnixNano == expected.ModTimeUnixNano &&
-		cur.ChangeUnixNano == expected.ChangeTimeUnixNano &&
-		cur.Fingerprint == expected.Fingerprint
-	return fresh, curModel, nil
 }
 
 func (a *ExtractorPoolAdapter) BuildSnippets(out *ExtractOutput, terms, phrases []string, maxSnippets int) []model.Snippet {

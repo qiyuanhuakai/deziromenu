@@ -105,7 +105,41 @@ func menuPrefixPlan(volumes []*serviceVolumeIndex, pq parsedQuery, countOnly boo
 	}
 }
 
-// Global postings have already had the chance to answer selective queries.
+// A single-volume name query with Under cannot use the global top-N
+// planner. It materializes every matching full path before sorting, even
+// when only one page was requested. Use the compact volume's own ordered
+// candidate window, verifier and overlay merge for this case.
+func menuRankedNameQuery(volumes []*serviceVolumeIndex, q parsedQuery, countOnly bool) bool {
+	if !menuPrivate || countOnly || len(volumes) != 1 || q.Under == "" || q.Fuzzy ||
+		len(q.Terms) == 0 || !globalNameQuerySupported(q) ||
+		(q.SortColumn != "" && q.SortColumn != "modified" && q.SortColumn != "size") {
+		return false
+	}
+	vol := volumes[0]
+	if vol == nil || vol.index == nil || !vol.index.Compact || vol.queryIndex == nil {
+		return false
+	}
+	// Leave small subtrees and selective terms to the global posting
+	// intersection. This is a planner hint only, never a match decision.
+	if len(vol.index.Roots) != 1 || !strings.EqualFold(normalizeFilterPathCached(vol.index.Roots[0]), normalizeFilterPathCached(q.Under)) {
+		return false
+	}
+	selective := max(128, min(vol.index.compactRecordCount()/100, 4096))
+	for _, term := range q.Terms {
+		grams := vol.nameTrigramIndex().termGramKeys(term)
+		if len(grams) == 0 {
+			grams = vol.index.Derived.SelfNameTrigrams.termGramKeys(term)
+		}
+		for _, gram := range grams {
+			_, count, stored, _, empty := vol.nameGramPosting(gram)
+			if empty || stored && count <= selective {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // Try SeekFS's bounded verifier before the remaining single-volume fallback
 // can build and sort a slice containing millions of IDs for a common term.
 // A short sample cannot prove that there are no more results. Fall back to

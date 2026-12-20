@@ -104,16 +104,11 @@ func (l *LauncherUI) renderSearchView(c *ui.Context, uk uikit.Kit, kit controls.
 			})
 		})
 
-		// 6. Subtle bottom keyboard hints + resolved material & clean hotkey keycap
-		ui.Dynamic(func() {
+		// Resize and progress updates affect only the footer.
+		ui.Show(func() bool {
 			vm := l.vm.Get()
-			if vm == nil {
-				return
-			}
-			if !vm.CompactCollapsed() {
-				l.renderSearchFooter(palette, sem, mat, loc, *vm)
-			}
-		})
+			return vm != nil && !vm.CompactCollapsed()
+		}, func() { l.renderSearchFooter(c, palette, sem, mat, loc) })
 	})
 }
 
@@ -1363,60 +1358,6 @@ func (l *LauncherUI) renderMiniTag(text string, bg, fg style.Color) {
 		style.Shrink(0),
 	).Children(func() {
 		ui.Text(text).Style(style.TextColor(fg), style.FontSize(10), style.FontWeight(style.Weight(600)))
-	})
-}
-
-func (l *LauncherUI) renderSearchFooter(palette *ui.Theme, sem SemanticColors, mat MaterialSpec, loc i18n.Localizer, vm appcore.ViewModel) {
-	ui.Row().Key("search-footer").
-		Style(
-			style.Width(style.Percent(100)),
-			style.Height(24),
-			style.Padding(2, 4, 0, 4),
-			style.BorderWidth(1, 0, 0, 0),
-			style.BorderColor(sem.Divider),
-			style.Align(style.Center),
-			style.Gap(12),
-			style.Shrink(0),
-		).Children(func() {
-		hints := []string{loc.T("shortcut.hint.enter"), loc.T("prv.space")}
-		if vm.CommandMode {
-			hints = append(hints, loc.T("cmd.hint"))
-		} else {
-			hints = append(hints, loc.T("shortcut.hint.reveal"))
-		}
-		hints = append(hints, vm.ActionShortcuts[model.ShortcutActions].Combo+" "+loc.T("cmd.actions"), loc.T("shortcut.hint.esc"))
-		ui.Text(strings.Join(hints, " · ")).Style(style.MaxLines(1), style.MinWidth(0), style.Ellipsis("…"), style.TextColor(palette.TextMuted), style.FontSize(float32(max(10, mat.Tokens.FontSize-2))))
-		ui.Box().Style(style.Grow(1))
-		// Leaf scan/content telemetry summary in footer (reads ONLY l.scanStatusSig / l.contentStatusSig!)
-		ui.Dynamic(func() {
-			sc := l.scanStatusSig.Get()
-			cs := l.contentStatusSig.Get()
-			txt := sc.SummaryText
-			active := sc.Active
-			if vm.Scope == model.ScopeContent && cs.ProgressText != "" {
-				txt = cs.ProgressText
-				active = cs.Active
-			} else if !sc.Active && cs.Active && cs.ProgressText != "" {
-				txt = cs.ProgressText
-				active = true
-			}
-			if txt != "" {
-				color := palette.TextMuted
-				if active {
-					color = palette.Accent
-				}
-				ui.Text(txt).Key("search-footer-scan-progress").Style(
-					style.TextColor(color),
-					style.FontSize(float32(max(10, mat.Tokens.FontSize-2))),
-					style.MaxLines(1),
-					style.Ellipsis("…"),
-				)
-			}
-		})
-		ui.Text(fmt.Sprintf("%s · %s",
-			loc.T("settings.material."+string(mat.Material)),
-			FormatHotkeyBindingLoc(loc, vm.SearchHotkey),
-		)).Style(style.TextColor(palette.TextMuted), style.FontSize(float32(max(10, mat.Tokens.FontSize-2))), style.Shrink(0))
 	})
 }
 

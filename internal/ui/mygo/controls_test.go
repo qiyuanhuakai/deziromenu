@@ -166,3 +166,52 @@ func TestHistoryActionColumnTracksLocalizedLabels(t *testing.T) {
 		})
 	}
 }
+
+// Confirmations must keep DeziroUI's overlay material, font and control height
+// even for the startup prompt (before the settings view has ever been drawn).
+func TestConfirmationsUseThemedControls(t *testing.T) {
+	for _, tc := range []struct {
+		modal          appcore.ModalKind
+		cancel, accept string
+	}{
+		{appcore.ModalNTFSConsent, "ntfs.consent.no", "ntfs.consent.yes"},
+		{appcore.ModalOpenFiles, "modal.cancel", "action.open"},
+		{appcore.ModalRemoveApp, "modal.cancel", "manual.confirm"},
+	} {
+		for _, mode := range []model.ColorScheme{model.ColorSchemeLight, model.ColorSchemeDark} {
+			for _, font := range []int{11, 22} {
+				t.Run(fmt.Sprintf("%s/%s/%d", tc.modal, mode, font), func(t *testing.T) {
+					prefs := AppearancePrefs{Material: model.MaterialLiquidGlass, ThemeMode: mode, FontSize: font, OpacitySet: true}
+					uk, _, mat := BuildDeziroKit(prefs, false)
+					l := &LauncherUI{overlayMaterial: mat}
+					loc := i18n.New(model.LangZhCN, "")
+					vm := appcore.ViewModel{Modal: tc.modal, EditingApp: &model.AppEntry{SourceKind: model.AppSourceManual, DisplayName: "Example"}}
+					tt := ui.NewTester(func() {
+						c := ui.Current()
+						uk.Apply(c)
+						ui.Row().Style(style.Width(700), style.Height(460)).Children(func() {
+							for _, rgb := range []string{"#df2020", "#2020df"} {
+								ui.Box().Style(style.Width(350), style.Height(460), style.Background(style.Hex(rgb)))
+							}
+						})
+						l.renderModals(c, uk, mat, DeriveSemanticColors(mat.Dark, c.Theme()), loc, vm)
+					}, 700, 460)
+					defer tt.Close()
+					tt.Frame()
+					for _, k := range []string{tc.cancel, tc.accept} {
+						r, ok := tt.Find(loc.T(k))
+						if !ok || r.H != float32(font+20) || r.Y < 0 || r.Y+r.H > 460 || r.X < 0 || r.X+r.W > 700 {
+							t.Fatalf("incorrect confirmation button %s: %+v", k, r)
+						}
+					}
+					img := tt.Image()
+					// Clear space just inside the left and right panel edges.
+					a, b := img.RGBAAt(106, 230), img.RGBAAt(594, 230)
+					if a.R <= b.R+10 || b.B <= a.B+10 || (mat.Dark && a.G > 115) || (!mat.Dark && a.G < 120) {
+						t.Fatalf("unexpected overlay: %v %v", a, b)
+					}
+				})
+			}
+		}
+	}
+}

@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
@@ -324,16 +325,28 @@ func PathUnderRoot(candidate, root string, caseSensitive bool) bool {
 	if root == "" || candidate == "" {
 		return false
 	}
-	c := CanonicalComparePath(candidate, caseSensitive)
-	r := CanonicalComparePath(root, caseSensitive)
-	if c == r {
-		return true
+	c, r := filepath.Clean(candidate), filepath.Clean(root)
+	// Most comparisons have a byte-identical root or fail in the first
+	// component. Avoid copying and folding the entire candidate per policy.
+	var rest string
+	if tail, ok := strings.CutPrefix(c, r); ok {
+		rest = tail
+	} else if caseSensitive {
+		return false
+	} else {
+		rest = c
+		for _, want := range r {
+			if len(rest) == 0 {
+				return false
+			}
+			got, n := utf8.DecodeRuneInString(rest)
+			if got != want && unicode.ToLower(got) != unicode.ToLower(want) {
+				return false
+			}
+			rest = rest[n:]
+		}
 	}
-	sep := string(filepath.Separator)
-	if strings.HasSuffix(r, sep) {
-		return strings.HasPrefix(c, r)
-	}
-	return strings.HasPrefix(c, r+sep)
+	return rest == "" || r[len(r)-1] == filepath.Separator || rest[0] == filepath.Separator
 }
 
 // ComputeOpaqueEntryID derives a deterministic opaque directory entry ID from physical index domain and exact raw path bytes.

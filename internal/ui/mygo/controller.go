@@ -54,6 +54,7 @@ type scanStatusState struct {
 }
 
 type contentStatusState struct {
+	Stage        string
 	Active       bool
 	Extracted    int64
 	Pending      int64
@@ -972,7 +973,7 @@ func (l *LauncherUI) Render() {
 				overlay := mat
 				overlay.Opacity = cur.Opacity
 				l.overlayMaterial = overlay
-				l.renderModals(c, uk, kit, overlay, sem, loc, *cur)
+				l.renderModals(c, uk, overlay, sem, loc, *cur)
 			})
 			ui.Dynamic(func() {
 				cur := l.vm.Get()
@@ -982,7 +983,7 @@ func (l *LauncherUI) Render() {
 				overlay := mat
 				overlay.Opacity = cur.Opacity
 				l.overlayMaterial = overlay
-				l.renderModals(c, uk, kit, overlay, sem, loc, *cur)
+				l.renderModals(c, uk, overlay, sem, loc, *cur)
 				l.renderAliasModal(c, uk, loc)
 				l.renderActions(c, uk, loc, *cur)
 				if cur.Modal == appcore.ModalNone && cur.Surface == model.SurfaceLaunchpad && cur.ActiveView == appcore.ViewLauncher {
@@ -2684,6 +2685,7 @@ func contentStatusFromVM(vm appcore.ViewModel) contentStatusState {
 		Active:       vm.ContentIndexingActive,
 		Extracted:    vm.ContentExtractedCount,
 		Pending:      vm.ContentPendingCount,
+		Stage:        vm.ContentIndexingStage,
 		ProgressText: vm.ContentProgressText,
 	}
 }
@@ -2753,14 +2755,17 @@ func (l *LauncherUI) renderToast(c *ui.Context, uk uikit.Kit, mat MaterialSpec, 
 	case "success":
 		border = sem.Success.Alpha(0.35)
 	}
-	// Bottom-center macOS/Deziro toast (NEVER overlaps top toolbar buttons; auto-dismissed after 2.8s by AppCore!)
+	// Reserve room for the taller of the search footer and the launchpad
+	// pager. Use an opaque themed base so results do not bleed through.
+	bg = bg.Over(palette.Surface.Alpha(1))
+	clearance := max(32, searchFooterHeight(mat)) + float32(mat.Tokens.Padding) + 10
 	ui.Overlay(func() {
 		ui.Row().Key("toast-overlay").
 			Role(ui.RoleStatus).
 			PassThrough(true).
 			Style(
 				style.Position(style.Absolute),
-				style.Bottom(20),
+				style.Bottom(func() float32 { return min(clearance, max(4, c.Size().Get().Height-80)) }),
 				style.Left(0),
 				style.Right(0),
 				style.Justify(style.Center),
@@ -2769,26 +2774,28 @@ func (l *LauncherUI) renderToast(c *ui.Context, uk uikit.Kit, mat MaterialSpec, 
 			).Children(func() {
 			ui.Row().Style(
 				style.Padding(7, 14),
-				style.Radius(999),
+				style.Radius(16),
 				style.Background(bg),
 				style.BorderWidth(1),
 				style.BorderColor(border),
 				style.Shadow(style.BoxShadow{X: 0, Y: 4, Blur: 14, Color: style.RGBA(0, 0, 0, 0.16)}),
 				style.Align(style.Center),
-				style.MaxWidth(520),
+				style.MaxWidth(func() float32 { return max(0, min(520, c.Size().Get().Width-32)) }),
+				style.MinWidth(0),
 			).Children(func() {
-				ui.Text(ts.Message).Style(
+				ui.Text(ts.Message).Tooltip(ts.Message).Style(
+					style.MinWidth(0),
+					style.Wrap(true),
 					style.TextColor(fg),
-					style.FontSize(12),
+					style.FontSize(max(12, min(16, searchFooterFont(mat)))),
 					style.FontWeight(style.Weight(500)),
-					style.MaxLines(1),
+					style.MaxLines(3),
 					style.Ellipsis("…"),
 				)
 			})
 		})
 	})
 	_ = uk
-	_ = mat
 }
 
 func (l *LauncherUI) loadAppFormFromEntry(ent model.AppEntry, ov *model.AppOverride) {

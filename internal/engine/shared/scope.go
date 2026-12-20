@@ -47,7 +47,8 @@ func EffectiveNameMembershipForLocalPath(
 	}
 
 	var matched []string
-	for _, src := range sources {
+	for i := range sources {
+		src := &sources[i]
 		if !src.NamePolicy.Enabled {
 			continue
 		}
@@ -255,7 +256,25 @@ func globMatch(pattern, target string) bool {
 	if strings.HasPrefix(pattern, "**/") && strings.HasSuffix(pattern, "/**") {
 		mid := strings.TrimSuffix(strings.TrimPrefix(pattern, "**/"), "/**")
 		if mid != "" && !strings.ContainsAny(mid, "*?") {
-			return strings.Contains("/"+target+"/", "/"+mid+"/")
+			// Match complete segments, including at either end, without
+			// allocating two slash-padded strings per pattern and path.
+			for {
+				i := strings.Index(target, mid)
+				if i < 0 {
+					return false
+				}
+				end := i + len(mid)
+				if (i == 0 || target[i-1] == '/') && (end == len(target) || target[end] == '/') {
+					return true
+				}
+				// Only a slash can start another segment. Keep overlapping
+				// occurrences of multi-segment literals.
+				next := strings.IndexByte(target[i:], '/')
+				if next < 0 {
+					return false
+				}
+				target = target[i+next+1:]
+			}
 		}
 	}
 	if !strings.Contains(pattern, "**") {

@@ -14,7 +14,7 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 )
 
-func (l *LauncherUI) renderModals(c *ui.Context, uk uikit.Kit, kit controls.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
+func (l *LauncherUI) renderModals(c *ui.Context, uk uikit.Kit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
 	if vm.Modal == appcore.ModalNone {
 		return
 	}
@@ -40,27 +40,28 @@ func (l *LauncherUI) renderModals(c *ui.Context, uk uikit.Kit, kit controls.Kit,
 	case appcore.ModalLibrary:
 		l.libraryDialog(c, uk, loc, openSig, vm)
 	case appcore.ModalOpenFiles:
-		kit.Confirmation(c, openSig, controls.ConfirmationOptions{DialogOptions: controls.DialogOptions{Title: loc.T("files.open")}, CloseLabel: loc.T("nav.close"),
-			Message: loc.Tf("files.confirm", len(vm.SelectedFiles)), CancelLabel: loc.T("modal.cancel"), ConfirmLabel: loc.T("action.open"),
-			OnConfirm: func() { l.core.Dispatch(appcore.Action{Type: appcore.ActionConfirmOpenFiles}) }})
+		l.confirmation(c, openSig, loc, confirmation{
+			title: loc.T("files.open"), message: loc.Tf("files.confirm", len(vm.SelectedFiles)),
+			cancel: loc.T("modal.cancel"), accept: loc.T("action.open"),
+			action: appcore.Action{Type: appcore.ActionConfirmOpenFiles},
+		})
 	case appcore.ModalFolderTools:
 		l.folderDialog(c, uk, loc, openSig, vm)
 	case appcore.ModalAddSource:
 		l.sourceDialog(c, uk, loc, openSig, vm)
 	case appcore.ModalRemoveApp:
 		if app := vm.EditingApp; app != nil && app.SourceKind == model.AppSourceManual {
-			kit.Confirmation(c, openSig, controls.ConfirmationOptions{
-				DialogOptions: controls.DialogOptions{Title: loc.T("manual.remove")}, CloseLabel: loc.T("nav.close"),
-				Message: loc.Tf("manual.prompt", app.DisplayName), CancelLabel: loc.T("modal.cancel"), ConfirmLabel: loc.T("manual.confirm"),
-				OnConfirm: func() { l.core.Dispatch(appcore.Action{Type: appcore.ActionDeleteManualApp, AppID: app.AppID}) },
+			l.confirmation(c, openSig, loc, confirmation{
+				title: loc.T("manual.remove"), message: loc.Tf("manual.prompt", app.DisplayName),
+				cancel: loc.T("modal.cancel"), accept: loc.T("manual.confirm"), destructive: true,
+				action: appcore.Action{Type: appcore.ActionDeleteManualApp, AppID: app.AppID},
 			})
 		}
 	case appcore.ModalNTFSConsent:
-		kit.Confirmation(c, openSig, controls.ConfirmationOptions{
-			DialogOptions: controls.DialogOptions{Title: loc.T("ntfs.consent.title")}, CloseLabel: loc.T("nav.close"),
-			Message:     loc.T("ntfs.consent.message"),
-			CancelLabel: loc.T("ntfs.consent.no"), ConfirmLabel: loc.T("ntfs.consent.yes"),
-			OnConfirm: func() { l.core.Dispatch(appcore.Action{Type: appcore.ActionConfirmNTFS}) },
+		l.confirmation(c, openSig, loc, confirmation{
+			title: loc.T("ntfs.consent.title"), message: loc.T("ntfs.consent.message"),
+			cancel: loc.T("ntfs.consent.no"), accept: loc.T("ntfs.consent.yes"),
+			action: appcore.Action{Type: appcore.ActionConfirmNTFS},
 		})
 
 	case appcore.ModalAddApp, appcore.ModalEditApp:
@@ -103,6 +104,38 @@ func (l *LauncherUI) renderModals(c *ui.Context, uk uikit.Kit, kit controls.Kit,
 			l.renderContentSetupModal(c, uk, sem, loc)
 		}, nil)
 	}
+}
+
+type confirmation struct {
+	title, message, cancel, accept string
+	destructive                    bool
+	action                         appcore.Action
+}
+
+// Keep the DeziroUI dialog material and the same button metrics as editors.
+// Only an explicit confirmation dispatches the command. Closing the surface,
+// Escape and the initially focused cancel action all use the dismissal path.
+func (l *LauncherUI) confirmation(c *ui.Context, open *ui.Signal[bool], loc i18n.Localizer, opt confirmation) {
+	l.dialog(c, open, panelOptions{
+		key: string(opt.action.Type), title: opt.title, closeLabel: loc.T("nav.close"), width: 508,
+		footer: func() {
+			controls.DialogActions(controls.DialogActionsOptions{
+				CancelLabel: opt.cancel, ConfirmLabel: opt.accept, FocusCancel: true,
+				OnCancel:  func() { open.Set(false) },
+				OnConfirm: func() { l.core.Dispatch(opt.action) },
+			}, controls.DialogActionsAppearance{
+				Row: func(row ui.Element) {
+					row.Style(style.Width(style.Percent(100)), style.Wrap(true), style.Shrink(0))
+				},
+				Button: func(b ui.Element, label string, confirm bool) {
+					styleTextButton(c, b, label, confirm && !opt.destructive, confirm && opt.destructive)
+				},
+			})
+		},
+	}, func(ui.Element) {
+		p := ui.Untrack(c.Theme)
+		ui.Text(opt.message).Style(style.Width(style.Percent(100)), style.Wrap(true), style.TextColor(p.Text), style.FontSize(p.FontSize))
+	})
 }
 
 func renderUIKitLabeledTextField(c *ui.Context, uk uikit.Kit, value *ui.Signal[string], label, placeholder string) {

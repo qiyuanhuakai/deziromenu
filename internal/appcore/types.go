@@ -184,6 +184,7 @@ type ViewModel struct {
 	ContentIndexingActive bool                    `json:"content_indexing_active"`
 	ContentExtractedCount int64                   `json:"content_extracted_count"`
 	ContentPendingCount   int64                   `json:"content_pending_count"`
+	ContentIndexingStage  string                  `json:"content_indexing_stage,omitempty"`
 	ContentProgressText   string                  `json:"content_progress_text,omitempty"`
 	SourceModeViews       []SourceModeView        `json:"source_mode_views,omitempty"`
 	NTFSHelper            *model.NTFSHelperInfo   `json:"ntfs_helper,omitempty"`

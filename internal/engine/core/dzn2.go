@@ -2,6 +2,7 @@ package core
 
 import (
 	"bufio"
+	"cmp"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -10,7 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
+	"unicode"
+	"unicode/utf8"
 	"unsafe"
 
 	"github.com/qiyuanhuakai/deziromenu/internal/engine/platform"
@@ -815,82 +817,19 @@ func (m *MappedNameIndex) ToCompactInput(docID uint32, scratch []byte) CompactEn
 	}
 }
 
-// containsFoldZeroAlloc performs ASCII case-insensitive substring match with ZERO heap allocation,
-// falling back to Unicode strings.ToLower only if non-ASCII bytes are present.
-func containsFoldZeroAlloc(haystack, foldedNeedle string) (byteIdx int, ok bool) {
-	if len(foldedNeedle) == 0 {
-		return 0, true
-	}
-	// Lowercasing may change the byte length of a Unicode name. Only
-	// ASCII allows a length check before conversion.
-	asciiOnly := true
-	for i := 0; i < len(foldedNeedle); i++ {
-		if foldedNeedle[i] >= 0x80 {
-			asciiOnly = false
-			break
-		}
-	}
-	if asciiOnly {
-		for i := 0; i < len(haystack); i++ {
-			if haystack[i] >= 0x80 {
-				asciiOnly = false
-				break
-			}
-		}
-	}
-	if asciiOnly {
-		n := len(foldedNeedle)
-		limit := len(haystack) - n
-		first := foldedNeedle[0]
-		for i := 0; i <= limit; i++ {
-			c := haystack[i]
-			if c >= 'A' && c <= 'Z' {
-				c += 'a' - 'A'
-			}
-			if c != first {
-				continue
-			}
-			matched := true
-			for j := 1; j < n; j++ {
-				hc := haystack[i+j]
-				if hc >= 'A' && hc <= 'Z' {
-					hc += 'a' - 'A'
-				}
-				if hc != foldedNeedle[j] {
-					matched = false
-					break
-				}
-			}
-			if matched {
-				return i, true
-			}
-		}
-		return -1, false
-	}
-	idx := strings.Index(strings.ToLower(haystack), foldedNeedle)
-	return idx, idx >= 0
-}
-
-// Use the same lowercase rules as the trigram index and substring test.
-// Unicode simple folding has different equivalence classes (e.g. İ and i).
-func equalFoldZeroAlloc(a, foldedB string) bool {
-	return compareFoldZeroAlloc(a, foldedB) == 0
-}
-
-// compareFoldZeroAlloc compares two strings case-insensitively (ASCII zero-alloc fast path).
+// compareFoldZeroAlloc orders names exactly like strings.ToLower, including
+// mappings that change UTF-8 width. Consume runes only past the ASCII prefix.
 func compareFoldZeroAlloc(a, b string) int {
-	minLen := min(len(a), len(b))
-	for i := 0; i < minLen; i++ {
-		ca, cb := a[i], b[i]
-		if ca >= 0x80 || cb >= 0x80 {
-			la, lb := strings.ToLower(a), strings.ToLower(b)
-			if la < lb {
-				return -1
+	for len(a) != 0 && len(b) != 0 {
+		ca, cb := a[0], b[0]
+		if ca >= utf8.RuneSelf || cb >= utf8.RuneSelf {
+			ra, na := utf8.DecodeRuneInString(a)
+			rb, nb := utf8.DecodeRuneInString(b)
+			if c := cmp.Compare(unicode.ToLower(ra), unicode.ToLower(rb)); c != 0 {
+				return c
 			}
-			if la > lb {
-				return 1
-			}
-			return 0
+			a, b = a[na:], b[nb:]
+			continue
 		}
 		if ca >= 'A' && ca <= 'Z' {
 			ca += 'a' - 'A'
@@ -898,18 +837,10 @@ func compareFoldZeroAlloc(a, b string) int {
 		if cb >= 'A' && cb <= 'Z' {
 			cb += 'a' - 'A'
 		}
-		if ca < cb {
-			return -1
+		if ca != cb {
+			return cmp.Compare(ca, cb)
 		}
-		if ca > cb {
-			return 1
-		}
+		a, b = a[1:], b[1:]
 	}
-	if len(a) < len(b) {
-		return -1
-	}
-	if len(a) > len(b) {
-		return 1
-	}
-	return 0
+	return cmp.Compare(len(a), len(b))
 }

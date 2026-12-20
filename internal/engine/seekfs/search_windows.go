@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/qiyuanhuakai/deziromenu/internal/engine/platform"
 	"github.com/qiyuanhuakai/deziromenu/internal/engine/shared"
@@ -147,8 +148,20 @@ func matchesFormat(policy model.ContentPolicy, path string) bool {
 	return slices.Contains(policy.FormatGroups, "text")
 }
 
-func (r route) item(row serviceRow, src model.Source, cfg configuration, protected []string, filters model.QueryFilters, rank int, access directoryAccess) (model.SearchItem, bool) {
-	var it model.SearchItem
+// Keep only fields required for ranking and page materialization. Scope,
+// filter and access checks still precede deduplication and pagination.
+type searchCandidate struct {
+	path, name, sourceID, snippet          string
+	sortName                               string
+	modified                               *time.Time
+	size                                   *int64
+	score                                  float64
+	highlight                              model.TextRange
+	isDir, caseSensitive, pathMatch, stale bool
+}
+
+func (r route) candidate(row serviceRow, src model.Source, cfg configuration, protected []string, filters model.QueryFilters, rank int, access directoryAccess) (searchCandidate, bool) {
+	var it searchCandidate
 	if !filepath.IsAbs(row.Path) || strings.ContainsRune(row.Path, 0) {
 		return it, false
 	}
@@ -162,8 +175,10 @@ func (r route) item(row serviceRow, src model.Source, cfg configuration, protect
 		row.Size = nil
 	}
 	var modified *time.Time
-	if t, err := time.Parse(time.RFC3339Nano, row.Modified); err == nil {
-		modified = &t
+	if row.Modified != "" {
+		if t, err := time.Parse(time.RFC3339Nano, row.Modified); err == nil {
+			modified = &t
+		}
 	}
 	if !query.MatchesFilters(query.FilterCandidate{Name: name, NativePath: path, IsDir: row.IsDir, CaseSensitive: cs, SizeBytes: row.Size, ModTime: modified}, filters) {
 		return it, false
@@ -182,60 +197,89 @@ func (r route) item(row serviceRow, src model.Source, cfg configuration, protect
 	if r.elevated && !access.visible(path) {
 		return it, false
 	}
+	return searchCandidate{path: path, name: name, sourceID: src.SourceID, snippet: row.Snippet, modified: modified,
+		size: row.Size, score: 100 / float64(rank+1), isDir: row.IsDir, caseSensitive: cs}, true
+}
+
+// The domain and provider are constant within one request. Use the same
+// path equivalence as ComputeOpaqueEntryID, hashing only the returned page.
+func (c *searchCandidate) key() string {
+	if !c.caseSensitive && utf8.ValidString(c.path) {
+		return strings.ToLower(c.path)
+	}
+	return c.path
+}
+
+func (c *searchCandidate) item(content bool) model.SearchItem {
+	path, name, cs, modified := c.path, c.name, c.caseSensitive, c.modified
 	id := platform.ComputeOpaqueEntryID("seekfs", []byte(path), cs)
-	fr := &model.FileRef{IndexDomainID: "seekfs", OpaqueEntryID: id, OpaqueObjectID: id, SourceMemberships: []string{src.SourceID}, CurrentNativePath: path, IsDir: row.IsDir}
-	if row.Size != nil {
-		fr.FileVersion.SizeBytes = *row.Size
+	fr := &model.FileRef{IndexDomainID: "seekfs", OpaqueEntryID: id, OpaqueObjectID: id, SourceMemberships: []string{c.sourceID}, CurrentNativePath: path, IsDir: c.isDir}
+	if c.size != nil {
+		fr.FileVersion.SizeBytes = *c.size
 		fr.FileVersion.SizeKnown = true
 	}
 	if modified != nil {
 		fr.FileVersion.ModTimeUnixNano = modified.UnixNano()
 	}
 	kind, provider, prefix, field := model.ItemKindFile, "files", "file:", "name"
-	actions := []model.ActionKind{model.ActionOpen, model.ActionReveal, model.ActionCopyPath}
-	if r.content {
+	actions := make([]model.ActionKind, 0, 4)
+	actions = append(actions, model.ActionOpen, model.ActionReveal, model.ActionCopyPath)
+	if content {
 		kind, provider, prefix, field = model.ItemKindContentHit, "content", "content:", "content"
-	} else if row.IsDir {
+	} else if c.isDir {
 		kind = model.ItemKindFolder
 	} else {
 		actions = append(actions, model.ActionAddToLauncher)
 	}
-	fc := query.ClassifyFile(name, row.IsDir)
-	it = model.SearchItem{ResultID: prefix + id, Provider: provider, Kind: kind, TargetRef: model.TargetRef{Kind: kind, FileRef: fr, OpaqueTargetID: id}, DisplayName: name, DisplayPath: filepath.Dir(path), NativePath: path, Type: fc.TypeGroup, Extension: fc.LastExt,
-		SizeBytes: row.Size, ModTime: modified, AvailableActions: actions, MatchInfo: model.MatchInfo{Score: 100 / float64(rank+1), MatchedField: field}}
-	if r.content {
+	fc := query.ClassifyFile(name, c.isDir)
+	it := model.SearchItem{ResultID: prefix + id, Provider: provider, Kind: kind, TargetRef: model.TargetRef{Kind: kind, FileRef: fr, OpaqueTargetID: id}, DisplayName: name, DisplayPath: filepath.Dir(path), NativePath: path, Type: fc.TypeGroup, Extension: fc.LastExt,
+		SizeBytes: c.size, ModTime: modified, AvailableActions: actions, MatchInfo: model.MatchInfo{Score: c.score, MatchedField: field, ContentStale: c.stale}}
+	if content {
 		it.MatchInfo.ContentStatus = model.ContentStatusIndexed
-		if row.Snippet != "" {
-			text := []rune(row.Snippet)
-			it.MatchInfo.Snippets = []model.Snippet{{Text: string(text[:min(len(text), 240)]), Truncated: len(text) > 240}}
+		if c.snippet != "" {
+			sn := model.Snippet{Text: c.snippet}
+			n := 0
+			for i := range c.snippet {
+				if n == 240 {
+					sn.Text = strings.Clone(c.snippet[:i])
+					sn.Truncated = true
+					break
+				}
+				n++
+			}
+			it.MatchInfo.Snippets = []model.Snippet{sn}
 		}
+	} else if c.pathMatch {
+		it.MatchInfo.MatchedField = "path"
+	} else if c.highlight.End > c.highlight.Start {
+		it.MatchInfo.NameHighlights = []model.TextRange{c.highlight}
 	}
-	return it, true
+	return it
 }
 
-func compareItems(a, b model.SearchItem, order model.SortOrder) int {
+func compareItems(a, b *searchCandidate, order model.SortOrder) int {
 	var n int
 	switch order {
 	case model.SortNameAsc, model.SortNameDesc:
-		n = cmp.Compare(strings.ToLower(a.DisplayName), strings.ToLower(b.DisplayName))
+		n = cmp.Compare(a.sortName, b.sortName)
 	case model.SortModifiedAsc, model.SortModifiedDesc:
-		if a.ModTime == nil && b.ModTime == nil {
+		if a.modified == nil && b.modified == nil {
 			break
 		}
-		if a.ModTime == nil || b.ModTime == nil {
-			return missing(a.ModTime == nil, b.ModTime == nil)
+		if a.modified == nil || b.modified == nil {
+			return missing(a.modified == nil, b.modified == nil)
 		}
-		n = a.ModTime.Compare(*b.ModTime)
+		n = a.modified.Compare(*b.modified)
 	case model.SortSizeAsc, model.SortSizeDesc:
-		if a.SizeBytes == nil && b.SizeBytes == nil {
+		if a.size == nil && b.size == nil {
 			break
 		}
-		if a.SizeBytes == nil || b.SizeBytes == nil {
-			return missing(a.SizeBytes == nil, b.SizeBytes == nil)
+		if a.size == nil || b.size == nil {
+			return missing(a.size == nil, b.size == nil)
 		}
-		n = cmp.Compare(*a.SizeBytes, *b.SizeBytes)
+		n = cmp.Compare(*a.size, *b.size)
 	default:
-		n = cmp.Compare(b.MatchInfo.Score, a.MatchInfo.Score)
+		n = cmp.Compare(b.score, a.score)
 	}
 	switch order {
 	case model.SortNameDesc, model.SortSizeDesc, model.SortModifiedDesc:
@@ -245,10 +289,10 @@ func compareItems(a, b model.SearchItem, order model.SortOrder) int {
 	// A path tie-break can move new, same-size or same-time rows ahead of
 	// earlier pages. Preserve their ordinal within each stream instead.
 	if n == 0 && order != "" && order != model.SortRelevance {
-		n = cmp.Compare(b.MatchInfo.Score, a.MatchInfo.Score)
+		n = cmp.Compare(b.score, a.score)
 	}
 	if n == 0 {
-		return strings.Compare(a.NativePath, b.NativePath)
+		return strings.Compare(a.path, b.path)
 	}
 	return n
 }
@@ -389,7 +433,7 @@ func (e *Engine) Search(parent context.Context, req model.SearchRequest) model.S
 		visible.Sources = slices.DeleteFunc(slices.Clone(cfg.Sources), func(s model.Source) bool { return cfg.Paused[s.SourceID] })
 	}
 	seen := make(map[string]int)
-	var items []model.SearchItem
+	var items []searchCandidate
 	more, partial, capped := false, false, false
 	for i, s := range cfg.Sources {
 		if !active(s, cfg) || content && !s.ContentPolicy.Enabled || !content && !s.NamePolicy.Enabled {
@@ -499,42 +543,49 @@ func (e *Engine) Search(parent context.Context, req model.SearchRequest) model.S
 					resp.Rows = append(resp.Rows, serviceRow{Path: p})
 				}
 			}
+			if len(items) == 0 && len(resp.Rows) > 0 {
+				items = slices.Grow(items, min(len(resp.Rows), candidateBudget))
+			}
 			accept := func(row serviceRow, prefixWindow int) bool {
 				if ctx.Err() != nil || b.Coverage.CheckedCandidates >= candidateBudget {
 					return false
 				}
 				b.Coverage.CheckedCandidates++
-				item, ok := r.item(row, src, visible, e.protected, req.Query.Filters, accepted, access)
+				item, ok := r.candidate(row, src, visible, e.protected, req.Query.Filters, accepted, access)
 				if !ok {
 					return false
 				}
 				if len(names.clauses) != 0 {
 					names.score(&item, window, prefixWindow)
 				}
-				if previous, exists := seen[item.ResultID]; exists {
+				key := item.key()
+				if previous, exists := seen[key]; exists {
 					// Overlapping OR probes and the ordinary stream can
 					// yield the same name in different ranking windows.
-					if len(names.clauses) != 0 && items[previous].MatchInfo.Score < item.MatchInfo.Score {
-						items[previous].MatchInfo = item.MatchInfo
+					if prev := &items[previous]; len(names.clauses) != 0 && prev.score < item.score {
+						prev.score, prev.pathMatch, prev.highlight = item.score, item.pathMatch, item.highlight
 					}
 					return true
 				}
-				seen[item.ResultID] = len(items)
+				seen[key] = len(items)
+				if req.Sort == model.SortNameAsc || req.Sort == model.SortNameDesc {
+					item.sortName = strings.ToLower(item.name)
+				}
 				accepted++
 				// SeekFS may sort folders by their aggregate disk size.
 				// Our contract puts unknown sizes last, even across pages.
-				if (req.Sort != model.SortSizeAsc && req.Sort != model.SortSizeDesc) || item.SizeBytes != nil || folderOnly || in.MenuOrder != "" {
+				if (req.Sort != model.SortSizeAsc && req.Sort != model.SortSizeDesc) || item.size != nil || folderOnly || in.MenuOrder != "" {
 					// Only stop early on a monotone stream. Older services and
 					// mixed indexes can return a different order. Check across
 					// response boundaries as well as within each response.
-					if !localOrder && req.Sort != model.SortRelevance && lastOrdered >= 0 && compareItems(items[lastOrdered], item, req.Sort) > 0 {
+					if !localOrder && req.Sort != model.SortRelevance && lastOrdered >= 0 && compareItems(&items[lastOrdered], &item, req.Sort) > 0 {
 						localOrder = true
 						in.Limit = 500
 					}
 					lastOrdered = len(items)
 					ordered++
 				}
-				item.MatchInfo.ContentStale = resp.ContentStale
+				item.stale = resp.ContentStale
 				items = append(items, item)
 				return true
 			}
@@ -570,10 +621,18 @@ func (e *Engine) Search(parent context.Context, req model.SearchRequest) model.S
 	if revoked {
 		return fail(model.NewError(model.ErrCursorExpired, "search scope changed during search"))
 	}
-	slices.SortStableFunc(items, func(a, b model.SearchItem) int { return compareItems(a, b, req.Sort) })
-	// Only the returned page may outlive this call. A subslice would pin
-	// every candidate, including snippets and references from discarded pages.
-	b.Items = slices.Clone(items[min(offset, len(items)):min(end, len(items))])
+	// Moving integer positions avoids repeatedly copying rows for a local
+	// sort. Nothing in the materialized page points into the candidate array.
+	order := make([]int, len(items))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(i, j int) int { return compareItems(&items[i], &items[j], req.Sort) })
+	page := order[min(offset, len(items)):min(end, len(items))]
+	b.Items = make([]model.SearchItem, 0, len(page))
+	for _, i := range page {
+		b.Items = append(b.Items, items[i].item(content))
+	}
 	b.Count.Shown = len(b.Items)
 	switch {
 	case ctx.Err() != nil:

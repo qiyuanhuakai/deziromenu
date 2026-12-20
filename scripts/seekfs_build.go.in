@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bufio"
 	"encoding/binary"
 	"errors"
 	"hash/maphash"
@@ -184,8 +185,9 @@ func menuEncode32(parts ...[]uint32) []byte {
 }
 
 func menuWriteNames(cw *countingWriter, names []string) error {
+	w := bufio.NewWriterSize(cw, 64<<10)
 	for _, s := range names {
-		if _, err := cw.Write([]byte(s)); err != nil {
+		if _, err := w.WriteString(s); err != nil {
 			return err
 		}
 	}
@@ -194,12 +196,12 @@ func menuWriteNames(cw *countingWriter, names []string) error {
 	for _, s := range names {
 		binary.LittleEndian.PutUint32(buf[:], offset)
 		binary.LittleEndian.PutUint16(buf[4:], uint16(len(s)))
-		if _, err := cw.Write(buf[:]); err != nil {
+		if _, err := w.Write(buf[:]); err != nil {
 			return err
 		}
 		offset += uint32(len(s))
 	}
-	return nil
+	return w.Flush()
 }
 
 // Preserve bytewise path order, including ties, without constructing a
@@ -416,4 +418,106 @@ func menuPackFold(out, base *Index, delta *overlaySegment) bool {
 	out.Derived.FRNSeq = seq
 	out.PackedRecords = p
 	return true
+}
+
+// The external builder emits one increasing, delta-encoded list per gram.
+// SeekFS v9 restarts deltas at each 1024-ID boundary. Only that first
+// delta needs rewriting. Walk the others once for rank bounds, copying
+// their encoded bytes directly into the final section. Keep the stock
+// writer for merged segments, missing data or non-canonical lists.
+func menuGramSection(ti *compressedTrigramIndex, keys, ranks []uint32, magic uint32) ([]byte, bool) {
+	const header, entrySize, metaSize, blockSize = 16, 16, 28, 1024
+	seg := &ti.segments[0]
+	n, blocks, encoded := 0, 0, 0
+	for _, k := range keys {
+		p := seg.postingForGram(k)
+		if p.count == 0 {
+			continue
+		}
+		if p.count < 0 || len(p.data) < p.count {
+			return nil, false
+		}
+		n++
+		blocks += (p.count + blockSize - 1) / blockSize
+		encoded += len(p.data)
+	}
+	if n == 0 && len(ti.omitted) == 0 {
+		return nil, true
+	}
+	meta := header + entrySize*n
+	start := meta + metaSize*blocks
+	// Absolute first IDs take at most four extra bytes per block.
+	extra := (blocks - n) * (binary.MaxVarintLen32 - 1)
+	if ti.gramCountsComplete {
+		extra += 8 + 8*len(ti.omitted)
+	}
+	out := make([]byte, start, start+encoded+extra)
+	put := binary.LittleEndian.PutUint32
+	put(out, uint32(n))
+	put(out[8:], uint32(blocks))
+	entry := header
+	block := 0
+	for _, k := range keys {
+		p := seg.postingForGram(k)
+		if p.count == 0 {
+			continue
+		}
+		put(out[entry:], k)
+		put(out[entry+4:], uint32(p.count))
+		put(out[entry+8:], uint32(block))
+		put(out[entry+12:], uint32((p.count+blockSize-1)/blockSize))
+		entry += entrySize
+		src := p.data
+		var id uint32
+		for pos := 0; pos < p.count; pos += blockSize {
+			count := min(blockSize, p.count-pos)
+			off := len(out)
+			minRank := ^uint32(0)
+			var tail []byte
+			for i := 0; i < count; i++ {
+				delta, width := binary.Uvarint(src)
+				if width <= 0 || width > binary.MaxVarintLen32 || (width > 1 && src[width-1] == 0) ||
+					delta > uint64(^uint32(0)-id) || (pos+i > 0 && delta == 0) {
+					return nil, false
+				}
+				id += uint32(delta)
+				src = src[width:]
+				if i == 0 {
+					put(out[meta+16:], id)
+					out = binary.AppendUvarint(out, uint64(id))
+					tail = src
+				}
+				minRank = min(minRank, extRankOf(id, ranks))
+			}
+			out = append(out, tail[:len(tail)-len(src)]...)
+			if minRank == ^uint32(0) {
+				minRank = 0
+			}
+			binary.LittleEndian.PutUint64(out[meta:], uint64(off-start))
+			put(out[meta+8:], uint32(len(out)-off))
+			put(out[meta+12:], uint32(count))
+			put(out[meta+20:], id)
+			put(out[meta+24:], minRank)
+			meta += metaSize
+			block++
+		}
+		if len(src) != 0 {
+			return nil, false
+		}
+	}
+	put(out[12:], uint32(len(out)-start))
+	if ti.gramCountsComplete {
+		omitted := make([]uint32, 0, len(ti.omitted))
+		for k := range ti.omitted {
+			omitted = append(omitted, k)
+		}
+		sortUint32s(omitted)
+		out = binary.LittleEndian.AppendUint32(out, magic)
+		out = binary.LittleEndian.AppendUint32(out, uint32(len(omitted)))
+		for _, k := range omitted {
+			out = binary.LittleEndian.AppendUint32(out, k)
+			out = binary.LittleEndian.AppendUint32(out, uint32(ti.countForGram(k)))
+		}
+	}
+	return out, true
 }

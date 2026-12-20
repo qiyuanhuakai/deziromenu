@@ -27,6 +27,14 @@ func destructive(c *ui.Context, label string, disabled bool) ui.Element {
 	return textButton(c, label, disabled, false, true)
 }
 func textButton(c *ui.Context, label string, disabled, accent, danger bool) ui.Element {
+	b := ui.ButtonBase().Label(label).FocusRing(true).Disabled(disabled)
+	styleTextButton(c, b, label, accent, danger)
+	return b
+}
+
+// DialogActions supplies its own button, including the key, dismissal,
+// disabled state and initial focus. Use the same presentation in both cases.
+func styleTextButton(c *ui.Context, b ui.Element, label string, accent, danger bool) {
 	p := ui.Untrack(c.Theme)
 	bg, fg, outline := p.Surface, p.Text, p.Border
 	hover, pressed := p.SurfaceHover, p.SurfacePressed
@@ -36,7 +44,7 @@ func textButton(c *ui.Context, label string, disabled, accent, danger bool) ui.E
 	} else if danger {
 		fg, hover, pressed = p.Danger, p.Danger.Alpha(.10), p.Danger.Alpha(.18)
 	}
-	b := ui.ButtonBase().Label(label).FocusRing(true).Disabled(disabled).Style(
+	b.Style(
 		style.Height(controlHeight(p)), style.Padding(0, p.Spacing+5), style.Shrink(0),
 		style.Align(style.Center), style.Justify(style.Center), style.Radius(8),
 		style.BorderWidth(1), style.BorderColor(outline), style.Background(bg),
@@ -45,7 +53,6 @@ func textButton(c *ui.Context, label string, disabled, accent, danger bool) ui.E
 	b.Children(func() {
 		ui.Text(label).PassThrough(true).Style(style.FontSize(p.FontSize), style.FontWeight(style.Weight(550)), style.TextColor(fg), style.MaxLines(1))
 	})
-	return b
 }
 func helperText(p *ui.Theme, text string) {
 	if text != "" {

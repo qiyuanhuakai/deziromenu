@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -314,5 +315,21 @@ func TestTrimProcessWorkingSet(t *testing.T) {
 	stats := ProcessMemoryStats()
 	if runtime.GOOS == "windows" && stats.WorkingSetBytes == 0 {
 		t.Fatalf("expected non-zero WorkingSetBytes after TrimProcessWorkingSet")
+	}
+}
+
+func TestPathUnderRootMatchesCanonicalComparison(t *testing.T) {
+	paths := []string{"/", "/root", "/rooted", "/Root/report", "/root/../other", ".", "a", "A", "a/a", "a/.", "docs\\nested", "docs/nested", "İ", "i/x", "K/sample", "k", "ſ", "s", "文档", "文档/中文", "Ⱥ", "ⱥ/example", "a\xff", "A\xfe/t"}
+	for _, cs := range []bool{false, true} {
+		for _, p := range paths {
+			for _, root := range paths {
+				c, r := CanonicalComparePath(p, cs), CanonicalComparePath(root, cs)
+				sep := string(filepath.Separator)
+				want := c == r || strings.HasPrefix(c, strings.TrimSuffix(r, sep)+sep)
+				if PathUnderRoot(p, root, cs) != want {
+					t.Fatalf("path=%q root=%q sensitive=%v want=%t", p, root, cs, want)
+				}
+			}
+		}
 	}
 }

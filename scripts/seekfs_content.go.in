@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 )
 
 // Seekfs normalizes both paths and globs before matching. Compile the
@@ -162,4 +163,38 @@ func menuFileContext(ctx context.Context, inRepo bool, path string) (context.Con
 		s.capsExplicit = true
 	}
 	return contentFileExtractContext(contentWithExtractSettings(ctx, s), inRepo)
+}
+
+// Store only the two integers used for ranking. Verification may run in
+// parallel. Never retain the text, scratch buffer or an entry across queries.
+// Different volumes, paths (including hard links) and file references must
+// not share a score. Beyond the cap use seekfs's usual live rank reader.
+type menuContentKey struct {
+	vol  *serviceVolumeIndex
+	path string
+	frn  uint64
+}
+
+type menuContentScores struct {
+	mu   sync.Mutex
+	rows map[menuContentKey]contentRelevance
+}
+
+func (s *menuContentScores) put(vol *serviceVolumeIndex, e Entry, score contentRelevance) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.rows) >= 4096 {
+		return
+	}
+	if s.rows == nil {
+		s.rows = make(map[menuContentKey]contentRelevance)
+	}
+	s.rows[menuContentKey{vol, e.Path, e.FRN}] = score
+}
+
+func (s *menuContentScores) get(vol *serviceVolumeIndex, e Entry) (contentRelevance, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.rows[menuContentKey{vol, e.Path, e.FRN}]
+	return r, ok
 }

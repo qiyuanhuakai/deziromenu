@@ -10,7 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"unsafe"
 
@@ -277,8 +277,15 @@ func (b *CompactWalkBuilder) compareRecords(idxA, idxB uint32) int {
 		}
 		return 0
 	}
-	// Zero-alloc byte-by-byte comparison of full NativePath matching MappedNameIndex.NativePathInto!
-	for pos := 0; ; pos++ {
+	// Compare the common span in one operation. When one parent is a
+	// prefix of the other, a separator and the next byte still decide
+	// order (for example /a/b vs /a-1/x). Compare only that tail by hand.
+	pa, pc := b.dirs[a.ParentIdx], b.dirs[c.ParentIdx]
+	n := min(len(pa), len(pc))
+	if order := strings.Compare(pa[:n], pc[:n]); order != 0 {
+		return order
+	}
+	for pos := n; ; pos++ {
 		ba, oka := b.nativePathByteAt(a, pos)
 		bc, okc := b.nativePathByteAt(c, pos)
 		if !oka && !okc {
@@ -330,9 +337,7 @@ func writeDZN2ShardFromCompact(dir, finalName string, table *sourceTable, b *Com
 	for i := 0; i < n; i++ {
 		order[i] = uint32(i)
 	}
-	sort.Slice(order, func(i, j int) bool {
-		return b.compareRecords(order[i], order[j]) < 0
-	})
+	slices.SortFunc(order, b.compareRecords)
 
 	// 1. Build deduplicated parent directory tree (DirTable + DirArena) directly from b.dirs!
 	type dirRec struct {

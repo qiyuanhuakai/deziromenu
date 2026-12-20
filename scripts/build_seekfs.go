@@ -123,10 +123,11 @@ func prepareSource(dest, source string) error {
 		// The launcher sends a parsed query. Desktop text must not gain
 		// shell filters merely because a service request has an Under root.
 		"postings.go": {
+			{"Trace:                   opts.Trace,", "Trace: opts.Trace, menuScores: opts.menuScores,"},
 			{"promotePathExtensionTerms(&pq)", "if !menuPrivate { promotePathExtensionTerms(&pq) }"},
 		},
 		"search.go": {
-			{"snapshot := newGlobalQuerySnapshot(volumes, opts.Trace)\n\tif matches, handled, err := searchServiceVolumesGlobalExtOnlySnapshot", "menuPlan := menuPrefixPlan(volumes, pq, countOnly)\n if menuPlan==nil && opts.menuOrder!=nil {menuPlan=opts.menuOrder.plan(volumes,pq)}\n if menuPlan == nil {\n snapshot := newGlobalQuerySnapshot(volumes, opts.Trace)\n if matches, handled, err := searchServiceVolumesGlobalExtOnlySnapshot"},
+			{"snapshot := newGlobalQuerySnapshot(volumes, opts.Trace)\n\tif matches, handled, err := searchServiceVolumesGlobalExtOnlySnapshot", "menuPlan := menuPrefixPlan(volumes, pq, countOnly)\n if menuPlan==nil && opts.menuOrder!=nil {menuPlan=opts.menuOrder.plan(volumes,pq)}\n if menuPlan == nil && !menuRankedNameQuery(volumes,pq,countOnly) {\n snapshot := newGlobalQuerySnapshot(volumes, opts.Trace)\n if matches, handled, err := searchServiceVolumesGlobalExtOnlySnapshot"},
 			{"sort.SliceStable(merged, func(i, j int) bool {\n\t\t\treturn compareSearchAllEntries(merged[i], merged[j], pq) < 0\n\t\t})\n\t\t// When the base pass", "sort.SliceStable(merged, func(i, j int) bool {\n if m:=opts.menuOrder; m!=nil && m.used{return m.before(merged[i],merged[j])}\n return compareSearchAllEntries(merged[i], merged[j], pq) < 0\n })\n // When the base pass"},
 			{"if len(volumes) > 1 {", "}\n if len(volumes) > 1 {"},
 			{"matches, err := searchCompactWithCacheHidden(vol.index, baseOpts", "if menuPlan != nil { candidateFn = menuPlan } else if menuPrivate {candidateFn = vol.menuNamePage(candidateFn)}\n matches, err := searchCompactWithCacheHidden(vol.index, baseOpts"},
@@ -146,13 +147,21 @@ func prepareSource(dest, source string) error {
 			{"func filesystemUnderFallbackSearch(opts queryOptions, countOnly bool) ([]Entry, bool, bool) {", "func filesystemUnderFallbackSearch(opts queryOptions, countOnly bool) ([]Entry, bool, bool) {\n if menuPrivate {return nil,false,true}"},
 		},
 		"types.go": {
-			{"type queryOptions struct {", "type queryOptions struct {\n menuOrder *menuOrder"},
-			{"type parsedQuery struct {", "type parsedQuery struct {\n menuStem bool"},
+			{"type queryOptions struct {", "type queryOptions struct {\n menuOrder *menuOrder\n menuScores *menuContentScores"},
+			{"type parsedQuery struct {", "type parsedQuery struct {\n menuStem bool\n menuScores *menuContentScores"},
 		},
 		"query_parse.go": {
 			{"if !matchAnchored(cmpName, folded, term, pq, 1) {", "if !matchAnchored(cmpName, folded, term, pq, 1) || pq.menuStem && !menuStemMatches(cmpName, term) {"},
 			{"func containsFoldASCII(s, term string) bool {", "func containsFoldASCII(s, term string) bool {\n if menuPrivate && nameNeedsFold(s) {return strings.Contains(strings.ToLower(s),strings.ToLower(term))}"},
 			{"func applyQueryToken(pq *parsedQuery, raw string) error {", "func applyQueryToken(pq *parsedQuery, raw string) error {\n if menuPrivate && menuQuotedName(pq, raw) { return nil }"},
+		},
+		// The private client ignores the optional governor field. Producing
+		// it probes Windows PDH, input, power and CPU even for a file-only
+		// service on its first status/standby call. Leave the governor's
+		// actual resource checks during content builds intact.
+		"content_build_governor.go": {
+			{"func contentGovernorHealthSnapshot() *governorHealth {", `func contentGovernorHealthSnapshot() *governorHealth {
+				if menuPrivate { return nil }`},
 		},
 		"content_inclusion.go": {
 			{"if contentSkipGlobMatch(pat, normPath) {", "if menuPrivate { if literal:=menuLiteralSegment(pat); literal!=\"\" {if menuContainsSegment(normPath,literal,nil){return true};continue} }\n if contentSkipGlobMatch(pat, normPath) {"},
@@ -239,10 +248,63 @@ func prepareSource(dest, source string) error {
 			{"type contentVolumeState struct {", "type contentVolumeState struct {\n menuWalkMu sync.Mutex"},
 			{"contentFileExtractContext(ctx, inRepo)", "menuFileContext(ctx, inRepo,path)"},
 		},
+		"content_verify.go": {
+			// Carry just the ranking keys through this one search. The second
+			// parse (per volume) and final sorter use the same query-local map.
+			{`relevance := postVerify && pq.SortColumn == "relevance"`, `relevance := postVerify && pq.SortColumn == "relevance"
+			if menuPrivate && relevance {
+				pq.menuScores = &menuContentScores{}
+				opts.menuScores = pq.menuScores
+			}`},
+			{"matched[leaf.LeafID] = m.matchRawFirst(text, &folded, &foldedReady, leaf)\n\t\t\t}\n\t\t}", `matched[leaf.LeafID] = m.matchRawFirst(text, &folded, &foldedReady, leaf)
+				}
+			}
+			if pq.menuScores != nil {
+				if !entryMatchesContentAt(entry,pq,matchPath,matched) { return false }
+				if !m.caseSensitive && !foldedReady {
+					folded = contentFoldAccentAppend(folded[:0],text)
+				}
+				score,first:=contentScoreAt(entry,pq,pq.MatchPath,matched,text,folded,m)
+				pq.menuScores.put(vol,entry,contentRelevance{score:score,first:first})
+				return true
+			}`},
+		},
+		"planner_rank.go": {
+			{"text, ok := vol.contentTextForEntryTrace(&entry, trace)", `if pq.menuScores != nil {
+				if r, ok := pq.menuScores.get(vol,entry); ok { return r }
+			}
+			text, ok := vol.contentTextForEntryTrace(&entry, trace)`},
+		},
 		"content_filter.go": {
 			{"contentFileExtractContext(ctx, inRepo)", "menuFileContext(ctx, inRepo,path)"},
 		},
 		"index_format.go": {
+			{"sortUint32s(keys)\n\tentries := make([]gramPostingEntry, 0, len(keys))", `sortUint32s(keys)
+			if menuPrivate && len(ti.segments)==1 {
+				if data,ok:=menuGramSection(ti,keys,ranks,metadataMagic);ok {return data}
+			}
+			entries := make([]gramPostingEntry, 0, len(keys))`},
+			// Path/extension sort keys and the child graph each cost several
+			// vectors per record. Emit independent ranks first, then construct
+			// the graph once for size ranking and subtree summaries.
+			{"var sizeRank, modRank, extRank, typeRank, pathRank []uint32", ""},
+			{"// Build the child graph and recursive directory sizes", `var sizeRank, modRank, extRank, typeRank, pathRank []uint32
+			buildSizeRank := func() error {
+			// Build the child graph and recursive directory sizes`},
+			{"if idx.compactHasModTime() {", `return nil
+			}
+			if !menuPrivate {
+				if err := buildSizeRank(); err != nil {return err}
+			}
+			if idx.compactHasModTime() {`},
+			{"// Extension postings only need the raw rank vectors.", `if menuPrivate {
+				if err := buildSizeRank(); err != nil {return err}
+			}
+			// Extension postings only need the raw rank vectors.`},
+			// All subtree rank vectors are dead at this point. Reclaim them
+			// once, before allocating the external gram builder's spill tables.
+			{"if shouldUseExternalNameGram(idx.compactRecordCount()) {", `if shouldUseExternalNameGram(idx.compactRecordCount()) {
+				if menuPrivate {runtime.GC()}`},
 			{"buildCompactSizeOrderRankWithDirBytes(idx, vol.subtreeBytes)", "menuSizeOrderRankWithDirBytes(idx,vol.subtreeBytes,nameRank)"},
 			{"buildCompactModifiedOrderRank(idx)", "menuModifiedOrderRank(idx,nameRank)"},
 			{"buildCompactExtensionOrderRank(idx)", "menuExtensionOrderRank(idx,nameRank)"},
@@ -252,7 +314,7 @@ func prepareSource(dest, source string) error {
 			{"if err := emitSection(indexSectionLOWR, encodeLowerSection(nameTokens)); err != nil {", "if !menuPrivate {if err := emitSection(indexSectionLOWR, encodeLowerSection(nameTokens)); err != nil {"},
 			{"buildPersistencePostingFamily(vol, \"attrs\")", "}\n buildPersistencePostingFamily(vol, \"attrs\")"},
 			{"nameOrder, nameRank := vol.queryIndex.nameOrder, vol.queryIndex.nameRank", "if menuPrivate {if err:=emitSection(indexSectionLOWR,menuLower(nameTokens));err!=nil{return err};nameTokens=nil}\n nameOrder, nameRank := vol.queryIndex.nameOrder, vol.queryIndex.nameRank"},
-			{"populatePersistenceFRNs(vol, idx)\n\tif err := emitSection", "if menuPrivate {vol.subtreeBytes=nil};populatePersistenceFRNs(vol, idx)\n if err := emitSection"},
+			{"populatePersistenceFRNs(vol, idx)\n\tif err := emitSection", "if menuPrivate {vol.subtreeBytes=nil; vol.childOffsets,vol.childIDs,vol.rootIDs=nil,nil,nil};populatePersistenceFRNs(vol, idx)\n if err := emitSection"},
 			{"func encodeUint32Section(parts ...[]uint32) []byte {", "func encodeUint32Section(parts ...[]uint32) []byte {\n if menuPrivate{return menuEncode32(parts...)}"},
 			{"nameBlob := make([]byte, 0, recordCount*16)", "direct:=menuPrivate && idx.PackedRecords!=nil && idx.MMapRecords==nil\n capacity:=recordCount; if direct {capacity=0}\n nameBlob := make([]byte, 0, capacity*16)"},
 			{"nameOffs := make([]uint32, 0, recordCount)", "nameOffs := make([]uint32, 0, capacity)"},

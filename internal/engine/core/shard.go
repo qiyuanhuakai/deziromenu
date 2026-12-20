@@ -326,10 +326,15 @@ func openContentShardMapped(path, expectedSHA256 string, dstMeta any) (platform.
 		return nil, nil, ErrCorruptIndex
 	}
 
-	metaSlice := data[24 : 24+metaLen]
-	if err := json.Unmarshal(metaSlice, dstMeta); err != nil {
-		_ = mf.Close()
-		return nil, nil, fmt.Errorf("%w: %v", ErrCorruptIndex, err)
+	// Only a cold open needs JSON decoding. On publication, the exact
+	// sorted records are already resident and immutable. Reuse them after
+	// validating the shard, including when just the name generation changes.
+	if dstMeta != nil {
+		metaSlice := data[24 : 24+metaLen]
+		if err := json.Unmarshal(metaSlice, dstMeta); err != nil {
+			_ = mf.Close()
+			return nil, nil, fmt.Errorf("%w: %v", ErrCorruptIndex, err)
+		}
 	}
 
 	tgSlice := data[24+metaLen:]

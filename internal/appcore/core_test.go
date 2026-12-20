@@ -2041,7 +2041,7 @@ func TestCoreV016StructuralRevisionTelemetryCommittingContentProgressAndPrewarmC
 	waitUntil(t, 2*time.Second, func() bool {
 		s := core.Snapshot()
 		return !s.IndexingActive && s.IndexingStage == model.IndexStageReady &&
-			s.ContentIndexingActive && s.ContentExtractedCount == 12 && s.ContentPendingCount == 38 &&
+			s.ContentIndexingActive && s.ContentIndexingStage == model.IndexStageExtracting && s.ContentExtractedCount == 12 && s.ContentPendingCount == 38 &&
 			strings.Contains(s.ContentProgressText, "12") && strings.Contains(s.ContentProgressText, "38")
 	})
 	if s := core.Snapshot(); s.StructuralRevision != baseStructRev {
@@ -2055,7 +2055,7 @@ func TestCoreV016StructuralRevisionTelemetryCommittingContentProgressAndPrewarmC
 	})
 	waitUntil(t, 2*time.Second, func() bool {
 		s := core.Snapshot()
-		return s.ContentIndexingActive && !s.IndexingActive && s.ContentPendingCount == 0 &&
+		return s.ContentIndexingActive && s.ContentIndexingStage == model.IndexStageCommitting && !s.IndexingActive && s.ContentPendingCount == 0 &&
 			s.ContentExtractedCount == 50 && strings.Contains(s.ContentProgressText, "50")
 	})
 
@@ -2069,7 +2069,7 @@ func TestCoreV016StructuralRevisionTelemetryCommittingContentProgressAndPrewarmC
 	})
 	waitUntil(t, 2*time.Second, func() bool {
 		s := core.Snapshot()
-		return !s.ContentIndexingActive && s.ContentExtractedCount == 50 && s.ContentPendingCount == 0 &&
+		return !s.ContentIndexingActive && s.ContentIndexingStage == model.IndexStageReady && s.ContentExtractedCount == 50 && s.ContentPendingCount == 0 &&
 			strings.Contains(s.ContentProgressText, "50")
 	})
 	if s := core.Snapshot(); s.StructuralRevision != baseStructRev {

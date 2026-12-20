@@ -131,7 +131,11 @@ func (c *Core) invokeItemActionLocked(resultID string, act model.ActionKind) err
 				})
 				return
 			}
-			err := c.desktop.LaunchApp(ctx, entCopy)
+			launch := c.desktop.LaunchApp
+			if interactive, ok := c.desktop.(desktop.InteractiveAppLauncher); ok {
+				launch = interactive.LaunchAppInteractive
+			}
+			err := launch(ctx, entCopy)
 			c.emitInternal(internalEvent{
 				kind:              evActionCompleted,
 				itemAction:        act,
@@ -296,6 +300,11 @@ func (c *Core) invokeItemActionLocked(resultID string, act model.ActionKind) err
 
 func (c *Core) handleActionCompletedLocked(ev internalEvent) {
 	if ev.err != nil {
+		// Declining a Windows consent prompt neither launches nor invalidates
+		// the app. Keep the user's query and selection, without a failure toast.
+		if appErr, ok := ev.err.(*model.AppError); ok && ev.itemAction == model.ActionLaunch && appErr.Code == model.ErrCancelled {
+			return
+		}
 		if ev.appUnavailableID != "" {
 			// Mark unavailable without losing user overrides (Spec AC-APP-05).
 			if ent, ok := c.catalog.manualApps[ev.appUnavailableID]; ok {

@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unsafe"
@@ -30,6 +31,32 @@ func menuProbeCPU() float64 {
 	}
 	return (float64(k.LowDateTime) + float64(u.LowDateTime) + (float64(k.HighDateTime)+float64(u.HighDateTime))*4294967296) * 1e-7
 }
+
+func TestDeziroMenuStatusAvoidsSystemProbes(t *testing.T) {
+	t.Setenv("SEEKFS_DIR", t.TempDir())
+	useSyntheticSettingsVolumes(t)
+	s := settingsTestService(t, settingsTestConfig(t, "[content]\nmode=\"off\"\ngit=false\n"), nil)
+	defer close(s.stop)
+	diskProbeStarted := func() bool {
+		contentDiskPDHMu.Lock()
+		defer contentDiskPDHMu.Unlock()
+		return contentDiskPDHTried
+	}
+	before := diskProbeStarted()
+	for _, cmd := range []string{"info", "status"} {
+		var buf bytes.Buffer
+		if cmd == "info" {
+			s.serviceCommandInfo(&buf, &serviceRequest{})
+		} else {
+			s.serviceCommandStatus(&buf)
+		}
+		var resp serviceResponse
+		if err := json.Unmarshal(buf.Bytes(), &resp); err != nil || !resp.OK || resp.Governor != nil || diskProbeStarted() != before {
+			t.Fatalf("%s: unexpected diagnostics or missing status, ok=%v governor=%+v diskProbe=%t err=%v", cmd, resp.OK, resp.Governor, diskProbeStarted(), err)
+		}
+	}
+}
+
 func TestDeziroMenuService(t *testing.T) {
 	defer debug.SetMemoryLimit(debug.SetMemoryLimit(736 << 20))
 	useSyntheticSettingsVolumes(t)
@@ -182,7 +209,7 @@ func TestDeziroMenuService(t *testing.T) {
 		if strings.HasPrefix(tc.term, "^") && r.Source != "menu-name-prefix" {
 			t.Errorf("did not use name order for %s", tc.term)
 		}
-		if tc.term == "project" && n >= 1000000 && r.Source != "menu-name-window" {
+		if tc.term == "project" && n >= 20000 && r.Source != "menu-name-window" {
 			t.Errorf("common query did not stop early: %s", r.Source)
 		}
 		if n >= 1000000 {
@@ -233,9 +260,9 @@ func TestDeziroMenuService(t *testing.T) {
 		for j, row := range r.Rows {
 			want := n/100 + 1 + j
 			if column == "modified" {
-				want = n-1
+				want = n - 1
 				if j > 0 {
-					want = n-220-j
+					want = n - 220 - j
 				}
 			}
 			if !strings.HasPrefix(filepath.Base(row.Path), fmt.Sprintf("app_file_%07d", want)) {
@@ -1165,5 +1192,85 @@ func TestDeziroMenuNoUnindexedFallback(t *testing.T) {
 	req := &serviceRequest{Under: root, Query: "unindexed-match", Limit: 8}
 	if resp, ok := serviceOnDemandFolderResponse(new(goSearchService), req); ok {
 		t.Fatalf("private search started a directory walk on a miss: %s (%d hits)", resp.Source, len(resp.Rows))
+	}
+}
+
+// A relevance sort must not re-open every candidate. The optional snippet
+// still verifies the one visible result from disk.
+func TestDeziroMenuContentRanks(t *testing.T) {
+	// The upstream fixture builds its FRN resolver by iterating idx.Records.
+	// Pack only after that step, just as a loaded low-memory index would be.
+	t.Setenv("SEEKFS_MEMORY_MODE", "resident")
+	vol := contentFilterV11Fixture(t, map[string]string{
+		"a.txt": "at the end needle",
+		"b.txt": "here needle",
+		"c.txt": "Needle first",
+	})
+	t.Setenv("SEEKFS_MEMORY_MODE", "lowmem")
+	vol.index.packCompactRecords(true)
+	previous := contentDiskReadForVerify
+	var reads atomic.Int32
+	contentDiskReadForVerify = func(path string, settings contentExtractSettings) ([]byte, bool) {
+		reads.Add(1)
+		return previous(path, settings)
+	}
+	t.Cleanup(func() { contentDiskReadForVerify = previous })
+	for _, tc := range []struct{ term, first string }{{"needle", "c.txt"}, {"here", "b.txt"}, {"end", "a.txt"}} {
+		reads.Store(0)
+		got, err := searchServiceVolumes([]*serviceVolumeIndex{vol}, queryOptions{
+			Query: "content:" + tc.term + " sort:relevance", Limit: 1, Trace: &searchTrace{}, BudgetDisabled: true,
+		}, false)
+		if err != nil || len(got) != 1 || filepath.Base(got[0].Path) != tc.first {
+			t.Fatalf("term=%q got=%v err=%v", tc.term, got, err)
+		}
+		if n := reads.Load(); n < 1 || n > 4 {
+			t.Fatalf("term=%q: %d reads for at most three candidates and one snippet", tc.term, n)
+		}
+	}
+}
+
+func TestDeziroMenuPostingSectionWire(t *testing.T) {
+	rng := rand.New(rand.NewPCG(73, 19))
+	ranks := make([]uint32, 65536)
+	for i := range ranks {
+		ranks[i] = rng.Uint32()
+	}
+	seg := trigramSegment{postings: make(map[uint32]compressedPosting)}
+	ti := &compressedTrigramIndex{segments: []trigramSegment{seg}, counts: map[uint32]int{5: 12456}, omitted: map[uint32]struct{}{5: {}}}
+	keys := []uint32{5}
+	for i, count := range []int{1, 2, 127, 128, 1023, 1024, 1025, 2048, 65535} {
+		key := uint32(11 + i)
+		ids := make([]uint32, count)
+		for j := 1; j < len(ids); j++ {
+			ids[j] = ids[j-1] + 1 + rng.Uint32N(257)
+		}
+		seg.postings[key] = compressedPosting{count: len(ids), data: encodeDeltaUvarint32(ids)}
+		ti.counts[key] = count
+		keys = append(keys, key)
+	}
+	for _, complete := range []bool{false, true} {
+		ti.gramCountsComplete = complete
+		for _, order := range [][]uint32{nil, ranks} {
+			// An empty second segment forces the unmodified SeekFS writer.
+			ref := *ti
+			ref.segments = []trigramSegment{seg, {}}
+			want := encodeGramPostingSectionWithMetadata(&ref, order, gramPostingMetadataMagic)
+			got, ok := menuGramSection(ti, keys, order, gramPostingMetadataMagic)
+			if !ok || !bytes.Equal(got, want) {
+				t.Fatalf("v9 posting section changed: counts=%v ranks=%d bytes=%d want=%d", complete, len(order), len(got), len(want))
+			}
+		}
+	}
+	for _, data := range [][]byte{{0x80}, {0x81, 0}, {0xff, 0xff, 0xff, 0xff, 0x10}, {1, 2}} {
+		seg.postings[11] = compressedPosting{count: 1, data: data}
+		if _, ok := menuGramSection(ti, keys, ranks, gramPostingMetadataMagic); ok {
+			t.Fatalf("malformed or noncanonical data accepted: %x", data)
+		}
+	}
+	for _, ids := range [][]uint32{{1, 1}, {7, 1}} {
+		seg.postings[11] = compressedPosting{count: len(ids), data: encodeDeltaUvarint32(ids)}
+		if _, ok := menuGramSection(ti, keys, ranks, gramPostingMetadataMagic); ok {
+			t.Fatal("non-increasing ids must fall back to standard writer")
+		}
 	}
 }

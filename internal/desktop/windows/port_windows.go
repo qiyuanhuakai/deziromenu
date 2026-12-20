@@ -289,6 +289,14 @@ func (p *Port) ValidateFilePath(_ context.Context, nativePath string, _ []byte) 
 
 // LaunchApp launches a system app, structured-argv executable (ZERO shell interpolation), or shortcut (Spec APP-002/005).
 func (p *Port) LaunchApp(ctx context.Context, entry model.AppEntry) error {
+	return p.launchApp(ctx, entry, nil)
+}
+
+func (p *Port) LaunchAppInteractive(ctx context.Context, entry model.AppEntry) error {
+	return p.launchApp(ctx, entry, windows.ShellExecute)
+}
+
+func (p *Port) launchApp(ctx context.Context, entry model.AppEntry, prompt shellExecuteFunc) error {
 	if ok, reason := p.ValidateAppTarget(ctx, entry); !ok {
 		return model.NewError(model.ErrTargetMissing, reason)
 	}
@@ -321,10 +329,11 @@ func (p *Port) LaunchApp(ctx context.Context, entry model.AppEntry) error {
 
 	case model.LaunchTargetExecutable:
 		ref := entry.LaunchTarget.Executable
-		if err := launchExecutable(ref); err != nil {
-			return model.NewError(model.ErrLaunchFailed, fmt.Sprintf("launch executable %q: %v", ref.Path, err))
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		return nil
+		err := launchExecutable(ref)
+		return finishExecutableLaunch(ctx, ref, err, prompt)
 
 	case model.LaunchTargetShortcut:
 		ref := entry.LaunchTarget.Shortcut
@@ -1249,15 +1258,11 @@ func startMenuDirs() []string {
 	var dirs []string
 	if appData := os.Getenv("APPDATA"); appData != "" {
 		d := filepath.Join(appData, "Microsoft", "Windows", "Start Menu", "Programs")
-		if info, err := os.Stat(d); err == nil && info.IsDir() {
-			dirs = append(dirs, d)
-		}
+		dirs = append(dirs, d)
 	}
 	if progData := os.Getenv("ProgramData"); progData != "" {
 		d := filepath.Join(progData, "Microsoft", "Windows", "Start Menu", "Programs")
-		if info, err := os.Stat(d); err == nil && info.IsDir() {
-			dirs = append(dirs, d)
-		}
+		dirs = append(dirs, d)
 	}
 	return dirs
 }

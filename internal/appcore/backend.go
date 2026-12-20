@@ -112,14 +112,18 @@ func (c *Core) handleBackendDisconnectedLocked(err error) {
 func (c *Core) setPanelHiddenLocked(hidden bool) {
 	c.panelHidden = hidden
 	if hidden {
+		c.appRefreshAfter = nil
 		if c.reconnectAfter != nil {
 			c.reconnectAfter = nil
 			c.reconnectOnShow = true
 		}
-	} else if c.reconnectOnShow {
-		c.reconnectOnShow = false
-		c.reconnectAttempt = 0
-		c.spawnBackendHandshake()
+	} else {
+		c.refreshAppsIfNeededLocked()
+		if c.reconnectOnShow {
+			c.reconnectOnShow = false
+			c.reconnectAttempt = 0
+			c.spawnBackendHandshake()
+		}
 	}
 	c.syncScanProgressPollerLocked()
 }
@@ -532,29 +536,35 @@ func (c *Core) refreshIndexingProgressLocked() {
 		c.vm.ContentIndexingActive = true
 		c.vm.ContentExtractedCount = contentExtracted
 		c.vm.ContentPendingCount = contentPending
+		c.vm.ContentIndexingStage = model.IndexStageExtracting
 		c.vm.ContentProgressText = i18n.Tf(locale, "scan.progress.content_extracting", contentExtracted, contentPending)
 	} else if contentCommitting {
 		c.vm.ContentIndexingActive = true
 		c.vm.ContentExtractedCount = contentExtracted
 		c.vm.ContentPendingCount = 0
+		c.vm.ContentIndexingStage = model.IndexStageCommitting
 		c.vm.ContentProgressText = i18n.Tf(locale, "scan.progress.content_committing", contentExtracted)
 	} else if contentDormant {
 		c.vm.ContentIndexingActive = false
 		c.vm.ContentExtractedCount, c.vm.ContentPendingCount = contentExtracted, 0
+		c.vm.ContentIndexingStage = "dormant"
 		c.vm.ContentProgressText = i18n.T(locale, "scan.progress.content_dormant")
 	} else if contentLoading || c.vm.ContentConfigured && contentExtracted == 0 && (active || len(c.vm.IndexStatuses) == 0) {
 		c.vm.ContentIndexingActive = active || contentLoading
 		c.vm.ContentExtractedCount, c.vm.ContentPendingCount = contentExtracted, 0
+		c.vm.ContentIndexingStage = model.IndexStageLoadingContent
 		c.vm.ContentProgressText = i18n.T(locale, "scan.progress.content_loading")
 	} else if contentExtracted > 0 || c.vm.ContentConfigured && readyLabel != "" {
 		c.vm.ContentIndexingActive = false
 		c.vm.ContentExtractedCount = contentExtracted
 		c.vm.ContentPendingCount = 0
+		c.vm.ContentIndexingStage = model.IndexStageReady
 		c.vm.ContentProgressText = i18n.Tf(locale, "scan.progress.content_ready", contentExtracted)
 	} else {
 		c.vm.ContentIndexingActive = false
 		c.vm.ContentExtractedCount = 0
 		c.vm.ContentPendingCount = 0
+		c.vm.ContentIndexingStage = ""
 		c.vm.ContentProgressText = ""
 	}
 

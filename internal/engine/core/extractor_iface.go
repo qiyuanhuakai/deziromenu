@@ -2,15 +2,11 @@ package core
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"io"
-	"os"
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
-	"github.com/qiyuanhuakai/deziromenu/internal/engine/platform"
+	"github.com/qiyuanhuakai/deziromenu/internal/extractor"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 )
 
@@ -46,6 +42,7 @@ type ExtractOutput struct {
 	TotalRawBytes    int64
 	ExtractorID      string
 	ExtractorVersion string
+	DeviceID, FileID uint64
 	Version          model.FileVersion
 	PlainTextLines   bool
 	RawResult        any // Opaque underlying extractor result passed back to BuildSnippets
@@ -56,8 +53,9 @@ type ExtractOutput struct {
 type ContentExtractor interface {
 	SupportedFormats() []model.FormatCapability
 	SupportedEncodings() []string
+	// Successful extraction must bind the text and version to the same
+	// verified open handle. Search compares that version with the index.
 	Extract(ctx context.Context, in ExtractInput) (*ExtractOutput, error)
-	VerifyVersion(ctx context.Context, nativePath, allowedRoot string, expected model.FileVersion) (fresh bool, current model.FileVersion, err error)
 	BuildSnippets(out *ExtractOutput, terms, phrases []string, maxSnippets int) []model.Snippet
 	ActiveWorkers() int
 	Close() error
@@ -92,16 +90,6 @@ func (b *builtinFallbackExtractor) Extract(ctx context.Context, in ExtractInput)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	id, err := platform.StatFile(in.NativePath)
-	if err != nil {
-		if os.IsPermission(err) {
-			return &ExtractOutput{Status: model.ContentStatusPermissionDenied, ErrorCode: model.ErrPermissionDenied, Reason: err.Error()}, nil
-		}
-		return &ExtractOutput{Status: model.ContentStatusError, ErrorCode: model.ErrTargetMissing, Reason: err.Error()}, nil
-	}
-	if id.IsOffline {
-		return &ExtractOutput{Status: model.ContentStatusNotLocal, ErrorCode: model.ErrContentNotLocal, Reason: "content not local"}, nil
-	}
 	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(in.NativePath), "."))
 	switch ext {
 	case "txt", "md", "go", "json", "yaml", "yml", "csv", "log", "toml", "ini", "py", "js", "ts", "rs", "c", "h", "cpp", "java", "sh", "ps1", "html", "htm", "xml":
@@ -119,24 +107,25 @@ func (b *builtinFallbackExtractor) Extract(ctx context.Context, in ExtractInput)
 	if maxRaw <= 0 {
 		maxRaw = 8 << 20
 	}
-	f, err := os.Open(in.NativePath)
-	if err != nil {
-		if os.IsPermission(err) {
-			return &ExtractOutput{Status: model.ContentStatusPermissionDenied, ErrorCode: model.ErrPermissionDenied, Reason: err.Error()}, nil
+	vr, st, reason, err := extractor.OpenAndReadVerified(ctx, in.NativePath, in.AllowedRoot, maxRaw, false)
+	if st != extractor.StatusOK {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
 		}
-		return &ExtractOutput{Status: model.ContentStatusError, Reason: err.Error()}, nil
+		if st == extractor.StatusCancelled {
+			return nil, context.Canceled
+		}
+		// A per-file failure is a completed task. Keep its status so the
+		// background worker can account for it and clear PendingExtract.
+		if reason == "" && err != nil {
+			reason = err.Error()
+		}
+		return &ExtractOutput{Status: st.ToModelStatus(), ErrorCode: st.ToErrorCode(), Reason: reason}, nil
 	}
-	defer f.Close()
-
-	limited := io.LimitReader(f, maxRaw)
-	raw, err := io.ReadAll(limited)
-	if err != nil {
-		return &ExtractOutput{Status: model.ContentStatusError, Reason: err.Error()}, nil
-	}
-	sum := sha256.Sum256(raw)
-	fp := hex.EncodeToString(sum[:])
-
-	truncated := id.SizeBytes > int64(len(raw))
+	raw, truncated := vr.Data, vr.RawTruncated
+	version := vr.Version.ToModelVersion()
+	// The fallback's existing on-disk fingerprint has no algorithm prefix.
+	version.Fingerprint = strings.TrimPrefix(version.Fingerprint, "sha256:")
 	// Truncate on valid UTF-8 boundary.
 	textBytes := raw
 	for len(textBytes) > 0 && !utf8.Valid(textBytes) {
@@ -163,7 +152,7 @@ func (b *builtinFallbackExtractor) Extract(ctx context.Context, in ExtractInput)
 	}
 
 	status := model.ContentStatusIndexed
-	reason := ""
+	reason = ""
 	if truncated {
 		status = model.ContentStatusTruncated
 		reason = "plain text exceeded max raw byte cap; prefix indexed"
@@ -175,58 +164,25 @@ func (b *builtinFallbackExtractor) Extract(ctx context.Context, in ExtractInput)
 		Reason:           reason,
 		Truncated:        truncated,
 		IndexedBytes:     int64(len(raw)),
-		TotalRawBytes:    id.SizeBytes,
+		TotalRawBytes:    vr.TotalBytes,
 		ExtractorID:      "builtin-text",
 		ExtractorVersion: "1.0.0",
-		Version: model.FileVersion{
-			SizeBytes:          id.SizeBytes,
-			SizeKnown:          id.SizeKnown,
-			ModTimeUnixNano:    id.ModTimeUnixNano,
-			ChangeTimeUnixNano: id.ChangeTimeUnixNano,
-			Fingerprint:        fp,
-			CoveredBytes:       int64(len(raw)),
-		},
+		DeviceID:         vr.Version.DeviceID, FileID: vr.Version.FileID, Version: version,
 		PlainTextLines: true,
 	}, nil
 }
 
-func (b *builtinFallbackExtractor) VerifyVersion(ctx context.Context, nativePath, allowedRoot string, expected model.FileVersion) (bool, model.FileVersion, error) {
-	if err := ctx.Err(); err != nil {
-		return false, model.FileVersion{}, err
+// A reloaded shard has no in-process OS identifiers. In that case the
+// verified size, mtime, ctime, covered length and fingerprint still have to
+// match. A live extraction also rejects same-content file replacements.
+func sameContentVersion(doc *model.ContentDocument, out *ExtractOutput) bool {
+	if (doc.SourceDeviceID != 0 || doc.SourceFileID != 0) && (doc.SourceDeviceID != out.DeviceID || doc.SourceFileID != out.FileID) {
+		return false
 	}
-	id, err := platform.StatFile(nativePath)
-	if err != nil {
-		return false, model.FileVersion{}, err
-	}
-	if id.IsOffline {
-		return false, model.FileVersion{}, model.NewError(model.ErrContentNotLocal, "content not local")
-	}
-	f, err := os.Open(nativePath)
-	if err != nil {
-		return false, model.FileVersion{}, err
-	}
-	defer f.Close()
-	readLen := expected.CoveredBytes
-	if readLen <= 0 {
-		readLen = 8 << 20
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, readLen))
-	if err != nil {
-		return false, model.FileVersion{}, err
-	}
-	sum := sha256.Sum256(raw)
-	cur := model.FileVersion{
-		SizeBytes:          id.SizeBytes,
-		SizeKnown:          id.SizeKnown,
-		ModTimeUnixNano:    id.ModTimeUnixNano,
-		ChangeTimeUnixNano: id.ChangeTimeUnixNano,
-		Fingerprint:        hex.EncodeToString(sum[:]),
-		CoveredBytes:       int64(len(raw)),
-	}
-	fresh := cur.SizeBytes == expected.SizeBytes &&
-		cur.ModTimeUnixNano == expected.ModTimeUnixNano &&
-		cur.Fingerprint == expected.Fingerprint
-	return fresh, cur, nil
+	want, got := doc.SourceVersion, out.Version
+	return want.Fingerprint != "" && want.Fingerprint == got.Fingerprint &&
+		want.SizeBytes == got.SizeBytes && want.ModTimeUnixNano == got.ModTimeUnixNano &&
+		want.ChangeTimeUnixNano == got.ChangeTimeUnixNano && want.CoveredBytes == got.CoveredBytes
 }
 
 func (b *builtinFallbackExtractor) BuildSnippets(out *ExtractOutput, terms, phrases []string, maxSnippets int) []model.Snippet {

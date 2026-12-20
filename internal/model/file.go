@@ -63,6 +63,10 @@ type ContentCoverage struct {
 
 // ContentDocument tracks an extracted content record and its fencing tokens (Spec §12.1, TXT-005).
 type ContentDocument struct {
+	// Handle identity lives with the immutable extraction that produced
+	// SourceVersion. Never persist these OS identifiers or send them over IPC.
+	SourceDeviceID    uint64           `json:"-"`
+	SourceFileID      uint64           `json:"-"`
 	FileRef           FileRef          `json:"file_ref"`
 	ExtractorID       string           `json:"extractor_id"`
 	ExtractorVersion  string           `json:"extractor_version"`

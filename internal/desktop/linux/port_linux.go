@@ -1200,7 +1200,7 @@ func xdgApplicationDirs() []string {
 		if seen[d] {
 			return
 		}
-		if info, err := os.Stat(d); err == nil && info.IsDir() {
+		if filepath.IsAbs(d) {
 			seen[d] = true
 			dirs = append(dirs, d)
 		}

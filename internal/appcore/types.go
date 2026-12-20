@@ -337,6 +337,7 @@ const (
 	ActionSetLaunchpadIconSize           ActionType = "set_launchpad_icon_size"
 	ActionSetLaunchpadLabelMaxChars      ActionType = "set_launchpad_label_max_chars"
 	ActionSetFontFamily                  ActionType = "set_font_family"
+	ActionSetFontSize                    ActionType = "set_font_size"
 	ActionEnableFloatingHotkey           ActionType = "enable_floating_hotkey"
 	ActionSetTaskbarResident             ActionType = "set_taskbar_resident"
 	ActionSetTaskbarPosition             ActionType = "set_taskbar_position"
@@ -481,6 +482,7 @@ type Action struct {
 	IconSize           int
 	LabelMaxChars      int
 	FontFamily         string
+	FontSize           int
 	TaskbarResident    bool
 	TaskbarPosition    string
 	ShortcutID         string

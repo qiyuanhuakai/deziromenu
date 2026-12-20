@@ -784,6 +784,41 @@ func TestSliderSavesFinalValueAndStopsOnClose(t *testing.T) {
 	})
 }
 
+func TestSettingsWatchSeparatesModelChangesAndEdits(t *testing.T) {
+	var numbers settingBindings[float64]
+	var flags settingBindings[bool]
+	var texts settingBindings[string]
+	opacity, enabled, font := ui.NewSignal(65.0), ui.NewSignal(false), ui.NewSignal("system")
+	var edits []float64
+	var post func(func())
+	tt := ui.NewTester(func() {
+		post = ui.Current().Post
+		numbers.watch(opacity, func(v float64) { edits = append(edits, v) })
+		flags.watch(enabled, func(bool) { t.Error("programmatic toggle saved as a user edit") })
+		texts.watch(font, func(string) { t.Error("programmatic font saved as a user edit") })
+	}, 320, 200)
+	defer tt.Close()
+	post(func() {
+		numbers.sync(opacity, 0)
+		flags.sync(enabled, true)
+		texts.sync(font, "")
+	})
+	tt.Frame()
+	if len(edits) != 0 || opacity.Peek() != 0 || !enabled.Peek() || font.Peek() != "" {
+		t.Fatalf("model sync did not settle cleanly: %v", edits)
+	}
+	post(func() {
+		numbers.sync(opacity, 50)
+		opacity.Set(70) // Real edit in the same batch as a model change.
+	})
+	tt.Frame()
+	post(func() { opacity.Set(50) }) // The user can still return to a previous value.
+	tt.Frame()
+	if len(edits) != 2 || edits[0] != 70 || edits[1] != 50 {
+		t.Fatalf("expected just the two user edits, got %v", edits)
+	}
+}
+
 func TestSlidersRapidDragNoFreeze(t *testing.T) {
 	core := newTestCore(t)
 	lui := NewLauncherUI(core, HostHooks{})
@@ -817,7 +852,8 @@ func TestSlidersRapidDragNoFreeze(t *testing.T) {
 	// Wait for 220ms trailing debounce -> final values commit cleanly to AppCore!
 	waitForCond(t, tt, "debounced slider values committed", func() bool {
 		snap := core.Snapshot()
-		return snap.LaunchpadIconSize == 28+(99%37) && snap.LaunchpadLabelMaxChars == 6+(99%23)
+		return snap.LaunchpadIconSize == 28+(99%37) && snap.LaunchpadLabelMaxChars == 6+(99%23) &&
+			snap.Config.Appearance.FontSize == 11+(99%12) && snap.Opacity == 0.99
 	})
 }
 
@@ -1303,8 +1339,15 @@ func TestNativeBackdropFollowsZeroAndPerformance(t *testing.T) {
 	waitForCond(t, tt, "material", func() bool { return l.lastAppliedMaterial == model.MaterialLiquidGlass })
 	start := calls
 	for _, opacity := range []float64{0, 0.5, 0.7, 1, 0.7} {
-		_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetOpacity, Opacity: opacity})
-		waitForCond(t, tt, "opacity", func() bool { return l.lastAppliedOpacity == opacity })
+		if err := core.DispatchSync(appcore.Action{Type: appcore.ActionSetOpacity, Opacity: opacity}); err != nil {
+			t.Fatal(err)
+		}
+		waitForCond(t, tt, fmt.Sprintf("opacity %v", opacity), func() bool { return l.lastAppliedOpacity == opacity })
+		// A snapshot may reach the view one frame before the next value.
+		// Starting a slider timer here can write stale opacity back to the core.
+		if got := l.setOpacityPctSig.Peek(); got != opacity*100 || l.sliderGuarded("opacity") {
+			t.Fatalf("applying %v started a user edit or left slider at %v", opacity, got)
+		}
 		if l.lastClearBackdrop != (opacity == 0 || opacity == 1) {
 			t.Fatalf("native backdrop for opacity %v", opacity)
 		}

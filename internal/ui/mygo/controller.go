@@ -150,7 +150,9 @@ type LauncherUI struct {
 	aliasModalInput *ui.Signal[string]
 
 	// Persistent Settings control signals (NEVER recreated on ViewModel updates -> ZERO ScrollView jump!)
-	syncingSettings       bool
+	settingText           settingBindings[string]
+	settingFlags          settingBindings[bool]
+	settingNumbers        settingBindings[float64]
 	setMatSig             *ui.Signal[string]
 	setSchemeSig          *ui.Signal[string]
 	setLangSig            *ui.Signal[string]
@@ -1320,24 +1322,12 @@ func (l *LauncherUI) applySnapshotOnUI(snap appcore.ViewModel) {
 }
 
 func (l *LauncherUI) syncSettingsSignalsFromVM(vm appcore.ViewModel) {
-	l.syncingSettings = true
-	defer func() { l.syncingSettings = false }()
-
 	setStr := func(sig *ui.Signal[string], val string) {
-		if val != "" && sig.Peek() != val {
-			sig.Set(val)
+		if val != "" {
+			l.settingText.sync(sig, val)
 		}
 	}
-	setBool := func(sig *ui.Signal[bool], val bool) {
-		if sig.Peek() != val {
-			sig.Set(val)
-		}
-	}
-	setF64 := func(sig *ui.Signal[float64], val float64) {
-		if math.Abs(sig.Peek()-val) >= 0.005 {
-			sig.Set(val)
-		}
-	}
+	setBool, setF64 := l.settingFlags.sync, l.settingNumbers.sync
 
 	mat := ResolveMaterial(vm.Material)
 	scheme := vm.ColorScheme
@@ -1351,9 +1341,7 @@ func (l *LauncherUI) syncSettingsSignalsFromVM(vm appcore.ViewModel) {
 	setStr(l.setMatSig, string(mat))
 	setStr(l.setSchemeSig, string(scheme))
 	setStr(l.setLangSig, string(lang))
-	if l.setFontFamilySig.Peek() != vm.FontFamily {
-		l.setFontFamilySig.Set(vm.FontFamily)
-	}
+	l.settingText.sync(l.setFontFamilySig, vm.FontFamily)
 
 	if !l.sliderGuarded("opacity") && vm.Opacity >= 0.0 && vm.Opacity <= 1.0 {
 		setF64(l.setOpacityPctSig, math.Round(vm.Opacity*100))

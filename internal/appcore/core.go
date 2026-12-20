@@ -1586,6 +1586,12 @@ func (c *Core) handleActionLocked(a Action) error {
 	case ActionSetFontFamily:
 		return c.handleSetFontFamilyLocked(a.FontFamily)
 
+	case ActionSetFontSize:
+		// A delayed slider commit must preserve newer changes to other settings.
+		appearance := c.config.Appearance
+		appearance.FontSize = max(11, min(22, a.FontSize))
+		return c.handleUpdateAppearanceLocked(&appearance)
+
 	case ActionEnableFloatingHotkey:
 		c.config.Startup.DisableFloatingHotkey = !a.Enabled
 		c.vm.Config = c.config

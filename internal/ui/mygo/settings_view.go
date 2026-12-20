@@ -19,49 +19,41 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 )
 
-// bindSettingsWatches registers reactive watches ONCE per mount on LauncherUI's persistent Settings signals.
-// Because signals live on LauncherUI (not recreated inside Render) and l.syncingSettings guards programmatic sync,
-// clicking ANY switch, checkbox, select, or slider updates state cleanly with ZERO ScrollView teardown or scroll jump!
+// MyGo can deliver a watch after the UI batch that set the signal. Remember
+// the value sent by the model until the watch runs. A different value in
+// the same batch is a user edit and must still be saved. UI thread only.
+type settingBindings[T comparable] struct {
+	mirrored map[*ui.Signal[T]]T
+}
+
+func (b *settingBindings[T]) sync(sig *ui.Signal[T], value T) {
+	if sig.Peek() == value {
+		return
+	}
+	if b.mirrored == nil {
+		b.mirrored = make(map[*ui.Signal[T]]T)
+	}
+	b.mirrored[sig] = value
+	sig.Set(value)
+}
+
+func (b *settingBindings[T]) watch(sig *ui.Signal[T], onChange func(T)) {
+	first := true
+	ui.Watch(sig.Get, func(next, _ T) {
+		value, mirrored := b.mirrored[sig]
+		delete(b.mirrored, sig)
+		if first {
+			first = false
+			return
+		}
+		if !mirrored || next != value {
+			onChange(next)
+		}
+	})
+}
+
 func (l *LauncherUI) bindSettingsWatches() {
-	watchStr := func(sig *ui.Signal[string], onChange func(string)) {
-		first := true
-		ui.Watch(sig.Get, func(next, _ string) {
-			if first {
-				first = false
-				return
-			}
-			if l.syncingSettings {
-				return
-			}
-			onChange(next)
-		})
-	}
-	watchBool := func(sig *ui.Signal[bool], onChange func(bool)) {
-		first := true
-		ui.Watch(sig.Get, func(next, _ bool) {
-			if first {
-				first = false
-				return
-			}
-			if l.syncingSettings {
-				return
-			}
-			onChange(next)
-		})
-	}
-	watchF64 := func(sig *ui.Signal[float64], onChange func(float64)) {
-		first := true
-		ui.Watch(sig.Get, func(next, _ float64) {
-			if first {
-				first = false
-				return
-			}
-			if l.syncingSettings {
-				return
-			}
-			onChange(next)
-		})
-	}
+	watchStr, watchBool, watchF64 := l.settingText.watch, l.settingFlags.watch, l.settingNumbers.watch
 
 	watchStr(l.lpFilterModeSig, func(next string) {
 		l.applyLPFilterSelection(next)
@@ -131,21 +123,7 @@ func (l *LauncherUI) bindSettingsWatches() {
 	watchF64(l.setFontSizeSig, func(next float64) {
 		rounded := max(11, min(22, int(math.Round(next))))
 		l.debounceSlider("font_size", 220*time.Millisecond, func() {
-			l.postUI(func() {
-				// Preserve live sibling slider values on UI thread so concurrent commits never overwrite each other!
-				app := l.core.Snapshot().Config.Appearance
-				app.FontSize = rounded
-				if sz := int(math.Round(l.setIconSizeSig.Peek())); sz >= 28 && sz <= 64 {
-					app.LaunchpadIconSize = sz
-				}
-				if lc := int(math.Round(l.setLabelMaxCharsSig.Peek())); lc >= 6 && lc <= 28 {
-					app.LaunchpadLabelMaxChars = lc
-				}
-				if op := math.Round(l.setOpacityPctSig.Peek()) / 100.0; op >= 0 && op <= 1 {
-					app.Opacity = op
-				}
-				l.core.Dispatch(appcore.Action{Type: appcore.ActionUpdateAppearance, Appearance: &app})
-			})
+			l.core.Dispatch(appcore.Action{Type: appcore.ActionSetFontSize, FontSize: rounded})
 		})
 	})
 	watchBool(l.setPasteSig, func(next bool) {
@@ -232,7 +210,8 @@ func (l *LauncherUI) bindSettingsWatches() {
 		watchF64(threshold, func(next float64) {
 			ms := max(150, min(1000, int(math.Round(next/10))*10))
 			l.debounceSlider(slider, 150*time.Millisecond, func() {
-				b := current()
+				vm := l.core.Snapshot()
+				b, _ := surfaceBinding(&vm, target)
 				if ms != b.ThresholdMs && b.Trigger != model.HotkeyTriggerCombo {
 					b.ThresholdMs = ms
 					set(b)
@@ -1044,7 +1023,7 @@ func (l *LauncherUI) renderSettingsPerformance(c *ui.Context, uk desktopKit, sem
 				uk.form().FieldLabel(c, label, "", loc.T("settings.performance.idle.desc"))
 				uk.inputs().TextField(c, l.setIdleSeconds, label).Keyboard(ui.KeyboardNumber).Key("idle-release-seconds").Style(style.Width(100), style.Shrink(0)).OnFocusLeave(func() {
 					if _, ok := parseIdleSeconds(l.setIdleSeconds.Peek()); !ok {
-						l.setIdleSeconds.Set(strconv.Itoa(l.vm.Peek().Config.LowMemory.IdleDelaySeconds()))
+						l.settingText.sync(l.setIdleSeconds, strconv.Itoa(l.vm.Peek().Config.LowMemory.IdleDelaySeconds()))
 					}
 				})
 			})

@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -17,26 +15,17 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 	"github.com/qiyuanhuakai/deziromenu/internal/persistence"
 	"github.com/qiyuanhuakai/deziromenu/internal/worker"
+	"github.com/qiyuanhuakai/deziromenu/tests/workertest"
 )
 
 func extensionCore(t *testing.T) *Core { return extensionCoreEngine(t, nil) }
 func extensionCoreEngine(t *testing.T, engine EngineClient) *Core {
 	t.Helper()
-	return extensionCoreFixture(t, engine, "../../cmd/deziromenu-worker")
+	return extensionCoreWithState(t, engine, workertest.Build(t), t.TempDir())
 }
-func extensionCoreFixture(t *testing.T, engine EngineClient, program string) *Core {
+
+func extensionCoreWithState(t *testing.T, engine EngineClient, exe, stateDir string) *Core {
 	t.Helper()
-	return extensionCoreWithState(t, engine, program, t.TempDir())
-}
-func extensionCoreWithState(t *testing.T, engine EngineClient, program, stateDir string) *Core {
-	t.Helper()
-	exe := filepath.Join(t.TempDir(), "deziromenu-worker")
-	if runtime.GOOS == "windows" {
-		exe += ".exe"
-	}
-	if log, e := exec.Command("go", "build", "-tags", "moeluanojit", "-o", exe, program).CombinedOutput(); e != nil {
-		t.Fatal(e, string(log))
-	}
 	c, e := New(CoreOptions{Desktop: newMockDesktop(), Engine: engine, WorkerPath: exe, Paths: persistence.Paths{StateDir: stateDir}, DisableReconnectLoop: true})
 	if e != nil {
 		t.Fatal(e)
@@ -202,7 +191,7 @@ func TestUpgradeClosesActiveAndQueuedWorker(t *testing.T) {
 // Wait for the request to reach a separate worker, not just the debounce.
 // The fixture deliberately sends a normal response *after* cancellation.
 func TestSupersededProviderAfterWorkerStart(t *testing.T) {
-	c := extensionCoreFixture(t, nil, "../worker/testdata/reply")
+	c := extensionCoreWithState(t, nil, workertest.Reply(t), t.TempDir())
 	op := func(a ExtensionAction, wait bool) *ExtensionSheet {
 		t.Helper()
 		if s := c.Snapshot().ExtensionSheet; s != nil {

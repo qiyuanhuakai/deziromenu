@@ -3,25 +3,16 @@ package worker_test
 import (
 	"context"
 	"errors"
-	"os/exec"
-	"path/filepath"
-	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/qiyuanhuakai/deziromenu/internal/worker"
+	"github.com/qiyuanhuakai/deziromenu/tests/workertest"
 )
 
 func TestInvalidWorkerExitAndRecovery(t *testing.T) {
-	exe := filepath.Join(t.TempDir(), "test-reply")
-	if runtime.GOOS == "windows" {
-		exe += ".exe"
-	}
-	if b, e := exec.Command("go", "build", "-o", exe, "./testdata/reply").CombinedOutput(); e != nil {
-		t.Fatalf("fixture: %v %s", e, b)
-	}
-	s := worker.New(exe)
+	s := worker.New(workertest.Reply(t))
 	defer s.Close()
 	var calls atomic.Int32
 	invoke := func(ctx context.Context, handler string) (worker.Result, error) {
@@ -56,7 +47,7 @@ func TestInvalidWorkerExitAndRecovery(t *testing.T) {
 	}
 	// A normal invocation with the same supervisor still works. No worker
 	// stays resident while the next plugin is being selected.
-	s.Path = buildWorker(t)
+	s.Path = workertest.Build(t)
 	result, err := s.Run(t.Context(), "execute", worker.Job{Code: []byte(`return "still available"`)}, nil)
 	if err != nil || result.Outcome.Text != "still available" || s.Stats().LuaPID != 0 {
 		t.Fatal(result, err, s.Stats())

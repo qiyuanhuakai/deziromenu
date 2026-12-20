@@ -18,12 +18,13 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/command"
 	"github.com/qiyuanhuakai/deziromenu/internal/engine/platform"
 	"github.com/qiyuanhuakai/deziromenu/internal/worker"
+	"github.com/qiyuanhuakai/deziromenu/tests/workertest"
 	"golang.org/x/image/bmp"
 	"golang.org/x/image/tiff"
 )
 
 func TestIsolatedPreview(t *testing.T) {
-	sup := worker.New(buildWorker(t))
+	sup := worker.New(workertest.Build(t))
 	defer sup.Close()
 	root := t.TempDir()
 	put := func(name string, data []byte) worker.Job {
@@ -200,7 +201,7 @@ func TestIsolatedPreview(t *testing.T) {
 	}
 }
 func TestBlockedHostCallbackDoesNotBlockShutdown(t *testing.T) {
-	sup := worker.New(buildWorker(t))
+	sup := worker.New(workertest.Build(t))
 	defer sup.Close()
 	release := make(chan struct{})
 	defer close(release)

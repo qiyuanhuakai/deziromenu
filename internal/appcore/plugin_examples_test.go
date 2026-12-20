@@ -13,6 +13,7 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/menuapi"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 	"github.com/qiyuanhuakai/deziromenu/internal/protocol"
+	"github.com/qiyuanhuakai/deziromenu/tests/workertest"
 )
 
 func TestPluginExamplesAndExplicitTargets(t *testing.T) {
@@ -183,7 +184,7 @@ func TestPluginExamplesAndExplicitTargets(t *testing.T) {
 	// launch, so a worker that exits between two snapshots is detectable.
 	c.Close()
 	t.Run("cold discovery", func(t *testing.T) {
-		reopened := extensionCoreWithState(t, nil, "../worker/testdata/reply", c.opts.Paths.StateDir)
+		reopened := extensionCoreWithState(t, nil, workertest.Reply(t), c.opts.Paths.StateDir)
 		marker := filepath.Join(filepath.Dir(reopened.workers.Path), "worker-starts")
 		if err := reopened.DispatchSync(Action{Type: ActionOpenSearch}); err != nil {
 			t.Fatal(err)

@@ -2,9 +2,7 @@ package mygoui
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"testing"
 	"time"
 
@@ -12,22 +10,11 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/appcore"
 	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
+	"github.com/qiyuanhuakai/deziromenu/tests/workertest"
 )
 
-func testExtensionWorker(t *testing.T) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "deziromenu-worker")
-	if runtime.GOOS == "windows" {
-		path += ".exe"
-	}
-	if out, e := exec.Command("go", "build", "-tags", "moeluanojit", "-o", path, "../../../cmd/deziromenu-worker").CombinedOutput(); e != nil {
-		t.Fatal(e, string(out))
-	}
-	return path
-}
-
 func TestExtensionEditorAndNavigation(t *testing.T) {
-	core := newCoreWithWorker(t, testExtensionWorker(t))
+	core := newCoreWithWorker(t, workertest.Build(t))
 	example, err := filepath.Abs("../../../docs/plugin-sdk/examples/projects")
 	if err != nil {
 		t.Fatal(err)
@@ -199,7 +186,7 @@ func TestExtensionEditorAndNavigation(t *testing.T) {
 
 func TestPluginGuideAndBuiltinsThroughControls(t *testing.T) {
 	dir := t.TempDir()
-	core := newCoreWithWorker(t, testExtensionWorker(t))
+	core := newCoreWithWorker(t, workertest.Build(t))
 	l := NewLauncherUI(core, HostHooks{PickDirectory: func(string) (string, bool) { return dir, true }})
 	t.Cleanup(l.Close)
 	tt := ui.NewTester(l.Render, 920, 640)

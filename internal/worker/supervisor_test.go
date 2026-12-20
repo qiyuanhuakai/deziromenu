@@ -3,30 +3,17 @@ package worker_test
 import (
 	"context"
 	"errors"
-	"os/exec"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/qiyuanhuakai/deziromenu/internal/command"
 	"github.com/qiyuanhuakai/deziromenu/internal/worker"
+	"github.com/qiyuanhuakai/deziromenu/tests/workertest"
 )
 
-func buildWorker(t *testing.T) string {
-	t.Helper()
-	exe := filepath.Join(t.TempDir(), "deziromenu-worker")
-	if runtime.GOOS == "windows" {
-		exe += ".exe"
-	}
-	if out, err := exec.Command("go", "build", "-tags", "moeluanojit", "-o", exe, "../../cmd/deziromenu-worker").CombinedOutput(); err != nil {
-		t.Fatal(err, string(out))
-	}
-	return exe
-}
 func TestRealLuaWorker(t *testing.T) {
-	sup := worker.New(buildWorker(t))
+	sup := worker.New(workertest.Build(t))
 	defer sup.Close()
 	run := func(src string, host worker.Broker) (worker.Result, error) {
 		return sup.Run(t.Context(), "execute", worker.Job{Handler: "run", Code: []byte(src), Args: map[string]any{"word": "世界"}, Modules: map[string][]byte{"modules/format.lua": []byte(`return function(word) return "Hi "..word end`)}}, host)

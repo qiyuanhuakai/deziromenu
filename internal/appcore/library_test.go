@@ -4,15 +4,14 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"testing"
 	"time"
 
 	"github.com/qiyuanhuakai/deziromenu/internal/library"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 	"github.com/qiyuanhuakai/deziromenu/internal/protocol"
+	"github.com/qiyuanhuakai/deziromenu/tests/workertest"
 )
 
 // DispatchSync returns once the request is accepted. File verification,
@@ -190,13 +189,7 @@ func TestSavedSearchScopeAndOptions(t *testing.T) {
 	}
 }
 func TestRapidPreviewCancellationAndClose(t *testing.T) {
-	exe := filepath.Join(t.TempDir(), "deziromenu-worker")
-	if runtime.GOOS == "windows" {
-		exe += ".exe"
-	}
-	if b, err := exec.Command("go", "build", "-tags", "moeluanojit", "-o", exe, "../../cmd/deziromenu-worker").CombinedOutput(); err != nil {
-		t.Fatal(err, string(b))
-	}
+	exe := workertest.Build(t)
 	dir := t.TempDir()
 	var items []model.SearchItem
 	for i := range 9 {

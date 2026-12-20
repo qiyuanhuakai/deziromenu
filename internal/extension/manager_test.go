@@ -6,15 +6,14 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/qiyuanhuakai/deziromenu/internal/command"
 	"github.com/qiyuanhuakai/deziromenu/internal/worker"
+	"github.com/qiyuanhuakai/deziromenu/tests/workertest"
 )
 
 func manifest(id string) Manifest {
@@ -36,14 +35,7 @@ func pack(t *testing.T, m Manifest, s string) *Package {
 }
 func buildWorker(t *testing.T) *worker.Supervisor {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "deziromenu-worker")
-	if runtime.GOOS == "windows" {
-		path += ".exe"
-	}
-	if out, err := exec.Command("go", "build", "-tags", "moeluanojit", "-o", path, "../../cmd/deziromenu-worker").CombinedOutput(); err != nil {
-		t.Fatal(err, string(out))
-	}
-	s := worker.New(path)
+	s := worker.New(workertest.Build(t))
 	t.Cleanup(s.Close)
 	return s
 }

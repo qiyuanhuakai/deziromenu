@@ -7,10 +7,11 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/appcore"
 	"github.com/qiyuanhuakai/deziromenu/internal/extension"
 	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
+	"github.com/qiyuanhuakai/deziromenu/tests/workertest"
 )
 
 func TestCalculatorRealInput(t *testing.T) {
-	core := newCoreWithWorker(t, testExtensionWorker(t))
+	core := newCoreWithWorker(t, workertest.Build(t))
 	l := NewLauncherUI(core, HostHooks{})
 	t.Cleanup(l.Close)
 	tt := ui.NewTester(l.Render, 920, 640)

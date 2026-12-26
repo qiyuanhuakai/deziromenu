@@ -127,12 +127,16 @@ type LauncherUI struct {
 	hoveredResultID       *ui.Signal[string]
 	filtersExpanded       *ui.Signal[bool]
 	shortcutsKey          *ui.Signal[string]
-	lastQuerySeq          uint64
+	searchBookmark        *searchBookmark
+	resultKeys            []any
+	firstResult           *model.SearchItem
 	lastQueryScope        model.SearchScope
 	lastSelectedResultID  string
 	keyboardScrollPending atomic.Bool
 
 	// Debounced slider persistence timers (prevents UI freeze & disk SaveConfig spam during continuous drag!)
+	sliderClosing    bool
+	sliderCommits    sync.WaitGroup
 	sliderTimersMu   sync.Mutex
 	sliderTimers     map[string]*sliderDelay
 	sliderGuardUntil map[string]time.Time
@@ -455,7 +459,8 @@ func (l *LauncherUI) ResetWindowBinding() {
 	if unsub != nil {
 		unsub()
 	}
-	l.listState.List = nil
+	*l.listState = patterns.VirtualListState{}
+	l.searchBookmark, l.firstResult, l.resultKeys = nil, nil, nil
 	l.searchInput = nil
 	l.lpInput = nil
 	l.menuSignalsMu.Lock()
@@ -472,6 +477,24 @@ func (l *LauncherUI) contextMenuSignal(key string) *ui.Signal[bool] {
 	}
 	sig := ui.NewSignal(false)
 	l.menuSignals[key] = sig
+	return sig
+}
+
+// A virtual row can disappear on scrolling, even if the query is
+// unchanged. Keep the lookup used by keyboard shortcuts only as long
+// as the row is mounted. The last mount owns an overlapping key.
+func (l *LauncherUI) rowMenuSignal(key string) *ui.Signal[bool] {
+	sig := ui.NewSignal(false)
+	l.menuSignalsMu.Lock()
+	l.menuSignals[key] = sig
+	l.menuSignalsMu.Unlock()
+	ui.OnCleanup(func() {
+		l.menuSignalsMu.Lock()
+		if l.menuSignals[key] == sig {
+			delete(l.menuSignals, key)
+		}
+		l.menuSignalsMu.Unlock()
+	})
 	return sig
 }
 
@@ -585,16 +608,21 @@ func (l *LauncherUI) ReleaseHiddenResources() {
 	// The hidden subscriber intentionally skips subsequent snapshots, so
 	// it cannot release an old preview, form or command argument for us.
 	l.pendingView.Store(nil)
+	l.searchBookmark, l.firstResult, l.resultKeys = nil, nil, nil
 	l.lpCursor.Set("")
 	l.searchBrowsing = false
 	l.previewSig.Set(nil)
 	l.extensionDraft = nil
 	l.libraryDraft, l.libraryList = nil, nil
 	old := l.vm.Peek()
-	if old == nil || old.Preview == nil && old.ExtensionSheet == nil && old.LibrarySheet == nil && old.FolderSheet == nil && !old.CommandMode && !old.FileSelectMode {
+	releaseRows := old != nil && (old.Scope == model.ScopeContent || len(old.FlatResults) > 50 || old.Config.PerformanceMode == model.PerformanceLow)
+	if old == nil || !releaseRows && old.Preview == nil && old.ExtensionSheet == nil && old.LibrarySheet == nil && old.FolderSheet == nil && !old.CommandMode && !old.FileSelectMode {
 		return
 	}
 	cp := *old
+	if releaseRows {
+		cp.FlatResults, cp.AppResults, cp.FileResults, cp.ContentResults, cp.CommandResults = nil, nil, nil, nil, nil
+	}
 	cp.Preview, cp.ExtensionSheet, cp.LibrarySheet, cp.FolderSheet = nil, nil, nil, nil
 	cp.SelectedFiles, cp.FileSelectMode = nil, false
 	switch cp.Modal {
@@ -688,17 +716,28 @@ func (l *LauncherUI) GPUTextureBytes() int64 {
 	return l.textures.Bytes()
 }
 
-// Close unsubscribes from AppCore, cancels pending slider timers, and releases cached GPU textures.
+// Close retires timers and hands their last valid values to the reducer before shutdown.
 func (l *LauncherUI) Close() {
 	l.visible.Store(false)
 	l.pendingView.Store(nil)
 	l.cancelIconLoads()
 	l.sliderTimersMu.Lock()
-	for k, job := range l.sliderTimers {
+	l.sliderClosing = true
+	pending := l.sliderTimers
+	l.sliderTimers = nil
+	for _, job := range pending {
 		job.timer.Stop()
-		delete(l.sliderTimers, k)
 	}
 	l.sliderTimersMu.Unlock()
+	l.sliderCommits.Wait()
+	for _, job := range pending {
+		job.commit()
+	}
+	if l.core != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = l.core.FlushActions(ctx)
+		cancel()
+	}
 	l.mu.Lock()
 	unsub := l.unsub
 	l.unsub = nil
@@ -720,6 +759,9 @@ type sliderDelay struct {
 func (l *LauncherUI) debounceSlider(key string, delay time.Duration, fn func()) {
 	l.sliderTimersMu.Lock()
 	defer l.sliderTimersMu.Unlock()
+	if l.sliderClosing {
+		return
+	}
 	due := time.Now().Add(delay)
 	l.sliderGuardUntil[key] = due.Add(350 * time.Millisecond)
 	if job := l.sliderTimers[key]; job != nil {
@@ -741,9 +783,21 @@ func (l *LauncherUI) debounceSlider(key string, delay time.Duration, fn func()) 
 		}
 		delete(l.sliderTimers, key)
 		commit := job.commit
+		l.sliderCommits.Add(1)
+		defer l.sliderCommits.Done()
 		l.sliderTimersMu.Unlock()
 		commit()
 	})
+}
+
+func (l *LauncherUI) cancelSlider(key string) {
+	l.sliderTimersMu.Lock()
+	defer l.sliderTimersMu.Unlock()
+	if job := l.sliderTimers[key]; job != nil {
+		job.timer.Stop()
+		delete(l.sliderTimers, key)
+	}
+	delete(l.sliderGuardUntil, key)
 }
 
 func (l *LauncherUI) sliderGuarded(key string) bool {
@@ -1169,18 +1223,9 @@ func (l *LauncherUI) applySnapshotOnUI(snap appcore.ViewModel) {
 		}
 	}
 
-	// Reset Search VirtualList scroll ONLY when QuerySequence or Scope genuinely changes —
-	// NEVER on ActionSelectResult, OnHover, or LoadMore! (Fix #5)
-	if snap.Scope != l.lastQueryScope {
-		l.filtersExpanded.Set(snap.Scope == model.ScopeFiles || !snap.FilterChips.IsEmpty())
-	}
-	if snap.QuerySequence != l.lastQuerySeq || snap.Scope != l.lastQueryScope {
-		if l.lastQuerySeq != 0 || l.lastQueryScope != "" {
-			l.listState.Reset()
-		}
-		l.lastQuerySeq = snap.QuerySequence
-		l.lastQueryScope = snap.Scope
-		l.lastSelectedResultID = ""
+	l.prepareResultList(previous, &snap)
+	if iconSurfaceChanged(previous, &snap) {
+		l.retireIconWork()
 	}
 
 	if snap.Modal == appcore.ModalHiddenApps && l.vm.Peek().Modal != appcore.ModalHiddenApps {
@@ -1285,6 +1330,7 @@ func (l *LauncherUI) applySnapshotOnUI(snap appcore.ViewModel) {
 	l.vm.Set(&cp)
 	l.vmStructuralSets.Add(1)
 	l.updateShellKey(cp, l.systemDark.Peek())
+	l.restoreResultList(&cp)
 
 	// Auto-scroll Search VirtualList into view ONLY when keyboard navigation moved SelectedResultID
 	// (preserves manual scroll offset on mouse click per REG-014, while scrolling on Up/Down/PageUp/PageDown per REG-034)!
@@ -2555,6 +2601,20 @@ func (l *LauncherUI) queueItemIcon(item model.SearchItem, size int, prefetch boo
 	l.mu.Unlock()
 	go l.loadIcon(ctx, cacheKey, req, decodePx, prefetch)
 	return nil
+}
+
+// Retire queued work on a page or query change. Keep decoded textures
+// and the failure cooldown. A worker must still own its key to publish.
+func (l *LauncherUI) retireIconWork() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.visible.Load() || len(l.loadingIcons) == 0 {
+		return
+	}
+	l.iconCancel()
+	clear(l.loadingIcons)
+	clear(l.visibleRequests)
+	l.iconCtx, l.iconCancel = context.WithCancel(context.Background())
 }
 
 func (l *LauncherUI) cancelIconLoads() {

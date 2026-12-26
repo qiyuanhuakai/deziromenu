@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"github.com/qiyuanhuakai/deziromenu/internal/command"
 	"github.com/qiyuanhuakai/deziromenu/internal/worker"
+	"maps"
 	"os"
+	"reflect"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -54,8 +57,9 @@ type CoreOptions struct {
 }
 
 type actionEnvelope struct {
-	action Action
-	done   chan error
+	barrier bool
+	action  Action
+	done    chan error
 }
 
 type internalEventKind int
@@ -222,6 +226,7 @@ type Core struct {
 	recentSequence  uint64
 	recentAfter     int64
 	config          persistence.Config
+	savedConfig     *persistence.Config
 
 	// Single-writer event loop channels
 	actionCh chan actionEnvelope
@@ -244,6 +249,7 @@ type Core struct {
 	searchTimer              *time.Timer
 	searchCancel             context.CancelFunc
 	activeRequestID          string
+	suspendedResults         uint64
 	backendInstanceID        string
 	lastEventSeq             uint64
 	sourceRefreshID          atomic.Uint64
@@ -433,11 +439,16 @@ func New(opts CoreOptions) (*Core, error) {
 		state = ""
 	}
 	c.access = mcppolicy.Open(state)
+	if opts.Paths.ConfigFile != "" {
+		if _, err := os.Stat(opts.Paths.ConfigFile); err == nil {
+			c.rememberConfigLocked()
+		}
+	}
 	c.vm.Access = c.access.Snapshot()
 	c.rebuildCommandsLocked()
 	c.refreshEmptyStateLocked()
 	c.refreshLaunchpadLocked()
-	snap := c.vm.Clone()
+	snap := c.vm.copySnapshot(false)
 	c.latestSnap.Store(&snap)
 	return c, nil
 }
@@ -615,7 +626,7 @@ func (c *Core) subscribe(fn func(ViewModel), panelOnly bool) (unsubscribe func()
 					continue
 				}
 				lastRev = vm.Revision
-				fn(vm.Clone())
+				fn(vm.copySnapshot(!s.panelOnly))
 			}
 		}
 	}()
@@ -647,6 +658,30 @@ func (c *Core) Dispatch(a Action) {
 			case c.actionCh <- actionEnvelope{action: a}:
 			}
 		}()
+	}
+}
+
+// FlushActions waits for previously submitted UI edits before the owner
+// stops the event loop. It does not create a new revision or call the UI.
+func (c *Core) FlushActions(ctx context.Context) error {
+	if c.loopCtx == nil {
+		return nil
+	}
+	done := make(chan error, 1)
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.doneCh:
+		return context.Canceled
+	case c.actionCh <- actionEnvelope{barrier: true, done: done}:
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.doneCh:
+		return context.Canceled
+	case <-done:
+		return nil
 	}
 }
 
@@ -713,6 +748,10 @@ func (c *Core) run() {
 			}
 			close(a.done)
 		case env := <-c.actionCh:
+			if env.barrier {
+				close(env.done)
+				continue
+			}
 			err := c.handleActionLocked(env.action)
 			structural := env.action.Type != ActionDismissToast
 			c.publishLocked(structural)
@@ -802,7 +841,7 @@ func (c *Core) publishLocked(structural bool) {
 	if structural {
 		c.vm.StructuralRevision++
 	}
-	snap := c.vm.Clone()
+	snap := c.vm.copySnapshot(false)
 	c.latestSnap.Store(&snap)
 
 	// A pending wake already covers the latest snapshot. Clone only
@@ -866,6 +905,7 @@ func (c *Core) handleActionLocked(a Action) error {
 		return nil
 
 	case ActionPanelHidden:
+		c.suspendedResults = 0
 		c.endFloatingSearchLocked()
 		if c.vm.ActiveView == ViewLibrary {
 			c.vm.ActiveView = ViewLauncher
@@ -912,7 +952,13 @@ func (c *Core) handleActionLocked(a Action) error {
 		c.cancelInFlightSearchLocked()
 		c.querySeq++ // fence an already fired debounce or late service reply
 		c.vm.QuerySequence = c.querySeq
-		if c.vm.IsEmptyInput {
+		// A subsequent show revalidates the query. Release heavy
+		// content snippets and old scroll pages while hidden.
+		if c.vm.IsEmptyInput || c.vm.Scope == model.ScopeContent || len(c.vm.FlatResults) > defaultPageSize || c.config.PerformanceMode == model.PerformanceLow {
+			c.vm.AppResults = nil
+			c.vm.CommandResults = nil
+			c.nextCursor = ""
+			c.vm.HasMore = false
 			c.rawFileResults = nil
 			c.vm.FileResults = nil
 			c.vm.ContentResults = nil
@@ -934,6 +980,11 @@ func (c *Core) handleActionLocked(a Action) error {
 		}
 		c.vm.Launchpad.OpenFolderID = ""
 		refresh := c.vm.FloatingSearch || c.panelHidden || c.vm.Surface != model.SurfaceSearch || c.vm.ActiveView == ViewLibrary
+		// Returning from a sibling page can reuse the settled, visible
+		// list (including lazily loaded rows). Never reuse a partial page,
+		// a query invalidated by a refresh, or a previous panel session.
+		retained := !c.panelHidden && !c.vm.FloatingSearch && c.suspendedResults != 0 && c.suspendedResults == c.querySeq && c.vm.ResultError == nil && (c.vm.Scope == model.ScopeApps || c.vm.BackendConnected)
+		c.suspendedResults = 0
 		c.vm.ActiveView = ViewLauncher
 		c.setPanelHiddenLocked(false)
 		c.cancelIdleGCLocked()
@@ -949,7 +1000,7 @@ func (c *Core) handleActionLocked(a Action) error {
 		if c.vm.IsEmptyInput {
 			c.showRecentFilesLocked()
 			c.loadRecentFilesLocked()
-		} else if refresh {
+		} else if refresh && !retained {
 			c.recomputeQueryLocked()
 		}
 		c.vm.PanelVisible = true
@@ -972,16 +1023,14 @@ func (c *Core) handleActionLocked(a Action) error {
 		return nil
 
 	case ActionToggleSurface:
-		c.endFloatingSearchLocked()
-		if c.vm.Surface == model.SurfaceLaunchpad {
-			c.vm.Launchpad.OpenFolderID = ""
-			c.vm.Surface = model.SurfaceSearch
-		} else {
-			c.vm.Surface = model.SurfaceLaunchpad
-			c.refreshLaunchpadLocked()
+		if c.vm.ActiveView != ViewLauncher || c.vm.Modal != ModalNone || c.vm.CommandPage {
+			return nil
 		}
-		c.vm.ActiveView = ViewLauncher
-		return nil
+		target := ActionOpenLaunchpad
+		if c.vm.Surface == model.SurfaceLaunchpad {
+			target = ActionOpenSearch
+		}
+		return c.handleActionLocked(Action{Type: target})
 
 	case ActionLaunchpadSetPage:
 		if c.vm.Modal != ModalNone || c.vm.Launchpad.OpenFolderID != "" {
@@ -1628,6 +1677,24 @@ func (c *Core) handleActionLocked(a Action) error {
 		c.config.PerformanceMode = a.PerformanceMode
 		c.applyPerformanceLocked()
 		return nil
+	case ActionSetIdleSeconds:
+		if a.IdleSeconds < 1 || a.IdleSeconds > 86400 {
+			return model.NewError(model.ErrInvalidQuery, "invalid idle delay")
+		}
+		if c.config.LowMemory.IdleSeconds != a.IdleSeconds {
+			// A trailing text edit changes the stored preference, never
+			// the newly chosen preset or the other advanced switches.
+			c.config.LowMemory.IdleSeconds = a.IdleSeconds
+			c.vm.Config = c.config
+			if c.config.PerformanceMode == model.PerformanceAdvanced {
+				c.vm.LowMemory = c.config.EffectiveLowMemory()
+				if c.panelHidden {
+					c.scheduleIdleReleaseLocked()
+				}
+			}
+			c.persistConfigLocked()
+		}
+		return nil
 	case ActionSetLowMemoryConfig:
 		return c.handleSetLowMemoryConfigLocked(a.LowMemory)
 
@@ -1875,7 +1942,7 @@ func (c *Core) handleInternalEventLocked(ev internalEvent) bool {
 		c.showRecentFilesLocked()
 		return true
 	case evSearchBatch:
-		if ev.querySeq != c.querySeq || c.panelHidden {
+		if !c.acceptSearchEventLocked(ev) {
 			return false
 		}
 		c.handleSearchBatchEventLocked(ev)
@@ -2188,13 +2255,27 @@ func (c *Core) persistAppsStateLocked() {
 	}
 }
 
+func (c *Core) rememberConfigLocked() {
+	saved := c.config
+	saved.Startup.ActionShortcuts = maps.Clone(saved.Startup.ActionShortcuts)
+	saved.FilterVisibility = maps.Clone(saved.FilterVisibility)
+	saved.Indexing.GlobalNameExcludeGlobs = slices.Clone(saved.Indexing.GlobalNameExcludeGlobs)
+	saved.Indexing.GlobalContentExcludeGlobs = slices.Clone(saved.Indexing.GlobalContentExcludeGlobs)
+	c.savedConfig = &saved
+}
+
 func (c *Core) persistConfigLocked() {
 	if c.opts.Paths.ConfigFile == "" {
+		return
+	}
+	if c.savedConfig != nil && reflect.DeepEqual(*c.savedConfig, c.config) {
 		return
 	}
 	if err := persistence.SaveConfig(c.opts.Paths.ConfigFile, c.config); err != nil {
 		c.recordErrorLocked(model.ErrInternal)
 		c.setToastLocked("error", "保存配置失败: "+err.Error())
+	} else {
+		c.rememberConfigLocked()
 	}
 }
 
@@ -2265,10 +2346,10 @@ func (c *Core) spawnCapabilitiesProbe() {
 	}()
 }
 
-// spawnPrewarmAppIconsLocked decodes the first 2 pages (~48 apps) of Launchpad app icons at compact 48px
-// asynchronously right after discovery so initial Launchpad open stays snappy without decoding 300+ unused icons (v0.1.6).
+// Warm just one small row while the search surface is empty. The
+// launchpad owns page and folder prefetch and shares the 48px cache.
 func (c *Core) spawnPrewarmAppIconsLocked() {
-	if c.panelHidden || c.config.ReduceEffects() {
+	if c.panelHidden || c.config.ReduceEffects() || c.vm.ActiveView != ViewLauncher || c.vm.RawQuery != "" {
 		return
 	}
 	if c.iconWarmCancel != nil {
@@ -2281,7 +2362,10 @@ func (c *Core) spawnPrewarmAppIconsLocked() {
 	if len(apps) == 0 {
 		return
 	}
-	const maxEagerPrewarmApps = 48
+	maxEagerPrewarmApps := 8
+	if c.vm.Surface == model.SurfaceLaunchpad {
+		maxEagerPrewarmApps = min(32, max(8, c.vm.Launchpad.PageSize))
+	}
 	if len(apps) > maxEagerPrewarmApps {
 		apps = apps[:maxEagerPrewarmApps]
 	}
@@ -2517,8 +2601,16 @@ func (c *Core) leaveSearchLocked() {
 		c.resetRecentsLocked()
 	}
 	if c.vm.Surface == model.SurfaceSearch {
+		vm := &c.vm
+		settled := !c.panelHidden && !vm.FloatingSearch && !vm.CommandMode && !vm.IsEmptyInput && !vm.SearchInProgress &&
+			vm.QueryError == nil && vm.ResultError == nil && vm.Coverage.Complete && !vm.Coverage.Partial &&
+			!vm.Coverage.Building && (vm.Directory == "" || vm.DirectoryState == LocationReady)
 		c.cancelInFlightSearchLocked()
 		c.querySeq++
-		c.vm.QuerySequence = c.querySeq
+		vm.QuerySequence = c.querySeq
+		c.suspendedResults = 0
+		if settled {
+			c.suspendedResults = c.querySeq
+		}
 	}
 }

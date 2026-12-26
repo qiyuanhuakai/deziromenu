@@ -259,6 +259,7 @@ func (c *Core) handleSetPreviewChannelLocked(enabled bool) error {
 		c.updateCheckCancel = nil
 	}
 	c.config.AutoUpdate.Channel = channel
+	c.savedConfig = nil // The explicit channel change writes a revalidated on-disk copy.
 	c.updater.SetPreview(enabled)
 	c.vm.Config = c.config
 	c.vm.AutoUpdate = c.config.AutoUpdate

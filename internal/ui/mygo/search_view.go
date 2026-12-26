@@ -859,11 +859,7 @@ func (l *LauncherUI) renderStableVirtualResultsList(c *ui.Context, uk desktopKit
 				if vm == nil {
 					return nil
 				}
-				keys := make([]any, len(vm.FlatResults))
-				for i, it := range vm.FlatResults {
-					keys[i] = it.ResultID
-				}
-				return keys
+				return l.rowKeys(vm.FlatResults)
 			},
 			Label: loc.T("surface.search"),
 			Gap:   float32(mat.Tokens.Gap - 2),
@@ -1000,8 +996,8 @@ func resultRow(key, title string, palette *ui.Theme, mat MaterialSpec, sem Seman
 
 func (l *LauncherUI) renderResultRowCard(c *ui.Context, uk desktopKit, kit controls.Kit, palette *ui.Theme, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, item model.SearchItem) {
 	var pressMods ui.Modifiers
-	rightClickOpen := l.contextMenuSignal("rc:" + item.ResultID)
-	moreMenuOpen := l.contextMenuSignal("more:" + item.ResultID)
+	rightClickOpen := l.rowMenuSignal("rc:" + item.ResultID)
+	moreMenuOpen := l.rowMenuSignal("more:" + item.ResultID)
 	isSelected := func() bool {
 		vm := l.vm.Get()
 		return vm != nil && ((!vm.FileSelectMode && vm.SelectedResultID == item.ResultID) || slices.Contains(vm.SelectedFiles, item.ResultID))

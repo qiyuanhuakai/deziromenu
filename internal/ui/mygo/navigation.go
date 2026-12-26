@@ -410,8 +410,9 @@ func (l *LauncherUI) syncNavigation(old *appcore.ViewModel, next *appcore.ViewMo
 	if old == nil || next.ActiveView != old.ActiveView || next.Surface != old.Surface || next.RawQuery != old.RawQuery || next.Scope != old.Scope || next.CommandPage != old.CommandPage {
 		l.searchBrowsing = false
 	}
+	// Keep the cursor when temporarily visiting another primary page.
+	// The membership check below validates it on return.
 	if next.ActiveView != appcore.ViewLauncher || next.Surface != model.SurfaceLaunchpad {
-		l.lpCursor.Set("")
 		return
 	}
 	lp := next.Launchpad

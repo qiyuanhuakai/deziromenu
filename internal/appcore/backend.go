@@ -1104,7 +1104,6 @@ func (c *Core) handleSetLaunchpadIconSizeLocked(size int) error {
 	c.vm.Config = c.config
 	c.vm.LaunchpadIconSize = size
 	c.persistConfigLocked()
-	c.spawnPrewarmAppIconsLocked()
 	return nil
 }
 

@@ -47,7 +47,9 @@ func (c *Core) endFloatingSearchLocked() {
 	c.leaveSearchLocked()
 	c.setDirectoryLocked("")
 	vm.Scope, vm.FilterChips, vm.RawQuery = model.ScopeAll, model.QueryFilters{}, ""
+	vm.SelectedResultID = ""
 	if old := c.floatingReturn; old != nil {
+		vm.SelectedResultID = old.selected
 		vm.Sort, vm.IncludePathMatch, vm.EnableFuzzy = old.sort, old.path, old.fuzzy
 		vm.RawQuery, vm.Scope, vm.FilterChips = old.query, old.scope, old.filters
 		if old.directory != "" {
@@ -61,8 +63,7 @@ func (c *Core) endFloatingSearchLocked() {
 	vm.EffectiveFilters = model.QueryFilters{}
 	vm.QueryError, vm.ResultError = nil, nil
 	vm.ScopeIncompatible = nil
-	vm.SelectedResultID = ""
-	c.userMovedSelect = false
+	c.userMovedSelect = vm.SelectedResultID != ""
 	c.rawFileResults, vm.AppResults, vm.FileResults, vm.ContentResults, vm.FlatResults = nil, nil, nil, nil, nil
 }
 

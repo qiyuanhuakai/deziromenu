@@ -87,6 +87,7 @@ func (c *Core) executeCommand(ctx context.Context, d command.Descriptor, r comma
 // alias still uses the regular search field and can be erased normally.
 type savedSearchInput struct {
 	query, directory string
+	selected         string
 	scope            model.SearchScope
 	filters          model.QueryFilters
 	sort             model.SortOrder
@@ -94,7 +95,7 @@ type savedSearchInput struct {
 }
 
 func (vm *ViewModel) saveSearchInput() *savedSearchInput {
-	return &savedSearchInput{query: vm.RawQuery, directory: vm.Directory, scope: vm.Scope, filters: vm.FilterChips, sort: vm.Sort, path: vm.IncludePathMatch, fuzzy: vm.EnableFuzzy}
+	return &savedSearchInput{selected: vm.SelectedResultID, query: vm.RawQuery, directory: vm.Directory, scope: vm.Scope, filters: vm.FilterChips, sort: vm.Sort, path: vm.IncludePathMatch, fuzzy: vm.EnableFuzzy}
 }
 
 func (c *Core) switchCommandPageLocked() error {
@@ -102,9 +103,11 @@ func (c *Core) switchCommandPageLocked() error {
 	vm.ActiveView, vm.Surface = ViewLauncher, model.SurfaceSearch
 	vm.Launchpad.OpenFolderID = ""
 	q := "> "
+	var selected string
 	if vm.CommandMode {
 		q = ""
 		if old := c.commandReturn; old != nil {
+			selected = old.selected
 			q, vm.Scope, vm.FilterChips = old.query, old.scope, old.filters
 			vm.Sort, vm.IncludePathMatch, vm.EnableFuzzy = old.sort, old.path, old.fuzzy
 			c.setDirectoryLocked(old.directory)
@@ -116,6 +119,12 @@ func (c *Core) switchCommandPageLocked() error {
 		vm.Scope, vm.FilterChips = model.ScopeAll, model.QueryFilters{}
 	}
 	vm.ScopeSubtitle = c.scopeSubtitleLocked(vm.Scope)
+	if selected != "" {
+		vm.RawQuery, vm.SelectedResultID, vm.CompactExpanded = q, selected, false
+		c.userMovedSelect = true
+		c.recomputeQueryLocked()
+		return nil
+	}
 	return c.handleActionLocked(Action{Type: ActionSetQuery, Query: q})
 }
 

@@ -2,6 +2,7 @@ package appcore
 
 import (
 	"encoding/json"
+	"slices"
 	"time"
 
 	"github.com/qiyuanhuakai/deziromenu/internal/desktop"
@@ -347,6 +348,7 @@ const (
 	ActionToggleWindowPin                ActionType = "toggle_window_pin"
 	ActionSetWindowPin                   ActionType = "set_window_pin"
 	ActionSetPerformanceMode             ActionType = "set_performance_mode"
+	ActionSetIdleSeconds                 ActionType = "set_idle_seconds"
 	ActionSetLowMemoryConfig             ActionType = "set_low_memory_config"
 	ActionSetTheme                       ActionType = "set_theme"
 	ActionSetLanguage                    ActionType = "set_language"
@@ -488,6 +490,7 @@ type Action struct {
 	ShortcutID         string
 	PerformanceMode    model.PerformanceMode
 	LowMemory          *model.LowMemoryConfig
+	IdleSeconds        int
 	ColorScheme        model.ColorScheme
 	Language           model.Language
 	Hotkey             string
@@ -505,7 +508,12 @@ type Action struct {
 }
 
 // Clone produces a deep copy of ViewModel so snapshots are completely immutable across goroutines.
-func (vm *ViewModel) Clone() ViewModel {
+func (vm *ViewModel) Clone() ViewModel { return vm.copySnapshot(true) }
+
+// Search batches are immutable: even appends and calculator updates
+// replace the backing array. The panel can share those rows with the
+// publisher. Other consumers receive detached copies as before.
+func (vm *ViewModel) copySnapshot(detachResults bool) ViewModel {
 	if vm == nil {
 		return ViewModel{}
 	}
@@ -565,11 +573,19 @@ func (vm *ViewModel) Clone() ViewModel {
 	out.Categories = append([]model.AppCategory(nil), vm.Categories...)
 	out.RecentQueries = append([]model.QueryHistoryEntry(nil), vm.RecentQueries...)
 	out.RecentItems = append([]model.RecentItem(nil), vm.RecentItems...)
-	out.CommandResults = append([]model.SearchItem(nil), vm.CommandResults...)
-	out.AppResults = append([]model.SearchItem(nil), vm.AppResults...)
-	out.FileResults = append([]model.SearchItem(nil), vm.FileResults...)
-	out.ContentResults = append([]model.SearchItem(nil), vm.ContentResults...)
-	out.FlatResults = append([]model.SearchItem(nil), vm.FlatResults...)
+	if detachResults {
+		out.CommandResults = append([]model.SearchItem(nil), vm.CommandResults...)
+		out.AppResults = append([]model.SearchItem(nil), vm.AppResults...)
+		out.FileResults = append([]model.SearchItem(nil), vm.FileResults...)
+		out.ContentResults = append([]model.SearchItem(nil), vm.ContentResults...)
+		out.FlatResults = append([]model.SearchItem(nil), vm.FlatResults...)
+	} else {
+		out.CommandResults = slices.Clip(vm.CommandResults)
+		out.AppResults = slices.Clip(vm.AppResults)
+		out.FileResults = slices.Clip(vm.FileResults)
+		out.ContentResults = slices.Clip(vm.ContentResults)
+		out.FlatResults = slices.Clip(vm.FlatResults)
+	}
 	out.Sources = append([]model.Source(nil), vm.Sources...)
 	out.IndexStatuses = append([]model.IndexStatus(nil), vm.IndexStatuses...)
 	out.SourceModeViews = append([]SourceModeView(nil), vm.SourceModeViews...)

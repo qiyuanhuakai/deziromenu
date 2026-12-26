@@ -532,6 +532,23 @@ func TestSearchSelectLowerItemPreservesScroll(t *testing.T) {
 	if firstAfter != firstBefore {
 		t.Fatalf("selecting lower item #30 jumped VirtualList scroll from %d to %d!", firstBefore, firstAfter)
 	}
+	for range 3 {
+		if err := core.DispatchSync(appcore.Action{Type: appcore.ActionOpenLaunchpad}); err != nil {
+			t.Fatal(err)
+		}
+		waitForCond(t, tt, "opened launchpad", func() bool { return lui.vm.Peek().Surface == model.SurfaceLaunchpad })
+		if err := core.DispatchSync(appcore.Action{Type: appcore.ActionOpenSearch}); err != nil {
+			t.Fatal(err)
+		}
+		waitForCond(t, tt, "restored virtual list", func() bool {
+			vm := lui.vm.Peek()
+			if vm.Surface != model.SurfaceSearch || lui.listState.List == nil || vm.SelectedResultID != targetID {
+				return false
+			}
+			first, _ := lui.listState.List.Visible()
+			return first == firstBefore
+		})
+	}
 }
 
 func TestSettingsContentIndexingAllControlsInteractive(t *testing.T) {
@@ -775,7 +792,12 @@ func TestSliderSavesFinalValueAndStopsOnClose(t *testing.T) {
 			t.Fatal("missing final commit or retained timer")
 		}
 		slide("icon", 4)
+		slide("icon", 5)
 		l.Close()
+		if len(calls) != 1 || <-calls != 5 {
+			t.Fatal("lost final edit on close")
+		}
+		slide("icon", 6)
 		time.Sleep(time.Second)
 		synctest.Wait()
 		if len(calls) != 0 || len(l.sliderTimers) != 0 {

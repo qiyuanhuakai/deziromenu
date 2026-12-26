@@ -302,8 +302,12 @@ func (l *LauncherUI) bindSettingsWatches() {
 		l.core.Dispatch(appcore.Action{Type: appcore.ActionSetLowMemoryConfig, LowMemory: &cfg})
 	}
 	watchStr(l.setIdleSeconds, func(next string) {
-		if _, ok := parseIdleSeconds(next); ok {
-			dispatchLowMem()
+		if seconds, ok := parseIdleSeconds(next); ok {
+			l.debounceSlider("idle_seconds", 180*time.Millisecond, func() {
+				l.core.Dispatch(appcore.Action{Type: appcore.ActionSetIdleSeconds, IdleSeconds: seconds})
+			})
+		} else {
+			l.cancelSlider("idle_seconds")
 		}
 	})
 	watchBool(l.setLMUnloadSig, func(bool) { dispatchLowMem() })

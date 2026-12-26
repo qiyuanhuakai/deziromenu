@@ -185,14 +185,14 @@ func (c *Core) cancelInFlightSearchLocked() {
 		c.searchCancel()
 		c.searchCancel = nil
 	}
-	if c.activeRequestID != "" && c.engine != nil && c.vm.BackendConnected {
-		reqID := c.activeRequestID
+	reqID, engine := c.activeRequestID, c.engine
+	c.activeRequestID = ""
+	if reqID != "" && engine != nil && c.vm.BackendConnected {
 		qSeq := c.querySeq
-		c.activeRequestID = ""
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 			defer cancel()
-			_ = c.engine.Cancel(ctx, protocol.CancelParams{
+			_ = engine.Cancel(ctx, protocol.CancelParams{
 				RequestID:     reqID,
 				QuerySequence: qSeq,
 			})
@@ -209,6 +209,11 @@ func (c *Core) cancelInFlightSearchLocked() {
 // executes immediate local app matching (0ms), and schedules debounced file/content RPCs (Spec QRY-001..005).
 func (c *Core) recomputeQueryLocked() {
 	// A backend event must not restart a suspended search behind Favorites.
+	c.suspendedResults = 0
+	if c.vm.RawQuery != "" && c.iconWarmCancel != nil {
+		c.iconWarmCancel()
+		c.iconWarmCancel = nil
+	}
 	if c.vm.ActiveView == ViewLibrary {
 		return
 	}
@@ -487,18 +492,27 @@ func (c *Core) dispatchEngineSearchLocked(
 	}()
 }
 
-func (c *Core) handleSearchBatchEventLocked(ev internalEvent) {
-	// Stale query_sequence isolation (Spec QRY-005, AC-QRY-04): drop any late response immediately!
-	if ev.querySeq != c.querySeq {
-		return
+// Cursors, retries and content previews can all share a query sequence.
+// A cancelled request must not replace a newer page or clear its spinner.
+func (c *Core) acceptSearchEventLocked(ev internalEvent) bool {
+	if c.panelHidden || ev.querySeq != c.querySeq {
+		return false
 	}
+	if ev.requestID == "__debounce_fire__" {
+		return c.searchTimer != nil
+	}
+	return ev.requestID != "" && ev.requestID == c.activeRequestID &&
+		(ev.instanceID == "" || c.backendInstanceID == "" || ev.instanceID == c.backendInstanceID)
+}
 
+func (c *Core) handleSearchBatchEventLocked(ev internalEvent) {
 	// Internal debounce trigger fires inside the single-writer loop so state access is 100% race-free.
 	if ev.requestID == "__debounce_fire__" {
 		c.searchTimer = nil
 		if c.panelHidden || c.vm.IsEmptyInput || !c.vm.BackendConnected || c.engine == nil {
 			c.vm.LoadingFiles = false
 			c.vm.LoadingContent = false
+			c.vm.SearchInProgress = false
 			return
 		}
 		c.dispatchEngineSearchLocked(
@@ -512,11 +526,6 @@ func (c *Core) handleSearchBatchEventLocked(ev internalEvent) {
 			c.vm.EnableFuzzy,
 			false,
 		)
-		return
-	}
-
-	// Reject late responses from a previous crashed/restarted engine instance (Spec §13.4).
-	if ev.instanceID != "" && c.backendInstanceID != "" && ev.instanceID != c.backendInstanceID {
 		return
 	}
 
@@ -550,7 +559,8 @@ func (c *Core) handleSearchBatchEventLocked(ev internalEvent) {
 			if appErr.Code == model.ErrCursorExpired && ev.isLoadMore {
 				c.nextCursor = ""
 				c.vm.HasMore = false
-				c.setToastLocked("info", "索引快照已更新，正在重新加载最新结果")
+				c.vm.SearchInProgress = true
+				c.setToastLocked("info", i18n.T(c.vm.ActiveLocale, "search.cursor_refresh"))
 				if ev.scope == model.ScopeContent {
 					c.vm.LoadingContent = true
 				} else {
@@ -586,7 +596,8 @@ func (c *Core) handleSearchBatchEventLocked(ev internalEvent) {
 	if batch.Error != nil && batch.Error.Code == model.ErrCursorExpired && ev.isLoadMore {
 		c.nextCursor = ""
 		c.vm.HasMore = false
-		c.setToastLocked("info", "索引快照已更新，正在重新加载最新结果")
+		c.vm.SearchInProgress = true
+		c.setToastLocked("info", i18n.T(c.vm.ActiveLocale, "search.cursor_refresh"))
 		if ev.scope == model.ScopeContent {
 			c.vm.LoadingContent = true
 		} else {
@@ -632,7 +643,7 @@ func (c *Core) handleSearchBatchEventLocked(ev internalEvent) {
 }
 
 func (c *Core) triggerLoadMoreLocked() {
-	if c.vm.IsEmptyInput || c.nextCursor == "" || c.vm.LoadingFiles || c.vm.LoadingContent {
+	if c.panelHidden || c.vm.ActiveView != ViewLauncher || c.vm.Surface != model.SurfaceSearch || !c.vm.BackendConnected || c.engine == nil || c.vm.IsEmptyInput || c.nextCursor == "" || c.vm.LoadingFiles || c.vm.LoadingContent {
 		return
 	}
 	// Dedupe rapid scroll-near-bottom triggers for the exact same pagination cursor (v0.1.3).
@@ -689,15 +700,15 @@ func (c *Core) rebuildFlatResultsLocked() {
 		flat = append(flat, c.vm.CommandResults...)
 
 	case model.ScopeApps:
-		flat = append([]model.SearchItem(nil), c.vm.AppResults...)
+		flat = c.vm.AppResults
 
 	case model.ScopeFiles:
 		// Spec QRY-004: ScopeFiles shows original files without folding app shortcuts.
-		c.vm.FileResults = append([]model.SearchItem(nil), c.rawFileResults...)
-		flat = append([]model.SearchItem(nil), c.vm.FileResults...)
+		c.vm.FileResults = c.rawFileResults
+		flat = c.vm.FileResults
 
 	case model.ScopeContent:
-		flat = append([]model.SearchItem(nil), c.vm.ContentResults...)
+		flat = c.vm.ContentResults
 	}
 
 	if len(flat) > maxUIResultCap {
@@ -781,14 +792,13 @@ func (c *Core) contentDebounce() time.Duration {
 }
 
 func appendBoundedResults(existing []model.SearchItem, incoming []model.SearchItem, capLimit int) []model.SearchItem {
-	seen := make(map[string]struct{}, len(existing)+len(incoming))
-	out := make([]model.SearchItem, 0, min(len(existing)+len(incoming), capLimit))
-	for _, it := range existing {
-		if len(out) >= capLimit {
-			return out
-		}
-		seen[it.ResultID] = struct{}{}
-		out = append(out, it)
+	n := min(len(existing), capLimit)
+	limit := min(n+len(incoming), capLimit)
+	out := make([]model.SearchItem, n, limit)
+	copy(out, existing[:n])
+	seen := make(map[string]struct{}, limit)
+	for i := range out {
+		seen[out[i].ResultID] = struct{}{}
 	}
 	for _, it := range incoming {
 		if len(out) >= capLimit {

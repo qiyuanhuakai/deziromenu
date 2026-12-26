@@ -1,6 +1,7 @@
 package seekfs
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -179,6 +180,39 @@ func (o serviceOptions) config() []byte {
 	}
 	return []byte(config)
 }
+
+// The private startup file only describes content policy. It is shared
+// across cold starts. Compare at most the size of our own generated data
+// and never reuse a reparse point or a hard link.
+func sameServiceConfig(path string, data []byte) bool {
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return false
+	}
+	h, err := windows.CreateFile(p, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return false
+	}
+	defer windows.CloseHandle(h)
+	var st windows.ByHandleFileInformation
+	const ignore = windows.FILE_ATTRIBUTE_DIRECTORY | windows.FILE_ATTRIBUTE_REPARSE_POINT | windows.FILE_ATTRIBUTE_OFFLINE
+	if windows.GetFileInformationByHandle(h, &st) != nil || st.FileAttributes&ignore != 0 || st.NumberOfLinks != 1 || st.FileSizeHigh != 0 || int(st.FileSizeLow) != len(data) {
+		return false
+	}
+	buf := make([]byte, len(data))
+	var n uint32
+	return windows.ReadFile(h, buf, &n, nil) == nil && int(n) == len(data) && bytes.Equal(buf, data)
+}
+func (o serviceOptions) ensureConfig(path string) error {
+	data := o.config()
+	if err := persistence.EnsurePrivateDir(filepath.Dir(path)); err != nil {
+		return err
+	}
+	if sameServiceConfig(path, data) {
+		return nil
+	}
+	return persistence.WriteFileAtomic(path, data, 0600)
+}
 func startService(ctx context.Context, o serviceOptions) (*serviceProcess, error) {
 	sid, err := currentSID()
 	if err != nil {
@@ -187,7 +221,7 @@ func startService(ctx context.Context, o serviceOptions) (*serviceProcess, error
 	cfg := filepath.Join(o.dir, "seekfs.toml")
 	// Volume selection is passed explicitly every time. A previous
 	// process's settings must never reactivate a paused or removed drive.
-	if err := persistence.WriteFileAtomic(cfg, o.config(), 0600); err != nil {
+	if err := o.ensureConfig(cfg); err != nil {
 		return nil, err
 	}
 	pipe := "\\\\.\\pipe\\deziromenu-seekfs-" + uuid.NewString()

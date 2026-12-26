@@ -22,6 +22,8 @@ type Proposal struct {
 	Expected   platform.FileIdentity
 }
 
+var errRenameBusy = errors.New("file busy")
+
 type RenameRow struct {
 	From, Name, Status string
 }
@@ -205,6 +207,8 @@ func (e renameItem) move(ctx context.Context, protected []string) string {
 	switch {
 	case err == nil:
 		return "done"
+	case errors.Is(err, errRenameBusy):
+		return "busy"
 	case errors.Is(err, os.ErrExist):
 		return "conflict"
 	case errors.Is(err, denied) || errors.Is(err, os.ErrNotExist):

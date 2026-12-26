@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/qiyuanhuakai/deziromenu/internal/appcore"
@@ -181,5 +182,74 @@ func TestResultKindLabels(t *testing.T) {
 		if !tt.HasExactText(kind) {
 			t.Errorf("missing %s", kind)
 		}
+	}
+}
+
+// Verify focus and selection after the first cold page change, then after
+// re-entering each surface. All app references are synthetic.
+func TestLaunchpadColdPageAndFloatingCycles(t *testing.T) {
+	c, l, tt := organizeFixture(t)
+	l.NotifyShown()
+	act := func(a appcore.Action) {
+		t.Helper()
+		if err := c.DispatchSync(a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir := t.TempDir()
+	for n := range 26 {
+		name := fmt.Sprintf("ZZTool%02d", n)
+		act(appcore.Action{Type: appcore.ActionAddManualApp, ManualApp: &appcore.ManualAppInput{DisplayName: name, LaunchTarget: model.LaunchTarget{Kind: model.LaunchTargetExecutable, Executable: &model.ExecutableRef{Path: filepath.Join(dir, name+".exe")}}}})
+	}
+	waitForText(t, tt, "第 1 / 2 页")
+	press := func(key ui.Key) {
+		tt.KeyPress(0, key)
+		tt.KeyRelease(0, key)
+		tt.Frame()
+	}
+	vm := l.vm.Peek
+	launch := i18n.T(model.LangZhCN, "launchpad.search")
+	search := i18n.T(model.LangZhCN, "search.placeholder")
+	for i := range 3 {
+		waitForCond(t, tt, "launchpad input", func() bool { return vm().Surface == model.SurfaceLaunchpad && tt.Focused(launch) })
+		start := time.Now()
+		if err := tt.Click("下一页"); err != nil {
+			t.Fatal(err)
+		}
+		waitForText(t, tt, "ZZTool25")
+		if vm().Launchpad.Page != 1 {
+			t.Fatal("wrong page", vm().Launchpad.Page)
+		}
+		t.Logf("round %d until second page visible: %s", i+1, time.Since(start))
+		if err := tt.Click("上一页"); err != nil {
+			t.Fatal(err)
+		}
+		waitForText(t, tt, "Visual Studio Code")
+		press(ui.KeyTab)
+		waitForCond(t, tt, "search input", func() bool { return vm().Surface == model.SurfaceSearch && tt.Focused(search) })
+		if i == 0 {
+			act(appcore.Action{Type: appcore.ActionSetScope, Scope: model.ScopeApps})
+			tt.Type("ZZTool")
+		}
+		waitForCond(t, tt, "matching apps", func() bool { return vm().RawQuery == "ZZTool" && len(vm().FlatResults) > 3 })
+		press(ui.KeyDown)
+		waitForCond(t, tt, "search selection", func() bool { return vm().SelectedResultID != "" })
+		press(ui.KeySpace)
+		waitForCond(t, tt, "app viewer", func() bool { return vm().Preview != nil && viewerShowing(tt) })
+		id := vm().Preview.Target
+		press(ui.KeySpace)
+		waitForCond(t, tt, "selection after preview", func() bool { return vm().Preview == nil && vm().SelectedResultID == id && tt.Focused(search) })
+		act(appcore.Action{Type: appcore.ActionOpenFloatingSearch})
+		waitForCond(t, tt, "floating and focused", func() bool {
+			return vm().FloatingSearch && vm().CompactCollapsed() && vm().RawQuery == "" && tt.Focused(search)
+		})
+		press(ui.KeyTab)
+		waitForCond(t, tt, "leave floating search", func() bool { return !vm().FloatingSearch && vm().Surface == model.SurfaceLaunchpad })
+		if vm().RawQuery != "ZZTool" || vm().SelectedResultID != id {
+			t.Fatalf("lost selection on return to launchpad: %q, %q => %q", vm().RawQuery, id, vm().SelectedResultID)
+		}
+	}
+	if c.Desktop().(*stubDesktop).launches.Load() != 0 {
+		t.Fatal("an application launched while browsing")
 	}
 }

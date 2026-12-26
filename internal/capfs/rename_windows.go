@@ -31,7 +31,7 @@ func renameExclusive(dir *os.File, r Proposal) error {
 	var iosb windows.IO_STATUS_BLOCK
 	err = windows.NtCreateFile(&h, windows.DELETE|windows.FILE_READ_ATTRIBUTES|windows.SYNCHRONIZE, &attrs, &iosb, nil, 0, windows.FILE_SHARE_READ, windows.FILE_OPEN, windows.FILE_NON_DIRECTORY_FILE|windows.FILE_OPEN_REPARSE_POINT|windows.FILE_SYNCHRONOUS_IO_NONALERT, 0, 0)
 	if err != nil {
-		return err
+		return renameSystemError(err)
 	}
 	defer windows.CloseHandle(h)
 	var info windows.ByHandleFileInformation
@@ -59,8 +59,19 @@ func renameExclusive(dir *os.File, r Proposal) error {
 	buffer := fileRenameInformation{Root: parent, Length: uint32(len(name)-1) * 2}
 	copy(buffer.Name[:], name[:len(name)-1])
 	err = windows.NtSetInformationFile(h, &iosb, (*byte)(unsafe.Pointer(&buffer)), uint32(unsafe.Offsetof(buffer.Name))+buffer.Length, windows.FileRenameInformation)
-	if err == windows.STATUS_OBJECT_NAME_COLLISION {
+	return renameSystemError(err)
+}
+
+func renameSystemError(err error) error {
+	switch err {
+	case windows.STATUS_OBJECT_NAME_COLLISION:
 		return os.ErrExist
+	case windows.STATUS_SHARING_VIOLATION, windows.STATUS_FILE_LOCK_CONFLICT, windows.STATUS_DELETE_PENDING:
+		return errRenameBusy
+	case windows.STATUS_ACCESS_DENIED, windows.STATUS_CANNOT_DELETE:
+		return os.ErrPermission
+	case windows.STATUS_OBJECT_NAME_NOT_FOUND, windows.STATUS_OBJECT_PATH_NOT_FOUND:
+		return os.ErrNotExist
 	}
 	return err
 }

@@ -939,3 +939,16 @@ func checkFilenameRanking(t *testing.T, exe string) {
 	})
 	searchcheck.Verify(t, root, e.Search)
 }
+
+func TestMissingContentStatusCannotBlockStandbyForever(t *testing.T) {
+	var e Engine
+	info := response{OK: true}
+	if e.contentUnavailable(info) || e.contentUnavailable(info) || !e.contentUnavailable(info) {
+		t.Fatal("missing grace period or unlimited wait")
+	}
+	for _, busy := range []response{{OK: true, Loading: true}, {OK: true, MenuBusy: true}, {OK: true, Content: &contentStatus{State: "ready"}}} {
+		if e.contentUnavailable(busy) || e.contentUnavailable(info) {
+			t.Fatal("grace period lost after recovery")
+		}
+	}
+}

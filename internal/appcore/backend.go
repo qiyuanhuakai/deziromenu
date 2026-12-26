@@ -476,17 +476,20 @@ func (c *Core) refreshIndexingProgressLocked() {
 	var activeMode model.SourceMode
 	var scanned int64
 
+	var problemLabel, problemKey string
 	pausedLabel := ""
 	readyLabel := ""
 	var readyMode model.SourceMode
 	var readyCount int64
 
 	// Content extraction telemetry (v0.1.6 addendum #221).
+	var contentFailed bool
 	var contentExtracted int64
 	var contentPending int64
 	contentStageActive, contentCommitting, contentLoading, contentDormant := false, false, false, false
 
 	for _, st := range c.vm.IndexStatuses {
+		contentFailed = contentFailed || st.ContentError != ""
 		contentDormant = contentDormant || st.ContentDormant
 		contentLoading = contentLoading || st.Stage == model.IndexStageLoadingContent
 		contentExtracted += st.Counts.Extracted
@@ -514,6 +517,17 @@ func (c *Core) refreshIndexingProgressLocked() {
 				n = st.Counts.Indexed
 			}
 			scanned += n
+		case model.SourceStateOffline, model.SourceStatePermissionDenied, model.SourceStateError, model.SourceStateCorrupt, model.SourceStateDegraded:
+			if problemLabel == "" {
+				problemLabel = resolveLabel(st.SourceID)
+				problemKey = "scan.progress.problem"
+				switch {
+				case st.State == model.SourceStatePermissionDenied || st.ErrorCode == model.ErrPermissionDenied:
+					problemKey = "scan.progress.permission"
+				case st.State == model.SourceStateOffline || st.ErrorCode == model.ErrSourceOffline:
+					problemKey = "scan.progress.offline"
+				}
+			}
 		case model.SourceStatePaused:
 			if pausedLabel == "" {
 				pausedLabel = resolveLabel(st.SourceID)
@@ -544,6 +558,11 @@ func (c *Core) refreshIndexingProgressLocked() {
 		c.vm.ContentPendingCount = 0
 		c.vm.ContentIndexingStage = model.IndexStageCommitting
 		c.vm.ContentProgressText = i18n.Tf(locale, "scan.progress.content_committing", contentExtracted)
+	} else if contentFailed {
+		c.vm.ContentIndexingActive = false
+		c.vm.ContentExtractedCount, c.vm.ContentPendingCount = contentExtracted, 0
+		c.vm.ContentIndexingStage = "error"
+		c.vm.ContentProgressText = i18n.T(locale, "scan.progress.content_problem")
 	} else if contentDormant {
 		c.vm.ContentIndexingActive = false
 		c.vm.ContentExtractedCount, c.vm.ContentPendingCount = contentExtracted, 0
@@ -586,6 +605,15 @@ func (c *Core) refreshIndexingProgressLocked() {
 		c.syncScanProgressPollerLocked()
 		return
 	}
+	if problemLabel != "" {
+		c.vm.IndexingStage = "error"
+		c.vm.IndexingSourceLabel = problemLabel
+		c.vm.IndexingScannedCount = 0
+		c.vm.IndexingMode = ""
+		c.vm.IndexingSummaryText = i18n.Tf(locale, problemKey, problemLabel)
+		c.syncScanProgressPollerLocked()
+		return
+	}
 	if pausedLabel != "" {
 		c.vm.IndexingStage = "paused"
 		c.vm.IndexingSourceLabel = pausedLabel
@@ -600,7 +628,11 @@ func (c *Core) refreshIndexingProgressLocked() {
 		c.vm.IndexingSourceLabel = readyLabel
 		c.vm.IndexingScannedCount = readyCount
 		c.vm.IndexingMode = readyMode
-		c.vm.IndexingSummaryText = i18n.Tf(locale, "scan.progress.ready", readyLabel, readyCount, localizedMode(locale, readyMode))
+		if readyCount == 0 {
+			c.vm.IndexingSummaryText = i18n.Tf(locale, "scan.progress.no_count", readyLabel)
+		} else {
+			c.vm.IndexingSummaryText = i18n.Tf(locale, "scan.progress.ready", readyLabel, readyCount, localizedMode(locale, readyMode))
+		}
 		c.syncScanProgressPollerLocked()
 		return
 	}

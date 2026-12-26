@@ -90,6 +90,9 @@ func TestStandbyRetriesOnlyUnconfirmedWorker(t *testing.T) {
 			}
 			for _, delay := range []time.Duration{30, 60, 120, 240, 300, 300} {
 				e.pauseWorkers(timer, control)
+				if _, err := e.TrimMemoryWithParams(t.Context(), protocol.MemoryTrimParams{PanelHidden: true, ClearCaches: true}); err != nil {
+					t.Fatal(err)
+				}
 				if !e.idleRequested || e.standby == nil || e.standby.retry != delay*time.Second {
 					t.Fatalf("expected a %ds retry, got %+v", delay, e.standby)
 				}

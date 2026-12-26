@@ -58,7 +58,9 @@ const (
 
 func (e *Engine) touchActivity() {
 	e.lastActivityUnix.Store(time.Now().UnixNano())
-	e.idleTrimDone.Store(false)
+	if e.idleTrimDone.Swap(false) {
+		e.wakeMaintenance()
+	}
 }
 
 // IdleTrimCount returns the number of automatic idle memory trims executed by this Engine.
@@ -116,92 +118,6 @@ func (e *Engine) scheduleAsyncTrim() {
 		_ = e.discardIdleMappings()
 		_ = platform.TrimProcessWorkingSet()
 	}()
-}
-
-// deltaCompactionLoop quietly compacts accumulated live watcher deltas into a new base DZN2 shard
-// only after a quiet period (default 5 minutes). It also runs
-// automatic idle memory trimming (default 15s after last search/scan) to keep background RAM lean (v0.1.6).
-func (e *Engine) deltaCompactionLoop() {
-	defer e.wg.Done()
-	interval := 30 * time.Second
-	if e.deltaCompactQuiet > 0 && e.deltaCompactQuiet/2 < interval {
-		interval = e.deltaCompactQuiet / 2
-		if interval < 50*time.Millisecond {
-			interval = 50 * time.Millisecond
-		}
-	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-
-	// Automatic idle memory trim ticker (v0.1.6): keeps steady-state deziromenud RAM tiny
-	// even when the user has not explicitly enabled Low-Memory Mode.
-	idleDelay := e.idleTrimDelay
-	if idleDelay <= 0 {
-		idleDelay = defaultIdleTrimDelay
-	}
-	idleCheckInterval := 5 * time.Second
-	if idleDelay/2 < idleCheckInterval {
-		idleCheckInterval = idleDelay / 2
-	}
-	if idleCheckInterval < 25*time.Millisecond {
-		idleCheckInterval = 25 * time.Millisecond
-	}
-	idleTicker := time.NewTicker(idleCheckInterval)
-	defer idleTicker.Stop()
-
-	for {
-		select {
-		case <-e.ctx.Done():
-			return
-		case <-idleTicker.C:
-			if e.idleTrimDone.Load() || e.inFlightScans.Load() > 0 || e.hasActiveContentWork() {
-				continue
-			}
-			lastAct := e.lastActivityUnix.Load()
-			if lastAct == 0 || time.Since(time.Unix(0, lastAct)) < idleDelay {
-				continue
-			}
-			curR, oldR := e.ActiveSnapshotReaders()
-			if curR > 0 || oldR > 0 {
-				continue
-			}
-			if e.idleTrimDone.CompareAndSwap(false, true) {
-				_, _ = e.TrimMemoryWithParams(e.ctx, protocol.MemoryTrimParams{
-					ClearCaches:    true,
-					TrimWorkingSet: true,
-				})
-				e.idleTrimCount.Add(1)
-			}
-		case <-ticker.C:
-			// 1. Check deferred quiet-period delta compaction.
-			e.deltaMu.RLock()
-			shouldCompact := e.delta.dirtyCount > 0 &&
-				!e.delta.lastDirty.IsZero() &&
-				time.Since(e.delta.lastDirty) >= e.deltaCompactQuiet
-			e.deltaMu.RUnlock()
-			if shouldCompact && e.inFlightScans.Load() == 0 {
-				_ = e.compactDeltaToBase()
-			}
-
-			// 2. Check rate-limited watcher overflow reconciliations whose cooldown has elapsed.
-			type pendingOverflow struct {
-				id  string
-				inc uint64
-			}
-			var toReconcile []pendingOverflow
-			e.mu.Lock()
-			for id, sr := range e.sources {
-				if sr.overflowPending && sr.status.State != model.SourceStatePaused && time.Since(sr.lastFullScan) >= minOverflowRescanCooldown {
-					sr.overflowPending = false
-					toReconcile = append(toReconcile, pendingOverflow{id: id, inc: sr.source.Incarnation})
-				}
-			}
-			e.mu.Unlock()
-			for _, item := range toReconcile {
-				e.scanAndReconcileSource(item.id, item.inc, "overflow_reconcile_"+item.id, false)
-			}
-		}
-	}
 }
 
 // registerDirectories connects the metadata walk to Linux inotify. The
@@ -299,7 +215,8 @@ func (e *Engine) reconcileCachedSourceDelta(sourceID string, inc uint64) {
 		if hit {
 			next = id + 1
 			seen[id/64] |= uint64(1) << (id % 64)
-			if belongs(ni.SourceMask(id)) && ni.IsDir(id) == we.IsDir && ni.IsSymlink(id) == we.IsSymlink && ni.IsOffline(id) == we.IsOffline &&
+			if belongs(ni.SourceMask(id)) && (!we.IdentityStable || ni.ObjectID(id) == we.ObjectID && ni.DeviceID(id) == we.DeviceID) &&
+				ni.IsDir(id) == we.IsDir && ni.IsSymlink(id) == we.IsSymlink && ni.IsOffline(id) == we.IsOffline &&
 				(we.IsDir || ni.SizeBytes(id) == we.SizeBytes) && modTimeEqualMS(ni.ModTimeUnixNano(id), we.ModTimeUnixNano) {
 				// The filename generation can be fully committed while the
 				// extractor was interrupted. Check missing documents and ctime
@@ -478,11 +395,15 @@ func (e *Engine) retryPathChanges(sourceID string, inc uint64, paths []string, e
 		}
 		_, replacedDir := replaced[p]
 		masked := hasBase && deltaSnap.IsMasked(baseDocID)
-		if replacedDir && hasBase {
+		prevInDelta := e.isEntryInDelta(ent.FileRef.OpaqueEntryID)
+		if replacedDir && (hasBase || prevInDelta) {
 			// A replacement can occupy the old path within one debounce
 			// window. Mask the original descendants before adding new ones.
-			start, end := ni.FindPrefixRange(p, scratch)
-			deletes = append(deletes, deltaDelete{path: p, opaqueID: ent.FileRef.OpaqueEntryID, baseDocID: baseDocID, hasBase: true, subStart: start, subEnd: end})
+			var start, end uint32
+			if ni != nil {
+				start, end = ni.FindPrefixRange(p, scratch)
+			}
+			deletes = append(deletes, deltaDelete{path: p, opaqueID: ent.FileRef.OpaqueEntryID, baseDocID: baseDocID, hasBase: hasBase, subStart: start, subEnd: end})
 		}
 		// Skip no-op notifications where size/mtime/kind/flags are already identical in base DZN2
 		// (Windows commonly emits duplicate FILE_ACTION_MODIFIED / ATTRIBUTES events with no metadata change).
@@ -493,7 +414,7 @@ func (e *Engine) retryPathChanges(sourceID string, inc uint64, paths []string, e
 			ni.IsOffline(baseDocID) == ent.FileRef.IsOffline &&
 			(ent.FileRef.IsDir || ni.SizeBytes(baseDocID) == ent.FileRef.FileVersion.SizeBytes) &&
 			modTimeEqualMS(ni.ModTimeUnixNano(baseDocID), ent.FileRef.FileVersion.ModTimeUnixNano) &&
-			!e.isEntryInDelta(ent.FileRef.OpaqueEntryID) {
+			!prevInDelta {
 			if !fid.IsDir && !fid.IsSymlink && !ent.FileRef.IsOffline {
 				cm := EffectiveContentScope(p, allSources, globalContentEx, e.protectedPaths)
 				if cm.Eligible && e.needsDocument(ent.FileRef.OpaqueEntryID, ent.FileRef.FileVersion, cm, ce) {
@@ -511,7 +432,7 @@ func (e *Engine) retryPathChanges(sourceID string, inc uint64, paths []string, e
 		// If a brand-new or renamed-in directory appeared (not previously in base DZN2 AND not already
 		// tracked in the live delta overlay), walk ONLY that new subtree ONCE so files moved inside it
 		// become searchable immediately without re-walking on subsequent directory-mtime notifications!
-		if expandNewDirs && fid.IsDir && !fid.IsSymlink && (replacedDir || (!hasBase || masked) && !e.isEntryInDelta(ent.FileRef.OpaqueEntryID)) {
+		if expandNewDirs && fid.IsDir && !fid.IsSymlink && (replacedDir || (!hasBase || masked) && !prevInDelta) {
 			_ = platform.WalkDirectory(e.ctx, platform.WalkOptions{
 				Root:             p,
 				RootDeviceID:     fid.DeviceID,
@@ -633,12 +554,18 @@ func (e *Engine) retryPathChanges(sourceID string, inc uint64, paths []string, e
 	now := time.Now().UTC()
 	didMutate := false
 	for _, del := range deletes {
-		affected := del.hasBase || del.subStart < del.subEnd
+		affected := false
+		mask := func(id uint32) {
+			if _, masked := e.delta.maskedDocIDs[id]; !masked {
+				e.delta.maskedDocIDs[id] = struct{}{}
+				affected = true
+			}
+		}
 		if del.hasBase {
-			e.delta.maskedDocIDs[del.baseDocID] = struct{}{}
+			mask(del.baseDocID)
 		}
 		for d := del.subStart; d < del.subEnd; d++ {
-			e.delta.maskedDocIDs[d] = struct{}{}
+			mask(d)
 		}
 		if _, hadUpsert := e.delta.upserts[del.opaqueID]; hadUpsert {
 			delete(e.delta.upserts, del.opaqueID)
@@ -654,9 +581,9 @@ func (e *Engine) retryPathChanges(sourceID string, inc uint64, paths []string, e
 			}
 		}
 		if affected {
-			if del.hasBase || del.subStart < del.subEnd {
-				e.delta.deletedPaths[del.opaqueID] = deletedPathInfo{path: del.path, caseSensitive: cs}
-			}
+			// A delta-only file can already be in a compactor's private
+			// snapshot. Preserve the deletion until it has been rebased.
+			e.delta.deletedPaths[del.opaqueID] = deletedPathInfo{path: del.path, caseSensitive: cs}
 			e.delta.dirtyCount++
 			didMutate = true
 		}
@@ -664,11 +591,13 @@ func (e *Engine) retryPathChanges(sourceID string, inc uint64, paths []string, e
 	for _, up := range upserts {
 		id := up.entry.FileRef.OpaqueEntryID
 		if prev, ok := e.delta.upserts[id]; ok &&
+			prev.DeviceID == up.entry.DeviceID && prev.ObjectID == up.entry.ObjectID &&
 			prev.FileRef.IsDir == up.entry.FileRef.IsDir &&
 			prev.FileRef.IsSymlink == up.entry.FileRef.IsSymlink &&
 			prev.FileRef.IsOffline == up.entry.FileRef.IsOffline &&
 			(up.entry.FileRef.IsDir || prev.FileRef.FileVersion.SizeBytes == up.entry.FileRef.FileVersion.SizeBytes) &&
-			modTimeEqualMS(prev.FileRef.FileVersion.ModTimeUnixNano, up.entry.FileRef.FileVersion.ModTimeUnixNano) {
+			prev.FileRef.FileVersion.ModTimeUnixNano == up.entry.FileRef.FileVersion.ModTimeUnixNano &&
+			prev.FileRef.FileVersion.ChangeTimeUnixNano == up.entry.FileRef.FileVersion.ChangeTimeUnixNano {
 			continue
 		}
 		if up.hasBase {
@@ -682,6 +611,7 @@ func (e *Engine) retryPathChanges(sourceID string, inc uint64, paths []string, e
 	if didMutate {
 		if e.delta.firstDirty.IsZero() {
 			e.delta.firstDirty = now
+			e.wakeMaintenance()
 		}
 		e.delta.lastDirty = now
 		e.delta.rebuildSnapshotLocked()
@@ -691,9 +621,11 @@ func (e *Engine) retryPathChanges(sourceID string, inc uint64, paths []string, e
 	}
 	e.deltaMu.Unlock()
 
-	curSR.status.LastSyncTime = &now
-	curSR.status.CheckpointTime = &now
-	if curSR.status.State == model.SourceStateCatchingUp {
+	if didMutate {
+		curSR.status.LastSyncTime = &now
+		curSR.status.CheckpointTime = &now
+	}
+	if !curSR.overflowPending && curSR.status.State == model.SourceStateCatchingUp {
 		curSR.status.State = model.SourceStateReady
 		curSR.status.Reason = ""
 	}
@@ -702,7 +634,9 @@ func (e *Engine) retryPathChanges(sourceID string, inc uint64, paths []string, e
 	for _, t := range toExtract {
 		e.enqueueContentTask(t)
 	}
-	e.touchActivity()
+	if didMutate || contentRemoved || len(toExtract) > 0 {
+		e.touchActivity()
+	}
 	if contentRemoved {
 		e.snippetCache.Clear()
 		_ = e.publishSnapshot()
@@ -735,9 +669,19 @@ func (e *Engine) compactNames(remapSources bool) error {
 	}
 	defer baseSnap.Release(rid)
 
-	e.deltaMu.RLock()
-	if e.delta.baseGen != baseSnap.Generation || !remapSources && (len(e.delta.upserts) == 0 && len(e.delta.maskedDocIDs) == 0 && e.delta.dirtyCount == 0) {
-		e.deltaMu.RUnlock()
+	e.deltaMu.Lock()
+	if e.delta.baseGen != baseSnap.Generation {
+		e.deltaMu.Unlock()
+		return nil
+	}
+	if !remapSources && len(e.delta.upserts) == 0 && len(e.delta.maskedDocIDs) == 0 {
+		// A temporary file was created and deleted within the quiet
+		// period. publishMu fences earlier compactions, so no tombstone
+		// can still be needed by another pending shard.
+		if e.delta.dirtyCount != 0 || len(e.delta.deletedPaths) != 0 {
+			e.delta.resetLocked(baseSnap.Generation)
+		}
+		e.deltaMu.Unlock()
 		return nil
 	}
 	capturedDirtyCount := e.delta.dirtyCount
@@ -755,7 +699,7 @@ func (e *Engine) compactNames(remapSources bool) error {
 	for id, info := range e.delta.deletedPaths {
 		compactedDeletes[id] = info
 	}
-	e.deltaMu.RUnlock()
+	e.deltaMu.Unlock()
 
 	e.mu.RLock()
 	sourceList := make([]string, 0, len(e.sources))
@@ -1491,7 +1435,8 @@ func (e *Engine) publishCompactScan(
 		preservedExtracted := curSR.status.Counts.Extracted
 		preservedTruncated := curSR.status.Counts.Truncated
 		curSR.lastFullScan = now
-		curSR.overflowPending = false
+		// Overflow during the walk may concern a directory already visited.
+		// Keep it pending until another name scan actually starts.
 		curSR.hasDiskCache = pubErr == nil
 		if pubErr == nil {
 			curSR.lastReadyUnix = now.Unix()
@@ -1511,6 +1456,9 @@ func (e *Engine) publishCompactScan(
 			curSR.status.Stage = ""
 			curSR.status.ErrorCode = model.ErrInternal
 			curSR.status.Reason = pubErr.Error()
+		} else if curSR.overflowPending && curSR.status.State != model.SourceStateDegraded && curSR.status.State != model.SourceStatePaused {
+			curSR.status.State = model.SourceStateCatchingUp
+			curSR.status.Reason = "watcher event overflow during scan; reconciliation pending"
 		} else if curSR.status.State != model.SourceStateDegraded && curSR.status.State != model.SourceStatePaused {
 			curSR.status.State = model.SourceStateReady
 			curSR.refreshContentStageLocked()

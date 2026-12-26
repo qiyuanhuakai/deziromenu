@@ -79,6 +79,7 @@ type Engine struct {
 	walkFailures                               map[string]error
 	walkChecked                                bool
 	probeTimeouts                              int
+	missingContentProbes                       int
 	managedKey                                 string
 }
 
@@ -344,7 +345,11 @@ func (e *Engine) TrimMemoryWithParams(ctx context.Context, p protocol.MemoryTrim
 		// Standby stops replay, but does not guarantee the resident set
 		// remains cold. Each later hide is a fresh release request, even if
 		// the user only opened the launcher and never issued a query.
-		if e.override == "" && (trim || !e.parked || e.trimIdle != trim || e.unloadIdle != unload) {
+		// Coalesce duplicate deliveries while an attempt is still
+		// pending. Losing the first acknowledgement would wake a
+		// sleeping peer and also reset the retry backoff.
+		changed := e.trimIdle != trim || e.unloadIdle != unload || e.trimWorkingSet != p.TrimWorkingSet
+		if e.override == "" && (changed || !e.idleRequested && (trim || !e.parked)) {
 			e.cancelStandbyLocked()
 			e.stopTemporaryWakeLocked()
 			e.idleRequested = true

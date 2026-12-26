@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -93,6 +94,7 @@ type sourceRuntime struct {
 	dirtyPaths             map[string]struct{}
 	dirtyFull              bool
 	overflowPending        bool
+	overflowDue            time.Time
 	lastFullScan           time.Time
 	pausedDirty            bool
 	pausedEvents           int
@@ -235,6 +237,8 @@ type Engine struct {
 	lastActivityUnix atomic.Int64
 	idleTrimDone     atomic.Bool
 	idleTrimCount    atomic.Uint64
+	maintenanceWake  chan struct{}
+	savedState       [sha256.Size]byte
 }
 
 // Open initializes the Engine, acquires its exclusive index lock, cleans up ONLY own uncommitted
@@ -326,6 +330,7 @@ func Open(opts Options) (*Engine, error) {
 		taskQueue:                 make(map[string]contentTask),
 		queuedPerSource:           make(map[string]int64),
 		taskSignal:                make(chan struct{}, 1),
+		maintenanceWake:           make(chan struct{}, 1),
 		errorCounts:               make(map[model.ErrorCode]int),
 		subscribers:               make(map[string]chan EngineEvent),
 		ctx:                       ctx,
@@ -1487,15 +1492,22 @@ func (e *Engine) handleWatchEvent(sourceID string, inc uint64, ev platform.Watch
 
 	switch ev.Kind {
 	case platform.WatchEventOverflow:
+		if sr.overflowPending {
+			return
+		}
 		sr.status.State = model.SourceStateCatchingUp
 		sr.status.Reason = "watcher event overflow; reconciling after burst settles"
-		sr.overflowPending = true
+		e.deferOverflowLocked(sr)
 		e.publishEvent(protocol.EventIndexStatus, sr.status)
 		return
 	case platform.WatchEventLimitReached:
+		if sr.status.State == model.SourceStateDegraded && sr.status.Reason == "inotify watch limit reached; partial real-time coverage" {
+			return
+		}
 		sr.status.State = model.SourceStateDegraded
 		sr.status.Reason = "inotify watch limit reached; partial real-time coverage"
-		sr.overflowPending = true
+		// A scan cannot increase the kernel watch limit. The associated
+		// create event still reconciles the incoming subtree.
 		e.publishEvent(protocol.EventIndexStatus, sr.status)
 		return
 	case platform.WatchEventRootRemoved:
@@ -1505,11 +1517,16 @@ func (e *Engine) handleWatchEvent(sourceID string, inc uint64, ev platform.Watch
 		e.publishEvent(protocol.EventIndexStatus, sr.status)
 		return
 	case platform.WatchEventError:
+		if sr.overflowPending && sr.status.State == model.SourceStateDegraded {
+			return
+		}
 		sr.status.State = model.SourceStateDegraded
 		if ev.Err != nil {
 			sr.status.Reason = ev.Err.Error()
 		}
-		sr.overflowPending = true
+		if !sr.scanning {
+			e.deferOverflowLocked(sr)
+		}
 		e.publishEvent(protocol.EventIndexStatus, sr.status)
 		return
 	}
@@ -1539,7 +1556,7 @@ func (e *Engine) handleWatchEvent(sourceID string, inc uint64, ev platform.Watch
 			sr.dirtyPaths[ev.OldPath] = struct{}{}
 		}
 		if len(sr.dirtyPaths) > 4096 {
-			sr.overflowPending = true
+			e.deferOverflowLocked(sr)
 			sr.dirtyPaths = make(map[string]struct{})
 			sr.dirtySubtrees = make(map[string]struct{})
 		}
@@ -1554,7 +1571,7 @@ func (e *Engine) flushDirtySubtrees(sourceID string, inc uint64) {
 		return
 	}
 	full := sr.dirtyFull
-	if sr.overflowPending && time.Since(sr.lastFullScan) >= minOverflowRescanCooldown {
+	if sr.overflowPending && !sr.scanning && !time.Now().Before(sr.overflowDeadline()) {
 		full = true
 		sr.overflowPending = false
 	}
@@ -1736,6 +1753,9 @@ func (e *Engine) runSingleSourceScan(sourceID string, inc uint64, jobID string, 
 		return
 	}
 	sr.scanCancel = scanCancel
+	if !contentOnly {
+		sr.overflowPending = false
+	}
 	src := sr.source
 	allSources := e.sourceSliceLocked()
 	globalNameEx := append([]string(nil), e.globalNameExcludeGlobs...)
@@ -2905,6 +2925,7 @@ func (e *Engine) loadState() error {
 	if ps.SchemaVersion > model.ConfigSchemaVersion {
 		return fmt.Errorf("engine state schema version %d is newer than supported %d", ps.SchemaVersion, model.ConfigSchemaVersion)
 	}
+	e.savedState = sha256.Sum256(b)
 	e.policyRevision = ps.PolicyRevision
 	e.contentEpoch = ps.ContentEpoch
 	e.nextIncarnation = ps.NextIncarnation
@@ -2980,9 +3001,14 @@ func (e *Engine) saveStateLocked() error {
 		ContentDiskBudgetBytes:    e.limits.ContentDiskBudgetBytes,
 		MaxExtractWorkers:         e.limits.MaxExtractWorkers,
 	}
+	sort.Slice(ps.Sources, func(i, j int) bool { return ps.Sources[i].SourceID < ps.Sources[j].SourceID })
 	b, err := json.MarshalIndent(ps, "", "  ")
 	if err != nil {
 		return err
+	}
+	sum := sha256.Sum256(b)
+	if sum == e.savedState {
+		return nil
 	}
 	tmp, err := os.CreateTemp(e.stateDir, TempFilePrefix+"state-*.tmp")
 	if err != nil {
@@ -3006,12 +3032,12 @@ func (e *Engine) saveStateLocked() error {
 		return err
 	}
 	finalPath := e.stateFilePath()
+	// Preserve the previous state if the destination was locked or
+	// became read-only. Removing it first loses all roots on a retry.
 	if err := os.Rename(tmpPath, finalPath); err != nil {
-		_ = os.Remove(finalPath)
-		if err2 := os.Rename(tmpPath, finalPath); err2 != nil {
-			return err2
-		}
+		return err
 	}
+	e.savedState = sum
 	cleanup = false
 	return nil
 }

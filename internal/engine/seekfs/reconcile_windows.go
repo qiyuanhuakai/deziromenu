@@ -177,6 +177,18 @@ func (ch contentStatus) servingDelta() bool {
 		ch.BuildError == "" && !ch.Incomplete && !ch.Partial && (ch.SidecarCap <= 0 || ch.SidecarBytes <= ch.SidecarCap)
 }
 
+// An older or failed service may never publish content telemetry. A
+// missing field alone is not proof of an active build. Give it a short
+// grace period, then allow standby and keep file search available.
+func (e *Engine) contentUnavailable(info response) bool {
+	if info.Content != nil || info.Loading || info.MenuBusy || !info.OK {
+		e.missingContentProbes = 0
+		return false
+	}
+	e.missingContentProbes = min(3, e.missingContentProbes+1)
+	return e.missingContentProbes >= 3
+}
+
 func reportContentError(st *model.IndexStatus, names bool, reason string) {
 	if names {
 		st.ContentError = reason
@@ -479,6 +491,12 @@ func (e *Engine) reconcile(ctx context.Context, cfg configuration, jobs map[stri
 	if walkInfo.Loading || isTimeout(walkErr) {
 		delay = time.Second
 	}
+	unavailable := false
+	if !skipWalk && len(options.roots) > 0 && walkErr == nil {
+		unavailable = e.contentUnavailable(walkInfo)
+	} else {
+		e.missingContentProbes = 0
+	}
 	var routes []route
 	contentCounted := false
 	for _, r := range pending {
@@ -561,7 +579,9 @@ func (e *Engine) reconcile(ctx context.Context, cfg configuration, jobs map[stri
 			if e.override == "" && walkInfo.Loading && ch != nil && ch.Docs == 0 && ch.BuildError == "" && (ch.State == "off" || ch.State == "unavailable" || ch.State == "degraded") {
 				ch = nil
 			}
-			if ch == nil && !contentCounted && e.override == "" && st.State != model.SourceStateError && st.State != model.SourceStateDegraded {
+			if unavailable && ch == nil && st.State != model.SourceStateError && st.State != model.SourceStateDegraded {
+				reportContentError(st, cfg.Sources[i].NamePolicy.Enabled, "seekfs: content status unavailable")
+			} else if ch == nil && !contentCounted && e.override == "" && st.State != model.SourceStateError && st.State != model.SourceStateDegraded {
 				contentCounted = true
 				st.Stage = model.IndexStageLoadingContent
 				if walkInfo.Loading {

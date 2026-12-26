@@ -89,6 +89,7 @@ type ViewModel struct {
 	Extensions         *extension.Catalog  `json:"-"`
 	ExtensionSheet     *ExtensionSheet     `json:"-"`
 	FilterBar          extension.FilterBar `json:"-"`
+	CanUndoRename      bool                `json:"-"`
 	ExtensionBusy      bool                `json:"-"`
 	TemplateBusy       bool                `json:"-"`
 	Library            *library.Catalog    `json:"-"`

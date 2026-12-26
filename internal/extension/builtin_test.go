@@ -12,7 +12,7 @@ import (
 func TestBuiltinCatalogReviewInstallAndReload(t *testing.T) {
 	all, err := Builtins()
 	must(t, err)
-	if len(all) != 2 || all[0].Key != "calculator" || all[1].Key != "text-preview" {
+	if len(all) != len(builtinNames) || len(all) < 3 || all[0].Key != "calculator" || all[1].Key != "text-preview" {
 		t.Fatal(len(all))
 	}
 	ctx := t.Context()

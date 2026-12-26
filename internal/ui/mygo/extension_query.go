@@ -43,11 +43,7 @@ func (v extView) queryPanel(open *ui.Signal[bool], opt panelOptions) {
 			}
 			v.send(appcore.ExtensionAction{Op: "query", Args: map[string]any{field.Name: next.text}})
 		})
-		v.l.postUI(func() {
-			if v.draft == v.l.extensionDraft {
-				input.Focus()
-			}
-		})
+		v.trackInput(field.Name, input, input.Element, func(a, b int) { input.SetTextSelection(a, b) }, true)
 		if calc {
 			v.calculator(input, sig)
 			return
@@ -58,8 +54,11 @@ func (v extView) queryPanel(open *ui.Signal[bool], opt panelOptions) {
 				return
 			}
 			if next.s.Error != "" {
-				next.note(next.s.Error)
+				next.showError(next.s.Error)
 				return
+			}
+			if next.s.Note != "" {
+				next.note(next.t(next.s.Note))
 			}
 			if next.busy {
 				next.row(func() {

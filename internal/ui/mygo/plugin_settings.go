@@ -24,6 +24,9 @@ func extensionActionLabel(catalog *extension.Catalog, choice appcore.ExtensionIt
 		return choice.Title
 	}
 	title := choice.Title
+	if i.BuiltinKey() == "batch-rename" {
+		return pluginDisplayName(i, loc)
+	}
 	if i.BuiltinKey() == "text-preview" {
 		if choice.Native {
 			return loc.T("builtin.text-preview")

@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"regexp"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/qiyuanhuakai/deziromenu/internal/command"
@@ -33,7 +35,7 @@ menu.config={get=bind("config.get")}
 menu.http={request=bind("network.http")}
 menu.process={run=bind("process.run")}
 menu.result={}
-for _,kind in ipairs({"list","detail","form","actions","text"}) do
+for _,kind in ipairs({"list","detail","form","actions","text","rename","buttons","grid","table"}) do
  menu.result[kind]=function(data)
  if type(data)=="string" then data={text=data} end
  data.type=kind
@@ -116,7 +118,12 @@ func Run(ctx context.Context, method string, j worker.Job, host worker.Broker) (
 		out.Outcome.Type = "executed"
 		return out, nil
 	}
-	meta, e := toLua(vm, j.Context, 0)
+	contextData := maps.Clone(j.Context)
+	if contextData == nil {
+		contextData = map[string]any{}
+	}
+	contextData["local_date"] = time.Now().Format(time.DateOnly)
+	meta, e := toLua(vm, contextData, 0)
 	if e != nil {
 		return out, e
 	}

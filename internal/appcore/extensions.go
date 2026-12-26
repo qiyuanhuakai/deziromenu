@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/qiyuanhuakai/deziromenu/internal/capfs"
 	"github.com/qiyuanhuakai/deziromenu/internal/command"
+	"github.com/qiyuanhuakai/deziromenu/internal/engine/platform"
 	"github.com/qiyuanhuakai/deziromenu/internal/extension"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 )
@@ -35,8 +36,9 @@ type ExtensionSheet struct {
 	Result         command.Outcome
 	Error, Note    string
 	parent         *ExtensionSheet
-	target         *model.SearchItem
-	targetRevision string
+	targets        []model.SearchItem
+	targetVersions []string
+	rename         *capfs.RenamePlan
 }
 type ExtensionAction struct {
 	Access                    AccessChange
@@ -48,13 +50,25 @@ type ExtensionAction struct {
 	Change                    extension.Change
 	Args                      map[string]any
 	ItemID, ActionID          string
+	ItemIDs                   []string
 }
 type extensionReply struct {
-	seq  uint64
-	next *ExtensionSheet
-	note string
+	seq       uint64
+	next      *ExtensionSheet
+	note      string
+	renameJob bool
+	receipt   *capfs.RenamePlan
 }
 type extensionJob func(context.Context) (*ExtensionSheet, error)
+
+func (s *ExtensionSheet) ParentID() string {
+	if s != nil && s.parent != nil {
+		return s.parent.ID
+	}
+	return ""
+}
+
+func (s *ExtensionSheet) TargetCount() int { return len(s.targets) }
 
 func (s *ExtensionSheet) CanGoBack() bool { return s != nil && s.parent != nil }
 
@@ -139,14 +153,15 @@ func extensionError(e error) string {
 func (c *Core) finishExtensionLocked(r *extensionReply, err error) bool {
 	fresh := c.extensions.Snapshot()
 	changed := c.vm.Extensions != fresh
-	if changed {
+	revised := !c.vm.Extensions.SameRevisions(fresh)
+	c.vm.Extensions = fresh
+	if revised {
 		if notify := c.opts.OnCommandShortcuts; notify != nil {
 			old, now := c.vm.Extensions.Shortcuts(), fresh.Shortcuts()
 			if !slices.Equal(old, now) {
 				notify(now)
 			}
 		}
-		c.vm.Extensions = fresh
 		c.vm.FilterBar = fresh.FilterBar()
 		c.rebuildCommandsLocked()
 		if c.vm.Surface == model.SurfaceSearch && !c.panelHidden && c.vm.RawQuery != "" {
@@ -156,6 +171,18 @@ func (c *Core) finishExtensionLocked(r *extensionReply, err error) bool {
 	if c.access != nil && c.vm.Access != c.access.Snapshot() {
 		changed = true
 		c.vm.Access = c.access.Snapshot()
+	}
+	if r != nil && r.renameJob {
+		// Retain a receipt even when the window was hidden mid-operation.
+		c.renameBusy = false
+		if r.next != nil && (r.receipt != nil || r.next.rename.Undo() || r.next.rename.Moved() > 0) {
+			c.lastRename = r.receipt
+			c.vm.CanUndoRename = r.receipt != nil
+		}
+		if r.next != nil && r.next.rename.Moved() > 0 && !c.panelHidden && c.vm.Surface == model.SurfaceSearch {
+			c.recomputeQueryLocked()
+		}
+		changed = true
 	}
 	if r == nil || r.seq != c.extSeq || c.vm.ExtensionSheet == nil || c.vm.Modal != ModalExtensions {
 		return changed
@@ -168,7 +195,7 @@ func (c *Core) finishExtensionLocked(r *extensionReply, err error) bool {
 		if s.Page != "approve" {
 			s.Note = ""
 		}
-		if changed && s.Plugin.Manifest.ID != "" {
+		if revised && s.Plugin.Manifest.ID != "" {
 			if i, ok := fresh.Find(s.Plugin.Manifest.ID); ok {
 				s = ExtensionSheet{Page: "manage", Plugin: i, Error: s.Error}
 			}
@@ -204,7 +231,17 @@ func (c *Core) extensionActionLocked(a ExtensionAction) error {
 		return nil
 	}
 	if a.Op == "cancel" {
+		if s != nil && s.Page == "rename_preview" && c.renameBusy && c.extCancel != nil {
+			c.extCancel()
+			return nil
+		}
 		c.cancelExtensionLocked()
+		if s != nil && (s.Page == "invoke" || s.Page == "result" || s.Page == "query" || s.Page == "edit") {
+			copy := *s
+			copy.Note = "ext.cancelled"
+			copy.Error = ""
+			c.vm.ExtensionSheet = &copy
+		}
 		return nil
 	}
 	if a.Op == "query" {
@@ -297,6 +334,10 @@ func (c *Core) extensionActionLocked(a ExtensionAction) error {
 	}
 	i := s.Plugin
 	switch a.Op {
+	case "undo_rename":
+		return c.reviewUndoLocked(s)
+	case "apply_rename":
+		return c.applyRenameLocked(s)
 	case "create_project":
 		if s.Page != "guide" {
 			return command.ErrDenied
@@ -437,7 +478,7 @@ func (c *Core) extensionActionLocked(a ExtensionAction) error {
 		}
 		next := &ExtensionSheet{Page: a.Op, Plugin: i, parent: s}
 		if a.Op == "approve" {
-			if !slices.Contains(i.Manifest.PermissionNames(), a.Change.Capability) {
+			if a.Change.Capability == "fs.rename" || !slices.Contains(i.Manifest.PermissionNames(), a.Change.Capability) {
 				return command.ErrDenied
 			}
 			next.Note = a.Change.Capability
@@ -572,13 +613,25 @@ func (c *Core) startPluginLocked(s *ExtensionSheet, a ExtensionAction) {
 		inv.ActionID = a.ActionID
 	}
 	c.extensionJobLocked(func(ctx context.Context) (*ExtensionSheet, error) {
-		revision := s.targetRevision
-		if s.target != nil {
-			var err error
-			inv.Selected, revision, err = selectedItem(*s.target, revision)
+		revisions := make([]string, len(s.targets))
+		identities := make([]platform.FileIdentity, len(s.targets))
+		for n, it := range s.targets {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			var revision string
+			if n < len(s.targetVersions) {
+				revision = s.targetVersions[n]
+			}
+			value, next, err := selectedReference(it, revision, &identities[n])
 			if err != nil {
 				return nil, err
 			}
+			if n == 0 {
+				inv.Selected = value
+			}
+			inv.Selection = append(inv.Selection, value)
+			revisions[n] = next
 		}
 		out, e := c.runPlugin(ctx, inv)
 		if e != nil {
@@ -602,7 +655,10 @@ func (c *Core) startPluginLocked(s *ExtensionSheet, a ExtensionAction) {
 		if depth >= 12 {
 			return nil, command.ErrLimit
 		}
-		return &ExtensionSheet{Page: "result", Plugin: s.Plugin, Descriptor: s.Descriptor, Result: out, parent: parent, target: s.target, targetRevision: revision}, nil
+		if out.Type == "rename" {
+			return c.planRenames(ctx, s, identities, revisions, out.Names, parent)
+		}
+		return &ExtensionSheet{Page: "result", Plugin: s.Plugin, Descriptor: s.Descriptor, Result: out, parent: parent, targets: s.targets, targetVersions: revisions}, nil
 	})
 }
 func (c *Core) externalPlugin(ctx context.Context, d command.Descriptor, r command.Request) (command.Outcome, error) {
@@ -618,7 +674,7 @@ func (c *Core) externalPlugin(ctx context.Context, d command.Descriptor, r comma
 	if e != nil {
 		return command.Outcome{}, e
 	}
-	if out.Type == "form" || out.Type == "actions" {
+	if out.Type == "form" || out.Type == "buttons" || out.Type == "actions" {
 		return command.Outcome{Type: "requires_interaction"}, nil
 	}
 	out.Session = ""

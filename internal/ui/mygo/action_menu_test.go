@@ -1,7 +1,13 @@
 package mygoui
 
 import (
+	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/qiyuanhuakai/deziromenu/internal/command"
+	"github.com/qiyuanhuakai/deziromenu/internal/extension"
+	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/qiyuanhuakai/deziromenu/internal/appcore"
@@ -89,4 +95,39 @@ func TestHiddenPanelReleasesTransientContent(t *testing.T) {
 		t.Fatal(e)
 	}
 	waitForCond(t, tt, "resume", func() bool { return l.vm.Peek().RawQuery == "> core.version" })
+}
+
+func TestMultiSelectionMenuParity(t *testing.T) {
+	core := newTestCore(t)
+	l := NewLauncherUI(core, HostHooks{})
+	t.Cleanup(l.Close)
+	m := extension.Manifest{ID: "test.rename", Name: "Test", ResultActions: []extension.Command{
+		{ID: "single", Title: "legacy", Kind: command.Action, Kinds: []string{"file"}},
+		{ID: "both", Title: "plural", Kind: command.Action, Kinds: []string{"file"}, Selection: "multiple", Extensions: []string{".txt"}},
+	}}
+	cat := &extension.Catalog{Items: []extension.Installed{{Version: extension.Version{Manifest: m}, Revision: "1", Enabled: true}}}
+	v := core.Snapshot()
+	v.Extensions = cat
+	v.FlatResults = nil
+	for _, id := range []string{"a", "b"} {
+		file := filepath.Join(t.TempDir(), id+".TXT")
+		v.FlatResults = append(v.FlatResults, model.SearchItem{Kind: model.ItemKindFile, NativePath: file, ResultID: id, DisplayName: id, TargetRef: model.TargetRef{Kind: model.ItemKindFile, FileRef: &model.FileRef{CurrentNativePath: file}}})
+	}
+	v.SelectedFiles = []string{"b", "a"}
+	l.vm.Set(&v)
+	l.actionTarget = "a"
+	loc := i18n.Localizer{Locale: model.LangEn}
+	click := l.buildItemContextActions(loc, v.FlatResults[0], false)
+	_, key := l.actionsForTarget(&v, loc)
+	if len(click) != len(key) || len(click) != 4 {
+		t.Fatalf("menus %v %v", click, key)
+	}
+	for i, a := range click {
+		if strings.Contains(a.Label, "legacy") || a.Label != key[i].Label || a.Run == nil {
+			t.Fatalf("bad choice %d %s", i, a.Label)
+		}
+	}
+	if s := key[len(key)-1].Label; !strings.Contains(s, "plural") || !strings.Contains(s, "2") {
+		t.Fatal(s)
+	}
 }

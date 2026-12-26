@@ -147,6 +147,31 @@ func (m *Manager) begin(ctx context.Context, id, revision, caller string) (*Leas
 	if caller != command.UI && caller != command.CLI && caller != command.MCP {
 		return nil, command.ErrDenied
 	}
+	return m.acquire(ctx, id, revision, caller, true)
+}
+
+// ConfirmSelection revalidates the approved command without executing plugin
+// code a second time or consuming unrelated single-use permissions. A change
+// of version, disabling, or revocation cancels the remaining host operation.
+func (m *Manager) ConfirmSelection(ctx context.Context, d command.Descriptor, capability string, run func(context.Context)) error {
+	i, cmd, ok := m.Snapshot().Lookup(d.ID)
+	if !ok || i.Revision != d.Revision || !i.Descriptor(cmd).Visible(command.UI) || !slices.ContainsFunc(i.Manifest.ResultActions, func(c Command) bool { return c.ID == cmd.ID }) ||
+		!slices.ContainsFunc(i.Manifest.Permissions, func(p Permission) bool { return p.Capability == capability && p.Scope == "selection" }) {
+		return command.ErrStale
+	}
+	l, err := m.acquire(ctx, i.Manifest.ID, i.Revision, command.UI, false)
+	if err != nil {
+		return err
+	}
+	defer l.close()
+	if err = l.verify(ctx); err != nil {
+		return err
+	}
+	run(l.ctx)
+	return nil
+}
+
+func (m *Manager) acquire(ctx context.Context, id, revision, caller string, grants bool) (*Lease, error) {
 	// Consume matching one-shot grants in one critical section with
 	// catalog changes. Concurrent callers cannot spend the same grant and
 	// granting another capability cannot revive or erase unrelated grants.
@@ -168,7 +193,7 @@ func (m *Manager) begin(ctx context.Context, id, revision, caller string) (*Leas
 	l := &Lease{m: m, inst: i, ctx: run, caller: caller, grants: map[string]Grant{}}
 	used := false
 	for _, g := range i.Grants {
-		if g.Caller == caller {
+		if grants && g.Caller == caller {
 			l.grants[g.Capability] = g
 			used = used || g.Duration == Once
 		}

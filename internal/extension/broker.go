@@ -22,9 +22,10 @@ type Invocation struct {
 	command.Request
 	Language string
 	// Page is the last validated host-owned page, never taken from an IPC request.
-	Page     *command.Outcome
-	Selected map[string]any
-	Preview  bool
+	Page      *command.Outcome
+	Selected  map[string]any
+	Selection []any
+	Preview   bool
 }
 
 func Choice(o *command.Outcome, r command.Request) (command.Choice, error) {
@@ -61,6 +62,12 @@ func (m *Manager) Run(ctx context.Context, inv Invocation, host Host) (command.O
 		return slices.ContainsFunc(group, func(v Command) bool { return v.ID == c.ID })
 	}
 	if inv.Preview && inv.Selected == nil || has(i.Manifest.Previewers) != inv.Preview || has(i.Manifest.ResultActions) && inv.Selected == nil || inv.Selected != nil && inv.Caller != command.UI {
+		return zero, command.ErrDenied
+	}
+	if len(inv.Selection) > 0 && (inv.Selected == nil || !has(i.Manifest.ResultActions) || !c.AcceptsCount(len(inv.Selection))) {
+		return zero, command.ErrDenied
+	}
+	if has(i.Manifest.ResultActions) && len(inv.Selection) == 0 && !c.AcceptsCount(1) {
 		return zero, command.ErrDenied
 	}
 	method := "execute"
@@ -148,6 +155,11 @@ func (m *Manager) Run(ctx context.Context, inv Invocation, host Host) (command.O
 	job.Context = map[string]any{"platform": runtime.GOOS, "language": inv.Language, "caller": inv.Caller, "session": inv.Session, "command_id": c.ID, "operation": method, "item_id": inv.ItemID, "action_id": inv.ActionID}
 	if inv.Selected != nil {
 		job.Context["selected"] = inv.Selected
+		if len(inv.Selection) > 0 {
+			job.Context["selection"] = inv.Selection
+		} else {
+			job.Context["selection"] = []any{inv.Selected}
+		}
 	}
 	scopes := map[string]any{}
 	for k, g := range l.grants {
@@ -170,11 +182,15 @@ func (m *Manager) Run(ctx context.Context, inv Invocation, host Host) (command.O
 		o.Actions = []command.Choice{{ID: "submit", Title: "Submit", Kind: "submit"}}
 	}
 	switch o.Type {
-	case "detail", "text", "form", "actions", "list", "notification", "executed":
+	case "rename":
+		if !writable || inv.Caller != command.UI || !has(i.Manifest.ResultActions) || len(o.Names) != len(inv.Selection) || !slices.Contains(i.Manifest.PermissionNames(), "fs.rename") {
+			return zero, command.ErrDenied
+		}
+	case "detail", "text", "form", "buttons", "grid", "table", "actions", "list", "notification", "executed":
 	default:
 		return zero, command.ErrInvalid
 	}
-	if o.Type != "form" && len(o.Fields) != 0 || o.Type != "list" && len(o.Items) != 0 {
+	if o.Type != "form" && len(o.Fields) != 0 || o.Type != "grid" && o.Type != "table" && o.Type != "list" && len(o.Items) != 0 {
 		return zero, command.ErrInvalid
 	}
 	if !writable && o.Type == "notification" || inv.Preview && (o.Type != "detail" && o.Type != "text" || len(o.Actions) > 0 || len(o.Items) > 0 || len(o.Fields) > 0) {

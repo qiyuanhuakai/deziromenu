@@ -13,6 +13,7 @@ import (
 func (c *Core) scheduleQueryLocked(s *ExtensionSheet, args map[string]any) {
 	next := *s
 	next.Error = ""
+	next.Note = ""
 	next.Result = command.Outcome{}
 	next.Args = args
 	c.showExtensionLocked(&next)
@@ -34,7 +35,7 @@ func (c *Core) scheduleQueryLocked(s *ExtensionSheet, args map[string]any) {
 		if err != nil {
 			return nil, err
 		}
-		if out.Type != "list" && out.Type != "detail" && out.Type != "text" && out.Type != "actions" {
+		if out.Type != "grid" && out.Type != "table" && out.Type != "buttons" && out.Type != "list" && out.Type != "detail" && out.Type != "text" && out.Type != "actions" {
 			return nil, command.ErrInvalid
 		}
 		reply := next

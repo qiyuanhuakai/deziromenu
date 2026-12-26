@@ -15,6 +15,11 @@ import (
 )
 
 type extensionDraft struct {
+	parent                          *extensionDraft
+	scrolls                         map[string]*ui.ScrollState
+	focus                           string
+	ranges                          map[string][2]int
+	inputs                          map[string]fieldEditor
 	access                          *accessDraft
 	rows                            []command.Row
 	id                              string
@@ -116,7 +121,7 @@ func (v extView) tabs(keys ...string) {
 }
 
 func (v extView) scroll(key string, height float32, children func()) {
-	ui.ScrollView().Key(key).Style(style.Height(height), style.Width(style.Percent(100))).Children(func() {
+	ui.ScrollView().TrackScroll(v.draft.scroll(key)).Key(key).Style(style.Height(height), style.Width(style.Percent(100))).Children(func() {
 		ui.Column().Style(style.Width(style.Percent(100)), style.Gap(8), style.Padding(1, 6, 5, 1)).Children(children)
 	})
 }
@@ -168,11 +173,13 @@ func (l *LauncherUI) extensionDialog(c *ui.Context, uk desktopKit, loc i18n.Loca
 		return
 	}
 	if l.extensionDraft == nil || l.extensionDraft.id != s.ID {
-		l.extensionDraft = newExtensionDraft(s)
+		l.extensionDraft = l.extensionDraft.navigate(s)
 	}
 	v := extView{palette: c.Theme(), l: l, c: c, uk: uk, loc: loc, s: s, draft: l.extensionDraft, busy: vm.ExtensionBusy}
 	title := loc.T("ext.title")
 	switch s.Page {
+	case "rename_preview", "rename_report":
+		title = v.renameTitle()
 	case "builtins":
 		title = loc.T("builtin.title")
 	case "guide":
@@ -199,13 +206,21 @@ func (l *LauncherUI) extensionDialog(c *ui.Context, uk desktopKit, loc i18n.Loca
 	case "invoke":
 		title = loc.T("ext.run")
 	}
-	opt := panelOptions{key: "ext-" + s.ID, title: title, closeLabel: loc.T("nav.close"), backLabel: loc.T("nav.back"),
+	opt := panelOptions{scroll: v.draft.scroll("panel"), key: "ext-" + s.ID, title: title, closeLabel: loc.T("nav.close"), backLabel: loc.T("nav.back"),
 		close: func() { l.core.Dispatch(appcore.Action{Type: appcore.ActionCloseModal}) }}
+	if s.Page == "rename_preview" || s.Page == "rename_report" {
+		opt.width = 740
+		opt.footer = v.renameFooter(vm.CanUndoRename)
+	}
 	if s.CanGoBack() {
 		opt.back = func() { v.op("back") }
 	}
 	if s.Page == "query" && vm.Extensions != nil && !vm.Extensions.ReadOnly && len(s.Descriptor.Args) == 1 {
 		v.queryPanel(open, opt)
+		return
+	}
+	if stableExtensionPage(s) && vm.Extensions != nil && !vm.Extensions.ReadOnly {
+		v.formPanel(open, opt)
 		return
 	}
 	l.dialog(c, open, opt, func(backdrop ui.Element) {
@@ -233,14 +248,7 @@ func (l *LauncherUI) extensionDialog(c *ui.Context, uk desktopKit, loc i18n.Loca
 			})
 		}
 		if s.Error != "" {
-			text := s.Error
-			if text == "TOOL_UNAVAILABLE" {
-				text = v.t("ext.toolMissing")
-			}
-			if text == command.ErrDenied.Error() {
-				text += " · " + v.t("ext.permissions")
-			}
-			ui.Text(text).Style(style.Width(style.Percent(100)), style.TextColor(v.palette.Danger))
+			v.showError(s.Error)
 		}
 		ui.Dynamic(func() {
 			if warning := v.draft.warning.Get(); warning != "" {
@@ -251,6 +259,8 @@ func (l *LauncherUI) extensionDialog(c *ui.Context, uk desktopKit, loc i18n.Loca
 			v.note(v.t(s.Note))
 		}
 		switch s.Page {
+		case "rename_preview", "rename_report":
+			v.renamePage()
 		case "builtins":
 			v.builtins(vm.Extensions)
 		case "guide":
@@ -258,6 +268,9 @@ func (l *LauncherUI) extensionDialog(c *ui.Context, uk desktopKit, loc i18n.Loca
 		case "project":
 			v.project()
 		case "list":
+			if vm.CanUndoRename {
+				v.button("review-undo", v.t("rename.undo"), func() { v.op("undo_rename") })
+			}
 			v.list(vm.Extensions)
 		case "access":
 			v.access(vm)
@@ -421,7 +434,7 @@ func (v extView) permissions() {
 			ui.Column().Key(p.Capability).Style(style.Gap(3), style.Width(style.Percent(100))).Children(func() {
 				ui.Row().Style(style.Align(style.Center), style.Width(style.Percent(100))).Children(func() {
 					ui.Text(p.Capability).Style(style.Grow(1), style.FontWeight(style.Weight(600)))
-					if i.Enabled && p.Capability != "storage.private" && p.Capability != "ui.render" {
+					if i.Enabled && p.Scope != "selection" && p.Capability != "storage.private" && p.Capability != "ui.render" {
 						v.button("grant", v.t("ext.approve"), func() {
 							v.send(appcore.ExtensionAction{Op: "approve", Change: extension.Change{Capability: p.Capability}})
 						})
@@ -436,6 +449,9 @@ func (v extView) permissions() {
 				}
 				if p.Capability == "storage.private" || p.Capability == "ui.render" {
 					grants = []string{v.t("ext.private")}
+				}
+				if p.Scope == "selection" {
+					grants = []string{v.t("ext.eachTime")}
 				}
 				if len(grants) == 0 {
 					grants = []string{v.t("ext.none")}

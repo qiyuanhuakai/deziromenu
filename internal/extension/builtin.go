@@ -14,7 +14,7 @@ import (
 
 const builtinPrefix = "builtin:"
 
-var builtinNames = []string{"calculator", "text-preview"}
+var builtinNames = []string{"calculator", "text-preview", "batch-rename"}
 
 type Builtin struct {
 	Key, ID, Name, Digest string

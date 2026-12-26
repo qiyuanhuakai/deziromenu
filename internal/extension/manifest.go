@@ -71,6 +71,7 @@ type Command struct {
 	Handler    string        `toml:"handler,omitempty" json:"handler,omitempty"`
 	Renderer   string        `toml:"renderer,omitempty" json:"renderer,omitempty"`
 	Args       []command.Arg `toml:"args" json:"args,omitempty"`
+	Selection  string        `toml:"selection,omitempty" json:"selection,omitempty"`
 	Extensions []string      `toml:"extensions" json:"extensions,omitempty"`
 	Kinds      []string      `toml:"kinds" json:"kinds,omitempty"`
 	Expose     []string      `toml:"expose" json:"expose,omitempty"`
@@ -139,6 +140,9 @@ func (m Manifest) Validate() error {
 	}
 	seen := map[string]bool{}
 	for _, v := range all {
+		if v.Selection != "" && (!slices.Contains([]string{"single", "multiple", "any"}, v.Selection) || !slices.ContainsFunc(m.ResultActions, func(a Command) bool { return a.ID == v.ID })) {
+			return ErrManifest
+		}
 		// A native preview is a declarative shortcut to the host viewer.
 		// It cannot run Lua or request data back from the viewer.
 		if v.Renderer != "" {
@@ -211,6 +215,10 @@ func (m Manifest) Validate() error {
 			if p.Scope != "selected_directory" && p.Scope != "selected_file" {
 				return ErrManifest
 			}
+		case "fs.rename":
+			if p.Scope != "selection" || len(m.ResultActions) == 0 {
+				return ErrManifest
+			}
 		case "process.run":
 			if p.Scope != "configured_tool" {
 				return ErrManifest
@@ -220,4 +228,19 @@ func (m Manifest) Validate() error {
 		}
 	}
 	return nil
+}
+
+// AcceptsCount keeps existing SDK v1 actions single-target by default.
+func (c Command) AcceptsCount(n int) bool {
+	if n < 1 || n > 200 {
+		return false
+	}
+	switch c.Selection {
+	case "any":
+		return true
+	case "multiple":
+		return n > 1
+	default:
+		return n == 1
+	}
 }

@@ -1,0 +1,21 @@
+id = "example.batch-rename"
+name = "Batch rename"
+version = "1.0.0"
+api_version = 1
+runtime = "moelua"
+entry = "main.lua"
+license = "MIT"
+
+[[result_actions]]
+id = "rename"
+title = "Batch rename"
+handler = "rename"
+kind = "action"
+kinds = ["file", "content_hit"]
+selection = "any"
+expose = ["ui"]
+
+[[permissions]]
+capability = "fs.rename"
+scope = "selection"
+reason = "仅为选中的文件提出新名称。应用在你确认后核对并执行，绝不覆盖现有文件。"

@@ -194,7 +194,7 @@ func (c *Core) openPreviewLocked(a Action) error {
 	}
 	var provider PreviewProvider
 	if a.Extension.ID != "" {
-		i, cmd, e := c.itemExtensionLocked(a.Extension, item, true)
+		i, cmd, e := c.itemExtensionLocked(a.Extension, []model.SearchItem{item}, true)
 		if e != nil {
 			return e
 		}

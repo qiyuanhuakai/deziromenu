@@ -218,6 +218,10 @@ func validCatalog(c *Catalog, disk bool) bool {
 	return c.validShortcuts()
 }
 func validGrant(man Manifest, g Grant) bool {
+	// Changes to selected files are reviewed and approved per operation.
+	if g.Capability == "fs.rename" {
+		return false
+	}
 	// An older, inert process grant must never acquire executable
 	// authority as a side effect of upgrading the app.
 	if g.Capability == "process.run" && g.ToolDigest != "" && (g.Caller != command.UI || len(g.ToolDigest) != 64) {

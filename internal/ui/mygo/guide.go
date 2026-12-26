@@ -22,6 +22,9 @@ func (v extView) builtins(catalog *extension.Catalog) {
 		v.section(func() {
 			ui.Row().Key("builtin-"+sample.Key).Style(style.Width(style.Percent(100)), style.Gap(12), style.Align(style.Center)).Children(func() {
 				glyph := map[string]*ui.SVG{"calculator": svgCalculator, "text-preview": svgFile}[sample.Key]
+				if glyph == nil {
+					glyph = svgCommand
+				}
 				ui.Icon(glyph).Style(style.Width(20), style.Height(20), style.TextColor(v.palette.Accent), style.Shrink(0))
 				installed, exists := catalog.Find(sample.ID)
 				same := exists && installed.Digest == sample.Digest

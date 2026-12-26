@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/qiyuanhuakai/deziromenu/internal/capfs"
 	"github.com/qiyuanhuakai/deziromenu/internal/desktop"
 	"github.com/qiyuanhuakai/deziromenu/internal/extension"
 	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
@@ -192,6 +193,8 @@ type Core struct {
 	access          *mcppolicy.Store
 	extCancel       context.CancelFunc
 	extSeq          uint64
+	lastRename      *capfs.RenamePlan
+	renameBusy      bool
 	workers         *worker.Supervisor
 	preview         previewState
 	probes          chan struct{}

@@ -42,6 +42,9 @@ type Arg struct {
 	Required  bool     `json:"required,omitempty" toml:"required"`
 	Sensitive bool     `json:"sensitive,omitempty" toml:"sensitive"`
 	Default   any      `json:"default,omitempty" toml:"default"`
+	Multiline bool     `json:"multiline,omitempty" toml:"multiline,omitempty"`
+	When      string   `json:"when,omitempty" toml:"when,omitempty"`
+	ShowFor   []string `json:"show_for,omitempty" toml:"show_for,omitempty"`
 	Options   []string `json:"options,omitempty" toml:"options"`
 }
 type Descriptor struct {
@@ -72,6 +75,7 @@ type Request struct {
 	Session   string         `json:"session,omitempty"`
 }
 type Choice struct {
+	Group  string `json:"group,omitempty"`
 	ID     string `json:"id"`
 	Title  string `json:"title"`
 	Kind   string `json:"kind,omitempty"`
@@ -79,6 +83,7 @@ type Choice struct {
 	Target string `json:"target,omitempty"`
 }
 type Row struct {
+	Cells    []string `json:"cells,omitempty"`
 	ID       string   `json:"id"`
 	Title    string   `json:"title"`
 	Subtitle string   `json:"subtitle,omitempty"`
@@ -87,14 +92,17 @@ type Row struct {
 	Actions  []Choice `json:"actions,omitempty"`
 }
 type Outcome struct {
-	Type      string   `json:"type"`
-	Title     string   `json:"title,omitempty"`
-	Text      string   `json:"text,omitempty"`
-	Items     []Row    `json:"items,omitempty"`
-	Fields    []Arg    `json:"fields,omitempty"`
-	Actions   []Choice `json:"actions,omitempty"`
-	Truncated bool     `json:"truncated,omitempty"`
-	Session   string   `json:"session,omitempty"`
+	Columns     []string `json:"columns,omitempty"`
+	GridColumns int      `json:"grid_columns,omitempty"`
+	Type        string   `json:"type"`
+	Title       string   `json:"title,omitempty"`
+	Text        string   `json:"text,omitempty"`
+	Names       []string `json:"names,omitempty"`
+	Items       []Row    `json:"items,omitempty"`
+	Fields      []Arg    `json:"fields,omitempty"`
+	Actions     []Choice `json:"actions,omitempty"`
+	Truncated   bool     `json:"truncated,omitempty"`
+	Session     string   `json:"session,omitempty"`
 }
 type Executor func(context.Context, Descriptor, Request) (Outcome, error)
 
@@ -126,7 +134,27 @@ func ValidateSchema(fields []Arg) error {
 		return ErrLimit
 	}
 	seen := map[string]bool{}
+	controls := map[string][]string{}
 	for _, a := range fields {
+		if a.Multiline && (a.Sensitive || a.Type != "text" && a.Type != "string") {
+			return ErrInvalid
+		}
+		if (a.When == "") != (len(a.ShowFor) == 0) || len(a.ShowFor) > 64 {
+			return ErrInvalid
+		}
+		for _, v := range a.ShowFor {
+			if !slices.Contains(controls[a.When], v) {
+				return ErrInvalid
+			}
+		}
+		if !a.Sensitive && a.When == "" {
+			switch a.Type {
+			case "boolean":
+				controls[a.Name] = []string{"true", "false"}
+			case "select", "choice":
+				controls[a.Name] = a.Options
+			}
+		}
 		if !ident.MatchString(a.Name) || seen[a.Name] || !ValidLabel(a.Title, 256) || len(a.Options) > 64 {
 			return ErrInvalid
 		}
@@ -170,6 +198,18 @@ func (a Arg) Valid(v any) bool {
 	return ok && ValidText(s, 16384) && (!a.Required || s != "") && ((a.Type != "choice" && a.Type != "select") || slices.Contains(a.Options, s))
 }
 
+// VisibleWhen only depends on an earlier, unconditional choice or checkbox.
+// Hidden fields retain their draft in the UI but are never sent to a plugin.
+func (a Arg) VisibleWhen(controller any) bool {
+	if a.When == "" {
+		return true
+	}
+	if controller == nil {
+		return false
+	}
+	return slices.Contains(a.ShowFor, fmt.Sprint(controller))
+}
+
 func ValidateArgs(fields []Arg, in map[string]any) (map[string]any, error) {
 	args := map[string]any{}
 	supplied := 0
@@ -179,6 +219,18 @@ func ValidateArgs(fields []Arg, in map[string]any) (map[string]any, error) {
 			supplied++
 		} else {
 			v = a.Default
+		}
+		if !a.VisibleWhen(args[a.When]) {
+			continue
+		}
+		if v == nil && !ok && a.Type == "boolean" && !a.Required {
+			// Avoid changing omitted values for existing SDK v1 scripts.
+			for _, dep := range fields {
+				if dep.When == a.Name {
+					v = false
+					break
+				}
+			}
 		}
 		if v == nil || a.Required && v == "" {
 			if a.Required {
@@ -200,10 +252,40 @@ func ValidateArgs(fields []Arg, in map[string]any) (map[string]any, error) {
 }
 
 func (o Outcome) Validate() error {
+	if o.Type == "rename" {
+		if len(o.Names) == 0 || len(o.Names) > 200 || len(o.Actions)+len(o.Fields)+len(o.Items) != 0 || o.Title != "" || o.Text != "" || o.Truncated {
+			return ErrInvalid
+		}
+		for _, n := range o.Names {
+			if !ValidText(n, 4096) {
+				return ErrInvalid
+			}
+		}
+	} else if len(o.Names) > 0 {
+		return ErrInvalid
+	}
 	switch o.Type {
-	case "text", "detail", "notification", "list", "form", "actions", "executed", "accepted", "requires_interaction", "requires_confirmation":
+	case "grid", "table", "buttons", "rename", "text", "detail", "notification", "list", "form", "actions", "executed", "accepted", "requires_interaction", "requires_confirmation":
 	default:
 		return ErrUnsupported
+	}
+	if o.Type == "table" {
+		if len(o.Columns) == 0 || len(o.Columns) > 8 {
+			return ErrInvalid
+		}
+		for _, name := range o.Columns {
+			if name == "" || !ValidLabel(name, 128) {
+				return ErrInvalid
+			}
+		}
+	} else if len(o.Columns) > 0 {
+		return ErrInvalid
+	}
+	if o.GridColumns < 0 || o.GridColumns > 6 || o.GridColumns > 0 && o.Type != "grid" {
+		return ErrInvalid
+	}
+	if o.Type == "buttons" && len(o.Actions) == 0 {
+		return ErrInvalid
 	}
 	if len(o.Items) > 50 || len(o.Actions) > 20 || !ValidLabel(o.Title, 512) || !ValidText(o.Text, 64<<10) {
 		return ErrLimit
@@ -217,7 +299,7 @@ func (o Outcome) Validate() error {
 		}
 		seen := map[string]bool{}
 		for _, a := range choices {
-			if !ident.MatchString(a.ID) || seen[a.ID] || a.Title == "" || !ValidLabel(a.Title, 256) || !ValidText(a.Text, 64<<10) || !ValidLabel(a.Target, 4096) {
+			if !ValidLabel(a.Group, 128) || !ident.MatchString(a.ID) || seen[a.ID] || a.Title == "" || !ValidLabel(a.Title, 256) || !ValidText(a.Text, 64<<10) || !ValidLabel(a.Target, 4096) {
 				return ErrInvalid
 			}
 			switch a.Kind {
@@ -231,7 +313,15 @@ func (o Outcome) Validate() error {
 	}
 	seen := map[string]bool{}
 	for _, r := range o.Items {
-		if r.ID == "" || seen[r.ID] || !ValidLabel(r.ID, 128) || r.Title == "" || !ValidLabel(r.Title, 512) || !ValidLabel(r.Subtitle, 1024) || !ValidLabel(r.Group, 128) || !ValidLabel(r.Icon, 128) {
+		if len(r.Cells) != len(o.Columns) {
+			return ErrInvalid
+		}
+		for _, cell := range r.Cells {
+			if !ValidText(cell, 2048) {
+				return ErrInvalid
+			}
+		}
+		if r.ID == "" || seen[r.ID] || !ValidLabel(r.ID, 128) || r.Title == "" && o.Type != "table" || !ValidLabel(r.Title, 512) || !ValidLabel(r.Subtitle, 1024) || !ValidLabel(r.Group, 128) || !ValidLabel(r.Icon, 128) {
 			return ErrInvalid
 		}
 		seen[r.ID] = true

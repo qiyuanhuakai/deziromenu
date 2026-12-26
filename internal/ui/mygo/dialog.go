@@ -50,6 +50,7 @@ type panelOptions struct {
 	width                             float32
 	back, close                       func()
 	footer                            func()
+	scroll                            *ui.ScrollState
 }
 
 func (l *LauncherUI) dialog(c *ui.Context, open *ui.Signal[bool], opt panelOptions, body func(backdrop ui.Element)) {
@@ -81,7 +82,7 @@ func (l *LauncherUI) dialog(c *ui.Context, open *ui.Signal[bool], opt panelOptio
 				}
 				return max(90, c.Size().Get().Height-chrome)
 			}
-			ui.ScrollView().Key("dialog-scroll-"+opt.key).Style(style.Width(style.Percent(100)), style.MaxHeight(maxBody), style.MinHeight(0)).Children(func() {
+			ui.ScrollView().TrackScroll(opt.scroll).Key("dialog-scroll-"+opt.key).Style(style.Width(style.Percent(100)), style.MaxHeight(maxBody), style.MinHeight(0)).Children(func() {
 				ui.Column().Style(style.Width(style.Percent(100)), style.Gap(10), style.Padding(2, 7, 3, 2)).Children(func() { body(backdrop) })
 			})
 			if opt.footer != nil {

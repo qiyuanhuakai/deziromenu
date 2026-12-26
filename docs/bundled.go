@@ -8,6 +8,7 @@ import (
 
 // The SDK and the built-in catalog have a single source of truth.
 //
+//go:embed plugin-sdk/examples/batch-rename
 //go:embed plugin-sdk/examples/text-preview plugin-sdk/examples/calculator
 var examples embed.FS
 

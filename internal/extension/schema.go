@@ -23,6 +23,7 @@ func Schema() map[string]any {
 	defs := obj{}
 	defs["argument"] = record(obj{
 		"name": ident, "type": one("text", "string", "number", "boolean", "file", "directory", "choice", "select"), "title": text,
+		"multiline": obj{"type": "boolean"}, "when": ident, "show_for": array(text, 64, true),
 		"required": obj{"type": "boolean"}, "sensitive": obj{"type": "boolean"},
 		"options": array(text, 64, false), "default": obj{"type": []string{"string", "boolean", "number"}},
 	}, "name", "type")
@@ -33,8 +34,8 @@ func Schema() map[string]any {
 		"sort":  one("", "relevance", "name_asc", "name_desc", "size_asc", "size_desc", "modified_asc", "modified_desc"),
 	}, "id", "title")
 	defs["permission"] = record(obj{
-		"capability": one("ui.render", "storage.private", "clipboard.read", "clipboard.write", "open.app", "open.url", "open.file", "search.apps", "search.files", "search.content", "fs.read", "process.run", "mcp.expose"),
-		"scope":      one("", "invocation", "selected_file", "selected_directory", "configured_tool"),
+		"capability": one("ui.render", "storage.private", "clipboard.read", "clipboard.write", "open.app", "open.url", "open.file", "search.apps", "search.files", "search.content", "fs.read", "fs.rename", "process.run", "mcp.expose"),
+		"scope":      one("", "invocation", "selected_file", "selected_directory", "selection", "configured_tool"),
 		"reason":     obj{"type": "string", "minLength": 1, "maxLength": 512},
 	}, "capability", "reason")
 	for _, name := range []string{"commands", "providers", "previewers", "result_actions"} {
@@ -64,6 +65,10 @@ func Schema() map[string]any {
 			"extensions": array(obj{"type": "string", "pattern": fileExt.String()}, 32, name == "previewers"),
 			"expose":     array(one("ui", "cli", "mcp"), 3, false),
 		}, required...)
+		def["properties"].(obj)["selection"] = false
+		if name == "result_actions" {
+			def["properties"].(obj)["selection"] = one("single", "multiple", "any")
+		}
 		if name == "previewers" {
 			def["oneOf"] = []obj{
 				{"required": []string{"handler", "extensions"}, "not": obj{"required": []string{"renderer"}}},

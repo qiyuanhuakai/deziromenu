@@ -20,7 +20,24 @@ func (l *LauncherUI) actionsForTarget(vm *appcore.ViewModel, loc i18n.Localizer)
 	if vm != nil {
 		for _, item := range vm.FlatResults {
 			if item.ResultID == l.actionTarget {
-				return item, l.buildItemContextActions(loc, item, l.isAppPinned(item.AppID))
+				raw := l.buildItemContextActions(loc, item, l.isAppPinned(item.AppID))
+				// Keyboard navigation indexes only visible, runnable commands.
+				var actions []controls.ContextAction
+				for _, a := range raw {
+					if a.Disabled {
+						continue
+					}
+					if a.Run != nil {
+						actions = append(actions, a)
+					}
+					for _, child := range a.Children {
+						if child.Run != nil && !child.Disabled {
+							child.Label = a.Label + "  ·  " + child.Label
+							actions = append(actions, child)
+						}
+					}
+				}
+				return item, actions
 			}
 		}
 	}
@@ -94,17 +111,22 @@ func (l *LauncherUI) renderActions(c *ui.Context, uk desktopKit, loc i18n.Locali
 					}
 				}
 			}
-			ui.Dynamic(func() {
-				for idx, act := range actions {
-					if act.Run == nil {
-						continue
-					}
-					textButton(c, act.Label, false, idx == l.actionIndex.Get(), false).Style(style.Width(style.Percent(100))).OnClick(func() {
+			for idx, act := range actions {
+				ui.Dynamic(func() {
+					active := idx == l.actionIndex.Get()
+					btn := textButton(c, act.Label, false, active, false).Style(style.Width(style.Percent(100))).OnClick(func() {
 						open.Set(false)
 						act.Run()
 					})
-				}
-			})
+					if active {
+						l.postUI(func() {
+							if btn.Valid() && open.Peek() && l.actionIndex.Peek() == idx {
+								btn.ScrollIntoView(ui.ScrollIntoViewOptions{})
+							}
+						})
+					}
+				})
+			}
 		})
 	}, nil)
 }

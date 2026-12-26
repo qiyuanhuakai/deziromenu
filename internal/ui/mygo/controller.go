@@ -1001,17 +1001,17 @@ func (l *LauncherUI) Render() {
 				}
 			})
 
-			// Live provider requests must not unmount the editor on each
-			// keystroke. Only the nested results region follows query activity.
-			queryID := ui.NewMemo(func() string {
+			// Keep active editors mounted across worker replies and unrelated
+			// telemetry. Only validation, progress and results follow changes.
+			editorID := ui.NewMemo(func() string {
 				cur := l.vm.Get()
-				if cur != nil && cur.Modal == appcore.ModalExtensions && cur.ExtensionSheet != nil && cur.ExtensionSheet.Page == "query" {
+				if cur != nil && cur.Modal == appcore.ModalExtensions && cur.ExtensionSheet != nil && stableExtensionPage(cur.ExtensionSheet) {
 					return cur.ExtensionSheet.ID
 				}
 				return ""
 			})
 			ui.Dynamic(func() {
-				if queryID.Get() == "" {
+				if editorID.Get() == "" {
 					return
 				}
 				cur := l.vm.Peek()
@@ -1020,7 +1020,7 @@ func (l *LauncherUI) Render() {
 			})
 			ui.Dynamic(func() {
 				cur := l.vm.Get()
-				if cur == nil || queryID.Get() != "" {
+				if cur == nil || editorID.Get() != "" {
 					return
 				}
 				l.overlayMaterial = mat
@@ -2196,7 +2196,7 @@ func (l *LauncherUI) executeSelectedCopy() {
 // buildItemContextActions constructs localized controls.ContextAction entries for a Search result row right-click menu.
 func (l *LauncherUI) buildItemContextActions(loc i18n.Localizer, item model.SearchItem, isPinned bool) []controls.ContextAction {
 	if vm := l.vm.Peek(); vm != nil && slices.Contains(vm.SelectedFiles, item.ResultID) {
-		return l.fileActions(loc, item.ResultID)
+		return l.appendExtensionActions(l.fileActions(loc, item.ResultID), loc, item, -1)
 	}
 	var actions []controls.ContextAction
 	for _, act := range item.AvailableActions {
@@ -2256,14 +2256,26 @@ func (l *LauncherUI) buildItemContextActions(loc i18n.Localizer, item model.Sear
 			}
 		}
 	}
+	return l.appendExtensionActions(actions, loc, item, previewIndex)
+}
+
+func (l *LauncherUI) appendExtensionActions(actions []controls.ContextAction, loc i18n.Localizer, item model.SearchItem, previewIndex int) []controls.ContextAction {
 	if snap := l.vm.Peek(); snap != nil {
-		for _, choice := range appcore.ExtensionItems(snap.Extensions, item) {
+		targets := snap.ExtensionTargets(item)
+		ids := make([]string, len(targets))
+		for n, it := range targets {
+			ids[n] = it.ResultID
+		}
+		for _, choice := range appcore.ExtensionSelection(snap.Extensions, targets) {
 			label := extensionActionLabel(snap.Extensions, choice, loc)
+			if len(targets) > 1 {
+				label += fmt.Sprintf("  ·  %d", len(targets))
+			}
 			if choice.Preview {
 				label = loc.T("shortcut.preview") + "  ·  " + label
 			}
 			action := controls.ContextAction{Label: label, Run: func() {
-				a := appcore.Action{Type: appcore.ActionExtension, ResultID: item.ResultID, Enabled: true, Extension: appcore.ExtensionAction{Op: "context", ID: choice.ID, Revision: choice.Revision, ItemID: item.ResultID}}
+				a := appcore.Action{Type: appcore.ActionExtension, ResultID: item.ResultID, Enabled: true, Extension: appcore.ExtensionAction{Op: "context", ID: choice.ID, Revision: choice.Revision, ItemID: item.ResultID, ItemIDs: ids}}
 				if choice.Preview {
 					a.Type = appcore.ActionPreview
 					a.ItemAction = model.ActionOpen
@@ -2272,8 +2284,10 @@ func (l *LauncherUI) buildItemContextActions(loc i18n.Localizer, item model.Sear
 			}}
 			if choice.Native {
 				action.Label = loc.T("builtin.text-preview")
-				actions[previewIndex] = action
-				continue
+				if previewIndex >= 0 {
+					actions[previewIndex] = action
+					continue
+				}
 			}
 			actions = append(actions, action)
 		}

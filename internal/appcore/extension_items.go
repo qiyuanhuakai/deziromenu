@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/qiyuanhuakai/deziromenu/internal/command"
+	"github.com/qiyuanhuakai/deziromenu/internal/engine/platform"
 	"github.com/qiyuanhuakai/deziromenu/internal/extension"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 	"github.com/qiyuanhuakai/deziromenu/internal/worker"
@@ -20,7 +21,22 @@ type ExtensionItemAction struct {
 }
 
 func ExtensionItems(cat *extension.Catalog, it model.SearchItem) []ExtensionItemAction {
-	if cat == nil || it.Stale || it.Offline || it.Unavailable || it.Kind != model.ItemKindApp && itemPath(it) == "" {
+	return ExtensionSelection(cat, []model.SearchItem{it})
+}
+
+// Keep the menu inexpensive. Paths and IDs are rechecked only after an
+// explicit invocation, never while enumerating available actions.
+func (vm *ViewModel) ExtensionTargets(it model.SearchItem) []model.SearchItem {
+	if it.Kind == model.ItemKindApp || !slices.Contains(vm.SelectedFiles, it.ResultID) {
+		return []model.SearchItem{it}
+	}
+	return vm.TransferItems(it.ResultID)
+}
+
+func ExtensionSelection(cat *extension.Catalog, items []model.SearchItem) []ExtensionItemAction {
+	if cat == nil || len(items) == 0 || len(items) > MaxSelection || slices.ContainsFunc(items, func(it model.SearchItem) bool {
+		return it.Stale || it.Offline || it.Unavailable || it.Kind != model.ItemKindApp && itemPath(it) == ""
+	}) {
 		return nil
 	}
 	var actions []ExtensionItemAction
@@ -34,7 +50,7 @@ func ExtensionItems(cat *extension.Catalog, it model.SearchItem) []ExtensionItem
 				cmds = i.Manifest.Previewers
 			}
 			for _, cmd := range cmds {
-				if !matchesItem(cmd, preview, it) {
+				if !cmd.AcceptsCount(len(items)) || slices.ContainsFunc(items, func(it model.SearchItem) bool { return !matchesItem(cmd, preview, it) }) {
 					continue
 				}
 				d := i.Descriptor(cmd)
@@ -60,14 +76,14 @@ func matchesItem(cmd extension.Command, preview bool, it model.SearchItem) bool 
 	return true
 }
 
-func (c *Core) itemExtensionLocked(a ExtensionAction, it model.SearchItem, preview bool) (extension.Installed, extension.Command, error) {
+func (c *Core) itemExtensionLocked(a ExtensionAction, items []model.SearchItem, preview bool) (extension.Installed, extension.Command, error) {
 	var zero extension.Installed
 	var empty extension.Command
-	if c.panelHidden || c.opts.ElevatedHost || c.vm.ActiveView != ViewLauncher || c.vm.Surface != model.SurfaceSearch || it.ResultID == "" {
+	if c.panelHidden || c.opts.ElevatedHost || c.vm.ActiveView != ViewLauncher || c.vm.Surface != model.SurfaceSearch || len(items) == 0 || items[0].ResultID == "" {
 		return zero, empty, command.ErrDenied
 	}
 	cat := c.extensions.Snapshot()
-	for _, choice := range ExtensionItems(cat, it) {
+	for _, choice := range ExtensionSelection(cat, items) {
 		if choice.ID == a.ID && choice.Revision == a.Revision && choice.Preview == preview {
 			i, cmd, ok := cat.Lookup(a.ID)
 			if ok {
@@ -83,14 +99,23 @@ func (c *Core) openResultActionLocked(a ExtensionAction) error {
 	if !ok {
 		return command.ErrStale
 	}
-	i, cmd, err := c.itemExtensionLocked(a, it, false)
+	items := c.vm.ExtensionTargets(it)
+	if len(items) == 0 || len(a.ItemIDs) == 0 && len(items) > 1 || len(a.ItemIDs) > 0 && len(items) != len(a.ItemIDs) {
+		return command.ErrStale
+	}
+	for n, id := range a.ItemIDs {
+		if id != items[n].ResultID {
+			return command.ErrStale
+		}
+	}
+	i, cmd, err := c.itemExtensionLocked(a, items, false)
 	if err != nil {
 		return err
 	}
 	c.cancelPreviewLocked()
 	c.cancelCommandLocked()
 	d := i.Descriptor(cmd)
-	s := &ExtensionSheet{Page: "invoke", Plugin: i, Descriptor: d, target: &it}
+	s := &ExtensionSheet{Page: "invoke", Plugin: i, Descriptor: d, targets: items}
 	c.showExtensionLocked(s)
 	if len(d.Args) == 0 {
 		c.startPluginLocked(s, ExtensionAction{})
@@ -101,6 +126,10 @@ func (c *Core) openResultActionLocked(a ExtensionAction) error {
 // Only an explicit action can pass a selected path or application ID. In
 // particular the indexed snippet and any application arguments stay private.
 func selectedItem(it model.SearchItem, revision string) (map[string]any, string, error) {
+	var id platform.FileIdentity
+	return selectedReference(it, revision, &id)
+}
+func selectedReference(it model.SearchItem, revision string, captured *platform.FileIdentity) (map[string]any, string, error) {
 	value := map[string]any{"kind": string(it.Kind), "name": it.DisplayName}
 	if it.Kind == model.ItemKindApp {
 		if it.AppID == "" {
@@ -117,6 +146,7 @@ func selectedItem(it model.SearchItem, revision string) (map[string]any, string,
 	if revision != "" && revision != next {
 		return nil, "", command.ErrStale
 	}
+	*captured = id
 	value["name"] = filepath.Base(path)
 	value["path"] = path
 	return value, next, nil

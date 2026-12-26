@@ -8,6 +8,7 @@ import (
 
 func (v extView) queryPanel(open *ui.Signal[bool], opt panelOptions) {
 	s := v.s
+	keypad := s.Plugin.KeypadFor(s.Descriptor.ID)
 	calc := s.Plugin.BuiltinKey() == "calculator" && s.Plugin.Enabled
 	if calc {
 		opt.title = v.t("builtin.calculator")
@@ -44,8 +45,8 @@ func (v extView) queryPanel(open *ui.Signal[bool], opt panelOptions) {
 			v.send(appcore.ExtensionAction{Op: "query", Args: map[string]any{field.Name: next.text}})
 		})
 		v.trackInput(field.Name, input, input.Element, func(a, b int) { input.SetTextSelection(a, b) }, true)
-		if calc {
-			v.calculator(input, sig)
+		if keypad != nil {
+			v.queryKeypad(input, sig, keypad, calc)
 			return
 		}
 		ui.Dynamic(func() {

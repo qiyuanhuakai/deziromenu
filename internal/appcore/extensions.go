@@ -44,6 +44,7 @@ type ExtensionSheet struct {
 	rename         *capfs.RenamePlan
 }
 type ExtensionAction struct {
+	copyOnce                  bool
 	Files                     map[string]string
 	Access                    AccessChange
 	Conflicts                 map[string]bool
@@ -590,11 +591,18 @@ func (c *Core) extensionActionLocked(a ExtensionAction) error {
 			}
 		}
 		c.startPluginLocked(s, a)
-	case "accept_action":
+	case "accept_action", "copy_once":
 		if s.Page != "confirm_action" || s.parent == nil || s.pending == nil {
 			return command.ErrStale
 		}
-		c.startPluginLocked(s.parent, *s.pending)
+		accepted := *s.pending
+		if a.Op == "copy_once" {
+			if s.Confirm.Kind != "clipboard.write_text" || !slices.Contains(s.Plugin.Manifest.PermissionNames(), "clipboard.write") || c.panelHidden {
+				return command.ErrDenied
+			}
+			accepted.copyOnce = true
+		}
+		c.startPluginLocked(s.parent, accepted)
 	default:
 		return command.ErrUnsupported
 	}
@@ -629,7 +637,7 @@ func (c *Core) openPluginLocked(d command.Descriptor, req command.Request, paren
 func (c *Core) startPluginLocked(s *ExtensionSheet, a ExtensionAction) {
 	loc := string(c.vm.ActiveLocale)
 	req := command.Request{ID: s.Descriptor.ID, Revision: s.Plugin.Revision, Caller: command.UI, Args: a.Args}
-	inv := extension.Invocation{Request: req, Language: loc}
+	inv := extension.Invocation{Request: req, Language: loc, CopyOnce: a.copyOnce}
 	if s.Page == "result" || s.Page == "query" {
 		inv.Page = &s.Result
 		inv.Session = s.Result.Session
@@ -664,8 +672,13 @@ func (c *Core) startPluginLocked(s *ExtensionSheet, a ExtensionAction) {
 		if out.Type == "executed" || out.Type == "notification" {
 			if out.Type == "notification" {
 				out.Type = "text"
+			} else if inv.Page != nil {
+				done := *s
+				done.Note = "ext.done"
+				done.Error = ""
+				return &done, nil
 			} else {
-				return s.parent, nil
+				return &ExtensionSheet{Page: "result", Descriptor: s.Descriptor, Plugin: s.Plugin, Note: "ext.done", parent: s.parent}, nil
 			}
 		}
 		parent := s

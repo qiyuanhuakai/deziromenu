@@ -1,0 +1,30 @@
+id = "example.path-convert"
+name = "Windows and WSL paths"
+version = "1.0.0"
+api_version = 1
+runtime = "moelua"
+entry = "main.lua"
+license = "MIT"
+
+[[commands]]
+id = "run"
+title = "Windows and WSL paths"
+kind = "action"
+handler = "run"
+aliases = ["wslpath"]
+keywords = ["path", "Windows", "WSL", "路径转换", "vojo"]
+icon_ref = "symbol:command"
+expose = ["ui"]
+
+[[result_actions]]
+id = "selected"
+title = "Convert paths"
+kind = "action"
+handler = "run"
+kinds = ["file", "folder", "content_hit"]
+selection = "any"
+expose = ["ui"]
+
+[[permissions]]
+capability = "clipboard.write"
+reason = "仅在确认复制结果时写入剪贴板。计算和预览无需授权。"

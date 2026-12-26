@@ -38,7 +38,7 @@ function calculate(args)
     end)
     if not ok then return menu.result.detail{title=tr[result] or tr.syntax,text=samples} end
     return menu.result.detail{
-        title=result, text=text.." = "..result,
+        title=result, answer=result, text=text.." = "..result,
         actions={{id="copy",title=tr.copy,kind="clipboard.write_text",text=result}}
     }
 end

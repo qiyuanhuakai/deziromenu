@@ -20,6 +20,9 @@ var menuExamples = []string{
 	"menu.clipboard.read_text()", "menu.clipboard.write_text(args.text)",
 	"menu.storage.get('key')", "menu.storage.set('key', args.text)",
 	"menu.fs.read(menu.context().selected.path)", "menu.search.apps(args.query)",
+	"menu.json.pretty(args.text)", "menu.url.encode(args.text)", "menu.url.decode(args.text)",
+	"menu.regex.find('[0-9]+', args.text)", "menu.text.diff(args.first, args.second)",
+	"menu.time.convert('0', 's', 'UTC', 'Asia/Shanghai')", "menu.time.days('2024-02-28', '2024-03-01')",
 	"menu.open.url('https://example.com')",
 }
 

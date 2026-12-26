@@ -31,6 +31,7 @@ var (
 	ErrStale       = errors.New("TARGET_CHANGED")
 	ErrInvalid     = errors.New("INVALID_ARGUMENT")
 	ErrInteractive = errors.New("REQUIRES_INTERACTION")
+	colorHex       = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
 	ident          = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]{0,63}$`)
 	namespace      = regexp.MustCompile(`^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+$`)
 )
@@ -83,6 +84,7 @@ type Choice struct {
 	Target string `json:"target,omitempty"`
 }
 type Row struct {
+	Color    string   `json:"color,omitempty"`
 	Cells    []string `json:"cells,omitempty"`
 	ID       string   `json:"id"`
 	Title    string   `json:"title"`
@@ -92,6 +94,7 @@ type Row struct {
 	Actions  []Choice `json:"actions,omitempty"`
 }
 type Outcome struct {
+	Answer      string   `json:"answer,omitempty"`
 	Columns     []string `json:"columns,omitempty"`
 	GridColumns int      `json:"grid_columns,omitempty"`
 	Type        string   `json:"type"`
@@ -252,6 +255,9 @@ func ValidateArgs(fields []Arg, in map[string]any) (map[string]any, error) {
 }
 
 func (o Outcome) Validate() error {
+	if o.Answer != "" && (o.Type != "detail" || !ValidLabel(o.Answer, 1024)) {
+		return ErrInvalid
+	}
 	if o.Type == "rename" {
 		if len(o.Names) == 0 || len(o.Names) > 200 || len(o.Actions)+len(o.Fields)+len(o.Items) != 0 || o.Title != "" || o.Text != "" || o.Truncated {
 			return ErrInvalid
@@ -313,6 +319,9 @@ func (o Outcome) Validate() error {
 	}
 	seen := map[string]bool{}
 	for _, r := range o.Items {
+		if r.Color != "" && !colorHex.MatchString(r.Color) {
+			return ErrInvalid
+		}
 		if len(r.Cells) != len(o.Columns) {
 			return ErrInvalid
 		}

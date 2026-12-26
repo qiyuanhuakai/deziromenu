@@ -49,9 +49,15 @@ func builtinCommands(lang model.Language) []command.Descriptor {
 func (c *Core) rebuildCommandsLocked() {
 	entries := append(builtinCommands(c.vm.ActiveLocale), c.libraryCommands()...)
 	for _, d := range c.vm.Extensions.Public() {
-		if i, cmd, ok := c.vm.Extensions.Lookup(d.ID); ok && i.BuiltinKey() == "calculator" && cmd.ID == "run" {
-			d.Title = i18n.T(c.vm.ActiveLocale, "builtin.calculator.run")
-			d.Subtitle = i18n.T(c.vm.ActiveLocale, "builtin.calculator")
+		if i, cmd, ok := c.vm.Extensions.Lookup(d.ID); ok && cmd.ID == "run" {
+			if key := i.BuiltinKey(); key != "" {
+				d.Title = i18n.T(c.vm.ActiveLocale, "builtin."+key)
+				d.Subtitle = i18n.T(c.vm.ActiveLocale, "builtin."+key+".detail")
+				if key == "calculator" {
+					d.Title = i18n.T(c.vm.ActiveLocale, "builtin.calculator.run")
+					d.Subtitle = i18n.T(c.vm.ActiveLocale, "builtin.calculator")
+				}
+			}
 		}
 		entries = append(entries, d)
 	}

@@ -14,7 +14,7 @@ import (
 
 const builtinPrefix = "builtin:"
 
-var builtinNames = []string{"calculator", "text-preview", "batch-rename"}
+var builtinNames = []string{"calculator", "text-preview", "batch-rename", "text-tools", "date-time", "path-convert", "lines", "copy-names", "markdown-link", "colors"}
 
 type Builtin struct {
 	Key, ID, Name, Digest string
@@ -83,6 +83,9 @@ func InspectBuiltin(ctx context.Context, key string, workers *worker.Supervisor)
 // An installed package can use any ID or name. Only known code is
 // presented using DeziroMenu's bundled translations.
 func (i Installed) BuiltinKey() string {
+	if i.Manifest.ID == "example.calculator" && i.Digest == previousCalculator {
+		return "calculator"
+	}
 	all, _ := builtinIndex()
 	for _, b := range all {
 		if b.ID == i.Manifest.ID && b.Digest == i.Digest {

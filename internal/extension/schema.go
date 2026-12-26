@@ -21,6 +21,10 @@ func Schema() map[string]any {
 	ref := func(name string) obj { return obj{"$ref": "#/$defs/" + name} }
 	ident := obj{"type": "string", "pattern": localName.String()}
 	defs := obj{}
+	defs["keypad"] = record(obj{
+		"rows": array(array(text, 8, true), 8, true), "bindings": obj{"type": "object", "additionalProperties": text},
+		"samples": array(text, 8, false), "placeholder": text, "hint": text,
+	}, "rows")
 	defs["argument"] = record(obj{
 		"name": ident, "type": one("text", "string", "number", "boolean", "file", "directory", "choice", "select"), "title": text,
 		"multiline": obj{"type": "boolean"}, "when": ident, "show_for": array(text, 64, true),
@@ -58,8 +62,8 @@ func Schema() map[string]any {
 			renderer = constant("native")
 		}
 		def := record(obj{
-			"renderer": renderer,
-			"id":       ident, "title": obj{"type": "string", "minLength": 1, "maxLength": 384}, "handler": ident, "kind": kind,
+			"keypad": ref("keypad"), "renderer": renderer,
+			"id": ident, "title": obj{"type": "string", "minLength": 1, "maxLength": 384}, "handler": ident, "kind": kind,
 			"subtitle": text, "icon_ref": text, "args": array(ref("argument"), n, false), "keywords": array(text, 32, false), "aliases": array(text, 12, false),
 			"kinds":      array(one("app", "file", "folder", "content_hit"), 6, name == "result_actions"),
 			"extensions": array(obj{"type": "string", "pattern": fileExt.String()}, 32, name == "previewers"),

@@ -32,7 +32,7 @@ end`
 		body = `local menu = require("deziromenu")
 
 function run(args)
-    local text = args.query or ""
+    local text = (args.query or ""):gsub("%c"," ")
     return menu.result.grid{grid_columns=2, items={
         {id="upper",title="ABC",subtitle=string.upper(text)},
         {id="lower",title="abc",subtitle=string.lower(text)}

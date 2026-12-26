@@ -1,0 +1,197 @@
+package extension
+
+import (
+	"context"
+	"errors"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/qiyuanhuakai/deziromenu/internal/command"
+	"github.com/qiyuanhuakai/deziromenu/internal/worker"
+)
+
+func installTool(t *testing.T, m *Manager, key, cmd string) Invocation {
+	t.Helper()
+	v, e := InspectBuiltin(t.Context(), key, m.workers)
+	must(t, e)
+	must(t, m.Accept(t.Context(), v, ""))
+	i, _ := m.Snapshot().Find(v.Manifest.ID)
+	must(t, m.Change(t.Context(), Change{ID: i.Manifest.ID, Revision: i.Revision, Operation: "enable"}))
+	i, _ = m.Snapshot().Find(v.Manifest.ID)
+	return Invocation{Request: command.Request{ID: "plugin." + v.Manifest.ID + "." + cmd, Revision: i.Revision, Caller: command.UI}, Language: "zh-CN"}
+}
+
+func TestOfflineToolbox(t *testing.T) {
+	m := Open(t.TempDir(), nil, buildWorker(t))
+	ctx := t.Context()
+	for _, key := range []string{"text-tools", "date-time"} {
+		t.Run(key, func(t *testing.T) {
+			inv := installTool(t, m, key, "run")
+			page, e := m.Run(ctx, inv, nil)
+			must(t, e)
+			if page.Type != "form" || len(page.Fields) == 0 || len(page.Actions) == 0 {
+				t.Fatalf("bad form: %#v", page)
+			}
+			action := func(n int, args map[string]any) command.Outcome {
+				t.Helper()
+				a := inv
+				a.Page = &page
+				a.ActionID = page.Actions[0].ID
+				a.Session = page.Session
+				a.Args = args
+				a.Args["mode"] = page.Fields[0].Options[n]
+				o, e := m.Run(ctx, a, nil)
+				must(t, e)
+				return o
+			}
+			if key == "text-tools" {
+				o := action(0, map[string]any{"text": "{\"颜色\":1}"})
+				if o.Text != "{\n  \"颜色\": 1\n}" || len(o.Actions) != 1 {
+					t.Fatal(o)
+				}
+				a := inv
+				a.Page = &o
+				a.Session = o.Session
+				a.ActionID = "copy"
+				var clipboard string
+				host := func(ctx context.Context, g Grant, c worker.Call) (any, error) {
+					if c.Capability != "clipboard.write" || g.Duration != Once || g.Caller != command.UI {
+						t.Errorf("bad one-shot grant %#v", g)
+					}
+					clipboard = c.Args[0].(string)
+					return true, nil
+				}
+				if _, e = m.Run(ctx, a, host); !errors.Is(e, command.ErrDenied) || clipboard != "" {
+					t.Fatal(e, clipboard)
+				}
+				a.CopyOnce = true
+				_, e = m.Run(ctx, a, host)
+				must(t, e)
+				if clipboard != o.Text || len(m.Snapshot().Items[0].Grants) != 0 {
+					t.Fatal("copy not isolated")
+				}
+				a.CopyOnce = false
+				if _, e = m.Run(ctx, a, host); !errors.Is(e, command.ErrDenied) {
+					t.Fatal("repeat", e)
+				}
+				if r := action(0, map[string]any{"text": "{\n\"错\": ?}"}); !strings.Contains(r.Text, "第 2 行") {
+					t.Fatal(r)
+				}
+				if r := action(1, map[string]any{"text": "a+b c"}); r.Text != "a%2Bb%20c" {
+					t.Fatal(r)
+				}
+				if r := action(2, map[string]any{"text": "a%2Bb%20c"}); r.Text != "a+b c" {
+					t.Fatal(r)
+				}
+				if r := action(3, map[string]any{"text": "示例 123 456"}); len(r.Items) != 2 || r.Items[0].Cells[0] != "4" {
+					t.Fatal(r)
+				}
+				if r := action(4, map[string]any{"text": "甲\n乙", "other": "甲\n丙"}); len(r.Items) != 1 || r.Items[0].Cells[1] != "2   丙" {
+					t.Fatal(r)
+				}
+			} else {
+				if r := action(0, map[string]any{}); !strings.Contains(r.Text, "UTC") {
+					t.Fatal(r)
+				}
+				if r := action(1, map[string]any{"stamp": "0", "target": "Asia/Shanghai"}); !strings.Contains(r.Text, "08:00:00.000") {
+					t.Fatal(r)
+				}
+				if r := action(2, map[string]any{"stamp": "1001"}); !strings.Contains(r.Text, "1001 ms") || !strings.Contains(r.Text, "1 s") {
+					t.Fatal(r)
+				}
+				if r := action(3, map[string]any{"date": "1970-01-01 08:00:00", "source": "Asia/Shanghai", "target": "UTC"}); !strings.Contains(r.Text, "1970-01-01 00:00:00.000") {
+					t.Fatal(r)
+				}
+				if r := action(4, map[string]any{"start": "2024-02-28", "finish": "2024-03-01"}); !strings.Contains(r.Text, "2 天") {
+					t.Fatal(r)
+				}
+			}
+		})
+	}
+}
+
+func TestBundledScripts(t *testing.T) {
+	m := Open(t.TempDir(), nil, buildWorker(t))
+	ctx := t.Context()
+	run := func(req Invocation) command.Outcome {
+		t.Helper()
+		out, e := m.Run(ctx, req, nil)
+		must(t, e)
+		return out
+	}
+	apply := func(req Invocation, page command.Outcome, args map[string]any) command.Outcome {
+		t.Helper()
+		if page.Type != "form" || len(page.Actions) == 0 {
+			t.Fatal("expected form", page)
+		}
+		req.Page = &page
+		req.Session = page.Session
+		req.ActionID = page.Actions[0].ID
+		req.Args = args
+		return run(req)
+	}
+	wsl := installTool(t, m, "path-convert", "run")
+	page := run(wsl)
+	if r := apply(wsl, page, map[string]any{"paths": "C:\\中文\\Work 2\n/mnt/d/Name.txt"}); r.Text != "/mnt/c/中文/Work 2\nD:\\Name.txt" {
+		t.Fatal(r)
+	}
+	sort := installTool(t, m, "lines", "run")
+	page = run(sort)
+	if r := apply(sort, page, map[string]any{"text": "b\r\na\nb\n", "order": page.Fields[4].Options[1]}); r.Text != "a\nb" {
+		t.Fatal(r)
+	}
+	selected := func(req Invocation) Invocation {
+		one := map[string]any{"name": "笔记 1.md", "path": "/work/docs/笔记 1.md", "kind": "file"}
+		two := map[string]any{"name": "a.md", "path": "/work/a.md", "kind": "file"}
+		if runtime.GOOS == "windows" {
+			one["path"] = "C:\\work\\docs\\笔记 1.md"
+			two["path"] = "C:\\work\\a.md"
+		}
+		req.Selected = one
+		req.Selection = []any{one, two}
+		return req
+	}
+	names := selected(installTool(t, m, "copy-names", "selected"))
+	page = run(names)
+	if r := apply(names, page, nil); r.Text != "笔记 1.md\na.md" {
+		t.Fatal(r)
+	}
+	want := "docs/笔记 1.md\na.md"
+	if runtime.GOOS == "windows" {
+		want = "docs\\笔记 1.md\na.md"
+	}
+	if r := apply(names, page, map[string]any{"mode": page.Fields[0].Options[1]}); r.Text != want {
+		t.Fatal(r)
+	}
+	md := installTool(t, m, "markdown-link", "run")
+	if r := apply(md, run(md), map[string]any{"text": "[a]", "url": "https://example.com/(x y)"}); r.Text != "[\\[a\\]](https://example.com/%28x%20y%29)" {
+		t.Fatal(r)
+	}
+	md.ID = "plugin.example.markdown-link.selected"
+	if r := run(selected(md)); !strings.Contains(r.Text, "/docs/笔记%201.md)") || !strings.Contains(r.Text, "file:///") {
+		t.Fatal(r)
+	}
+}
+
+func TestColorGrid(t *testing.T) {
+	m := Open(t.TempDir(), nil, buildWorker(t))
+	ctx := t.Context()
+	inv := installTool(t, m, "colors", "run")
+	page, e := m.Run(ctx, inv, nil)
+	must(t, e)
+	inv.Page = &page
+	inv.Session = page.Session
+	inv.ActionID = "compare"
+	for _, tc := range []struct{ fg, bg, hex, ratio string }{
+		{"#000", "rgb(255,255,255)", "#000000", "21.00:1"},
+		{"hsl(120,100%,50%)", "#00ff00", "#00FF00", "1.00:1"},
+	} {
+		inv.Args = map[string]any{"fg": tc.fg, "bg": tc.bg}
+		o, e := m.Run(ctx, inv, nil)
+		must(t, e)
+		if o.Type != "grid" || !strings.Contains(o.Title, tc.ratio) || len(o.Items) != 2 || o.Items[0].Color != tc.hex {
+			t.Fatal(o)
+		}
+	}
+}

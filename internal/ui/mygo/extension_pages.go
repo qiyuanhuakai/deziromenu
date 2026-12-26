@@ -270,6 +270,9 @@ func (v extView) listPage(rows []command.Row) {
 					if r.Group != "" && (index == 0 || rows[index-1].Group != r.Group) {
 						v.note(r.Group)
 					}
+					if r.Color != "" {
+						ui.Box().Label(r.Color).Style(style.Width(style.Percent(100)), style.Height(32), style.Radius(6), style.Background(style.Hex(r.Color)), style.BorderWidth(1), style.BorderColor(p.Border))
+					}
 					if len(r.Cells) > 0 {
 						if compact {
 							for n, cell := range r.Cells {

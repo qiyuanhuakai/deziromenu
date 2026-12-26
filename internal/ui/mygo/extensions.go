@@ -328,7 +328,11 @@ func (l *LauncherUI) extensionDialog(c *ui.Context, uk desktopKit, loc i18n.Loca
 			v.uk.inputs().TextArea(v.c, ui.NewSignal(target), v.t("ext.scope")).ReadOnly(true).Style(style.Width(style.Percent(100)), style.Height(132))
 			v.row(func() {
 				v.button("decline", v.t("modal.cancel"), func() { v.op("back") })
-				v.primary("accept", v.t("ext.run"), func() { v.op("accept_action") })
+				if s.Confirm.Kind == "clipboard.write_text" && slices.Contains(s.Plugin.Manifest.PermissionNames(), "clipboard.write") {
+					v.primary("accept", v.t("ext.copyOnce"), func() { v.op("copy_once") })
+				} else {
+					v.primary("accept", v.t("ext.run"), func() { v.op("accept_action") })
+				}
 			})
 		case "remove_prompt":
 			v.note(v.t("ext.remove"))
@@ -438,6 +442,9 @@ func (v extView) manage() {
 	v.scroll("ext-commands", min(186, float32(len(cmds)*66)), func() {
 		for _, cmd := range cmds {
 			d := i.Descriptor(cmd)
+			if key := i.BuiltinKey(); key != "" && cmd.ID == "run" {
+				d.Title = pluginDisplayName(i, v.loc)
+			}
 			if i.BuiltinKey() == "calculator" && cmd.ID == "run" {
 				d.Title = v.t("builtin.calculator.run")
 			}

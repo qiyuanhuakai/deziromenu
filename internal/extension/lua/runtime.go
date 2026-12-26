@@ -21,10 +21,16 @@ import (
 )
 
 const bootstrap = `
-local host,modules,ctx=__call,__modules,__context
-__call,__modules,__context=nil,nil,nil
+local host,modules,ctx,pure=__call,__modules,__context,__offline
+__call,__modules,__context,__offline=nil,nil,nil,nil
 local menu={api_version=1,context=function()return ctx end}
 local function bind(cap) return function(...) return host(cap,...) end end
+local function offline(op) return function(...) return pure(op,...) end end
+menu.json={pretty=offline("json.pretty")}
+menu.url={encode=offline("url.encode"),decode=offline("url.decode")}
+menu.regex={find=offline("regex.find")}
+menu.text={diff=offline("text.diff")}
+menu.time={convert=offline("time.convert"),days=offline("time.days")}
 menu.notify=bind("notify")
 menu.open={url=bind("open.url"),file=bind("open.file"),app=bind("open.app")}
 menu.clipboard={read_text=bind("clipboard.read"),write_text=bind("clipboard.write")}
@@ -151,6 +157,7 @@ func Run(ctx context.Context, method string, j worker.Job, host worker.Broker) (
 		}
 		return toLua(s, value, 0)
 	})
+	registerOffline(ctx, vm)
 	if _, e = vm.DoString(bootstrap); e != nil {
 		return out, e
 	}

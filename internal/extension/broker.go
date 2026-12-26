@@ -21,6 +21,9 @@ type Host func(context.Context, Grant, worker.Call) (any, error)
 type Invocation struct {
 	command.Request
 	Language string
+	// CopyOnce is set only by the native confirmation for a displayed
+	// clipboard choice. Never pass it to the plugin handler or persist it.
+	CopyOnce bool
 	// Page is the last validated host-owned page, never taken from an IPC request.
 	Page      *command.Outcome
 	Selected  map[string]any
@@ -135,6 +138,12 @@ func (m *Manager) Run(ctx context.Context, inv Invocation, host Host) (command.O
 			}
 			return call(ctx, c)
 		}
+	}
+	if inv.CopyOnce {
+		if inv.Caller != command.UI || inv.Page == nil || inv.Preview || a.Kind != "clipboard.write_text" || !slices.Contains(i.Manifest.PermissionNames(), "clipboard.write") {
+			return zero, command.ErrDenied
+		}
+		l.grants["clipboard.write"] = Grant{Caller: command.UI, Duration: Once, Capability: "clipboard.write"}
 	}
 	if a.Kind != "" && a.Kind != "submit" && a.Kind != "callback" {
 		call := worker.Call{Capability: a.Kind, Args: []any{a.Target}}

@@ -61,6 +61,7 @@ type Permission struct {
 	Reason     string `toml:"reason" json:"reason"`
 }
 type Command struct {
+	Keypad     *Keypad       `toml:"keypad,omitempty" json:"keypad,omitempty"`
 	ID         string        `toml:"id" json:"id"`
 	Title      string        `toml:"title" json:"title"`
 	Subtitle   string        `toml:"subtitle" json:"subtitle,omitempty"`
@@ -140,6 +141,9 @@ func (m Manifest) Validate() error {
 	}
 	seen := map[string]bool{}
 	for _, v := range all {
+		if !v.Keypad.validate(v) {
+			return ErrManifest
+		}
 		if v.Selection != "" && (!slices.Contains([]string{"single", "multiple", "any"}, v.Selection) || !slices.ContainsFunc(m.ResultActions, func(a Command) bool { return a.ID == v.ID })) {
 			return ErrManifest
 		}

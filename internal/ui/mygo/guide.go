@@ -18,41 +18,69 @@ func (v extView) builtins(catalog *extension.Catalog) {
 		return
 	}
 	v.note(v.t("builtin.intro"))
-	for _, sample := range items {
-		v.section(func() {
-			ui.Row().Key("builtin-"+sample.Key).Style(style.Width(style.Percent(100)), style.Gap(12), style.Align(style.Center)).Children(func() {
-				glyph := map[string]*ui.SVG{"calculator": svgCalculator, "text-preview": svgFile}[sample.Key]
-				if glyph == nil {
-					glyph = svgCommand
-				}
-				ui.Icon(glyph).Style(style.Width(20), style.Height(20), style.TextColor(v.palette.Accent), style.Shrink(0))
-				installed, exists := catalog.Find(sample.ID)
-				same := exists && installed.Digest == sample.Digest
-				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(4)).Children(func() {
-					title := v.t("builtin." + sample.Key)
-					if same {
-						status := "ext.disabled"
-						if installed.Enabled {
-							status = "ext.enabled"
+	if v.draft == nil {
+		v.draft = &extensionDraft{tab: ui.NewSignal(0)}
+	}
+	v.tabs("builtin.all", "builtin.files", "builtin.text", "builtin.tools")
+	icons := map[string]*ui.SVG{
+		"calculator": svgCalculator, "text-preview": svgRestoreEye, "batch-rename": svgEdit, "text-tools": svgDocText,
+		"date-time": svgClock, "path-convert": svgReveal, "lines": svgTags, "copy-names": svgCopy,
+		"markdown-link": svgLinkURI, "colors": svgSwatches, "image-copy": svgPicture, "project-tools": svgCommand,
+	}
+	ui.Dynamic(func() {
+		group := v.draft.tab.Get()
+		for _, sample := range items {
+			if group != 0 && builtinGroup(sample.Key) != group {
+				continue
+			}
+			v.section(func() {
+				ui.Row().Key("builtin-"+sample.Key).Style(style.Width(style.Percent(100)), style.Gap(12), style.Align(style.Center)).Children(func() {
+					glyph := icons[sample.Key]
+					if glyph == nil {
+						glyph = svgCommand
+					}
+					ui.Icon(glyph).Style(style.Width(20), style.Height(20), style.TextColor(v.palette.Accent), style.Shrink(0))
+					installed, exists := catalog.Find(sample.ID)
+					same := exists && installed.Digest == sample.Digest
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(4)).Children(func() {
+						title := v.t("builtin." + sample.Key)
+						if same {
+							status := "ext.disabled"
+							if installed.Enabled {
+								status = "ext.enabled"
+							}
+							title += " · " + v.t(status)
 						}
-						title += " · " + v.t(status)
-					}
-					ui.Text(title).Style(style.FontSize(v.palette.FontSize+1), style.TextColor(v.palette.Text), style.FontWeight(style.Weight(600)))
-					v.note(v.t("builtin." + sample.Key + ".detail"))
-					if exists && !same {
-						v.note(v.t("builtin.changed"))
-					}
+						ui.Text(title).Style(style.FontSize(v.palette.FontSize+1), style.TextColor(v.palette.Text), style.FontWeight(style.Weight(600)))
+						v.note(v.t("builtin." + sample.Key + ".detail"))
+						if exists && !same {
+							v.note(v.t("builtin.changed"))
+						}
+					})
+					ui.Column().Style(style.Shrink(0), style.Gap(6), style.Align(style.End)).Children(func() {
+						if exists && !same {
+							v.button("existing-"+sample.Key, v.t("builtin.manage"), func() { v.send(appcore.ExtensionAction{Op: "manage", ID: sample.ID}) })
+						}
+						if same {
+							v.button("manage-"+sample.Key, v.t("builtin.manage"), func() { v.send(appcore.ExtensionAction{Op: "manage", ID: sample.ID}) })
+						} else {
+							v.button("review-"+sample.Key, v.t("builtin.inspect"), func() { v.send(appcore.ExtensionAction{Op: "inspect_builtin", ID: sample.Key}) })
+						}
+					})
 				})
-				if exists && !same {
-					v.button("existing-"+sample.Key, v.t("builtin.manage"), func() { v.send(appcore.ExtensionAction{Op: "manage", ID: sample.ID}) })
-				}
-				if same {
-					v.button("manage-"+sample.Key, v.t("builtin.manage"), func() { v.send(appcore.ExtensionAction{Op: "manage", ID: sample.ID}) })
-				} else {
-					v.button("review-"+sample.Key, v.t("builtin.inspect"), func() { v.send(appcore.ExtensionAction{Op: "inspect_builtin", ID: sample.Key}) })
-				}
 			})
-		})
+		}
+	})
+}
+
+func builtinGroup(key string) int {
+	switch key {
+	case "text-preview", "batch-rename", "copy-names", "image-copy", "project-tools":
+		return 1
+	case "text-tools", "lines", "markdown-link", "path-convert":
+		return 2
+	default:
+		return 3
 	}
 }
 

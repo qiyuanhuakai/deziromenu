@@ -1,7 +1,6 @@
 package mygoui
 
 import (
-	"fmt"
 	"strconv"
 	"strings"
 
@@ -49,6 +48,7 @@ func (v extView) submit(item, action string) {
 	}
 	if e != nil {
 		v.draft.warning.Set("ext.invalid")
+		v.draft.scroll("panel").ScrollTo(0, 0)
 		return
 	}
 	v.draft.warning.Set("")
@@ -88,7 +88,7 @@ func (v extView) formField(a command.Arg, auto bool) {
 	}
 	ui.Column().Key("param-"+a.Name).Style(style.Width(style.Percent(100)), style.Gap(5)).Children(func() {
 		if a.Type != "boolean" {
-			v.uk.form().Label(v.c, label)
+			v.uk.form().Label(v.c, label).Style(style.FontSize(max(12, v.palette.FontSize-1)))
 		}
 		switch a.Type {
 		case "boolean":
@@ -109,34 +109,19 @@ func (v extView) formField(a command.Arg, auto bool) {
 			}
 			if a.Multiline {
 				field := v.uk.inputs().TextArea(v.c, d.values[a.Name], label)
-				field.Style(style.Width(style.Percent(100)), style.Height(108))
+				field.Style(style.Width(style.Percent(100)), style.FontSize(v.palette.FontSize), style.Height(max(108, v.palette.FontSize*6)))
 				v.trackInput(a.Name, field, field.Element, func(a, b int) { field.SetTextSelection(a, b) }, auto)
 			} else {
 				field := v.uk.inputs().TextField(v.c, d.values[a.Name], label)
-				field.Password(a.Sensitive).OnSubmit(submit).Style(style.Width(style.Percent(100)))
+				field.Password(a.Sensitive).OnSubmit(submit).Style(style.Width(style.Percent(100)), fieldType(v.c), style.Height(controlHeight(v.palette)))
 				v.trackInput(a.Name, field, field.Element, func(a, b int) { field.SetTextSelection(a, b) }, auto)
 			}
 		}
 	})
 }
 func (v extView) renderPage() {
-	s := v.s
-	if s.Page != "result" && s.Page != "query" {
-		if s.TargetCount() > 0 {
-			v.note(fmt.Sprintf("%s  ·  %d", v.t("ext.selection"), s.TargetCount()))
-		}
-		if len(v.draft.fields) > 0 {
-			v.scroll("params", min(265, float32(len(v.draft.fields)*82)), v.form)
-		}
-		text := v.t("ext.run")
-		if s.Page == "settings" {
-			text = v.t("modal.save")
-		}
-		v.primary("submit", text, func() { v.submit("", "") })
-		return
-	}
-	o := s.Result
-	if o.Title != "" {
+	o := v.s.Result
+	if o.Title != "" && v.s.Page == "query" {
 		ui.Text(o.Title).Tooltip(o.Title).Style(style.Width(style.Percent(100)), style.FontWeight(style.Weight(600)), style.MaxLines(1), style.Ellipsis("…"))
 	}
 	if o.Truncated {
@@ -146,16 +131,59 @@ func (v extView) renderPage() {
 		v.listPage(o.Items)
 		return
 	}
-	v.scroll("ext-content", 250, func() {
-		if o.Text != "" {
-			v.uk.inputs().TextArea(v.c, ui.NewSignal(o.Text), v.t("ext.titleView")).ReadOnly(true).Style(style.Width(style.Percent(100)), style.Height(170))
-		}
-		if len(o.Fields) > 0 {
-			v.form()
-		}
-		v.choices("", o.Actions)
-	})
+	if o.Text != "" {
+		v.uk.inputs().TextArea(v.c, ui.NewSignal(o.Text), v.t("ext.titleView")).ReadOnly(true).Style(style.Width(style.Percent(100)), style.FontSize(v.palette.FontSize), style.Height(v.outputHeight(o.Text)))
+	} else if o.Type == "grid" || o.Type == "table" || o.Type == "list" {
+		v.note(v.t("search.no_results.title"))
+	}
+	if !v.fixedChoices() {
+		v.resultChoices()
+	}
 }
+
+func (v extView) outputHeight(text string) float32 {
+	font := v.palette.FontSize
+	width := max(84, min(540, v.c.Size().Get().Width-126))
+	lines := 0
+	for line := range strings.SplitSeq(text, "\n") {
+		lines += 1 + int(float32(len([]rune(line)))*font/width)
+		if lines >= 8 {
+			break
+		}
+	}
+	return min(max(controlHeight(v.palette)+10, 22+float32(lines)*font*1.5), max(78, min(224, v.c.Size().Get().Height-271)))
+}
+
+func (v extView) fixedChoices() bool {
+	if v.s.Page != "result" {
+		return false
+	}
+	o := v.s.Result
+	if len(o.Actions) > 0 {
+		return len(o.Actions) == 1 && o.Actions[0].Group == "" && len(o.Items) == 0
+	}
+	if len(o.Items) == 0 {
+		return false
+	}
+	for _, r := range o.Items {
+		if len(r.Actions) != 1 || r.Actions[0].Group != "" {
+			return false
+		}
+	}
+	return true
+}
+
+func (v extView) resultChoices() {
+	o := v.s.Result
+	if rows := o.Items; len(rows) > 0 {
+		ui.Dynamic(func() {
+			r := rows[min(len(rows)-1, v.draft.offset.Get())]
+			v.choices(r.ID, r.Actions)
+		})
+	}
+	v.choices("", o.Actions)
+}
+
 func (v extView) choices(item string, choices []command.Choice) {
 	if len(choices) == 0 {
 		return
@@ -180,7 +208,11 @@ func (v extView) choices(item string, choices []command.Choice) {
 				if strings.HasPrefix(a.Kind, "open.") || a.Kind == "clipboard.write_text" {
 					title += " ↗"
 				}
-				v.button("ext-action-"+item+"-"+a.ID, title, func() { v.submit(item, a.ID) })
+				show := v.button
+				if a.Kind == "submit" {
+					show = v.primary
+				}
+				show("ext-action-"+item+"-"+a.ID, title, func() { v.submit(item, a.ID) })
 			}
 		})
 	}
@@ -316,9 +348,7 @@ func (v extView) listPage(rows []command.Row) {
 			list.ScrollTo(pos/cols, style.End)
 		}
 	})
-	ui.Dynamic(func() {
-		r := rows[min(len(rows)-1, d.offset.Get())]
-		v.choices(r.ID, r.Actions)
-	})
-	v.choices("", o.Actions)
+	if !v.fixedChoices() {
+		v.resultChoices()
+	}
 }

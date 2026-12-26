@@ -8,8 +8,11 @@ import (
 )
 
 // Crisp custom vector SVG icons (24x24 viewBox, 1.85px round stroke) rendered natively via MyGo ui.Icon,
-// inheriting theme text color automatically in Light/Dark & all 4 Deziro materials.
+// inheriting theme text color automatically in Light/Dark & both Deziro materials.
 var (
+	svgClock        = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg>`)
+	svgPicture      = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8" cy="9" r="1.6"/><path d="m4 18 5-5 3 3 4-6 5 6"/></svg>`)
+	svgSwatches     = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M5 3h4v15a3 3 0 1 1-6 0V3zM9 11l6-6 4 4-10 10M12 16h9v5H6"/><circle cx="6" cy="18" r=".6"/></svg>`)
 	svgStar         = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 2 15 8.5 22 9.5 17 14.6 18.2 22 12 18.5 5.8 22 7 14.6 2 9.5 9 8.5Z"/></svg>`)
 	svgGuide        = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 6Q7 3 2 5V19Q7 17 12 20 17 17 22 19V5Q17 3 12 6V20"/></svg>`)
 	svgSearch       = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg>`)

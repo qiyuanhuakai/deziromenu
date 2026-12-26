@@ -89,13 +89,14 @@ func (l *LauncherUI) renderSettingsPlugins(c *ui.Context, uk desktopKit, loc i18
 		}
 		return pluginState{vm.Extensions, vm.ExtensionBusy}
 	})
+	tab := ui.NewSignal(0)
 	uk.form().Section(c, loc.T("builtin.title"), nil, nil, func() {
 		ui.Dynamic(func() {
 			state := installed.Get()
 			if state.catalog == nil {
 				return
 			}
-			v := extView{palette: p, l: l, c: c, uk: uk, loc: loc, busy: state.busy}
+			v := extView{palette: p, l: l, c: c, uk: uk, loc: loc, busy: state.busy, draft: &extensionDraft{tab: tab}}
 			settingsStack(func() { v.builtins(state.catalog) })
 		})
 	})

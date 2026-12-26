@@ -29,45 +29,49 @@ func (v extView) packageActions() {
 func (v extView) review() {
 	i := v.s.Plugin
 	m := i.Manifest
-	label := v.t("ext.install")
 	if i.Previous != nil {
-		label = v.t("ext.replace")
 		v.note(i.Previous.Manifest.Name + "  ·  " + i.Previous.Manifest.Version + "  →  " + m.Version)
 	}
 	v.note(m.ID + "  ·  " + m.License)
 	v.note(i.Source)
-	v.note("SHA-256  " + i.Digest)
 	if i.Dev {
 		v.note(v.t("ext.devWarning"))
 	}
-	v.note(v.t("ext.reviewWarning"))
 	v.filterChanges(m)
 	if len(m.Permissions) == 0 {
-		v.note(v.t("ext.none"))
+		v.note(v.t("ext.noPermissions"))
 	} else {
-		v.scroll("review-permissions", min(203, float32(78*len(m.Permissions))), func() {
-			for _, p := range m.Permissions {
-				name := p.Capability
-				if p.Scope != "" {
-					name += "  ·  " + p.Scope
-				}
-				color := v.palette.Text
-				switch p.Capability {
-				case "project.open", "fs.image_copy", "fs.rename", "clipboard.read", "open.app", "open.file", "process.run", "mcp.expose", "fs.read", "search.content":
-					color = v.palette.Accent
-					name = v.t("ext.risk") + "  ·  " + name
-				}
-				if i.Previous != nil && !slices.ContainsFunc(i.Previous.Manifest.Permissions, func(q extension.Permission) bool { return q.Capability == p.Capability && q.Scope == p.Scope }) {
-					name = v.t("ext.newPermission") + "  ·  " + name
-					color = v.palette.Accent
-				}
-				ui.Text(name).Style(style.TextColor(color), style.FontWeight(style.Weight(600)))
-				v.note("“" + p.Reason + "”")
+
+		for _, p := range m.Permissions {
+			name := p.Capability
+			if p.Scope != "" {
+				name += "  ·  " + p.Scope
 			}
-		})
+			color := v.palette.Text
+			switch p.Capability {
+			case "project.open", "fs.image_copy", "fs.rename", "clipboard.read", "open.app", "open.file", "process.run", "mcp.expose", "fs.read", "search.content":
+				color = v.palette.Accent
+				name = v.t("ext.risk") + "  ·  " + name
+			}
+			if i.Previous != nil && !slices.ContainsFunc(i.Previous.Manifest.Permissions, func(q extension.Permission) bool { return q.Capability == p.Capability && q.Scope == p.Scope }) {
+				name = v.t("ext.newPermission") + "  ·  " + name
+				color = v.palette.Accent
+			}
+			ui.Text(name).Style(style.TextColor(color), style.FontWeight(style.Weight(600)))
+			v.note("“" + p.Reason + "”")
+		}
+	}
+	v.note(v.t("ext.reviewWarning"))
+	ui.Text("SHA-256  "+i.Digest).Selectable().Style(style.Width(style.Percent(100)), style.BreakAll(true), style.TextColor(v.palette.TextMuted), style.FontSize(max(12, v.palette.FontSize-2)))
+}
+func (v extView) reviewActions() {
+	label := v.t("ext.install")
+	if v.s.Plugin.Previous != nil {
+		label = v.t("ext.replace")
 	}
 	v.row(func() {
 		v.button("view-source", v.t("ext.source"), func() { v.op("source") })
+		ui.Box().Style(style.Grow(1))
 		v.button("decline", v.t("modal.cancel"), func() { v.op("back") })
 		v.primary("install", label, func() { v.op("accept_package") })
 	})

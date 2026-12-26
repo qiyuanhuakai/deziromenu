@@ -214,8 +214,13 @@ func (l *LauncherUI) extensionDialog(c *ui.Context, uk desktopKit, loc i18n.Loca
 		title = loc.T("ext.permissions")
 	case "query":
 		title = loc.T("ext.query")
+	case "confirm_action":
+		title = loc.T("ext.verifyTitle")
 	case "result":
 		title = loc.T("ext.titleView")
+		if s.Result.Title != "" {
+			title = s.Result.Title
+		}
 	case "invoke":
 		title = loc.T("ext.run")
 	}
@@ -253,6 +258,38 @@ func (l *LauncherUI) extensionDialog(c *ui.Context, uk desktopKit, loc i18n.Loca
 		v.formPanel(open, opt)
 		return
 	}
+	if vm.Extensions != nil && !vm.Extensions.ReadOnly {
+		switch s.Page {
+		case "review":
+			opt.footer = v.reviewActions
+		case "confirm_action":
+			opt.footer = func() {
+				v.row(func() {
+					v.button("decline", v.t("modal.cancel"), func() { v.op("back") })
+					if s.Confirm.Kind == "clipboard.write_text" && slices.Contains(s.Plugin.Manifest.PermissionNames(), "clipboard.write") {
+						v.primary("accept", v.t("ext.copyOnce"), func() { v.op("copy_once") })
+					} else {
+						v.primary("accept", v.t("ext.run"), func() { v.op("accept_action") })
+					}
+				})
+			}
+		case "remove_prompt":
+			opt.footer = func() {
+				v.row(func() {
+					v.button("decline", v.t("modal.cancel"), func() { v.op("back") })
+					v.primary("remove", v.t("action.delete"), func() {
+						v.send(appcore.ExtensionAction{Op: "change", Change: extension.Change{Operation: "remove", KeepData: v.draft.keep.Peek()}})
+					})
+				})
+			}
+		case "approve":
+			opt.footer = v.approvalActions
+		case "result":
+			if v.fixedChoices() {
+				opt.footer = v.resultChoices
+			}
+		}
+	}
 	l.dialog(c, open, opt, func(backdrop ui.Element) {
 		v.backdrop = backdrop
 		if s.Page == "privileged" {
@@ -268,7 +305,10 @@ func (l *LauncherUI) extensionDialog(c *ui.Context, uk desktopKit, loc i18n.Loca
 				if s.Page != "edit" && s.Page != "access" && s.Plugin.Manifest.ID != "" {
 					label := pluginDisplayName(s.Plugin, loc) + "  ·  " + s.Plugin.Manifest.Version
 					if s.Page == "invoke" || s.Page == "result" || s.Page == "query" {
-						label = s.Descriptor.Title + "  ·  " + pluginDisplayName(s.Plugin, loc)
+						label = pluginDisplayName(s.Plugin, loc)
+						if s.Descriptor.Title != "" && s.Descriptor.Title != label && s.Descriptor.Title != s.Plugin.Manifest.Name {
+							label = s.Descriptor.Title + "  ·  " + label
+						}
 					}
 					ui.Text(label).Tooltip(label).Style(style.Grow(1), style.MinWidth(0), style.MaxLines(1), style.Ellipsis("…"), style.FontWeight(style.Weight(600)))
 				}
@@ -342,21 +382,10 @@ func (l *LauncherUI) extensionDialog(c *ui.Context, uk desktopKit, loc i18n.Loca
 			if s.Confirm.Kind == "clipboard.write_text" {
 				target = s.Confirm.Text
 			}
-			v.uk.inputs().TextArea(v.c, ui.NewSignal(target), v.t("ext.scope")).ReadOnly(true).Style(style.Width(style.Percent(100)), style.Height(132))
-			v.row(func() {
-				v.button("decline", v.t("modal.cancel"), func() { v.op("back") })
-				if s.Confirm.Kind == "clipboard.write_text" && slices.Contains(s.Plugin.Manifest.PermissionNames(), "clipboard.write") {
-					v.primary("accept", v.t("ext.copyOnce"), func() { v.op("copy_once") })
-				} else {
-					v.primary("accept", v.t("ext.run"), func() { v.op("accept_action") })
-				}
-			})
+			v.uk.inputs().TextArea(v.c, ui.NewSignal(target), v.t("ext.scope")).ReadOnly(true).Style(style.Width(style.Percent(100)), style.FontSize(v.palette.FontSize), style.Height(v.outputHeight(target)))
 		case "remove_prompt":
 			v.note(v.t("ext.remove"))
 			renderThemedCheckbox(c, v.draft.keep, v.t("ext.keep"))
-			v.primary("remove", v.t("action.delete"), func() {
-				v.send(appcore.ExtensionAction{Op: "change", Change: extension.Change{Operation: "remove", KeepData: v.draft.keep.Peek()}})
-			})
 		case "invoke", "settings", "result":
 			v.renderPage()
 		}
@@ -384,28 +413,27 @@ func (v extView) list(catalog *extension.Catalog) {
 		v.note(v.t("ext.empty"))
 		return
 	}
-	v.scroll("ext-list", min(300, float32(96*len(catalog.Items))), func() {
-		for _, group := range []string{"ext.packaged", "ext.personal", "ext.external"} {
-			items := groupPlugins(catalog, group)
-			if len(items) == 0 {
-				continue
-			}
-			v.note(v.t(group))
-			for _, i := range items {
-				ui.Row().Key(i.Manifest.ID).Style(style.Gap(6), style.Height(55), style.Align(style.Center), style.Width(style.Percent(100))).Children(func() {
-					ui.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
-						ui.Text(pluginDisplayName(i, v.loc)).Style(style.MaxLines(1), style.Ellipsis("…"), style.FontWeight(style.Weight(600)))
-						state := v.t("ext.disabled")
-						if i.Enabled {
-							state = v.t("ext.enabled")
-						}
-						v.note(i.Manifest.Version + "  ·  " + state)
-					})
-					v.button("manage", v.t("nav.settings"), func() { v.send(appcore.ExtensionAction{Op: "manage", ID: i.Manifest.ID}) })
-				})
-			}
+
+	for _, group := range []string{"ext.packaged", "ext.personal", "ext.external"} {
+		items := groupPlugins(catalog, group)
+		if len(items) == 0 {
+			continue
 		}
-	})
+		v.note(v.t(group))
+		for _, i := range items {
+			ui.Row().Key(i.Manifest.ID).Style(style.Gap(6), style.Height(55), style.Align(style.Center), style.Width(style.Percent(100))).Children(func() {
+				ui.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+					ui.Text(pluginDisplayName(i, v.loc)).Style(style.MaxLines(1), style.Ellipsis("…"), style.FontWeight(style.Weight(600)))
+					state := v.t("ext.disabled")
+					if i.Enabled {
+						state = v.t("ext.enabled")
+					}
+					v.note(i.Manifest.Version + "  ·  " + state)
+				})
+				v.button("manage", v.t("nav.settings"), func() { v.send(appcore.ExtensionAction{Op: "manage", ID: i.Manifest.ID}) })
+			})
+		}
+	}
 }
 func (v extView) manage() {
 	i := v.s.Plugin
@@ -571,8 +599,11 @@ func (v extView) approval() {
 		}
 		v.selectValue(d.duration, v.t("ext.duration"), durations, names)
 	})
+}
+func (v extView) approvalActions() {
+	d := v.draft
 	grant := func(duration string) {
-		v.send(appcore.ExtensionAction{Op: "change", Change: extension.Change{Operation: "grant", Capability: p.Capability, Caller: d.caller.Peek(), Duration: duration, Path: d.path.Peek()}})
+		v.send(appcore.ExtensionAction{Op: "change", Change: extension.Change{Operation: "grant", Capability: v.s.Note, Caller: d.caller.Peek(), Duration: duration, Path: d.path.Peek()}})
 	}
 	v.row(func() {
 		v.button("deny", v.t("ext.deny"), func() { grant(extension.Deny) })

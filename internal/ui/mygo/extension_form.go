@@ -118,6 +118,9 @@ func (d *extensionDraft) visible(a command.Arg, reactive bool) bool {
 func (v extView) formPanel(open *ui.Signal[bool], opt panelOptions) {
 	s, d := v.s, v.draft
 	opt.title = s.Descriptor.Title
+	if s.Plugin.BuiltinKey() != "" {
+		opt.title = pluginDisplayName(s.Plugin, v.loc)
+	}
 	if s.Page == "settings" {
 		opt.title = v.t("nav.settings")
 	}
@@ -162,12 +165,15 @@ func (v extView) formPanel(open *ui.Signal[bool], opt panelOptions) {
 	v.l.dialog(v.c, open, opt, func(backdrop ui.Element) {
 		v.backdrop = backdrop
 		label := pluginDisplayName(s.Plugin, v.loc)
+		if label == opt.title {
+			label = ""
+		}
 		if s.TargetCount() > 0 {
 			label += fmt.Sprintf("   ·   %s  %d", v.t("ext.selection"), s.TargetCount())
 		}
 		v.note(label)
 		if s.Page == "result" {
-			if s.Result.Title != "" {
+			if s.Result.Title != "" && s.Result.Title != opt.title {
 				ui.Text(s.Result.Title).Style(style.FontWeight(style.Weight(600)))
 			}
 			if s.Result.Text != "" {

@@ -237,6 +237,24 @@ func TestSupersededProviderAfterWorkerStart(t *testing.T) {
 	if s == nil || s.Page != "manage" || s.Result.Text != "" || c.workers.Stats().Cancelled != 2 {
 		t.Fatal(s, c.workers.Stats())
 	}
+
+	// Reopen and disable from a second caller while the worker is busy.
+	// The cancelled worker intentionally writes a valid late reply.
+	s = op(ExtensionAction{Op: "run", ID: "plugin." + m.ID + ".run"}, true)
+	if s == nil || s.Page != "query" || s.Result.Text != "ok" {
+		t.Fatalf("reopen: %+v", s)
+	}
+	slow()
+	if e := c.extensions.Change(context.Background(), extension.Change{ID: m.ID, Revision: s.Plugin.Revision, Operation: "disable"}); e != nil {
+		t.Fatal(e)
+	}
+	waitUntil(t, 4*time.Second, func() bool {
+		return c.workers.Stats().LuaPID == 0 && !c.Snapshot().ExtensionBusy
+	})
+	s = c.Snapshot().ExtensionSheet
+	if s == nil || s.Page != "manage" || s.Plugin.Enabled || s.Result.Text != "" || s.Error != "TARGET_CHANGED" || c.workers.Stats().Cancelled != 3 {
+		t.Fatal(s, c.workers.Stats())
+	}
 }
 
 func TestExtensionShortcutChangesApplyWithoutRestart(t *testing.T) {

@@ -4,6 +4,8 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/qiyuanhuakai/deziromenu/internal/appcore"
+	"github.com/qiyuanhuakai/deziromenu/internal/extension"
+	"slices"
 )
 
 // Package selection and the confirmation buttons always belong to the host.
@@ -51,9 +53,13 @@ func (v extView) review() {
 				}
 				color := v.palette.Text
 				switch p.Capability {
-				case "clipboard.read", "open.app", "open.file", "process.run", "mcp.expose", "fs.read", "search.content":
+				case "fs.rename", "clipboard.read", "open.app", "open.file", "process.run", "mcp.expose", "fs.read", "search.content":
 					color = v.palette.Accent
 					name = v.t("ext.risk") + "  ·  " + name
+				}
+				if i.Previous != nil && !slices.ContainsFunc(i.Previous.Manifest.Permissions, func(q extension.Permission) bool { return q.Capability == p.Capability && q.Scope == p.Scope }) {
+					name = v.t("ext.newPermission") + "  ·  " + name
+					color = v.palette.Accent
 				}
 				ui.Text(name).Style(style.TextColor(color), style.FontWeight(style.Weight(600)))
 				v.note("“" + p.Reason + "”")
@@ -61,6 +67,7 @@ func (v extView) review() {
 		})
 	}
 	v.row(func() {
+		v.button("view-source", v.t("ext.source"), func() { v.op("source") })
 		v.button("decline", v.t("modal.cancel"), func() { v.op("back") })
 		v.primary("install", label, func() { v.op("accept_package") })
 	})

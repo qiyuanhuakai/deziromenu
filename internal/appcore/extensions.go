@@ -12,6 +12,7 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/command"
 	"github.com/qiyuanhuakai/deziromenu/internal/engine/platform"
 	"github.com/qiyuanhuakai/deziromenu/internal/extension"
+	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 )
 
@@ -32,6 +33,8 @@ type ExtensionSheet struct {
 	Descriptor     command.Descriptor
 	Code           string
 	SourceVersion  uint64
+	Sources        *extension.Sources
+	Trial          *extension.TrialInfo
 	Args           map[string]any
 	Result         command.Outcome
 	Error, Note    string
@@ -41,6 +44,7 @@ type ExtensionSheet struct {
 	rename         *capfs.RenamePlan
 }
 type ExtensionAction struct {
+	Files                     map[string]string
 	Access                    AccessChange
 	Conflicts                 map[string]bool
 	Session, Revision         string
@@ -191,6 +195,10 @@ func (c *Core) finishExtensionLocked(r *extensionReply, err error) bool {
 	if err != nil {
 		s := *c.vm.ExtensionSheet
 		s.Error = extensionError(err)
+		if s.Page == "edit" || s.Page == "workspace" {
+			s.Trial = nil
+			s.Result = command.Outcome{}
+		}
 		// The approval page uses Note as the bound capability for retry.
 		if s.Page != "approve" {
 			s.Note = ""
@@ -236,8 +244,9 @@ func (c *Core) extensionActionLocked(a ExtensionAction) error {
 			return nil
 		}
 		c.cancelExtensionLocked()
-		if s != nil && (s.Page == "invoke" || s.Page == "result" || s.Page == "query" || s.Page == "edit") {
+		if s != nil && (s.Page == "invoke" || s.Page == "result" || s.Page == "query" || s.Page == "edit" || s.Page == "workspace") {
 			copy := *s
+			copy.Trial = nil
 			copy.Note = "ext.cancelled"
 			copy.Error = ""
 			c.vm.ExtensionSheet = &copy
@@ -260,7 +269,7 @@ func (c *Core) extensionActionLocked(a ExtensionAction) error {
 		return command.ErrDenied
 	}
 	switch a.Op {
-	case "builtins", "guide":
+	case "builtins", "guide", "templates":
 		page := &ExtensionSheet{Page: a.Op}
 		if s != nil && a.Sheet != "" && (s.Page == "list" || s.Page == "guide") && s.Page != a.Op {
 			page.parent = s
@@ -291,9 +300,17 @@ func (c *Core) extensionActionLocked(a ExtensionAction) error {
 		c.showExtensionLocked(&ExtensionSheet{Page: "list"})
 		return nil
 	case "new":
-		n := editor(extension.NewScript(), extension.ExampleCode)
+		m, src, err := extension.ScriptTemplate(a.ID)
+		if err != nil {
+			return err
+		}
+		if a.ID != "" {
+			m.Name = i18n.T(c.vm.ActiveLocale, "script.template."+a.ID)
+			m.Commands[0].Title = m.Name
+		}
+		n := editor(m, src)
 		n.parent = &ExtensionSheet{Page: "list"}
-		if s != nil && s.Page == "guide" {
+		if s != nil && (s.Page == "guide" || s.Page == "templates") {
 			n.parent = s
 		}
 		c.showExtensionLocked(n)
@@ -394,9 +411,16 @@ func (c *Core) extensionActionLocked(a ExtensionAction) error {
 			}
 			return managePage(mgr, i.Manifest.ID, "ext.saved"), nil
 		})
+	case "source", "copy_source":
+		return c.openSourceLocked(s, a.Op == "copy_source")
+	case "project_check", "project_test", "project_save":
+		return c.editProjectLocked(s, a)
 	case "edit":
 		if s.Page != "manage" || !i.User {
 			return command.ErrDenied
+		}
+		if i.Project {
+			return c.openSourceLocked(s, false)
 		}
 		c.extensionJobLocked(func(ctx context.Context) (*ExtensionSheet, error) {
 			src, e := mgr.ReadScript(ctx, i)
@@ -415,6 +439,7 @@ func (c *Core) extensionActionLocked(a ExtensionAction) error {
 			}
 			next := *s
 			next.Error = ""
+			next.Trial = nil
 			next.Result = command.Outcome{}
 			if a.Op == "export_source" {
 				next.Note = "ext.written"
@@ -434,9 +459,10 @@ func (c *Core) extensionActionLocked(a ExtensionAction) error {
 			return &next, nil
 		})
 	case "check", "test", "save":
-		if s.Page != "edit" || !i.User || i.Manifest.ID != a.Manifest.ID {
+		if s.Page != "edit" || !i.User || i.Project || i.Manifest.ID != a.Manifest.ID {
 			return command.ErrDenied
 		}
+		lang := string(c.vm.ActiveLocale)
 		c.extensionJobLocked(func(ctx context.Context) (*ExtensionSheet, error) {
 			p, e := extension.Script(a.Manifest, []byte(a.Code))
 			if e != nil {
@@ -446,16 +472,14 @@ func (c *Core) extensionActionLocked(a ExtensionAction) error {
 			result.Error = ""
 			result.Note = ""
 			result.Result = command.Outcome{}
+			result.Trial = nil
 			switch a.Op {
 			case "check":
 				if e = p.Validate(ctx, c.workers); e == nil {
 					result.Note = "ext.valid"
 				}
 			case "test":
-				result.Result, e = p.Test(ctx, c.workers, a.Args)
-				if e == nil {
-					result.Note = "ext.tested"
-				}
+				result.runTrial(ctx, c, p, p.Manifest.Commands[0].ID, a.Args, lang)
 			case "save":
 				if e = mgr.Install(ctx, p, i.Revision); e == nil {
 					return managePage(mgr, i.Manifest.ID, "ext.saved"), nil

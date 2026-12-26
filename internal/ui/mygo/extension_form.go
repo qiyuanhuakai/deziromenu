@@ -12,7 +12,7 @@ import (
 
 func stableExtensionPage(s *appcore.ExtensionSheet) bool {
 	switch s.Page {
-	case "query", "invoke", "settings":
+	case "query", "invoke", "settings", "source", "edit", "workspace":
 		return true
 	case "result":
 		return s.Result.Type == "form"

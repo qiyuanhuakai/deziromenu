@@ -78,33 +78,66 @@ func (l *LauncherUI) renderSettingsPlugins(c *ui.Context, uk desktopKit, loc i18
 			})
 		})
 	})
+	type pluginState struct {
+		catalog *extension.Catalog
+		busy    bool
+	}
+	installed := ui.NewMemo(func() pluginState {
+		vm := l.vm.Get()
+		if vm == nil {
+			return pluginState{}
+		}
+		return pluginState{vm.Extensions, vm.ExtensionBusy}
+	})
 	uk.form().Section(c, loc.T("builtin.title"), nil, nil, func() {
 		ui.Dynamic(func() {
-			vm := l.vm.Get()
-			if vm == nil {
+			state := installed.Get()
+			if state.catalog == nil {
 				return
 			}
-			v := extView{palette: p, l: l, c: c, uk: uk, loc: loc, busy: vm.ExtensionBusy}
-			settingsStack(func() { v.builtins(vm.Extensions) })
+			v := extView{palette: p, l: l, c: c, uk: uk, loc: loc, busy: state.busy}
+			settingsStack(func() { v.builtins(state.catalog) })
 		})
 	})
-	uk.form().Section(c, loc.T("ext.installed"), nil, nil, func() {
-		ui.Dynamic(func() {
-			vm := l.vm.Get()
-			if vm == nil || vm.Extensions == nil || len(vm.Extensions.Items) == 0 {
-				helperText(p, loc.T("ext.noneInstalled"))
-				return
-			}
-			for _, i := range vm.Extensions.Items {
-				state := loc.T("ext.disabled")
-				if i.Enabled {
-					state = loc.T("ext.enabled")
+	for _, group := range []string{"ext.personal", "ext.external"} {
+		uk.form().Section(c, loc.T(group), nil, nil, func() {
+			ui.Dynamic(func() {
+				state := installed.Get()
+				items := groupPlugins(state.catalog, group)
+				if len(items) == 0 {
+					helperText(p, loc.T("ext.noneInstalled"))
+					return
 				}
-				l.settingsField(c, uk).Children(func() {
-					uk.form().FieldLabel(c, pluginDisplayName(i, loc), "", i.Manifest.Version+" · "+state)
-					secondary(c, loc.T("builtin.manage"), vm.ExtensionBusy).Key("installed-" + i.Manifest.ID).OnClick(func() { l.extensionOp(nil, appcore.ExtensionAction{Op: "manage", ID: i.Manifest.ID}) })
-				})
-			}
+				for _, i := range items {
+					status := loc.T("ext.disabled")
+					if i.Enabled {
+						status = loc.T("ext.enabled")
+					}
+					l.settingsField(c, uk).Children(func() {
+						uk.form().FieldLabel(c, pluginDisplayName(i, loc), "", i.Manifest.Version+" · "+status)
+						secondary(c, loc.T("builtin.manage"), state.busy).Key("installed-" + i.Manifest.ID).OnClick(func() { l.extensionOp(nil, appcore.ExtensionAction{Op: "manage", ID: i.Manifest.ID}) })
+					})
+				}
+			})
 		})
-	})
+	}
+}
+
+func groupPlugins(c *extension.Catalog, key string) []extension.Installed {
+	if c == nil {
+		return nil
+	}
+	var items []extension.Installed
+	for _, i := range c.Items {
+		group := "ext.external"
+		if i.User {
+			group = "ext.personal"
+		} else if i.BuiltinKey() != "" {
+			group = "ext.packaged"
+		}
+		if key == group {
+			items = append(items, i)
+		}
+	}
+	return items
 }

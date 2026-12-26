@@ -40,6 +40,7 @@ type Version struct {
 	Source   string   `json:"source,omitempty"`
 	Dev      bool     `json:"development,omitempty"`
 	User     bool     `json:"user_script,omitempty"`
+	Project  bool     `json:"editable_project,omitempty"`
 }
 type Grant struct {
 	ToolDigest string      `json:"tool_sha256,omitempty"`
@@ -179,7 +180,7 @@ func Open(stateDir string, protected []string, workers *worker.Supervisor) *Mana
 }
 func validVersion(v Version) bool {
 	return v.Manifest.Validate() == nil && digestName.MatchString(v.Digest) && v.User == strings.HasPrefix(v.Manifest.ID, "script.") &&
-		(!v.User || !v.Dev && v.Manifest.Entry == "main.lua" && len(v.Manifest.Commands) == 1 && len(v.Manifest.All()) == 1) &&
+		(!v.Project || v.User) && (!v.User || !v.Dev && v.Source == "" && (v.Project || v.Manifest.Entry == "main.lua" && len(v.Manifest.Commands) == 1 && len(v.Manifest.All()) == 1)) &&
 		(!v.Dev || filepath.IsAbs(v.Source)) && command.ValidText(v.Source, 32768)
 }
 func validCatalog(c *Catalog, disk bool) bool {
@@ -269,7 +270,7 @@ func (m *Manager) load(ctx context.Context, v Version, dev bool) (*Package, erro
 	return p, nil
 }
 func (m *Manager) ReadScript(ctx context.Context, i Installed) (string, error) {
-	if !i.User {
+	if !i.User || i.Project {
 		return "", command.ErrDenied
 	}
 	if current, ok := m.Snapshot().Find(i.Manifest.ID); !ok || current.Revision != i.Revision {
@@ -298,7 +299,7 @@ func (m *Manager) Install(ctx context.Context, p *Package, revision string) erro
 	if e = checked.Validate(ctx, m.workers); e != nil {
 		return e
 	}
-	v := Version{Manifest: checked.Manifest, Digest: p.Digest, Source: p.source, Dev: p.dev, User: p.source == ""}
+	v := Version{Manifest: checked.Manifest, Digest: p.Digest, Source: p.source, Dev: p.dev, User: p.source == "", Project: p.project}
 	if !validVersion(v) {
 		return ErrManifest
 	}

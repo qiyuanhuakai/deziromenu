@@ -82,14 +82,6 @@ func (p *Package) Test(ctx context.Context, s *worker.Supervisor, values map[str
 	if len(p.Manifest.Commands) != 1 || p.source != "" || s == nil {
 		return command.Outcome{}, ErrPackage
 	}
-	c := p.Manifest.Commands[0]
-	args, e := command.ValidateArgs(c.Args, values)
-	if e != nil {
-		return command.Outcome{}, e
-	}
-	job := p.Job(c.Handler)
-	job.Args = args
-	job.Context = map[string]any{"operation": "test", "caller": command.UI, "command_id": c.ID, "scopes": map[string]any{}}
-	result, err := s.Run(ctx, "execute", job, nil)
-	return result.Outcome, err
+	out, _, err := p.Trial(ctx, s, p.Manifest.Commands[0].ID, values, "")
+	return out, err
 }

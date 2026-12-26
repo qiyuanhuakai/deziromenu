@@ -13,11 +13,11 @@ import (
 )
 
 type scriptDraft struct {
-	sourceVersion                                      uint64
-	sourceAtLoad                                       string
-	name, aliases, kind, symbol, source, schema, input *ui.Signal[string]
-	cli                                                *ui.Signal[bool]
-	permissions                                        map[string]*ui.Signal[bool]
+	sourceVersion                               uint64
+	sourceAtLoad                                string
+	name, aliases, kind, symbol, source, schema *ui.Signal[string]
+	cli                                         *ui.Signal[bool]
+	permissions                                 map[string]*ui.Signal[bool]
 }
 
 var scriptCapabilities = []string{"storage.private", "fs.read", "search.files", "search.content", "search.apps", "open.file", "open.url", "open.app", "clipboard.read", "clipboard.write"}
@@ -34,14 +34,14 @@ func newScriptDraft(s *appcore.ExtensionSheet) *scriptDraft {
 		b, _ := json.Marshal(cmd.Args)
 		schema = string(b)
 	}
-	d := &scriptDraft{sourceVersion: s.SourceVersion, name: ui.NewSignal(m.Name), aliases: ui.NewSignal(strings.Join(cmd.Aliases, ", ")), kind: ui.NewSignal(cmd.Kind), symbol: ui.NewSignal(symbol), source: ui.NewSignal(s.Code), schema: ui.NewSignal(schema), input: ui.NewSignal("{}"), cli: ui.NewSignal(slices.Contains(cmd.Expose, command.CLI)), permissions: map[string]*ui.Signal[bool]{}}
+	d := &scriptDraft{sourceVersion: s.SourceVersion, name: ui.NewSignal(m.Name), aliases: ui.NewSignal(strings.Join(cmd.Aliases, ", ")), kind: ui.NewSignal(cmd.Kind), symbol: ui.NewSignal(symbol), source: ui.NewSignal(s.Code), schema: ui.NewSignal(schema), cli: ui.NewSignal(slices.Contains(cmd.Expose, command.CLI)), permissions: map[string]*ui.Signal[bool]{}}
 	for _, cap := range scriptCapabilities {
 		d.permissions[cap] = ui.NewSignal(slices.Contains(m.PermissionNames(), cap))
 	}
 	return d
 }
 
-func (v extView) editor() {
+func (v extView) reloadScript() {
 	d := v.draft.script
 	if d.sourceVersion != v.s.SourceVersion {
 		d.sourceVersion = v.s.SourceVersion
@@ -54,25 +54,26 @@ func (v extView) editor() {
 		}
 		d.sourceAtLoad = ""
 	}
-	v.tabs("Lua", "ext.details", "ext.permissions", "ext.externalEdit")
+}
+
+func (v extView) editor() {
+	d := v.draft.script
+	v.tabs("Lua", "ext.details", "ext.permissions", "ext.externalEdit", "script.args")
+
 	ui.Dynamic(func() {
 		switch v.draft.tab.Get() {
 		case 0:
 			if v.s.Plugin.Revision == "" {
 				v.note(v.t("guide.lua.2") + " " + v.t("guide.lua.3"))
 			}
-			v.uk.inputs().TextArea(v.c, d.source, "Lua").Style(style.Width(style.Percent(100)), style.Height(178))
-			renderUIKitLabeledTextField(v.c, v.uk, d.input, v.t("ext.testArgs"), `{"text":"Hello"}`)
-			if v.s.Note == "ext.tested" {
-				result := v.s.Result
-				label := result.Type + "  ·  " + result.Title
-				if result.Text != "" {
-					label += "  " + result.Text
-				} else if len(result.Items) > 0 {
-					label += "  " + result.Items[0].Title
-				}
-				v.note(label)
+			v.codeArea("main.lua", d.source, false)
+		case 4:
+			m, ok := d.manifest(v.s.Plugin.Manifest)
+			if !ok {
+				v.note(v.t("ext.invalid"))
+				return
 			}
+			v.trialFields(m.Commands[0])
 		case 1:
 			v.scroll("script-details", 252, func() {
 				v.note(v.t("filter.luaHint"))
@@ -119,64 +120,73 @@ func (v extView) editor() {
 			})
 		}
 	})
-	v.note(v.t("ext.noGrant"))
-	send := func(op string) {
-		v.draft.warning.Set("")
-		m := v.s.Plugin.Manifest
-		m.Name = strings.TrimSpace(d.name.Peek())
-		cmd := m.Commands[0]
-		cmd.Title = m.Name
-		cmd.Aliases = aliases(d.aliases.Peek())
+}
+
+func (d *scriptDraft) manifest(m extension.Manifest) (extension.Manifest, bool) {
+	m.Name = strings.TrimSpace(d.name.Peek())
+	cmd := m.Commands[0]
+	cmd.Title = m.Name
+	cmd.Aliases = aliases(d.aliases.Peek())
+	if len(cmd.Keywords) == 0 || slices.Equal(cmd.Keywords, m.Commands[0].Aliases) {
 		cmd.Keywords = slices.Clone(cmd.Aliases)
-		cmd.Icon = d.symbol.Peek()
-		cmd.Kind = d.kind.Peek()
-		cmd.Expose = []string{command.UI}
-		if d.cli.Peek() {
-			cmd.Expose = append(cmd.Expose, command.CLI)
-		}
-		schema := strings.TrimSpace(d.schema.Peek())
-		if schema == "" {
-			schema = "[]"
-		}
-		var args []command.Arg
-		dec := json.NewDecoder(strings.NewReader(schema))
-		dec.DisallowUnknownFields()
-		if !json.Valid([]byte(schema)) || dec.Decode(&args) != nil || command.ValidateSchema(args) != nil || m.Name == "" {
-			v.draft.warning.Set("ext.invalid")
-			return
-		}
-		cmd.Args = args
-		m.Commands = []extension.Command{cmd}
-		m.Permissions = nil
-		for _, cap := range scriptCapabilities {
-			if !d.permissions[cap].Peek() {
-				continue
-			}
-			scope := ""
-			if cap == "fs.read" || cap == "open.file" || cap == "search.files" || cap == "search.content" {
-				scope = "selected_directory"
-			}
-			m.Permissions = append(m.Permissions, extension.Permission{Capability: cap, Scope: scope, Reason: m.Name + " · " + cap})
-		}
-		a := appcore.ExtensionAction{Op: op, Code: d.source.Peek(), Manifest: m}
-		if op == "test" {
-			value := strings.TrimSpace(d.input.Peek())
-			if value != "" && json.Unmarshal([]byte(value), &a.Args) != nil {
-				v.draft.warning.Set("ext.invalid")
-				return
-			}
-			v.draft.tab.Set(0)
-		}
-		if m.Validate() != nil {
-			v.draft.warning.Set("ext.invalid")
-			return
-		}
-		v.send(a)
 	}
-	v.row(func() {
-		v.button("syntax", v.t("ext.check"), func() { send("check") })
-		v.button("test", v.t("ext.test"), func() { send("test") })
-		ui.Box().Style(style.Grow(1))
-		v.primary("save", v.t("modal.save"), func() { send("save") })
-	})
+	cmd.Icon = d.symbol.Peek()
+	cmd.Kind = d.kind.Peek()
+	cmd.Expose = []string{command.UI}
+	if d.cli.Peek() {
+		cmd.Expose = append(cmd.Expose, command.CLI)
+	}
+	schema := strings.TrimSpace(d.schema.Peek())
+	if schema == "" {
+		schema = "[]"
+	}
+	var args []command.Arg
+	dec := json.NewDecoder(strings.NewReader(schema))
+	dec.DisallowUnknownFields()
+	if !json.Valid([]byte(schema)) || dec.Decode(&args) != nil || command.ValidateSchema(args) != nil || m.Name == "" {
+		return m, false
+	}
+	cmd.Args = args
+	m.Commands = []extension.Command{cmd}
+	old := m.Permissions
+	m.Permissions = nil
+	for _, p := range old {
+		if d.permissions[p.Capability] == nil {
+			m.Permissions = append(m.Permissions, p)
+		}
+	}
+	for _, cap := range scriptCapabilities {
+		if !d.permissions[cap].Peek() {
+			continue
+		}
+		if n := slices.IndexFunc(old, func(p extension.Permission) bool { return p.Capability == cap }); n >= 0 {
+			m.Permissions = append(m.Permissions, old[n])
+			continue
+		}
+		scope := ""
+		if cap == "fs.read" || cap == "open.file" || cap == "search.files" || cap == "search.content" {
+			scope = "selected_directory"
+		}
+		m.Permissions = append(m.Permissions, extension.Permission{Capability: cap, Scope: scope, Reason: m.Name + " · " + cap})
+	}
+	return m, m.Validate() == nil
+}
+
+func (v extView) sendScript(op string) {
+	d := v.draft.script
+	m, ok := d.manifest(v.s.Plugin.Manifest)
+	if !ok {
+		v.draft.warning.Set("ext.invalid")
+		return
+	}
+	a := appcore.ExtensionAction{Op: op, Code: d.source.Peek(), Manifest: m}
+	if op == "test" {
+		args, ok := v.testArguments(m.Commands[0])
+		if !ok {
+			v.draft.tab.Set(4)
+			return
+		}
+		a.Args = args
+	}
+	v.send(a)
 }

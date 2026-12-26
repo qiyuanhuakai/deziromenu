@@ -43,6 +43,9 @@ func (v extView) builtins(catalog *extension.Catalog) {
 						v.note(v.t("builtin.changed"))
 					}
 				})
+				if exists && !same {
+					v.button("existing-"+sample.Key, v.t("builtin.manage"), func() { v.send(appcore.ExtensionAction{Op: "manage", ID: sample.ID}) })
+				}
 				if same {
 					v.button("manage-"+sample.Key, v.t("builtin.manage"), func() { v.send(appcore.ExtensionAction{Op: "manage", ID: sample.ID}) })
 				} else {

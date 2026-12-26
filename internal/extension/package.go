@@ -29,6 +29,7 @@ type Package struct {
 	files    map[string][]byte
 	source   string
 	dev      bool
+	project  bool
 }
 
 func (p *Package) Job(handler string) worker.Job {

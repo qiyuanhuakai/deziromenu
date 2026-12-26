@@ -103,7 +103,7 @@ func (v extView) formField(a command.Arg, auto bool) {
 					v.submit("", "")
 					return
 				}
-				if len(v.s.Result.Actions) == 1 && v.s.Result.Actions[0].Kind == "submit" {
+				if v.s.Page == "result" && len(v.s.Result.Actions) == 1 && v.s.Result.Actions[0].Kind == "submit" {
 					v.submit("", v.s.Result.Actions[0].ID)
 				}
 			}

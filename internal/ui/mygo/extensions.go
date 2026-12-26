@@ -15,6 +15,9 @@ import (
 )
 
 type extensionDraft struct {
+	project   *projectDraft
+	schemaKey string
+
 	parent                          *extensionDraft
 	scrolls                         map[string]*ui.ScrollState
 	focus                           string
@@ -44,6 +47,8 @@ func newExtensionDraft(s *appcore.ExtensionSheet) *extensionDraft {
 		d.path.Set(s.Plugin.Combo(s.Descriptor.ID))
 	case "edit":
 		d.script = newScriptDraft(s)
+	case "source", "workspace":
+		d.project = newProjectDraft(s)
 	case "invoke", "query":
 		d.fields = s.Descriptor.Args
 	case "result":
@@ -182,6 +187,12 @@ func (l *LauncherUI) extensionDialog(c *ui.Context, uk desktopKit, loc i18n.Loca
 		title = v.renameTitle()
 	case "builtins":
 		title = loc.T("builtin.title")
+	case "templates":
+		title = loc.T("ext.templates")
+	case "source":
+		title = loc.T("ext.source")
+	case "workspace":
+		title = loc.T("ext.workspace")
 	case "guide":
 		title = loc.T("guide.title")
 	case "project":
@@ -217,6 +228,10 @@ func (l *LauncherUI) extensionDialog(c *ui.Context, uk desktopKit, loc i18n.Loca
 	}
 	if s.Page == "query" && vm.Extensions != nil && !vm.Extensions.ReadOnly && len(s.Descriptor.Args) == 1 {
 		v.queryPanel(open, opt)
+		return
+	}
+	if (s.Page == "edit" || s.Page == "source" || s.Page == "workspace") && vm.Extensions != nil && !vm.Extensions.ReadOnly {
+		v.scriptPanel(open, opt)
 		return
 	}
 	if stableExtensionPage(s) && vm.Extensions != nil && !vm.Extensions.ReadOnly {
@@ -263,6 +278,11 @@ func (l *LauncherUI) extensionDialog(c *ui.Context, uk desktopKit, loc i18n.Loca
 			v.renamePage()
 		case "builtins":
 			v.builtins(vm.Extensions)
+		case "templates":
+			v.note(v.t("ext.templatesHint"))
+			for _, key := range []string{"table", "query", "form"} {
+				v.button("template-"+key, v.t("script.template."+key), func() { v.send(appcore.ExtensionAction{Op: "new", ID: key}) })
+			}
 		case "guide":
 			v.guide()
 		case "project":
@@ -291,8 +311,6 @@ func (l *LauncherUI) extensionDialog(c *ui.Context, uk desktopKit, loc i18n.Loca
 			})
 		case "review":
 			v.review()
-		case "edit":
-			v.editor()
 		case "manage":
 			v.manage()
 		case "permissions":
@@ -326,6 +344,7 @@ func (l *LauncherUI) extensionDialog(c *ui.Context, uk desktopKit, loc i18n.Loca
 func (v extView) list(catalog *extension.Catalog) {
 	v.row(func() {
 		v.primary("ext-new", v.t("ext.new"), func() { v.op("new") })
+		v.button("ext-templates", v.t("ext.templates"), func() { v.op("templates") })
 		v.button("ext-builtin", v.t("builtin.title"), func() { v.op("builtins") })
 		v.button("ext-guide", v.t("guide.title"), func() { v.op("guide") })
 	})
@@ -344,19 +363,26 @@ func (v extView) list(catalog *extension.Catalog) {
 		v.note(v.t("ext.empty"))
 		return
 	}
-	v.scroll("ext-list", min(285, float32(64*len(catalog.Items))), func() {
-		for _, i := range catalog.Items {
-			ui.Row().Key(i.Manifest.ID).Style(style.Gap(6), style.Height(55), style.Align(style.Center), style.Width(style.Percent(100))).Children(func() {
-				ui.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
-					ui.Text(pluginDisplayName(i, v.loc)).Style(style.MaxLines(1), style.Ellipsis("…"), style.FontWeight(style.Weight(600)))
-					state := v.t("ext.disabled")
-					if i.Enabled {
-						state = v.t("ext.enabled")
-					}
-					v.note(i.Manifest.Version + "  ·  " + state)
+	v.scroll("ext-list", min(300, float32(96*len(catalog.Items))), func() {
+		for _, group := range []string{"ext.packaged", "ext.personal", "ext.external"} {
+			items := groupPlugins(catalog, group)
+			if len(items) == 0 {
+				continue
+			}
+			v.note(v.t(group))
+			for _, i := range items {
+				ui.Row().Key(i.Manifest.ID).Style(style.Gap(6), style.Height(55), style.Align(style.Center), style.Width(style.Percent(100))).Children(func() {
+					ui.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+						ui.Text(pluginDisplayName(i, v.loc)).Style(style.MaxLines(1), style.Ellipsis("…"), style.FontWeight(style.Weight(600)))
+						state := v.t("ext.disabled")
+						if i.Enabled {
+							state = v.t("ext.enabled")
+						}
+						v.note(i.Manifest.Version + "  ·  " + state)
+					})
+					v.button("manage", v.t("nav.settings"), func() { v.send(appcore.ExtensionAction{Op: "manage", ID: i.Manifest.ID}) })
 				})
-				v.button("manage", v.t("nav.settings"), func() { v.send(appcore.ExtensionAction{Op: "manage", ID: i.Manifest.ID}) })
-			})
+			}
 		}
 	})
 }
@@ -371,7 +397,18 @@ func (v extView) manage() {
 		if i.Dev {
 			v.button("ext-refresh", v.t("ext.refresh"), func() { v.send(appcore.ExtensionAction{Op: "inspect", Path: i.Source, Development: true}) })
 		}
-		v.packageButtons()
+		if i.BuiltinKey() == "" {
+			v.packageButtons()
+		}
+	}
+	v.row(func() {
+		if !i.Project {
+			v.button("view-source", v.t("ext.source"), func() { v.op("source") })
+		}
+		v.button("copy-source", v.t("ext.copy"), func() { v.op("copy_source") })
+	})
+	if len(i.Manifest.ResultActions) > 0 || len(i.Manifest.Previewers) > 0 {
+		v.note(v.t("ext.actionHint"))
 	}
 	if !i.Enabled {
 		v.note(v.t("ext.trust"))

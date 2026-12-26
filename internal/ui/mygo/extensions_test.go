@@ -3,6 +3,7 @@ package mygoui
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -249,6 +250,43 @@ func TestPluginGuideAndBuiltinsThroughControls(t *testing.T) {
 	if s.Plugin.Source != "builtin:calculator" {
 		t.Fatal(s.Plugin.Source)
 	}
+	click("ext.source")
+	s = wait("source")
+	if len(s.Sources.Names()) < 4 {
+		t.Fatal("modules missing")
+	}
+	click("ext.copy")
+	s = wait("workspace")
+	if !s.Plugin.Project || !s.Plugin.User || s.Plugin.Enabled || s.Plugin.Manifest.ID == "example.calculator" {
+		t.Fatal("invalid source copy")
+	}
+	d := l.extensionDraft.project
+	d.files["main.lua"].Set(d.files["main.lua"].Peek() + "\n-- test\n")
+	tt.Frame()
+	editor := l.extensionDraft.inputs["code:main.lua"].(*ui.TextAreaElement)
+	editor.SetTextSelection(4, 9)
+	d.file.Set("plugin.toml")
+	tt.Frame()
+	d.file.Set("main.lua")
+	tt.Frame()
+	if x, y := l.extensionDraft.inputs["code:main.lua"].TextSelection(); x != 4 || y != 9 {
+		t.Fatal("lost source selection", x, y)
+	}
+	click("script.args")
+	tt.Frame()
+	l.extensionDraft.values["query"].Set("2^5")
+	click("ext.test")
+	waitForCond(t, tt, "project trial", func() bool {
+		s := l.vm.Peek().ExtensionSheet
+		return s != nil && s.Trial != nil && s.Result.Title == "32"
+	})
+	if d.files["main.lua"].Peek() != s.Sources.Text("main.lua")+"\n-- test\n" {
+		t.Fatal("lost unsaved source")
+	}
+	click("nav.back")
+	wait("source")
+	click("nav.back")
+	wait("review")
 	click("modal.cancel")
 	wait("builtins")
 	if len(core.Snapshot().Extensions.Items) != 1 {
@@ -273,4 +311,22 @@ func TestPluginGuideAndBuiltinsThroughControls(t *testing.T) {
 	}
 	click("nav.back")
 	wait("list")
+}
+
+func TestScriptCaretCompletion(t *testing.T) {
+	for _, tc := range []struct {
+		value   string
+		pos, at int
+		first   string
+	}{
+		{"中文  menu.res", 12, 4, "menu.result."},
+		{"local answer=menu.context", 25, 13, "menu.context()"},
+		{"☃ + ", 4, 4, "menu."},
+		{"local unrelated", 15, 15, "menu."},
+	} {
+		at, hints := completions(tc.value, tc.pos)
+		if at != tc.at || len(hints) == 0 || !strings.HasPrefix(hints[0], tc.first) {
+			t.Errorf("%q caret %d: %d, %v", tc.value, tc.pos, at, hints)
+		}
+	}
 }

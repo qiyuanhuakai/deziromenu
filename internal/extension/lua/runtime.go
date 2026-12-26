@@ -100,7 +100,7 @@ func Run(ctx context.Context, method string, j worker.Job, host worker.Broker) (
 		}
 		chunk, e := vm.Compile("@"+path, string(code))
 		if e != nil {
-			return out, e
+			return out, fmt.Errorf("LUA_SYNTAX: %.512s", e.Error())
 		}
 		fn, e := vm.Load(chunk)
 		if e != nil {

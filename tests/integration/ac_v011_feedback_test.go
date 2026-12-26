@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -47,10 +48,11 @@ func TestV011_FollowSystemDefaultsAndOSLocale(t *testing.T) {
 		t.Fatalf("DefaultConfig().Validate() failed: %v", err)
 	}
 
-	// Verify the two MIT materials and display order.
+	// Keep both existing choices and their order when adding Native skins.
 	mats := model.ValidThemeMaterials()
-	if len(mats) != 2 || mats[0] != model.MaterialFlat || mats[1] != model.MaterialLiquidGlass {
-		t.Errorf("expected ValidThemeMaterials to start with %q, got %v", model.MaterialFlat, mats)
+	want := []model.ThemeMaterial{model.MaterialFlat, model.MaterialLiquidGlass, model.MaterialCove, model.MaterialFolio}
+	if !slices.Equal(mats, want) {
+		t.Errorf("expected ValidThemeMaterials %v, got %v", want, mats)
 	}
 
 	// Verify unknown/C/POSIX locale strings fall back safely to English, NEVER Esperanto.

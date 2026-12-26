@@ -71,7 +71,11 @@ func TestLiquidGlassControlsRetainTintAndGeometry(t *testing.T) {
 func TestResizableDialogsUseDeziroUIRecipe(t *testing.T) {
 	for _, mat := range model.ValidThemeMaterials() {
 		for _, mode := range []string{"light", "dark"} {
-			if _, err := loadCompiledThemes()[mat].Kit(mode); err != nil {
+			compiled, err := loadCompiledThemes()[mat]()
+			if err != nil {
+				t.Fatalf("invalid %s: %v", mat, err)
+			}
+			if _, err := compiled.Kit(mode); err != nil {
 				t.Fatalf("missing dialog theme %s/%s: %v", mat, mode, err)
 			}
 			for _, low := range []bool{false, true} {
@@ -221,19 +225,20 @@ func TestSettingsPanelsPreserveNativeOpacity(t *testing.T) {
 	for _, mat := range model.ValidThemeMaterials() {
 		for _, mode := range []ThemeMode{ThemeLight, ThemeDark} {
 			t.Run(string(mat)+"/"+string(mode), func(t *testing.T) {
-				pct := ui.NewSignal(0)
+				pct := ui.NewSignal(0.0)
+				available := ui.NewSignal(true)
 				uk, _, m := BuildDeziroKitWithOpacityReader(AppearancePrefs{
 					Material: mat, ThemeMode: mode, FontSize: 13, OpacitySet: true,
-				}, false, pct.Get)
+				}, false, func() int { return int(pct.Get()) })
 				tt := ui.NewTester(func() {
 					c := ui.Current()
 					m.apply(c)
 					ui.Row().Style(style.Width(400)).Children(func() {
 						for _, rgb := range []string{"#ee0000", "#0000ee"} {
 							ui.Column().Style(style.Width(200), style.Background(style.Hex(rgb))).Children(func() {
-								ui.Column().Style(style.Width(200), style.Background(func() style.Color {
-									return m.CanvasBgForOpacity(float64(pct.Get()) / 100)
-								})).Children(func() {
+								surface := ui.Column().Style(style.Width(200))
+								m.paintWindow(surface, pct, available)
+								surface.Children(func() {
 									uk.form().Section(c, "Test", nil, nil, func() { ui.Box().Style(style.Height(80)) })
 								})
 							})
@@ -243,23 +248,23 @@ func TestSettingsPanelsPreserveNativeOpacity(t *testing.T) {
 				defer tt.Close()
 				var flat color.RGBA
 				for _, v := range []int{0, 65, 100, 0} {
-					pct.Set(v)
+					pct.Set(float64(v))
 					tt.Frame()
 					im := tt.Image()
 					a, b := im.RGBAAt(100, 72), im.RGBAAt(300, 72)
-					if mat == model.MaterialFlat || v == 100 {
+					if !mat.Translucent() || v == 100 {
 						if a != b {
 							t.Fatalf("%d%% must be opaque, colors %v %v", v, a, b)
 						}
-						if mat == model.MaterialFlat {
+						if !mat.Translucent() {
 							if flat.A != 0 && flat != a {
-								t.Fatalf("FlatWhite changed with opacity: %v -> %v", flat, a)
+								t.Fatalf("%s changed with opacity: %v -> %v", mat, flat, a)
 							}
 							flat = a
 						}
 						continue
 					}
-					if v == 0 {
+					if v == 0 && mat == model.MaterialLiquidGlass {
 						// The native section is fully clear. A host tint or
 						// minimum card opacity would alter these colors.
 						if a != (color.RGBA{R: 238, A: 255}) || b != (color.RGBA{B: 238, A: 255}) {
@@ -269,7 +274,7 @@ func TestSettingsPanelsPreserveNativeOpacity(t *testing.T) {
 					}
 					diff := int(a.R) - int(b.R)
 					if diff < 1 || diff >= 84 {
-						t.Fatalf("glass panel at %d%%: %v vs %v", v, a, b)
+						t.Fatalf("%s panel at %d%%: %v vs %v", mat, v, a, b)
 					}
 				}
 			})

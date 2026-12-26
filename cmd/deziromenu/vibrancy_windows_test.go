@@ -39,3 +39,47 @@ func TestClearGlassDisablesNativeBlur(t *testing.T) {
 		}
 	}
 }
+
+// Exercise a real GDI region on a private, hidden HWND, including change
+// of size, repeat notifications and leaving the rounded material.
+func TestCoveBlurFollowsClient(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if procSetWindowCompositionAttrib.Find() != nil {
+		t.Skip("WCA unavailable")
+	}
+	h, _, err := user32DLL.NewProc("CreateWindowExW").Call(0, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("STATIC"))), 0, 0x80000000, 0, 0, 144, 100, 0, 0, 0, 0)
+	if h == 0 {
+		t.Fatal(err)
+	}
+	defer user32DLL.NewProc("DestroyWindow").Call(h)
+	var clip backdropClip
+	if !clip.enable(h, 16) || !clip.active() {
+		t.Fatal("rounded blur rejected")
+	}
+	rgn, _, _ := procCreateRectRgn.Call(0, 0, 0, 0)
+	if rgn == 0 {
+		t.Fatal("CreateRectRgn")
+	}
+	defer procDeleteObject.Call(rgn)
+	read := user32DLL.NewProc("GetWindowRgn")
+	contains := func(x, y int32) bool {
+		v, _, _ := gdi32DLL.NewProc("PtInRegion").Call(rgn, uintptr(x), uintptr(y))
+		return v != 0
+	}
+	for _, width := range []int32{144, 300, 126, 126} {
+		if ok, _, _ := user32DLL.NewProc("SetWindowPos").Call(h, 0, 0, 0, uintptr(width), 100, 0x16); ok == 0 {
+			t.Fatal("SetWindowPos")
+		}
+		if !clip.resize(h) || clip.last.w != width || clip.last.r < 1 {
+			t.Fatalf("bad clip %+v", clip)
+		}
+		if v, _, _ := read.Call(h, rgn); v == 0 || contains(0, 0) || contains(width-1, 99) || !contains(width-2, 50) || !contains(width/2, 1) || contains(width+2, 50) {
+			t.Fatalf("region does not follow width %d", width)
+		}
+	}
+	clip.reset(h)
+	if v, _, _ := read.Call(h, rgn); v != 0 || clip.active() {
+		t.Fatal("rounded region persisted after theme change")
+	}
+}

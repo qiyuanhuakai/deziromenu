@@ -57,6 +57,26 @@ func TestX11GlassWindowHint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var clip backdropClip
+	if !clip.enable(win, 16) {
+		t.Fatal("set rounded blur")
+	}
+	syncDisplay(x.display(s))
+	rounded, err := xproto.GetProperty(c, false, id, a.Atom, xproto.GetPropertyTypeAny, 0, 1024).Reply()
+	if err != nil {
+		t.Fatal(err)
+	}
+	scale := int(max(1, x.scale(s)))
+	want := roundedBlurRegion(int(x.width(s))*scale, int(x.height(s))*scale, 16*scale)
+	if len(want) == 0 || int(rounded.ValueLen) != len(want) {
+		t.Fatalf("blur region %d values, want %d", rounded.ValueLen, len(want))
+	}
+	for i, v := range want {
+		if got := xgb.Get32(rounded.Value[4*i:]); got != uint32(v) {
+			t.Fatalf("blur item %d: %d, want %d", i, got, v)
+		}
+	}
+	clip.reset(win)
 	for _, on := range []bool{true, false, true, false} {
 		if on && !applyLiquidGlassBackdrop(win) || !on && !clearLiquidGlassBackdrop(win) {
 			t.Fatalf("could not set blur to %t", on)
@@ -68,6 +88,31 @@ func TestX11GlassWindowHint(t *testing.T) {
 		}
 		if on && (v.Type != xproto.AtomCardinal || v.Format != 32 || v.ValueLen != 0) || !on && v.Type != xproto.AtomNone {
 			t.Fatalf("blur=%t: unexpected region %+v", on, v)
+		}
+	}
+}
+
+func TestRoundedBlurRegion(t *testing.T) {
+	for _, scale := range []int{1, 2, 3} {
+		w, h, r := 780*scale, 130*scale, 16*scale
+		region := roundedBlurRegion(w, h, r)
+		if len(region) != 8*r+4 || region[0] == 0 {
+			t.Fatalf("bad arc length %d", len(region))
+		}
+		rows := make([]int, h)
+		for i := 0; i < len(region); i += 4 {
+			left, y, width, height := int(region[i]), int(region[i+1]), int(region[i+2]), int(region[i+3])
+			if left*2+width != w || y+height > h || width < 1 || height < 1 {
+				t.Fatalf("bad rectangle %v", region[i:i+4])
+			}
+			for j := y; j < y+height; j++ {
+				rows[j] += width
+			}
+		}
+		for y, width := range rows {
+			if width == 0 || width > w || width != rows[h-1-y] || y >= r && y < h-r && width != w {
+				t.Fatalf("bad width %d on line %d", width, y)
+			}
 		}
 	}
 }

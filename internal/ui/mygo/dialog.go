@@ -5,12 +5,11 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/controls"
 	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/patterns"
-	"github.com/qiyuanhuakai/deziromenu/internal/model"
 )
 
 func (m MaterialSpec) dialogBackdrop() style.Color {
 	opacity := float32(.20)
-	if m.Material == model.MaterialFlat {
+	if !m.Material.Translucent() {
 		opacity = .45
 	}
 	return style.RGBA(0, 0, 0, opacity)
@@ -21,7 +20,7 @@ func (m MaterialSpec) dialogBackdrop() style.Color {
 // Soften the underlying application layer, leaving the preset's dialog,
 // and the desktop outside the window, untouched.
 func (m MaterialSpec) underlay(c *ui.Context, covered func() bool) style.Attr {
-	if m.LowPerformance || m.Material == model.MaterialFlat {
+	if m.LowPerformance || m.solidWindow || !m.Material.Translucent() {
 		return style.Blur(0)
 	}
 	return style.Blur(func() float32 {

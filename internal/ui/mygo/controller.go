@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -28,7 +29,7 @@ type HostHooks struct {
 	OnShowPanel              func()
 	OnMinimize               func()
 	OnQuit                   func()
-	OnMaterialChanged        func(model.ThemeMaterial)
+	OnMaterialChanged        func(material model.ThemeMaterial, clearBackdrop bool)
 	OnOpacityChanged         func(float64)
 	OnSurfaceChanged         func(model.SurfaceMode)
 	OnLanguageChanged        func(model.Language)
@@ -161,6 +162,8 @@ type LauncherUI struct {
 	setSchemeSig          *ui.Signal[string]
 	setLangSig            *ui.Signal[string]
 	setFontFamilySig      *ui.Signal[string]
+	backdropAvailable     *ui.Signal[bool]
+	squareCorners         *ui.Signal[bool]
 	setOpacityPctSig      *ui.Signal[float64] // 0..100 integer percent for smooth 0%-100% slider
 	setIconSizeSig        *ui.Signal[float64] // 28..64 continuous px slider (220ms trailing debounce -> ZERO freeze!)
 	setLabelMaxCharsSig   *ui.Signal[float64] // 6..28 continuous Launchpad label length slider
@@ -384,6 +387,8 @@ func NewLauncherUI(core *appcore.Core, hooks HostHooks) *LauncherUI {
 		setLangSig:          ui.NewSignal(string(initial.Language)),
 		setFontFamilySig:    ui.NewSignal(initial.FontFamily),
 		setOpacityPctSig:    ui.NewSignal(opacityPct),
+		backdropAvailable:   ui.NewSignal(false),
+		squareCorners:       ui.NewSignal(false),
 		setIconSizeSig:      ui.NewSignal(float64(iconSz)),
 		setLabelMaxCharsSig: ui.NewSignal(float64(labelMaxChars)),
 		setFontSizeSig:      ui.NewSignal(float64(initial.Config.Appearance.FontSize)),
@@ -529,6 +534,32 @@ func (l *LauncherUI) HasOpenContextMenu() bool {
 		}
 	}
 	return false
+}
+
+// syncBackdrop changes the native effect only when crossing an opacity
+// endpoint or switching material or performance mode. During a gesture the
+// live value leads persistence. An older snapshot must not undo the effect.
+func (l *LauncherUI) syncBackdrop(snap *appcore.ViewModel) {
+	effectiveMat := snap.ResolvedMaterial
+	if !effectiveMat.IsValid() {
+		effectiveMat = ResolveMaterial(snap.Material)
+	}
+	clearBackdrop := ClearBackdrop(effectiveMat, l.setOpacityPctSig.Peek()/100, snap.Config.ReduceEffects())
+	if effectiveMat != l.lastAppliedMaterial || clearBackdrop != l.lastClearBackdrop {
+		l.lastClearBackdrop = clearBackdrop
+		l.lastAppliedMaterial = effectiveMat
+		if l.hooks.OnMaterialChanged != nil {
+			l.hooks.OnMaterialChanged(effectiveMat, clearBackdrop)
+		}
+	}
+}
+
+// SetSquareCorners keeps the frame flush at full screen and when maximized.
+func (l *LauncherUI) SetSquareCorners(square bool) { l.squareCorners.Set(square) }
+
+// SetBackdropAvailable reports the native window's actual compositor support.
+func (l *LauncherUI) SetBackdropAvailable(available bool) {
+	l.backdropAvailable.Set(available)
 }
 
 // SetSystemDark updates the detected OS dark-mode preference on the UI thread.
@@ -837,6 +868,11 @@ func (l *LauncherUI) updateShellKey(vm appcore.ViewModel, sysDark bool) {
 // Render mounts the root DeziroMenu native UI view (called once per window or ui.Tester).
 func (l *LauncherUI) Render() {
 	c := ui.Current()
+	// On GTK the launcher paints the live corner shape, including the
+	// two legacy themes. Keep the native clear path for opaque Windows.
+	if runtime.GOOS == "linux" {
+		c.Root().Style(style.Background(style.Transparent))
+	}
 	l.destroyedWindow.Store(false)
 	l.mu.Lock()
 	l.uiCtx = c
@@ -925,9 +961,6 @@ func (l *LauncherUI) Render() {
 			style.Width(style.Percent(100)),
 			style.Height(style.Percent(100)),
 			style.MinHeight(0),
-			style.Background(func() style.Color {
-				return mat.CanvasBgForOpacity(l.setOpacityPctSig.Get() / 100.0)
-			}),
 			style.TextColor(palette.Text),
 			mat.underlay(c, func() bool {
 				v := l.vm.Get()
@@ -949,6 +982,17 @@ func (l *LauncherUI) Render() {
 				return false
 			})
 
+		mat.paintWindow(root, l.setOpacityPctSig, l.backdropAvailable)
+		// MyGo's fixed GTK clip cannot change with a running window.
+		if mat.skin != nil || runtime.GOOS == "linux" {
+			radius := WindowRadius(mat.Material)
+			root.Style(style.Radius(func() float32 {
+				if l.squareCorners.Get() {
+					return 0
+				}
+				return radius
+			}))
+		}
 		root.Children(func() {
 			// 1. Custom dezirclip-style frameless top bar (dynamically tracks Surface / WindowPinned)
 			ui.Dynamic(func() {
@@ -1201,19 +1245,7 @@ func (l *LauncherUI) applySnapshotOnUI(snap appcore.ViewModel) {
 	// Sync persistent Settings signals in-place (ZERO widget recreation, ZERO scroll jump!)
 	l.syncSettingsSignalsFromVM(snap)
 
-	// Notify host window when resolved Material changes so native OS Vibrancy updates live
-	effectiveMat := snap.ResolvedMaterial
-	if !effectiveMat.IsValid() {
-		effectiveMat = ResolveMaterial(snap.Material)
-	}
-	clearBackdrop := ClearBackdrop(effectiveMat, snap.Opacity, snap.Config.ReduceEffects())
-	if effectiveMat != l.lastAppliedMaterial || clearBackdrop != l.lastClearBackdrop {
-		l.lastClearBackdrop = clearBackdrop
-		l.lastAppliedMaterial = effectiveMat
-		if l.hooks.OnMaterialChanged != nil {
-			l.hooks.OnMaterialChanged(effectiveMat)
-		}
-	}
+	l.syncBackdrop(&snap)
 
 	// Notify host window when Opacity changes (including explicit 0.00!)
 	if snap.Opacity >= 0 && math.Abs(snap.Opacity-l.lastAppliedOpacity) >= 0.005 {

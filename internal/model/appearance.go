@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -16,15 +17,22 @@ type ThemeMaterial string
 const (
 	MaterialFlat        ThemeMaterial = "flat"         // 平白
 	MaterialLiquidGlass ThemeMaterial = "liquid_glass" // 液态玻璃
+	MaterialCove        ThemeMaterial = "cove"         // 澄湾
+	MaterialFolio       ThemeMaterial = "folio"        // 折页
 )
 
-// ValidThemeMaterials lists the two supported MIT themes in display order.
+// ValidThemeMaterials lists the supported themes in display order.
 func ValidThemeMaterials() []ThemeMaterial {
-	return []ThemeMaterial{MaterialFlat, MaterialLiquidGlass}
+	return []ThemeMaterial{MaterialFlat, MaterialLiquidGlass, MaterialCove, MaterialFolio}
 }
 
 func (m ThemeMaterial) IsValid() bool {
-	return m == MaterialFlat || m == MaterialLiquidGlass
+	return slices.Contains(ValidThemeMaterials(), m)
+}
+
+// Translucent identifies the two themes with a window tint and a desktop effect.
+func (m ThemeMaterial) Translucent() bool {
+	return m == MaterialLiquidGlass || m == MaterialCove
 }
 
 // Migrate translates stored theme IDs, retaining the opacity of the old

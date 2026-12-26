@@ -477,6 +477,7 @@ func TestLegacyMaterialsSurviveConfigRoundTrip(t *testing.T) {
 		"flat": model.MaterialFlat, "macos": model.MaterialFlat,
 		"acrylic": model.MaterialLiquidGlass, "liquid_glass": model.MaterialLiquidGlass,
 		"liquid-glass": model.MaterialLiquidGlass,
+		"cove":         model.MaterialCove, "folio": model.MaterialFolio,
 	} {
 		t.Run(old, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "config.toml")

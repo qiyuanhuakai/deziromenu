@@ -225,7 +225,7 @@ func TestLauncherUIViewsSeparatedSurfacesI18nAndIMEGuard(t *testing.T) {
 	var lastLocale model.Language
 	lui := NewLauncherUI(core, HostHooks{
 		OnHidePanel:       func() { hiddenCount++ },
-		OnMaterialChanged: func(m model.ThemeMaterial) { lastMaterial = m },
+		OnMaterialChanged: func(m model.ThemeMaterial, _ bool) { lastMaterial = m },
 		OnSurfaceChanged:  func(s model.SurfaceMode) { lastSurface = s },
 		OnLanguageChanged: func(l model.Language) { lastLocale = l },
 	})
@@ -316,8 +316,8 @@ func TestLauncherUIViewsSeparatedSurfacesI18nAndIMEGuard(t *testing.T) {
 		return lastSurface == model.SurfaceLaunchpad
 	})
 
-	// 5. Switch materials & verify OnMaterialChanged fires across both materials
-	for _, mat := range []model.ThemeMaterial{model.MaterialLiquidGlass, model.MaterialFlat} {
+	// 5. Switch materials & verify OnMaterialChanged fires across all materials
+	for _, mat := range []model.ThemeMaterial{model.MaterialLiquidGlass, model.MaterialCove, model.MaterialFolio, model.MaterialFlat} {
 		if err := core.DispatchSync(appcore.Action{Type: appcore.ActionSetMaterial, Material: mat}); err != nil {
 			t.Fatalf("SetMaterial %s: %v", mat, err)
 		}
@@ -1369,7 +1369,7 @@ func TestConfiguredFontDensityAndRendering(t *testing.T) {
 func TestNativeBackdropFollowsZeroAndPerformance(t *testing.T) {
 	core := newTestCore(t)
 	calls := 0
-	l := NewLauncherUI(core, HostHooks{OnMaterialChanged: func(model.ThemeMaterial) { calls++ }})
+	l := NewLauncherUI(core, HostHooks{OnMaterialChanged: func(model.ThemeMaterial, bool) { calls++ }})
 	t.Cleanup(l.Close)
 	tt := ui.NewTester(l.Render, 920, 640)
 	t.Cleanup(tt.Close)

@@ -21,7 +21,7 @@ else
 fi
 echo "Testing native GTK on $GDK_BACKEND"
 timeout -k 3s 60s "$BIN_DIR/deziromenu" --no-daemon --portable-dir "$(mktemp -d)" --smoke-capture "$out" 2>&1 | tee "$out/app.log"
-for file in 00-search-home.png 02-launchpad-v016-themed-select-grid.png 10-diagnostics.png 11-compact.png 12-commands.png 13-actions.png 14-add-location.png 15-save-search.png 16-new-link.png 17-new-snippet.png 18-extensions.png 18-guide.png 18-builtins.png 21-favorites.png 06-settings-history.png 06-settings-plugins.png 06-settings-filters.png 20-access-dark.png 19-script.png 20-access.png 21-bookmarks.png 22-folder.png; do
+for file in 09-settings-cove{,-dark,-clear,-solid}.png 09-settings-folio{,-dark}.png 09-search-{cove,folio}{,-dark}.png 00-search-home.png 02-launchpad-v016-themed-select-grid.png 10-diagnostics.png 11-compact.png 12-commands.png 13-actions.png 14-add-location.png 15-save-search.png 16-new-link.png 17-new-snippet.png 18-extensions.png 18-guide.png 18-builtins.png 21-favorites.png 06-settings-history.png 06-settings-plugins.png 06-settings-filters.png 20-access-dark.png 19-script.png 20-access.png 21-bookmarks.png 22-folder.png; do
   test "$(stat -c %s "$out/$file")" -gt 1024
 done
 if grep -Eq 'smoke-capture .*failed|panic:|fatal error:' "$out/app.log"; then exit 1; fi

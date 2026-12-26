@@ -57,6 +57,9 @@ func TestMaterialToVibrancyAndLocalizedTrayMenu(t *testing.T) {
 			t.Fatalf("old or unsupported material %q uses %q", old, got)
 		}
 	}
+	if materialToVibrancy(model.MaterialCove) != materialToVibrancy(model.MaterialLiquidGlass) || materialToVibrancy(model.MaterialFolio) != mygo.VibrancyNone {
+		t.Fatal("Cove needs the system compositor and Folio uses paper")
+	}
 	if materialToVibrancy("acrylic") != materialToVibrancy(model.MaterialLiquidGlass) {
 		t.Fatal("legacy acrylic must use the Liquid Glass compositor")
 	}

@@ -227,9 +227,7 @@ func renderAnchoredMoreMenu(key, label string, open *ui.Signal[bool], palette *u
 	return m.Trigger
 }
 
-// renderThemedCheckbox renders MyGo's native accessible CheckboxBase with guaranteed high-contrast
-// solid accent fill behind a crisp white checkmark in BOTH Light and Dark modes (Fix #1 Image 1:
-// eliminates Checkbox's FillRange grey-on-white bleed AND eliminates the reactive signal warning!).
+// renderThemedCheckbox pairs the recipe's on-accent text with a solid mark.
 func renderThemedCheckbox(c *ui.Context, checked *ui.Signal[bool], label string) ui.Element {
 	// The parent rebuilds these controls when its theme changes. A dialog body may mount outside a signal binding.
 	palette := ui.Untrack(c.Theme)
@@ -237,9 +235,8 @@ func renderThemedCheckbox(c *ui.Context, checked *ui.Signal[bool], label string)
 	if accent.A == 0 {
 		accent = style.Hex("#006bd6")
 	}
-	// Guarantee full opaque solid accent fill so white ✓ is razor-sharp in Light & Dark modes!
 	solidAccent := accent.Alpha(1.0)
-	checkFg := style.Hex("#ffffff")
+	checkFg := palette.AccentText
 
 	row := ui.CheckboxBase(checked).
 		Label(label).

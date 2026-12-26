@@ -17,7 +17,7 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 )
 
-func TestMITMaterialsLightAndDark(t *testing.T) {
+func TestMaterialsLightAndDark(t *testing.T) {
 	if !ResolveDark(ThemeDark, false) {
 		t.Fatalf("ThemeDark should resolve to dark")
 	}
@@ -57,7 +57,7 @@ func TestMITMaterialsLightAndDark(t *testing.T) {
 		}
 	}
 	if got := len(loadCompiledThemes()); got != len(materials) {
-		t.Fatalf("expected both compiled DeziroUI themes loaded, got %d", got)
+		t.Fatalf("expected all compiled DeziroUI themes loaded, got %d", got)
 	}
 }
 
@@ -134,7 +134,7 @@ func TestClearBackdropEndpoints(t *testing.T) {
 	for _, material := range model.ValidThemeMaterials() {
 		for _, low := range []bool{false, true} {
 			for _, alpha := range []float64{0, .01, .65, .92, .99, 1} {
-				want := material == model.MaterialLiquidGlass && (low || alpha == 0 || alpha == 1)
+				want := (material == model.MaterialLiquidGlass || material == model.MaterialCove) && (low || alpha == 0 || alpha == 1)
 				if ClearBackdrop(material, alpha, low) != want {
 					t.Errorf("material %s low=%t opacity=%.2f, want clear=%t", material, low, alpha, want)
 				}
@@ -288,6 +288,10 @@ func TestRenderedWindowOpacity(t *testing.T) {
 		{"06-settings-glass-dark-solid", model.MaterialLiquidGlass, ThemeDark, 1},
 		{"09-settings-flatwhite", model.MaterialFlat, ThemeLight, 1},
 		{"09-settings-flatwhite-dark", model.MaterialFlat, ThemeDark, 1},
+		{"09-settings-cove-clear", model.MaterialCove, ThemeLight, 0},
+		{"09-settings-cove-solid", model.MaterialCove, ThemeLight, 1},
+		{"09-settings-folio", model.MaterialFolio, ThemeLight, 1},
+		{"09-settings-folio-dark", model.MaterialFolio, ThemeDark, 1},
 	} {
 		t.Run(tc.file, func(t *testing.T) {
 			f, err := os.Open(filepath.Join(dir, tc.file+".png"))
@@ -300,13 +304,28 @@ func TestRenderedWindowOpacity(t *testing.T) {
 				t.Fatal(err)
 			}
 			kit, _ := BuildMaterialKit(AppearancePrefs{Material: tc.material, ThemeMode: tc.mode}, false)
-			rgb := kit.DesktopWindow(true).Fill
+			rgb := kit.DesktopWindow(tc.material != model.MaterialCove).Fill
 			alpha := uint8(tc.opacity*255 + .5)
 			// Converting premultiplied half-opacity pixels back to straight
 			// alpha may lose one level in an RGB channel.
 			closeByte := func(a, b uint8) bool { return max(a, b)-min(a, b) <= 1 }
 			w, h := im.Bounds().Dx(), im.Bounds().Dy()
-			for _, y := range []int{h / 8, h / 2, h - 10} {
+			if tc.material == model.MaterialFolio {
+				// The window was created at a 14 DIP radius. That clip must
+				// not survive the live switch to Folio's 6 DIP corners.
+				if _, _, _, a := im.At(0, 0).RGBA(); a != 0 {
+					t.Error("square paper corner")
+				}
+				if _, _, _, a := im.At(w*7/920, 0).RGBA(); a < 0xe000 {
+					t.Error("paper clipped by previous theme")
+				}
+			}
+			bottom := h - 10
+			if tc.material == model.MaterialCove {
+				// Keep the sample inside the 16 DIP arc on scaled displays.
+				bottom = h - max(18, w*18/920)
+			}
+			for _, y := range []int{h / 8, h / 2, bottom} {
 				got := color.NRGBAModel.Convert(im.At(w-5, y)).(color.NRGBA)
 				if got.A != alpha || alpha != 0 && (!closeByte(got.R, rgb[0]) || !closeByte(got.G, rgb[1]) || !closeByte(got.B, rgb[2])) {
 					t.Errorf("window at %d,%d: got %v, expected recipe RGB %v alpha %d", w-5, y, got, rgb[:3], alpha)

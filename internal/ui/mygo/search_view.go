@@ -44,7 +44,7 @@ func (l *LauncherUI) renderSearchView(c *ui.Context, uk desktopKit, kit controls
 				return
 			}
 			if !vm.CompactCollapsed() {
-				l.renderScopeTabsAndStatus(c, palette, sem, loc, *vm)
+				l.renderScopeTabsAndStatus(c, palette, mat, sem, loc, *vm)
 				l.directoryChip(c, uk, loc, vm)
 				l.selectionToolbar(c, uk, vm, loc)
 			}
@@ -219,7 +219,47 @@ func (l *LauncherUI) renderCommandTools(c *ui.Context, sem SemanticColors, loc i
 	})
 }
 
-func (l *LauncherUI) renderScopeTabsAndStatus(c *ui.Context, palette *ui.Theme, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
+func (l *LauncherUI) renderScopeTab(key, label string, active bool, palette *ui.Theme, mat MaterialSpec, sem SemanticColors, onClick func()) {
+	bg := sem.SurfaceAlt
+	fg := palette.TextMuted
+	borderCol := sem.Divider
+	if active {
+		bg = palette.Accent
+		fg = palette.AccentText
+		borderCol = palette.Accent
+	}
+	hover := palette.SurfaceHover
+	if active {
+		hover = palette.Accent
+	}
+	paint := style.Of(style.Radius(999), style.Background(bg), style.BorderWidth(1), style.BorderColor(borderCol), style.Hover(style.Background(hover)))
+	if mat.hasSkinPaint() {
+		paint, fg = mat.tabPaint(active)
+	}
+	ui.ButtonBase().
+		Key(key).
+		Role(ui.RoleToggleButton).
+		Label(label).
+		Checked(active).
+		FocusRing(true).
+		Style(
+			style.Height(26),
+			style.Padding(0, 10),
+			paint,
+			style.Align(style.Center),
+			style.Justify(style.Center),
+			style.Shrink(0),
+			style.Cursor(style.CursorPointer),
+		).OnClick(onClick).Children(func() {
+		ui.Text(label).Style(
+			style.TextColor(fg),
+			style.FontSize(12),
+			style.FontWeight(style.Weight(500)),
+		).PassThrough(true)
+	})
+}
+
+func (l *LauncherUI) renderScopeTabsAndStatus(c *ui.Context, palette *ui.Theme, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, vm appcore.ViewModel) {
 	scopes := AllScopesFor(loc)
 	isContentScope := vm.Scope == model.ScopeContent
 
@@ -238,7 +278,7 @@ func (l *LauncherUI) renderScopeTabsAndStatus(c *ui.Context, palette *ui.Theme, 
 						// Spec §3.1: ScopeAll explicitly shows "应用与文件名" / "Apps & Filenames"
 						lbl = sm.Label + " · " + sm.Subtitle
 					}
-					l.renderFlatPill("scope-"+string(sm.Scope), lbl, active, palette, sem, func() {
+					l.renderScopeTab("scope-"+string(sm.Scope), lbl, active, palette, mat, sem, func() {
 						l.core.Dispatch(appcore.Action{
 							Type:  appcore.ActionSetScope,
 							Scope: sm.Scope,
@@ -978,6 +1018,9 @@ func resultRow(key, title string, palette *ui.Theme, mat MaterialSpec, sem Seman
 			style.BorderWidth(1),
 			style.Cursor(style.CursorPointer),
 			style.Dynamic(func() style.Attr {
+				if mat.hasSkinPaint() {
+					return mat.rowPaint(isSelected())
+				}
 				if isSelected() {
 					return style.Of(
 						style.Background(sem.AccentSoft),

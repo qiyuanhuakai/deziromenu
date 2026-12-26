@@ -1,7 +1,6 @@
 package mygoui
 
 import (
-	"bytes"
 	_ "embed"
 	"strings"
 	"sync"
@@ -82,8 +81,8 @@ func ResolveDark(mode ThemeMode, systemDark bool) bool {
 
 // ResolveMaterial also handles snapshots from before the two-theme migration.
 func ResolveMaterial(mat model.ThemeMaterial) model.ThemeMaterial {
-	if mat.Migrate() == model.MaterialLiquidGlass {
-		return model.MaterialLiquidGlass
+	if mat = mat.Migrate(); mat.IsValid() {
+		return mat
 	}
 	return model.MaterialFlat
 }
@@ -100,19 +99,6 @@ var flatRecipe []byte
 //go:embed themes/liquid-glass.json
 var glassRecipe []byte
 
-var loadCompiledThemes = sync.OnceValue(func() map[model.ThemeMaterial]controls.CompiledTheme {
-	compiled := make(map[model.ThemeMaterial]controls.CompiledTheme, 2)
-	for mat, data := range map[model.ThemeMaterial][]byte{
-		model.MaterialFlat:        flatRecipe,
-		model.MaterialLiquidGlass: glassRecipe,
-	} {
-		if ct, err := controls.ReadCompiledTheme(bytes.NewReader(data)); err == nil {
-			compiled[mat] = ct
-		}
-	}
-	return compiled
-})
-
 // MaterialSpec holds resolved visual styling helpers for the active Deziro material × Light/Dark mode.
 type MaterialSpec struct {
 	Material       model.ThemeMaterial
@@ -120,6 +106,7 @@ type MaterialSpec struct {
 	FontStack      string
 	Tokens         theme.Tokens
 	kit            controls.Kit
+	skin           *skinPaint
 	windowFill     style.Color // DesktopWindow tint, before the user opacity override
 	RowBg          style.Color
 	RowHoverBg     style.Color
@@ -129,12 +116,13 @@ type MaterialSpec struct {
 	LowPerformance bool
 	UseGlass       bool
 	solidWindow    bool
+	highContrast   bool
 }
 
 // ClearBackdrop separates the native compositor from the tint drawn by the
 // UI. Setting the latter to alpha zero alone still frosts the desktop.
 func ClearBackdrop(material model.ThemeMaterial, opacity float64, lowPerformance bool) bool {
-	return material == model.MaterialLiquidGlass && (lowPerformance || opacity <= 0 || opacity >= 1)
+	return material.Translucent() && (lowPerformance || opacity <= 0 || opacity >= 1)
 }
 
 // The desktop may request an opaque or high-contrast window independently
@@ -147,6 +135,7 @@ func (m MaterialSpec) forDisplay(c *ui.Context) MaterialSpec {
 	m.solidWindow, m.UseGlass = true, false
 	m.windowFill = recipeColor(m.kit.DesktopWindow(false).Fill)
 	if display.HighContrast {
+		m.highContrast = true
 		palette := m.kit.Theme(c)
 		m.windowFill = palette.Background
 		m.RowBg, m.RowHoverBg = palette.Surface, palette.SurfaceHover
@@ -155,18 +144,56 @@ func (m MaterialSpec) forDisplay(c *ui.Context) MaterialSpec {
 	return m
 }
 
-// CanvasBgForOpacity draws the sole window fill. The slider replaces the
-// recipe's default alpha, preserving the full user-selected range.
+// CanvasBgForOpacity resolves the base tint. The two Native skins use
+// paintWindow to include the composited light and device fallback.
 func (m MaterialSpec) CanvasBgForOpacity(opacity float64) style.Color {
-	if m.Material == model.MaterialFlat || m.solidWindow {
+	if !m.Material.Translucent() || m.solidWindow {
 		return m.windowFill
 	}
 	if opacity <= 0 {
 		return style.Transparent
 	}
+	if m.Material == model.MaterialCove {
+		if opacity >= 1 {
+			return recipeColor(m.kit.DesktopWindow(false).Fill)
+		}
+		return m.windowFill.Alpha(float32(opacity))
+	}
 	fill := m.windowFill
 	fill.A = uint8(min(1.0, opacity)*255 + 0.5)
 	return fill
+}
+
+// paintWindow binds only the paint to the live slider and compositor status.
+// A zero tint deliberately bypasses both blur and the usual opaque fallback.
+// System accessibility preferences and the low-cost Cove path take priority.
+func (m MaterialSpec) paintWindow(el ui.Element, opacity *ui.Signal[float64], available *ui.Signal[bool]) {
+	if m.skin == nil {
+		el.Style(style.Background(func() style.Color { return m.CanvasBgForOpacity(opacity.Get() / 100) }))
+		return
+	}
+	w := m.skin.window
+	el.Style(style.Radius(w.Radius), style.BorderWidth(w.BorderWidth), style.BorderColor(recipeColor(w.Border)))
+	if m.solidWindow {
+		el.Style(style.Background(m.windowFill))
+		return
+	}
+	if !m.Material.Translucent() {
+		el.Material(m.skin.solid)
+		return
+	}
+	el.MaterialFunc(func() ui.Material {
+		return m.coveBackdrop(int(opacity.Get()+.5), available.Get())
+	})
+}
+
+func (m MaterialSpec) coveBackdrop(pct int, available bool) desktop.Backdrop {
+	if pct >= 100 || (!available && pct > 0) || m.solidWindow {
+		return m.skin.solid
+	}
+	b := m.skin.backdrop
+	b.Opacity = max(0, pct)
+	return b
 }
 
 func recipeColor(rgba [4]uint8) style.Color {
@@ -210,9 +237,18 @@ func BuildDeziroKitWithOpacityReader(prefs AppearancePrefs, systemDark bool, opa
 	}
 	resolvedMat := ResolveMaterial(prefs.Material)
 	base := theme.Select(modeStr)
-	kit, err := loadCompiledThemes()[resolvedMat].Kit(modeStr)
+	compiled, err := loadCompiledThemes()[resolvedMat]()
 	if err != nil {
+		resolvedMat = model.MaterialFlat
+		compiled, _ = loadCompiledThemes()[resolvedMat]()
+	}
+	var kit controls.Kit
+	if compiled != nil {
+		kit, err = compiled.Kit(modeStr)
+	}
+	if compiled == nil || err != nil {
 		kit = controls.NewKit(base, dark)
+		compiled = &compiledMaterial{}
 	}
 	tokens := kit.DesktopTokens(base)
 	fontStack := ResolveFontStack(prefs.FontFamily)
@@ -247,17 +283,30 @@ func BuildDeziroKitWithOpacityReader(prefs AppearancePrefs, systemDark bool, opa
 
 	host := desktop.Options{InterfaceFont: fontStack}
 	kit = kit.WithInterfaceFont(fontStack)
-	if resolvedMat == model.MaterialLiquidGlass {
+	if resolvedMat.Translucent() {
 		kit = kit.WithSurfaceOpacity(opacityPct)
 		host.Opacity, host.SurfaceOpacity = &opacityPct, opacityReader
 	}
-	if prefs.LowPerformance {
+	if prefs.LowPerformance || resolvedMat == model.MaterialFolio {
 		kit = kit.WithOpaqueOverlays()
 	}
 	if prefs.Density == DensityCompact {
 		kit = kit.WithCompactControls()
 	}
-	styles := desktop.FromRecipe(kit, tokens, host, nil)
+	var styles desktop.Styles
+	var skin *skinPaint
+	if compiled.skin != nil {
+		styles, err = desktop.FromSkin(*compiled.skin, modeStr, tokens, host, nil)
+		if err == nil {
+			skin = compiled.light
+			if dark {
+				skin = compiled.dark
+			}
+		}
+	}
+	if styles == nil {
+		styles = desktop.FromRecipe(kit, tokens, host, nil)
+	}
 	uk := desktopKit{
 		Styles:  styles,
 		form:    sync.OnceValue(styles.Form),
@@ -272,16 +321,23 @@ func BuildDeziroKitWithOpacityReader(prefs AppearancePrefs, systemDark bool, opa
 		FontStack:      fontStack,
 		Tokens:         tokens,
 		kit:            kit,
-		UseGlass:       resolvedMat == model.MaterialLiquidGlass && !prefs.LowPerformance,
+		UseGlass:       resolvedMat.Translucent() && !prefs.LowPerformance,
+		skin:           skin,
 	}
 	// Only the recipe owns the colors of the window, cards and separators.
 	// The opaque background token is reserved for non-composited windows.
-	spec.windowFill = recipeColor(kit.DesktopWindow(true).Fill)
-	baseStyle := theme.WidgetStyle{Opacity: 1}
-	card := kit.DesktopPaint("card", baseStyle, controls.DesktopState{})
-	hover := kit.DesktopPaint("card", baseStyle, controls.DesktopState{Hovered: true})
-	spec.RowBg, spec.RowHoverBg = recipeColor(card.Fill), recipeColor(hover.Fill)
-	spec.RowBorder, spec.RowRadius = recipeColor(card.Border), card.Radius
+	spec.solidWindow = resolvedMat == model.MaterialCove && prefs.LowPerformance
+	spec.windowFill = recipeColor(kit.DesktopWindow(resolvedMat.Translucent() && !spec.solidWindow).Fill)
+	if skin != nil {
+		spec.RowBg, spec.RowHoverBg = skin.rowBg, skin.rowHover
+		spec.RowBorder, spec.RowRadius = skin.rowBorder, skin.rowRadius
+	} else {
+		baseStyle := theme.WidgetStyle{Opacity: 1}
+		card := kit.DesktopPaint("card", baseStyle, controls.DesktopState{})
+		hover := kit.DesktopPaint("card", baseStyle, controls.DesktopState{Hovered: true})
+		spec.RowBg, spec.RowHoverBg = recipeColor(card.Fill), recipeColor(hover.Fill)
+		spec.RowBorder, spec.RowRadius = recipeColor(card.Border), card.Radius
+	}
 	spec.Hairline = spec.RowBorder
 	return uk, kit, spec
 }
@@ -289,6 +345,10 @@ func BuildDeziroKitWithOpacityReader(prefs AppearancePrefs, systemDark bool, opa
 // A second glass pass over the transparent window can turn pinned apps
 // black. Match the themed fills and border of regular search rows.
 func (m MaterialSpec) styleQuickPin(el ui.Element) {
+	if m.hasSkinPaint() {
+		el.Style(m.rowPaint(false))
+		return
+	}
 	el.Style(style.Radius(m.RowRadius), style.Background(m.RowBg),
 		style.BorderWidth(1), style.BorderColor(m.RowBorder),
 		style.Hover(style.Background(m.RowHoverBg)))
@@ -311,21 +371,38 @@ func ApplyMaterialPalette(pal *ui.Theme, mat MaterialSpec) {
 	if mat.FontStack != "" {
 		pal.Font = mat.FontStack
 	}
-	if mat.solidWindow {
-		pal.Background = mat.windowFill
-	} else if mat.Material == model.MaterialLiquidGlass {
-		pal.Background = style.Transparent
-		// Host-drawn icon and action buttons use the same recipe as DeziroUI.
-		button := func(state controls.DesktopState) style.Color {
-			paint := mat.kit.DesktopPaint("button", theme.WidgetStyle{Opacity: 1}, state)
-			return recipeColor(paint.Fill)
+	if mat.skin == nil {
+		pal.Radius = 8
+		if mat.solidWindow {
+			pal.Background = mat.windowFill
+			return
 		}
-		pal.Surface = button(controls.DesktopState{})
-		if border, ok := mat.kit.PaletteColor("border"); ok {
-			pal.Border = recipeColor(border)
+		if mat.Material != model.MaterialLiquidGlass {
+			return
 		}
-		pal.SurfaceHover = button(controls.DesktopState{Hovered: true})
-		pal.SurfacePressed = button(controls.DesktopState{Pressed: true})
+	}
+	// The rounded root owns the full window fill, including opaque fallbacks.
+	pal.Background = style.Transparent
+	if mat.highContrast {
+		return
+	}
+	button := func(state controls.DesktopState) style.Color {
+		paint := mat.kit.DesktopPaint("button", theme.WidgetStyle{Opacity: 1}, state)
+		return recipeColor(paint.Fill)
+	}
+	pal.Surface = button(controls.DesktopState{})
+	pal.SurfaceHover = button(controls.DesktopState{Hovered: true})
+	pal.SurfacePressed = button(controls.DesktopState{Pressed: true})
+	if border, ok := mat.kit.PaletteColor("border"); ok {
+		pal.Border = recipeColor(border)
+	}
+	if mat.skin != nil {
+		if hover, ok := mat.kit.PaletteColor("actionHover"); ok {
+			pal.AccentHover = recipeColor(hover)
+		}
+		if down, ok := mat.kit.PaletteColor("actionDown"); ok {
+			pal.AccentPressed = recipeColor(down)
+		}
 	}
 }
 

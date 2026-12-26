@@ -50,6 +50,10 @@ func (l *LauncherUI) renderDezirclipTopBar(c *ui.Context, uk desktopKit, mat Mat
 
 			// Commands and Favorites are destinations, not file search scopes.
 			groupRole, _ := surfaceSwitchRoles()
+			groupPaint := style.Of(style.Radius(9), style.Background(sem.SurfaceAlt), style.BorderWidth(1), style.BorderColor(sem.Divider))
+			if mat.hasSkinPaint() {
+				groupPaint = style.Background(style.Transparent)
+			}
 			ui.Row().Key("unified-surface-tabs").
 				Role(groupRole).
 				FocusGroup(ui.Horizontal).
@@ -58,10 +62,7 @@ func (l *LauncherUI) renderDezirclipTopBar(c *ui.Context, uk desktopKit, mat Mat
 					style.Align(style.Center),
 					style.Gap(2),
 					style.Padding(3, 3),
-					style.Radius(9),
-					style.Background(sem.SurfaceAlt),
-					style.BorderWidth(1),
-					style.BorderColor(sem.Divider),
+					groupPaint,
 					style.Shrink(0),
 				).Children(func() {
 				l.renderSurfaceTab(
@@ -70,7 +71,7 @@ func (l *LauncherUI) renderDezirclipTopBar(c *ui.Context, uk desktopKit, mat Mat
 					loc.T("surface.search"),
 					FormatHotkeyBindingLoc(loc, vm.SearchHotkey),
 					search && !vm.CommandMode,
-					palette, sem,
+					palette, mat,
 					func() {
 						action := appcore.ActionOpenSearch
 						if vm.CommandMode {
@@ -86,18 +87,18 @@ func (l *LauncherUI) renderDezirclipTopBar(c *ui.Context, uk desktopKit, mat Mat
 					loc.T("surface.launchpad"),
 					FormatHotkeyBindingLoc(loc, vm.LaunchpadHotkey),
 					launcher && vm.Surface == model.SurfaceLaunchpad,
-					palette, sem,
+					palette, mat,
 					func() {
 						l.focusLP.Set(true)
 						l.core.Dispatch(appcore.Action{Type: appcore.ActionOpenLaunchpad})
 					},
 				)
-				l.renderSurfaceTab("tab-favorites", svgStar, loc.T("lib.title"), loc.T("lib.filter"), vm.ActiveView == appcore.ViewLibrary, palette, sem, func() {
+				l.renderSurfaceTab("tab-favorites", svgStar, loc.T("lib.title"), loc.T("lib.filter"), vm.ActiveView == appcore.ViewLibrary, palette, mat, func() {
 					if vm.ActiveView != appcore.ViewLibrary {
 						l.core.Dispatch(appcore.Action{Type: appcore.ActionLibrary})
 					}
 				})
-				l.renderSurfaceTab("tab-commands", svgCommand, loc.T("cmd.title"), loc.T("cmd.hint"), search && vm.CommandMode, palette, sem, func() {
+				l.renderSurfaceTab("tab-commands", svgCommand, loc.T("cmd.title"), loc.T("cmd.hint"), search && vm.CommandMode, palette, mat, func() {
 					action := appcore.ActionCommandMode
 					if vm.CommandMode {
 						action = appcore.ActionOpenSearch
@@ -176,7 +177,6 @@ func (l *LauncherUI) renderDezirclipTopBar(c *ui.Context, uk desktopKit, mat Mat
 
 			l.renderWindowClose(c, uk, loc, "topbar-close")
 		})
-		_ = mat
 	})
 }
 
@@ -191,14 +191,18 @@ func (l *LauncherUI) renderWindowClose(c *ui.Context, uk desktopKit, loc i18n.Lo
 	})
 }
 
-func (l *LauncherUI) renderSurfaceTab(key string, icon *ui.SVG, label, tooltip string, active bool, palette *ui.Theme, sem SemanticColors, onClick func()) {
+func (l *LauncherUI) renderSurfaceTab(key string, icon *ui.SVG, label, tooltip string, active bool, palette *ui.Theme, mat MaterialSpec, onClick func()) {
 	bg := style.Transparent
 	fg := palette.TextMuted
 	hoverBg := palette.SurfaceHover
 	if active {
 		bg = palette.Accent
-		fg = style.Hex("#ffffff")
+		fg = palette.AccentText
 		hoverBg = palette.Accent
+	}
+	paint := style.Of(style.Radius(6), style.Background(bg), style.Hover(style.Background(hoverBg)))
+	if mat.hasSkinPaint() {
+		paint, fg = mat.tabPaint(active)
 	}
 	_, role := surfaceSwitchRoles()
 	btn := ui.ButtonBase().
@@ -212,14 +216,12 @@ func (l *LauncherUI) renderSurfaceTab(key string, icon *ui.SVG, label, tooltip s
 		Style(
 			style.Height(26),
 			style.Padding(0, 11),
-			style.Radius(6),
+			paint,
 			style.Align(style.Center),
 			style.Justify(style.Center),
 			style.Gap(5),
-			style.Background(bg),
 			style.TextColor(fg),
 			style.Cursor(style.CursorPointer),
-			style.Hover(style.Background(hoverBg)),
 		).OnClick(onClick)
 	btn.Children(func() {
 		ui.Icon(icon).Style(style.Width(13), style.Height(13)).PassThrough(true)
@@ -229,5 +231,4 @@ func (l *LauncherUI) renderSurfaceTab(key string, icon *ui.SVG, label, tooltip s
 			style.FontWeight(style.Weight(600)),
 		).PassThrough(true)
 	})
-	_ = sem
 }

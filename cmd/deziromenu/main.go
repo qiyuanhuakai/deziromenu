@@ -118,8 +118,7 @@ func parseAt(args []string, cwd string) (cliFlags, error) {
 }
 
 func materialToVibrancy(mat model.ThemeMaterial) mygo.Vibrancy {
-	switch mygoui.ResolveMaterial(mat) {
-	case model.MaterialLiquidGlass:
+	if mygoui.ResolveMaterial(mat).Translucent() {
 		// On Windows 11, mygo.VibrancyGlassClear maps to DWM DWMSBT_TRANSIENTWINDOW (Acrylic) which
 		// cancels blur whenever unfocused! Use VibrancyNone + Win32 SetWindowCompositionAttribute
 		// (ACCENT_ENABLE_ACRYLICBLURBEHIND) so Liquid Glass stays continuously blurred even when unfocused (REG-043).
@@ -127,9 +126,8 @@ func materialToVibrancy(mat model.ThemeMaterial) mygo.Vibrancy {
 			return mygo.VibrancyNone
 		}
 		return mygo.VibrancyGlassClear
-	default:
-		return mygo.VibrancyNone
 	}
+	return mygo.VibrancyNone
 }
 
 // Anchor the popup in the usable work area, including vertical taskbars and
@@ -386,26 +384,36 @@ func main() {
 		p := mygo.Theme.Preferences()
 		return p.ReduceTransparency || p.HighContrast
 	}
-	applyMaterialBackdrop := func(mat model.ThemeMaterial) {
+	var squareCorners bool
+	var clip backdropClip // UI thread only, scoped to the current native window.
+	var backdropMaterial model.ThemeMaterial
+	var backdropClear bool
+	applyMaterialBackdrop := func(mat model.ThemeMaterial, clear bool) {
 		if win == nil || win.IsDestroyed() {
 			return
 		}
 		resolved := mygoui.ResolveMaterial(mat)
-		clear := false
-		if core != nil {
-			snap := core.Snapshot()
-			clear = mygoui.ClearBackdrop(resolved, snap.Opacity, snap.Config.ReduceEffects())
-		}
+		backdropMaterial, backdropClear = resolved, clear
 		clear = clear || opaqueDesktop()
 		if clear {
 			win.SetVibrancy(mygo.VibrancyNone)
 		} else {
 			win.SetVibrancy(materialToVibrancy(resolved))
 		}
-		if resolved == model.MaterialLiquidGlass && !clear {
-			applyLiquidGlassBackdrop(win.NativeHandle())
+		hwnd := win.NativeHandle()
+		available := false
+		if resolved == model.MaterialCove && !clear && !squareCorners {
+			available = clip.enable(hwnd, int(mygoui.WindowRadius(resolved)))
 		} else {
-			clearLiquidGlassBackdrop(win.NativeHandle())
+			clip.reset(hwnd)
+			if resolved.Translucent() && !clear {
+				available = applyLiquidGlassBackdrop(hwnd)
+			} else {
+				clearLiquidGlassBackdrop(hwnd)
+			}
+		}
+		if launcherUI != nil {
+			launcherUI.SetBackdropAvailable(available)
 		}
 	}
 
@@ -938,9 +946,9 @@ func main() {
 			quitting.Store(true)
 			mygo.App.Quit()
 		},
-		OnMaterialChanged: func(mat model.ThemeMaterial) {
+		OnMaterialChanged: func(mat model.ThemeMaterial, clear bool) {
 			mygo.App.WhenReady(func() {
-				applyMaterialBackdrop(mat)
+				applyMaterialBackdrop(mat, clear)
 			})
 		},
 		OnPinChanged: func(pinned bool) {
@@ -1036,11 +1044,16 @@ func main() {
 			Transparent:       true,
 			TitleBarStyle:     mygo.TitleBarHidden,
 			HideWindowButtons: true,
-			CornerRadius:      14,
+			CornerRadius:      int(mygoui.WindowRadius(initMat)),
 			Vibrancy:          materialToVibrancy(initMat),
 			BackgroundColor:   "transparent", // The recipe paints the only window background.
 			StateKey:          "deziromenu-unified-v014",
 			Content:           launcherUI.Content(),
+		}
+		// MyGo fixes the GTK clip at creation. The themed root can follow
+		// live switches between 6, 14 and 16 DIP corners instead.
+		if runtime.GOOS == "linux" {
+			winOpts.CornerRadius = 0
 		}
 		if caps.SessionType == model.SessionWayland {
 			winOpts.Frameless = true
@@ -1049,6 +1062,7 @@ func main() {
 		if flags.smokeCapture != "" {
 			winOpts.StateKey = ""
 		}
+		clip = backdropClip{}
 		w := mygo.NewWindow(winOpts)
 		_ = w.SetIcon(mygoui.AppIconPNG())
 		if snap.WindowPinned {
@@ -1059,6 +1073,9 @@ func main() {
 		w.OnResize(func() {
 			if w.IsDestroyed() || w.IsMinimized() {
 				return
+			}
+			if w == win && clip.active() {
+				launcherUI.SetBackdropAvailable(clip.resize(w.NativeHandle()))
 			}
 			cw, ch := w.ContentSize()
 			if launcherUI != nil && cw >= 400 && ch >= 320 {
@@ -1079,8 +1096,8 @@ func main() {
 				windowsPanel.ResumePanel()
 			}
 			cur := core.Snapshot()
-			if cur.ResolvedMaterial == model.MaterialLiquidGlass {
-				applyMaterialBackdrop(cur.ResolvedMaterial)
+			if cur.ResolvedMaterial.Translucent() {
+				applyMaterialBackdrop(cur.ResolvedMaterial, mygoui.ClearBackdrop(cur.ResolvedMaterial, cur.Opacity, cur.Config.ReduceEffects()))
 			}
 			// A shortcut/IPC show owns focus, placement and PanelShown.
 			// A direct click on the native taskbar button has no outer show.
@@ -1175,12 +1192,31 @@ func main() {
 		})
 
 		win = w
+		squareCorners = w.IsMaximized() || w.IsFullScreen()
+		launcherUI.SetSquareCorners(squareCorners)
+		syncCorners := func() {
+			if w != win || w.IsDestroyed() {
+				return
+			}
+			next := w.IsMaximized() || w.IsFullScreen()
+			if squareCorners != next {
+				squareCorners = next
+				launcherUI.SetSquareCorners(next)
+				if backdropMaterial == model.MaterialCove {
+					applyMaterialBackdrop(backdropMaterial, backdropClear)
+				}
+			}
+		}
+		w.OnMaximize(syncCorners)
+		w.OnUnmaximize(syncCorners)
+		w.OnEnterFullScreen(syncCorners)
+		w.OnLeaveFullScreen(syncCorners)
 		collapsed, floatingLayout = false, false
 		resizeSearch(snap.CompactCollapsed())
 		if cw, ch := w.ContentSize(); launcherUI != nil && cw >= 400 && ch >= 320 {
 			launcherUI.SetWindowSize(cw, ch)
 		}
-		applyMaterialBackdrop(initMat)
+		applyMaterialBackdrop(initMat, mygoui.ClearBackdrop(initMat, snap.Opacity, snap.Config.ReduceEffects()))
 		return win
 	}
 
@@ -1272,7 +1308,7 @@ func main() {
 			launcherUI.SetSystemDark(mygo.Theme.IsDark())
 			if next := opaqueDesktop(); next != opaque {
 				opaque = next
-				applyMaterialBackdrop(core.Snapshot().ResolvedMaterial)
+				applyMaterialBackdrop(backdropMaterial, backdropClear)
 			}
 		})
 		// System tray built in the REAL resolved OS locale (zh-CN on Chinese Windows, NEVER eo by default!)
@@ -1689,6 +1725,31 @@ func runSmokeCapture(outDir string, win *mygo.Window, core *appcore.Core, uiCtrl
 	capture("09-settings-flatwhite-dark.png")
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetTheme, ColorScheme: model.ColorSchemeLight})
 
+	// Switch in place through both Native skins, including clear/solid
+	// endpoints and a return to the original opaque theme.
+	for _, mat := range []model.ThemeMaterial{model.MaterialCove, model.MaterialFolio} {
+		_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetMaterial, Material: mat})
+		_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewSettings})
+		uiCtrl.SetSettingsTab("appearance")
+		capture("09-settings-" + string(mat) + ".png")
+		if mat == model.MaterialCove {
+			_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetOpacity, Opacity: 0})
+			capture("09-settings-cove-clear.png")
+			_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetOpacity, Opacity: 1})
+			capture("09-settings-cove-solid.png")
+			_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetOpacity, Opacity: prevOpacity})
+		}
+		_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetTheme, ColorScheme: model.ColorSchemeDark})
+		capture("09-settings-" + string(mat) + "-dark.png")
+		_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenSearch})
+		_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetScope, Scope: model.ScopeAll})
+		_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetQuery, Query: "a"})
+		capture("09-search-" + string(mat) + "-dark.png")
+		_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetTheme, ColorScheme: model.ColorSchemeLight})
+		capture("09-search-" + string(mat) + ".png")
+	}
+
+	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetMaterial, Material: model.MaterialFlat})
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetView, View: appcore.ViewDiagnostics})
 	capture("10-diagnostics.png")
 }

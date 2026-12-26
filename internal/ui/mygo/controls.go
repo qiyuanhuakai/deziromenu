@@ -46,7 +46,7 @@ func styleTextButton(c *ui.Context, b ui.Element, label string, accent, danger b
 	}
 	b.Style(
 		style.Height(controlHeight(p)), style.Padding(0, p.Spacing+5), style.Shrink(0),
-		style.Align(style.Center), style.Justify(style.Center), style.Radius(8),
+		style.Align(style.Center), style.Justify(style.Center), style.Radius(p.Radius),
 		style.BorderWidth(1), style.BorderColor(outline), style.Background(bg),
 		style.Cursor(style.CursorPointer), style.Hover(style.Background(hover)),
 		style.Pressed(style.Background(pressed)), style.Disabled(style.Opacity(.48), style.Cursor(style.CursorDefault)))

@@ -92,6 +92,9 @@ func (l *LauncherUI) bindSettingsWatches() {
 			pct = 100
 		}
 		target := pct / 100.0
+		if vm := l.vm.Peek(); vm != nil {
+			l.syncBackdrop(vm)
+		}
 		l.debounceSlider("opacity", 150*time.Millisecond, func() {
 			l.core.Dispatch(appcore.Action{Type: appcore.ActionSetOpacity, Opacity: target})
 		})
@@ -440,7 +443,7 @@ func (l *LauncherUI) settingsSlider(c *ui.Context, uk desktopKit, label, unit st
 }
 
 func (l *LauncherUI) renderSettingsAppearance(c *ui.Context, uk desktopKit, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer) {
-	isTranslucent := mat.Material != model.MaterialFlat
+	isTranslucent := mat.Material.Translucent()
 
 	uk.form().Section(c, loc.T("settings.group.appearance"), nil, nil, func() {
 		uk.form().ToggleField(c, patterns.FormRowOptions{}, l.setCompactSig, loc.T("cmd.compact"), "", loc.T("cmd.description"), nil).Key("compact-search")
@@ -458,8 +461,17 @@ func (l *LauncherUI) renderSettingsAppearance(c *ui.Context, uk desktopKit, mat 
 		})
 
 		// True 0%..100% Continuous Opacity Slider (step=1, live repaint with ZERO remount/freeze!)
-		if isTranslucent {
+		if isTranslucent && !mat.solidWindow {
 			l.settingsSlider(c, uk, loc.T("settings.appearance.opacity"), "%", l.setOpacityPctSig, 0, 100, 1)
+		}
+		if mat.Material == model.MaterialCove {
+			ui.Dynamic(func() {
+				if mat.solidWindow {
+					helperText(c.Theme(), loc.T("settings.material.cove.solid"))
+				} else if pct := l.setOpacityPctSig.Get(); pct > 0 && pct < 100 && !l.backdropAvailable.Get() {
+					helperText(c.Theme(), loc.T("settings.material.cove.fallback"))
+				}
+			})
 		}
 
 		// Color Scheme dropdown (Follow System / Light / Dark)

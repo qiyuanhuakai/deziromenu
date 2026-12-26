@@ -206,6 +206,14 @@ func (v extView) showError(text string) {
 		text = v.t("ext.changed")
 	case "CANCELLED":
 		text = v.t("ext.cancelled")
+	case "PROJECT_UNAVAILABLE":
+		text = v.t("ext.projectMissing")
+	case "COPY_EXISTS":
+		text = v.t("ext.exists")
+	case "BAD_IMAGE":
+		text = v.t("ext.badImage")
+	case "BUDGET_EXCEEDED":
+		text = v.t("ext.limit")
 	case "TOOL_UNAVAILABLE":
 		text = v.t("ext.toolMissing")
 	case command.ErrDenied.Error():

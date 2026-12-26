@@ -220,7 +220,7 @@ func validCatalog(c *Catalog, disk bool) bool {
 }
 func validGrant(man Manifest, g Grant) bool {
 	// Changes to selected files are reviewed and approved per operation.
-	if g.Capability == "fs.rename" {
+	if g.Capability == "fs.rename" || g.Capability == "fs.image_copy" || g.Capability == "project.open" {
 		return false
 	}
 	// An older, inert process grant must never acquire executable

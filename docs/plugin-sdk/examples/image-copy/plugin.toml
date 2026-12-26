@@ -1,0 +1,23 @@
+id = "example.image-copy"
+name = "Resize or convert an image"
+version = "1.0.0"
+api_version = 1
+runtime = "moelua"
+entry = "main.lua"
+license = "MIT"
+
+[[result_actions]]
+id = "export"
+title = "Resize or convert"
+kind = "action"
+handler = "run"
+kinds = ["file", "content_hit"]
+selection = "single"
+expose = ["ui"]
+
+extensions = [".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff"]
+
+[[permissions]]
+capability = "fs.image_copy"
+scope = "selection"
+reason = "确认后，应用读取所选图片并在原目录新建 PNG 或 JPEG 副本。插件不能指定目标路径。"

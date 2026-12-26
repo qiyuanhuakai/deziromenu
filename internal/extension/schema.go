@@ -38,7 +38,7 @@ func Schema() map[string]any {
 		"sort":  one("", "relevance", "name_asc", "name_desc", "size_asc", "size_desc", "modified_asc", "modified_desc"),
 	}, "id", "title")
 	defs["permission"] = record(obj{
-		"capability": one("ui.render", "storage.private", "clipboard.read", "clipboard.write", "open.app", "open.url", "open.file", "search.apps", "search.files", "search.content", "fs.read", "fs.rename", "process.run", "mcp.expose"),
+		"capability": one("ui.render", "storage.private", "clipboard.read", "clipboard.write", "open.app", "open.url", "open.file", "search.apps", "search.files", "search.content", "fs.read", "fs.image_copy", "project.open", "fs.rename", "process.run", "mcp.expose"),
 		"scope":      one("", "invocation", "selected_file", "selected_directory", "selection", "configured_tool"),
 		"reason":     obj{"type": "string", "minLength": 1, "maxLength": 512},
 	}, "capability", "reason")

@@ -183,6 +183,8 @@ func (l *LauncherUI) extensionDialog(c *ui.Context, uk desktopKit, loc i18n.Loca
 	v := extView{palette: c.Theme(), l: l, c: c, uk: uk, loc: loc, s: s, draft: l.extensionDraft, busy: vm.ExtensionBusy}
 	title := loc.T("ext.title")
 	switch s.Page {
+	case "selection_preview":
+		title = pluginDisplayName(s.Plugin, loc)
 	case "rename_preview", "rename_report":
 		title = v.renameTitle()
 	case "builtins":
@@ -222,6 +224,19 @@ func (l *LauncherUI) extensionDialog(c *ui.Context, uk desktopKit, loc i18n.Loca
 	if s.Page == "rename_preview" || s.Page == "rename_report" {
 		opt.width = 740
 		opt.footer = v.renameFooter(vm.CanUndoRename)
+	}
+	if s.Page == "selection_preview" {
+		opt.footer = func() {
+			v.row(func() {
+				v.button("decline", v.t("modal.cancel"), func() { v.op("back") })
+				ui.Box().Style(style.Grow(1))
+				key := "ext.copyImage"
+				if s.SelectionReview().Tool != "" {
+					key = "ext.allowProject"
+				}
+				v.primary("apply-selection", v.t(key), func() { v.op("apply_selection") })
+			})
+		}
 	}
 	if s.CanGoBack() {
 		opt.back = func() { v.op("back") }
@@ -274,6 +289,8 @@ func (l *LauncherUI) extensionDialog(c *ui.Context, uk desktopKit, loc i18n.Loca
 			v.note(v.t(s.Note))
 		}
 		switch s.Page {
+		case "selection_preview":
+			v.selectionPage()
 		case "rename_preview", "rename_report":
 			v.renamePage()
 		case "builtins":

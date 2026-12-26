@@ -1,0 +1,21 @@
+id = "example.project-tools"
+name = "Open project"
+version = "1.0.0"
+api_version = 1
+runtime = "moelua"
+entry = "main.lua"
+license = "MIT"
+
+[[result_actions]]
+id = "open"
+title = "Open project"
+kind = "action"
+handler = "run"
+kinds = ["folder"]
+selection = "single"
+expose = ["ui"]
+
+[[permissions]]
+capability = "project.open"
+scope = "selection"
+reason = "确认后由应用在选中的目录打开编辑器或终端。脚本不能指定程序、参数或命令。"

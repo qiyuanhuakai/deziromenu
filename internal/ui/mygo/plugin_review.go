@@ -53,7 +53,7 @@ func (v extView) review() {
 				}
 				color := v.palette.Text
 				switch p.Capability {
-				case "fs.rename", "clipboard.read", "open.app", "open.file", "process.run", "mcp.expose", "fs.read", "search.content":
+				case "project.open", "fs.image_copy", "fs.rename", "clipboard.read", "open.app", "open.file", "process.run", "mcp.expose", "fs.read", "search.content":
 					color = v.palette.Accent
 					name = v.t("ext.risk") + "  ·  " + name
 				}

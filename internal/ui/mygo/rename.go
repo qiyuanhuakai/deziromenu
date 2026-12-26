@@ -88,3 +88,28 @@ func (v extView) renamePage() {
 		return min(float32(len(rows))*rowHeight, max(116, min(370, v.c.Size().Get().Height-292)))
 	}))
 }
+
+func (v extView) selectionPage() {
+	review := v.s.SelectionReview()
+	source, target := "ext.original", "ext.output"
+	if review.Tool != "" {
+		source, target = "ext.dir", "ext.program"
+		v.note(v.t("ext.projectNotice"))
+	} else {
+		size := v.t("ext.imageSize")
+		if review.Options.Edge > 0 {
+			size = fmt.Sprintf("%d px", review.Options.Edge)
+		}
+		if review.Options.Quality != 0 {
+			size += fmt.Sprintf("  ·  %d%%", review.Options.Quality)
+		}
+		ui.Text(strings.ToUpper(review.Options.Format) + "  ·  " + size).Style(style.FontWeight(style.Weight(600)))
+		v.note(v.t("ext.imageNotice"))
+	}
+	for _, pair := range [][2]string{{source, review.Source}, {target, review.Destination}} {
+		v.section(func() {
+			v.note(v.t(pair[0]))
+			ui.Text(pair[1]).Selectable().Style(style.Width(style.Percent(100)), style.TextColor(v.palette.Text), style.BreakAll(true))
+		})
+	}
+}

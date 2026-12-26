@@ -16,6 +16,8 @@ import (
 //go:embed plugin-sdk/examples/copy-names
 //go:embed plugin-sdk/examples/markdown-link
 //go:embed plugin-sdk/examples/colors
+//go:embed plugin-sdk/examples/image-copy
+//go:embed plugin-sdk/examples/project-tools
 //go:embed plugin-sdk/examples/text-preview plugin-sdk/examples/calculator
 var examples embed.FS
 

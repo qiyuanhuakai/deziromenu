@@ -24,6 +24,7 @@ const (
 // ExtensionSheet is a host-owned immutable page. Only the foreground command
 // retains arguments and navigation state. It is excluded from serialization.
 type ExtensionSheet struct {
+	selectionOp    *selectionOperation
 	AccessChoices  []AccessChoice
 	Confirm        command.Choice
 	pending        *ExtensionAction
@@ -145,7 +146,7 @@ func extensionError(e error) string {
 	if errors.Is(e, context.Canceled) {
 		return "CANCELLED"
 	}
-	for _, s := range []string{"TOOL_UNAVAILABLE", "MCP_POLICY_UNAVAILABLE", "PERMISSION_REQUIRED", "BUDGET_EXCEEDED", "INVALID_PACKAGE", "INVALID_MANIFEST", "EXTENSIONS_READ_ONLY", "UNSUPPORTED", "INVALID_ARGUMENT", "REQUIRES_INTERACTION", "TARGET_CHANGED", "LUA_SYNTAX", "LUA_ERROR", "LUA_HANDLER_MISSING", "WORKER_UNAVAILABLE", "INDEX_UNAVAILABLE", "LUA_RUNTIME", "PLUGIN_API_MISMATCH"} {
+	for _, s := range []string{"PROJECT_UNAVAILABLE", "COPY_EXISTS", "BAD_IMAGE", "TOOL_UNAVAILABLE", "MCP_POLICY_UNAVAILABLE", "PERMISSION_REQUIRED", "BUDGET_EXCEEDED", "INVALID_PACKAGE", "INVALID_MANIFEST", "EXTENSIONS_READ_ONLY", "UNSUPPORTED", "INVALID_ARGUMENT", "REQUIRES_INTERACTION", "TARGET_CHANGED", "LUA_SYNTAX", "LUA_ERROR", "LUA_HANDLER_MISSING", "WORKER_UNAVAILABLE", "INDEX_UNAVAILABLE", "LUA_RUNTIME", "PLUGIN_API_MISMATCH"} {
 		if strings.HasPrefix(e.Error(), s) {
 			if s == "LUA_SYNTAX" || s == "LUA_ERROR" || s == "INVALID_ARGUMENT" || s == "REQUIRES_INTERACTION" {
 				return string([]rune(e.Error())[:min(len([]rune(e.Error())), 512)])
@@ -354,6 +355,8 @@ func (c *Core) extensionActionLocked(a ExtensionAction) error {
 	switch a.Op {
 	case "undo_rename":
 		return c.reviewUndoLocked(s)
+	case "apply_selection":
+		return c.applySelectionLocked(s)
 	case "apply_rename":
 		return c.applyRenameLocked(s)
 	case "create_project":
@@ -503,7 +506,9 @@ func (c *Core) extensionActionLocked(a ExtensionAction) error {
 		}
 		next := &ExtensionSheet{Page: a.Op, Plugin: i, parent: s}
 		if a.Op == "approve" {
-			if a.Change.Capability == "fs.rename" || !slices.Contains(i.Manifest.PermissionNames(), a.Change.Capability) {
+			if slices.ContainsFunc(i.Manifest.Permissions, func(p extension.Permission) bool {
+				return p.Scope == "selection" && p.Capability == a.Change.Capability
+			}) || !slices.Contains(i.Manifest.PermissionNames(), a.Change.Capability) {
 				return command.ErrDenied
 			}
 			next.Note = a.Change.Capability
@@ -691,6 +696,9 @@ func (c *Core) startPluginLocked(s *ExtensionSheet, a ExtensionAction) {
 		}
 		if depth >= 12 {
 			return nil, command.ErrLimit
+		}
+		if out.Type == "image_copy" || out.Type == "project" {
+			return c.planSelection(ctx, s, identities, out, parent)
 		}
 		if out.Type == "rename" {
 			return c.planRenames(ctx, s, identities, revisions, out.Names, parent)

@@ -219,7 +219,7 @@ func (m Manifest) Validate() error {
 			if p.Scope != "selected_directory" && p.Scope != "selected_file" {
 				return ErrManifest
 			}
-		case "fs.rename":
+		case "fs.rename", "fs.image_copy", "project.open":
 			if p.Scope != "selection" || len(m.ResultActions) == 0 {
 				return ErrManifest
 			}

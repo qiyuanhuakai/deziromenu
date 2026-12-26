@@ -93,19 +93,31 @@ type Row struct {
 	Icon     string   `json:"icon_ref,omitempty"`
 	Actions  []Choice `json:"actions,omitempty"`
 }
+type ImageCopy struct {
+	Format  string `json:"format"`
+	Edge    int    `json:"edge,omitempty"`
+	Quality int    `json:"quality,omitempty"`
+}
+
+func (o ImageCopy) Valid() bool {
+	return (o.Format == "png" || o.Format == "jpeg") && o.Edge >= 0 && o.Edge <= 4096 && (o.Quality == 0 || o.Format == "jpeg" && o.Quality >= 1 && o.Quality <= 100)
+}
+
 type Outcome struct {
-	Answer      string   `json:"answer,omitempty"`
-	Columns     []string `json:"columns,omitempty"`
-	GridColumns int      `json:"grid_columns,omitempty"`
-	Type        string   `json:"type"`
-	Title       string   `json:"title,omitempty"`
-	Text        string   `json:"text,omitempty"`
-	Names       []string `json:"names,omitempty"`
-	Items       []Row    `json:"items,omitempty"`
-	Fields      []Arg    `json:"fields,omitempty"`
-	Actions     []Choice `json:"actions,omitempty"`
-	Truncated   bool     `json:"truncated,omitempty"`
-	Session     string   `json:"session,omitempty"`
+	ImageCopy   *ImageCopy `json:"image_copy,omitempty"`
+	ProjectTool string     `json:"project_tool,omitempty"`
+	Answer      string     `json:"answer,omitempty"`
+	Columns     []string   `json:"columns,omitempty"`
+	GridColumns int        `json:"grid_columns,omitempty"`
+	Type        string     `json:"type"`
+	Title       string     `json:"title,omitempty"`
+	Text        string     `json:"text,omitempty"`
+	Names       []string   `json:"names,omitempty"`
+	Items       []Row      `json:"items,omitempty"`
+	Fields      []Arg      `json:"fields,omitempty"`
+	Actions     []Choice   `json:"actions,omitempty"`
+	Truncated   bool       `json:"truncated,omitempty"`
+	Session     string     `json:"session,omitempty"`
 }
 type Executor func(context.Context, Descriptor, Request) (Outcome, error)
 
@@ -258,6 +270,20 @@ func (o Outcome) Validate() error {
 	if o.Answer != "" && (o.Type != "detail" || !ValidLabel(o.Answer, 1024)) {
 		return ErrInvalid
 	}
+	if (o.Type == "project") != (o.ProjectTool != "") || (o.Type == "image_copy") != (o.ImageCopy != nil) {
+		return ErrInvalid
+	}
+	if o.Type == "project" || o.Type == "image_copy" {
+		if len(o.Actions)+len(o.Items)+len(o.Fields) > 0 || o.Title != "" || o.Text != "" || o.Truncated {
+			return ErrInvalid
+		}
+		if o.ProjectTool != "" && o.ProjectTool != "terminal" && o.ProjectTool != "editor" {
+			return ErrInvalid
+		}
+		if o.ImageCopy != nil && !o.ImageCopy.Valid() {
+			return ErrInvalid
+		}
+	}
 	if o.Type == "rename" {
 		if len(o.Names) == 0 || len(o.Names) > 200 || len(o.Actions)+len(o.Fields)+len(o.Items) != 0 || o.Title != "" || o.Text != "" || o.Truncated {
 			return ErrInvalid
@@ -271,7 +297,7 @@ func (o Outcome) Validate() error {
 		return ErrInvalid
 	}
 	switch o.Type {
-	case "grid", "table", "buttons", "rename", "text", "detail", "notification", "list", "form", "actions", "executed", "accepted", "requires_interaction", "requires_confirmation":
+	case "image_copy", "project", "grid", "table", "buttons", "rename", "text", "detail", "notification", "list", "form", "actions", "executed", "accepted", "requires_interaction", "requires_confirmation":
 	default:
 		return ErrUnsupported
 	}

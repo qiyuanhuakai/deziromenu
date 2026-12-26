@@ -28,7 +28,10 @@ import (
 	_ "golang.org/x/image/webp"
 )
 
-func Run(ctx context.Context, method string, job worker.Job, _ worker.Broker) (worker.Result, error) {
+func Run(ctx context.Context, method string, job worker.Job, broker worker.Broker) (worker.Result, error) {
+	if method == worker.ImageCopyMethod {
+		return convertImage(ctx, job, broker)
+	}
 	if method != "preview" || !filepath.IsAbs(job.File) || !utf8.ValidString(job.File) {
 		return worker.Result{}, command.ErrInvalid
 	}

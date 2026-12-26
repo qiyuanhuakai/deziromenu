@@ -19,15 +19,16 @@ const Version = 1
 const MaxFrame = 1 << 20
 
 type Job struct {
-	Plugin   string            `json:"plugin,omitempty"`
-	Revision string            `json:"revision,omitempty"`
-	Handler  string            `json:"handler,omitempty"`
-	Code     []byte            `json:"code,omitempty"`
-	Modules  map[string][]byte `json:"-"`
-	Args     map[string]any    `json:"args,omitempty"`
-	Context  map[string]any    `json:"context,omitempty"`
-	File     string            `json:"file,omitempty"`
-	Folder   bool              `json:"folder,omitempty"`
+	ImageCopy *command.ImageCopy `json:"image_copy,omitempty"`
+	Plugin    string             `json:"plugin,omitempty"`
+	Revision  string             `json:"revision,omitempty"`
+	Handler   string             `json:"handler,omitempty"`
+	Code      []byte             `json:"code,omitempty"`
+	Modules   map[string][]byte  `json:"-"`
+	Args      map[string]any     `json:"args,omitempty"`
+	Context   map[string]any     `json:"context,omitempty"`
+	File      string             `json:"file,omitempty"`
+	Folder    bool               `json:"folder,omitempty"`
 }
 type Call struct {
 	Capability string `json:"capability"`
@@ -130,7 +131,7 @@ func (m message) valid() bool {
 		return m.Seq > 0 && m.Job == nil && m.Call == nil && m.Result == nil && (m.Value == nil || m.Error == "")
 	case "result":
 		return m.Seq == 0 && m.Job == nil && m.Call == nil && m.Value == nil && (m.Result != nil) != (m.Error != "")
-	case "module", "execute", "query", "validate", "invoke_action", "preview_plugin", "preview", GitVersionMethod:
+	case "module", "execute", "query", "validate", "invoke_action", "preview_plugin", "preview", ImageCopyMethod, GitVersionMethod:
 		return m.Seq == 0 && m.Job != nil && m.Call == nil && m.Result == nil && m.Value == nil && m.Error == ""
 	default:
 		return false

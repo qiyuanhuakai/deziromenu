@@ -41,7 +41,7 @@ menu.config={get=bind("config.get")}
 menu.http={request=bind("network.http")}
 menu.process={run=bind("process.run")}
 menu.result={}
-for _,kind in ipairs({"list","detail","form","actions","text","rename","buttons","grid","table"}) do
+for _,kind in ipairs({"list","detail","form","actions","text","rename","buttons","grid","table","image_copy","project"}) do
  menu.result[kind]=function(data)
  if type(data)=="string" then data={text=data} end
  data.type=kind

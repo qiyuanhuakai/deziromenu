@@ -191,6 +191,14 @@ func (m *Manager) Run(ctx context.Context, inv Invocation, host Host) (command.O
 		o.Actions = []command.Choice{{ID: "submit", Title: "Submit", Kind: "submit"}}
 	}
 	switch o.Type {
+	case "image_copy", "project":
+		required := "fs.image_copy"
+		if o.Type == "project" {
+			required = "project.open"
+		}
+		if !writable || inv.Caller != command.UI || !has(i.Manifest.ResultActions) || len(inv.Selection) != 1 || !slices.Contains(i.Manifest.PermissionNames(), required) {
+			return zero, command.ErrDenied
+		}
 	case "rename":
 		if !writable || inv.Caller != command.UI || !has(i.Manifest.ResultActions) || len(o.Names) != len(inv.Selection) || !slices.Contains(i.Manifest.PermissionNames(), "fs.rename") {
 			return zero, command.ErrDenied

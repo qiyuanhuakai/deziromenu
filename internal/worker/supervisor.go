@@ -86,7 +86,7 @@ func (s *Supervisor) Run(parent context.Context, method string, j Job, broker Br
 		mode, idx, timeout = GitVersionMethod, 2, ToolDeadline
 	case "query":
 		timeout = QueryDeadline
-	case "preview":
+	case "preview", ImageCopyMethod:
 		mode = "preview"
 		idx = 1
 	case "execute", "invoke_action", "validate", "preview_plugin":

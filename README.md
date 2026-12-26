@@ -1,12 +1,14 @@
 # DeziroMenu
 
-Windows 11 和 Linux 上的原生启动台、文件名与正文搜索。支持 amd64 和 arm64。界面采用 Go、MyGo Native 和 DeziroUI v0.8.2，使用 `mygo_nowebview` 构建。
+Windows 11 和 Linux 上的原生启动台、文件名与正文搜索。支持 amd64 和 arm64。界面采用 Go、MyGo Native 和 DeziroUI v0.8.4，使用 `mygo_nowebview` 构建。
 
 [v0.2.0 正式版](https://github.com/qiyuanhuakai/deziromenu/releases/tag/v0.2.0) 提供 GitHub Actions 签署的构建证明和 SHA-256 清单。Windows 安装包没有 Authenticode 发布者签名。打包与签名说明见 [安装指南](packaging/README.md)，更新内容见 [变更日志](CHANGELOG.md)，后端测试方法见 [后端验证记录](docs/backend-verification.md)。
 
-## v0.3.0-rc.1 预览版
+## v0.3.0-rc.2 预览版
 
-[下载候选版](https://github.com/qiyuanhuakai/deziromenu/releases/tag/v0.3.0-rc.1) · [发行说明](docs/releases/v0.3.0-rc.1.md) · [12 个离线工具与示例](docs/plugin-sdk/tools.md) · [分阶段验证记录](docs/preview/v0.3.0-validation.md)
+[下载候选版](https://github.com/qiyuanhuakai/deziromenu/releases/tag/v0.3.0-rc.2) · [发行说明](docs/releases/v0.3.0-rc.2.md) · [12 个离线工具与示例](docs/plugin-sdk/tools.md) · [分阶段验证记录](docs/preview/v0.3.0-validation.md)
+
+在「设置 → 外观与语言 → 材质主题」切换到 **澄湾** 或 **折页**。澄湾采用蓝绿色调、胶囊搜索框和浮动卡片。折页使用纸张底色、细分隔线和下划线标签。升级会保留原有主题、深浅色与不透明度设置。
 
 在「设置 → 脚本与插件」查看源码、安装并启用工具。在搜索结果中右键或按 Ctrl+K，可以批量改名、复制相对路径或生成图片副本。也可在命令页试试 `text`、`time` 和 `color`，或复制为自己的 Lua 项目。Windows 用户可在「软件更新」加入预览通道。稳定通道仍使用 v0.2.0，关闭预览不会自动降级。
 
@@ -34,7 +36,7 @@ Windows 上，NTFS 日志缺口恢复期间仍可搜索可用的旧快照，修�
 
 ### 外观、启动台与索引
 
-- 「设置 → 外观与语言」只保留平白和液态玻璃。平白是新安装的默认主题。旧版「跟随系统」材质和「云母」转为平白，「亚克力」转为液态玻璃。深浅色和已保存的不透明度不变。
+- 「设置 → 外观与语言」提供平白、液态玻璃、澄湾和折页。平白是新安装的默认主题。旧版「跟随系统」材质和「云母」转为平白，「亚克力」转为液态玻璃。深浅色和已保存的不透明度不变。
 - 启动台自动刷新新增、改名和移除的应用。Windows 手动启动要求管理员权限的程序时，会转交系统请求授权。
 - 搜索底栏按窗口宽度和字号调整，完整快捷键与索引信息可悬停查看。NTFS 授权、打开文件和移除应用等确认框跟随主题。
 - 减少 Windows SeekFS 和 Linux 本地引擎在索引和查询时的临时分配。[测试范围与限制](docs/preview/verification.md#rc8-候选版)
@@ -51,7 +53,8 @@ Windows 上，NTFS 日志缺口恢复期间仍可搜索可用的旧快照，修�
 - 启动台中，把应用拖到另一个图标中央可创建文件夹，拖到文件夹中央可加入。拖到图标两侧调整顺序，拖到页码或翻页按钮跨页移动。固定应用优先显示。调整窗口或图标大小后会重新分页。
 - 点击小文件夹打开主题宫格，点击大文件夹中的图标直接启动应用，点击文件夹名称查看全部。右键子图标可移出文件夹，也可以拖到展开面板底部移出。
 - 右键手动应用可从启动台移除入口，磁盘文件不会删除。系统应用可以隐藏，在“已隐藏的应用”宫格中选择后恢复。
-- 平白和液态玻璃都可跟随系统深浅色，也可指定浅色或深色。液态玻璃使用配方原色，窗口不透明度默认为 65%，调至 0% 时关闭窗口底色与系统模糊。控件保留各自的样式，实际模糊效果取决于桌面合成器和系统设置。支持简体中文、英文和世界语。
+- 四种主题都可跟随系统深浅色，也可指定浅色或深色。液态玻璃使用配方原色，窗口不透明度默认为 65%，调至 0% 时关闭窗口底色与系统模糊。控件保留各自的样式，实际模糊效果取决于桌面合成器和系统设置。支持简体中文、英文和世界语。
+- 澄湾与液态玻璃共用不透明度设置。澄湾在 0% 时清除窗口底板，在 100% 时使用实色。中间值调节配方底色的强度。桌面无法提供模糊时，中间值回退到实色。低性能模式和系统减少透明度设置会使澄湾保持实色。折页和平白隐藏滑块，切回透明主题可继续使用原值。
 - Windows 的“启动与快捷键 → 常驻任务栏”支持左侧、中间、右侧、拖动定位和系统排列。固定位置会在各显示器已有的任务栏上独立寻找空位，主任务栏空间不足时退回系统排列。点击图标打开搜索，右键打开启动台。系统排列由 Windows 管理。
 - X11 可在提供工作区边界的面板上选择左、中、右或拖动定位。自定义图标覆盖在面板上，若挡住已有按钮，可拖到空位或选“系统排列”。Wayland 或无法识别面板时自动使用系统排列。
 - 登录启动使用 `--background`。关闭面板会保留热键和托盘入口，托盘“退出”会结束应用。
@@ -129,4 +132,4 @@ docker run --rm --network=none -v "$PWD:/workspace:ro" \
 
 DeziroMenu 自 v0.2.0-rc.8 起采用 [MITNC-1.0（MIT + NO CLAUDE）](LICENSE)，标识为 `LicenseRef-MITNC-1.0`。请阅读其中的排除条款。
 
-本版按 MITNC-1.0 使用 [DeziroUI Native v0.8.2](https://github.com/qiyuanhuakai/deziro-ui/blob/v0.8.2/packages/ui-native/LICENSE)。[平白和液态玻璃](internal/ui/mygo/themes/LICENSE)使用 v0.8.0 的原始 MIT 配方，由新版组件库[自动匹配控件](https://github.com/qiyuanhuakai/deziro-ui/blob/v0.8.2/packages/ui-native/README.md#use-an-original-theme)。SeekFS、其他第三方依赖和单独声明许可的插件示例按各自的许可分发。详见[第三方声明](THIRD_PARTY_NOTICES.md)。
+本版按 MITNC-1.0 使用 [DeziroUI Native v0.8.4](https://github.com/qiyuanhuakai/deziro-ui/blob/v0.8.4/packages/ui-native/LICENSE) 及其[澄湾和折页主题](https://github.com/qiyuanhuakai/deziro-ui/blob/v0.8.4/docs/native-skins.md)。[平白和液态玻璃](internal/ui/mygo/themes/LICENSE)使用 v0.8.0 的原始 MIT 配方，由新版组件库[自动匹配控件](https://github.com/qiyuanhuakai/deziro-ui/blob/v0.8.4/packages/ui-native/README.md#use-an-original-theme)。SeekFS、其他第三方依赖和单独声明许可的插件示例按各自的许可分发。详见[第三方声明](THIRD_PARTY_NOTICES.md)。

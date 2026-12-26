@@ -2,6 +2,14 @@
 
 All notable changes to DeziroMenu are documented in this file.
 
+## [0.3.0-rc.2] - 2026-12-26
+
+[Second v0.3.0 release candidate](docs/releases/v0.3.0-rc.2.md). The stable channel remains on v0.2.0.
+
+- Update DeziroUI Native to v0.8.4. Choose Cove for a teal, softly blurred window with floating cards, or Folio for an opaque paper surface, ruled rows and underlined tabs. Both include light, dark and system-following appearances.
+- Apply the selected theme to search, Favorites, Launchpad, settings and dialogs. Keep FlatWhite as the default and preserve existing theme, color mode and window opacity on upgrade.
+- Match Cove's blur region to the window on Windows and supported X11 desktops. Show a solid background when blur is unavailable, transparency is reduced or low performance mode is on. Use the active theme's corner radius when switching on Linux.
+
 ## [0.3.0-rc.1] - 2026-12-26
 
 [First v0.3.0 release candidate](docs/releases/v0.3.0-rc.1.md). The stable channel remains on v0.2.0.

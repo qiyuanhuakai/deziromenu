@@ -7,8 +7,8 @@
 ```sh
 set -eu
 # 按需更换来源版与目标版。
-prev=0.2.0
-cur=0.3.0-rc.1
+prev=0.3.0-rc.1
+cur=0.3.0-rc.2
 repo=qiyuanhuakai/deziromenu
 for v in "$prev" "$cur"; do
   (cd "bundles/$v"
@@ -33,12 +33,12 @@ docker run --rm --network=none --user root \
 
 ## 预览版收藏、插件和权限
 
-可额外检查从稳定版或预览版升级到同一存储格式的后续版本。用上面的流程分别对两个版本验签、核对清单并构建镜像，再在新的离线容器内执行。下面以 v0.2.0 升级到 v0.3.0-rc.1 为例。
+可额外检查从稳定版或预览版升级到同一存储格式的后续版本。用上面的流程分别对两个版本验签、核对清单并构建镜像，再在新的离线容器内执行。下面以 v0.3.0-rc.1 升级到 v0.3.0-rc.2 为例。
 
 ```sh
 set -eu
-prev=0.2.0
-cur=0.3.0-rc.1
+prev=0.3.0-rc.1
+cur=0.3.0-rc.2
 repo=qiyuanhuakai/deziromenu
 curl -fsSL --retry 3 "https://github.com/$repo/archive/refs/tags/v$prev.tar.gz" -o "bundles/$prev.tar.gz"
 docker run --rm --network=none --user root \

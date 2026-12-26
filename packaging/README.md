@@ -6,6 +6,8 @@
 
 从[发布页](https://github.com/qiyuanhuakai/deziromenu/releases)选择稳定版或标注为 Pre-release 的预览版。下文的 `<版本>` 取自标签，去掉开头的 `v`，保留完整后缀。程序、安装器和证明要来自同一份 Release。不要按源码标签猜测可安装版本。
 
+[v0.3.0-rc.1](https://github.com/qiyuanhuakai/deziromenu/releases/tag/v0.3.0-rc.1) 是候选版。在 Windows 的「设置 → 软件更新」打开预览通道后检查更新，或手动下载对应架构的安装程序。Linux 请从同一发布页面选择软件包。试用前请退出应用并备份配置、状态和插件数据。参见[工具与升级指南](../docs/plugin-sdk/tools.md)。
+
 v0.1.10 和 v0.2.0 预览版可直接升级到 [v0.2.0 正式版](https://github.com/qiyuanhuakai/deziromenu/releases/tag/v0.2.0)。在 Windows 的「设置 → 软件更新」检查更新即可，无需加入预览通道。Linux 请用对应的包管理器升级。稳定通道默认不显示预览。手动安装预览版后，桌面应用在未选择过通道时默认跟随预览。已明确选择稳定通道的用户可在「软件更新」中切换。关闭后不会自动降级。升级前建议备份配置、历史和收藏。若发现数据版本过新，请恢复对应备份或切回支持该格式的程序。
 
 ## Windows 11
@@ -40,7 +42,7 @@ Windows 面板隐藏约 350 毫秒后，应用会先请求专用 SeekFS 暂停�
 
 发布文件与 SHA256SUMS.txt 使用 GitHub Actions 的 Sigstore 构建证明。Windows 安装包没有 Authenticode 发布者签名，系统可能显示未知发布者。请在运行安装器前核对证明与摘要。
 
-下载安装包、`SHA256SUMS.txt` 和 `deziromenu-<版本>.sigstore.json` 到同一目录。以下命令适用于 PowerShell 和 GitHub CLI。按提示输入完整版本，例如 `0.2.0` 或预览标签中 `v` 之后的全部字符。ARM64 用户把 `amd64` 换成 `arm64`。
+下载安装包、`SHA256SUMS.txt` 和 `deziromenu-<版本>.sigstore.json` 到同一目录。以下命令适用于 PowerShell 和 GitHub CLI。按提示输入完整版本，例如 `0.2.0` 或 `0.3.0-rc.1`。ARM64 用户把 `amd64` 换成 `arm64`。
 
 ```powershell
 $version = Read-Host '版本号（不含 v）'

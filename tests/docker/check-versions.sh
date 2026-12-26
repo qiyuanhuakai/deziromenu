@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-linux=(0.1.10 0.2.0~alpha.1 0.2.0~alpha.2 0.2.0~alpha.10 0.2.0~beta.1 0.2.0~beta.10 0.2.0~rc.1 0.2.0~rc.10 0.2.0)
-arch=(0.1.10 0.2.0alpha1 0.2.0alpha2 0.2.0alpha10 0.2.0beta1 0.2.0beta10 0.2.0rc1 0.2.0rc10 0.2.0)
+linux=(0.1.10 0.2.0~alpha.1 0.2.0~alpha.2 0.2.0~alpha.10 0.2.0~beta.1 0.2.0~beta.10 0.2.0~rc.1 0.2.0~rc.10 0.2.0 0.3.0~alpha.1 0.3.0~beta.2 0.3.0~rc.1 0.3.0~rc.2 0.3.0)
+arch=(0.1.10 0.2.0alpha1 0.2.0alpha2 0.2.0alpha10 0.2.0beta1 0.2.0beta10 0.2.0rc1 0.2.0rc10 0.2.0 0.3.0alpha1 0.3.0beta2 0.3.0rc1 0.3.0rc2 0.3.0)
 for (( i=1; i<${#arch[@]}; i++ )); do
     dpkg --compare-versions "${linux[i-1]}" lt "${linux[i]}"
     if command -v vercmp >/dev/null; then test "$(vercmp "${arch[i-1]}" "${arch[i]}")" -lt 0; fi

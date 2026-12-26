@@ -1,6 +1,6 @@
 # DeziroMenu 插件 SDK v1
 
-Windows 在安装目录的 `docs\plugin-sdk` 查看这些文件，Linux 在 `/usr/share/doc/deziromenu/docs/plugin-sdk`。内置目录提供离线科学计算器与全预览。其余示例仅作为 SDK 源码保留，旧版已安装的项目由用户自行管理。安装应用不会自动安装、启用或执行插件。
+Windows 在安装目录的 `docs\plugin-sdk` 查看这些文件，Linux 在 `/usr/share/doc/deziromenu/docs/plugin-sdk`。内置目录提供 [12 个离线工具和示例](tools.md)，包括批量重命名、文本、日期、颜色、图片及项目工具。问候语、清理文本、项目搜索和 Git 版本保留为 SDK 教程源码。安装应用不会自动安装、启用或执行插件。
 
 ## 在应用中创建插件
 
@@ -17,7 +17,7 @@ Windows 在安装目录的 `docs\plugin-sdk` 查看这些文件，Linux 在 `/us
 
 在「设置 → 脚本与插件」安装并启用「离线科学计算器」，然后在综合搜索输入 `calc 12 km to mi`。停顿片刻可直接看到结果，按 Enter 查看详情。计算不访问网络和剪贴板。只有主动选择复制结果才需要授权写入剪贴板。
 
-输入 `calc` 并按 Enter 打开交互面板。可直接输入算式，或点击按键组合函数。试着依次点 `sin`、`rad`、`3`、`0`，结果为 `0.5`。函数键会自动补上括号，也可以先选中一段表达式再点函数键。按 Enter 或点 `=` 使用计算结果继续运算。点 `AC` 清空。下方的换算示例可以直接改数值。只有已启用、内容与内置包一致的计算器会显示专用键盘。
+输入 `calc` 并按 Enter 打开交互面板。可直接输入算式，或点击按键组合函数。试着依次点 `sin`、`rad`、`3`、`0`，结果为 `0.5`。函数键会自动补上括号，也可以先选中一段表达式再点函数键。按 Enter 或点 `=` 使用计算结果继续运算。点 `AC` 清空。下方的换算示例可以直接改数值。新版本的键盘由 [SDK v1 清单](manifest.md#查询键盘)声明，可在自己的查询工具里使用。
 
 还可以试试 `calc 240 × 15%`、`calc sqrt(81) + 2^3`、`calc (2+3) GiB -> MiB` 和 `calc 1英里转米`。三角函数默认使用弧度，可用 `rad(30)` 换算。表达式由插件自行解析，输入不会作为 Lua 代码执行。只有与随应用提供的计算器内容摘要一致、已启用且关键词匹配唯一时才会自动试算。
 
@@ -37,7 +37,7 @@ Windows 在安装目录的 `docs\plugin-sdk` 查看这些文件，Linux 在 `/us
 | --- | --- | --- |
 | [calculator](examples/calculator/plugin.toml) | `calc` | 离线表达式、科学函数和单位换算，演示多模块动态 Provider 与可选复制动作 |
 | [local-text](examples/local-text/plugin.toml) | `trim` | 演示包内 `require("modules.clean")`。UI 和 CLI 不需额外授权，可按 [MCP 指南](../mcp.md) 单独批准客户端调用 |
-| [greetings](examples/greetings/plugin.toml) | `hello` | 用上下键选择语言，Enter 打开表单，生成问候语。复制需为 UI 单独授权 `clipboard.write` 并确认目标。设置可更改句尾符号 |
+| [greetings](examples/greetings/plugin.toml) | `hello` | 用上下键选择语言，Enter 打开表单，生成问候语。通过确认页面允许本次复制。设置可更改句尾符号 |
 | [projects](examples/projects/plugin.toml) | `proj` | 授予 UI 当前会话的 `fs.read` 目录，进入命令页后输入关键词。只浏览第一层，最多 50 项。连续输入以最后一次结果为准 |
 | [全预览 2.0](examples/text-preview/plugin.toml) | 搜索结果动作 | 搜索并选中应用、文件、目录或正文结果，按 Ctrl+K 选择「全预览」。由宿主打开与空格一致的 DeziroUI 预览窗口。文件类结果还可选择「查看文件名」 |
 | [git-version](examples/git-version/plugin.toml) | `gitver` | 选择本机 Git 程序，查询版本，验证独立授权和进程退出 |

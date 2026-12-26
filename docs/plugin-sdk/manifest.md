@@ -46,9 +46,47 @@ sort = "modified_desc"
 必填 `id`、`title`、`kind`。Lua 动作还须填写 `handler`。ID 和处理函数名匹配 `[A-Za-z_][A-Za-z0-9_-]{0,63}`。完整 ID 为 `plugin.<包 ID>.<局部 ID>`。可选 `subtitle`、`icon_ref`、`keywords`、`aliases`、`args`、`kinds`、`extensions`、`expose`。标题等标签不允许控制字符和双向控制符。关键词最多 32 个，别名最多 12 个，不能使用保留的查询运算符。
 
 - 命令类型为 `action`、`view` 或 `query`。`expose` 默认为 `["ui"]`，可显式添加 `cli` 或 `mcp`。公开入口不自动授予操作权限。
-- `providers` 用 `kind="query"`。使用单个 `text` 参数开启显式动态查询页，其他参数组合按表单提交。只在用户选中命令后查询，禁止隐式写入和打开。结果用 list、text、detail 或 actions。
+- `providers` 用 `kind="query"`。使用单个 `text` 参数开启显式动态查询页，其他参数组合按表单提交。只在用户选中命令后查询，禁止隐式写入和打开。结果可用 list、grid、table、text、detail、buttons 或 actions。
 - Lua `previewers` 用 `kind="view"`，须列出带点的小写 `extensions`，不带参数。仅显式预览当前选中文件，只有已授权的 `fs.read` 可读取这个文件，禁止列目录和返回可执行动作。结果用 detail 或 text。
 - `result_actions` 用 `kind="action"`，`kinds` 至少包含 `app`、`file`、`folder`、`content_hit` 之一，可同时指定扩展名。Lua 预览器和结果动作通过 `menu.context().selected` 读取 `kind`、`name` 和本次选择的 `path` 或 `app_id`，收不到索引正文。
+
+### 多选动作
+
+在 `[[result_actions]]` 中可声明 `selection`。省略或设为 `"single"` 时仅接受单项，`"multiple"` 接受 2 至 200 项，`"any"` 接受 1 至 200 项。所有目标都必须符合 `kinds` 和 `extensions`。以下声明应与[批量重命名源码](examples/batch-rename/main.lua)一同使用。
+
+```toml
+[[result_actions]]
+id = "rename"
+title = "批量重命名"
+kind = "action"
+handler = "rename"
+kinds = ["file", "content_hit"]
+selection = "any"
+
+[[permissions]]
+capability = "fs.rename"
+scope = "selection"
+reason = "在用户逐项预览并确认后，为选中的文件改名。"
+```
+
+### 查询键盘
+
+只有一个非敏感、单行 `text` 参数的 `query` 命令可以声明 `keypad`。`rows` 最多 8 行，每行最多 8 个非空且互不重复的按钮。可选 `hint`、`placeholder` 和最多 8 个 `samples`。没有绑定时点击会插入标签文本。
+
+```toml
+[providers.keypad]
+rows = [["1", "2", "3", "+"], ["√", "⌫", "AC", "="]]
+samples = ["2+3"]
+
+[providers.keypad.bindings]
+"+" = "operator:+"
+"√" = "wrap:sqrt"
+"⌫" = "backspace"
+"AC" = "clear"
+"=" = "accept"
+```
+
+可用 `insert:文字`、`operator:运算符`、`wrap:函数名`、`wrap:`、`backspace`、`clear`、`accept` 和 `close`。绑定只操作这个输入框。查询处理函数返回 `menu.result.detail{title="5",answer="5"}` 后可接受结果并继续输入。参见[完整键盘](examples/calculator/plugin.toml)。支持自定义查询页键盘，综合搜索里的自动试算仍限已启用、通过内容核对的内置计算器。
 
 ## 宿主预览
 
@@ -67,7 +105,7 @@ kinds = ["app", "file", "folder", "content_hit"]
 
 ## 参数和权限
 
-`[[commands.args]]` 等参数和 `[[settings]]` 最多 24 个。`name` 使用局部 ID 规则，`type` 见 [Lua 参考](lua.md)。可选 `title`、`required`、`sensitive`、`default`、`options`。选择类使用 1 至 64 个字符串选项。字符串参数上限 16384 字节。选择路径不会授予访问权。
+`[[commands.args]]` 等参数和 `[[settings]]` 最多 24 个。`name` 使用局部 ID 规则，`type` 见 [Lua 参考](lua.md)。可选 `title`、`required`、`sensitive`、`default`、`options`、`multiline`、`when` 和 `show_for`。参见[联动规则](lua.md#表格宫格与联动)。选择类使用 1 至 64 个字符串选项。字符串参数上限 16384 字节。选择路径不会授予访问权。
 
 每个 `[[permissions]]` 包含不重复的 `capability`、必要的 `scope` 和用户可读的 `reason`。上限 20 项。
 
@@ -76,6 +114,7 @@ kinds = ["app", "file", "folder", "content_hit"]
 | `ui.render`、`storage.private` | 基础能力，省略或 `invocation` |
 | `open.url`、`open.app`、`search.apps`、`clipboard.read`、`clipboard.write`、`mcp.expose` | 省略或 `invocation`。各能力单独授权 |
 | `fs.read`、`open.file`、`search.files`、`search.content` | `selected_directory` 或 `selected_file`。索引查询需要目录授权 |
+| `fs.rename`、`fs.image_copy`、`project.open` | `selection`。只接受当前结果选择，宿主逐次确认，不保存授权。见[选择动作](lua.md#直接处理选中项) |
 | `process.run` | `configured_tool`。仅限菜单中用户明确选择并授权的 `git --version`，须核验执行文件身份与 SHA-256 |
 
 ## 归档规则

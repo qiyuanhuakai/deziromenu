@@ -152,7 +152,7 @@ def main():
     )
     options = parser.parse_args()
     version = os.environ["CUR"]
-    assert re.fullmatch(r"0\.2\.0(?:-(?:alpha|beta|rc)\.[1-9]\d*)?", version)
+    assert re.fullmatch(r"0\.(?:2|3)\.0(?:-(?:alpha|beta|rc)\.[1-9]\d*)?", version)
     deb = Path("/new") / f"deziromenu_{version}_amd64.deb"
     with deb.open("rb") as data:
         digest = hashlib.file_digest(data, "sha256").hexdigest()

@@ -4,6 +4,12 @@ Windows 11 和 Linux 上的原生启动台、文件名与正文搜索。支持 a
 
 [v0.2.0 正式版](https://github.com/qiyuanhuakai/deziromenu/releases/tag/v0.2.0) 提供 GitHub Actions 签署的构建证明和 SHA-256 清单。Windows 安装包没有 Authenticode 发布者签名。打包与签名说明见 [安装指南](packaging/README.md)，更新内容见 [变更日志](CHANGELOG.md)，后端测试方法见 [后端验证记录](docs/backend-verification.md)。
 
+## v0.3.0-rc.1 预览版
+
+[下载候选版](https://github.com/qiyuanhuakai/deziromenu/releases/tag/v0.3.0-rc.1) · [发行说明](docs/releases/v0.3.0-rc.1.md) · [12 个离线工具与示例](docs/plugin-sdk/tools.md) · [分阶段验证记录](docs/preview/v0.3.0-validation.md)
+
+在「设置 → 脚本与插件」查看源码、安装并启用工具。在搜索结果中右键或按 Ctrl+K，可以批量改名、复制相对路径或生成图片副本。也可在命令页试试 `text`、`time` 和 `color`，或复制为自己的 Lua 项目。Windows 用户可在「软件更新」加入预览通道。稳定通道仍使用 v0.2.0，关闭预览不会自动降级。
+
 ## v0.2.0 使用指南
 
 [Windows x64](https://github.com/qiyuanhuakai/deziromenu/releases/download/v0.2.0/deziromenu-0.2.0-windows-amd64-setup.exe) · [Windows ARM64](https://github.com/qiyuanhuakai/deziromenu/releases/download/v0.2.0/deziromenu-0.2.0-windows-arm64-setup.exe) · [Linux 安装](packaging/README.md#linux) · [发行说明](docs/releases/v0.2.0.md) · [各平台验收记录](docs/preview/verification.md) · [升级验证步骤](tests/release/README.md)

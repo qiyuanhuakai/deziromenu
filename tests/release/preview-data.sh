@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# Upgrade from a preview to a later preview or the stable release in this series.
+# Upgrade the previous stable release or a preview to a later release.
 # Follow the signature checks in README.md first. Use an offline container.
 [[ -f /.dockerenv && ${DEZIROMENU_DISTRIBUTION_TEST:-} == 1 ]] || exit 2
-pattern='^0\.2\.0-(alpha|beta|rc)\.[1-9][0-9]*$'
-[[ $PREV =~ $pattern && ( $CUR =~ $pattern || $CUR == 0.2.0 ) && -f ${PREVIOUS_ARCHIVE:?} ]] || exit 2
+pattern='^0\.(2|3)\.0(-(alpha|beta|rc)\.[1-9][0-9]*)?$'
+[[ $PREV =~ $pattern && $CUR =~ $pattern && -f ${PREVIOUS_ARCHIVE:?} ]] || exit 2
 self=$(realpath "$0")
 here=$(dirname "$self")
 

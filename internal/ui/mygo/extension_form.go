@@ -169,7 +169,10 @@ func (v extView) formPanel(open *ui.Signal[bool], opt panelOptions) {
 			label = ""
 		}
 		if s.TargetCount() > 0 {
-			label += fmt.Sprintf("   ·   %s  %d", v.t("ext.selection"), s.TargetCount())
+			if label != "" {
+				label += "   ·   "
+			}
+			label += fmt.Sprintf("%s  %d", v.t("ext.selection"), s.TargetCount())
 		}
 		v.note(label)
 		if s.Page == "result" {

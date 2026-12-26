@@ -208,6 +208,10 @@ func (c *Core) cancelInFlightSearchLocked() {
 // recomputeQueryLocked parses the query, updates query_sequence, cancels previous tasks,
 // executes immediate local app matching (0ms), and schedules debounced file/content RPCs (Spec QRY-001..005).
 func (c *Core) recomputeQueryLocked() {
+	c.recomputeQueryAfterLocked(0)
+}
+
+func (c *Core) recomputeQueryAfterLocked(minDelay time.Duration) {
 	// A backend event must not restart a suspended search behind Favorites.
 	c.suspendedResults = 0
 	if c.vm.RawQuery != "" && c.iconWarmCancel != nil {
@@ -359,6 +363,7 @@ func (c *Core) recomputeQueryLocked() {
 		c.vm.SearchInProgress = true
 	}
 
+	debounce = max(debounce, minDelay)
 	qSeq := c.querySeq
 	astCopy := merged
 	rawQuery := queryText
@@ -458,10 +463,14 @@ func (c *Core) dispatchEngineSearchLocked(
 		params.Limit = contentFirstPage
 	}
 	engine := c.engine
+	rename := c.recentRenameLocked()
 	go func() {
 		defer cancel()
 		started := time.Now()
 		batch, err := engine.Search(reqCtx, params)
+		if err == nil && len(rename.moved) > 0 {
+			batch, err = rename.recheck(reqCtx, engine, params, started, batch)
+		}
 		// Partial batches cannot expose a cursor. When the index is catching
 		// up, show the preview and retain the original 50-result window.
 		// Both calls share one deadline and cancellation on new input.
@@ -475,7 +484,7 @@ func (c *Core) dispatchEngineSearchLocked(
 				params.Limit, params.DeadlineMS = defaultPageSize, remaining
 				if full, e := engine.Search(reqCtx, params); e == nil && full != nil && full.Error == nil &&
 					(full.Completion == model.CompletionComplete || len(full.Items) >= len(batch.Items)) {
-					batch = full
+					batch = rename.moved.filter(full)
 				}
 			}
 		}

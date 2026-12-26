@@ -193,3 +193,64 @@ func TestSelectionManifestMatching(t *testing.T) {
 		t.Fatal("accepted stale row")
 	}
 }
+
+func TestRenameRefreshOnlyRechecksOriginalFirstPage(t *testing.T) {
+	dir := t.TempDir()
+	row := func(name string) model.SearchItem {
+		return transferItem(filepath.Join(dir, name), false)
+	}
+	old, fresh, other := row("旧.txt"), row("新.txt"), row("other.txt")
+	r := renameRefresh{sequence: 8, moved: movedPaths{normalizePathKey(old.NativePath): {}},
+		targets: movedPaths{normalizePathKey(fresh.NativePath): {}}, retry: time.Millisecond}
+	params := protocol.SearchParams{QuerySequence: 8, RawQuery: "txt", Limit: 30, DeadlineMS: 2000}
+	eng := newMockEngine()
+	eng.searchFn = func(_ context.Context, p protocol.SearchParams) (*model.SearchBatch, error) {
+		if p.QuerySequence != params.QuerySequence || p.RawQuery != params.RawQuery || p.Limit != params.Limit || p.DeadlineMS > params.DeadlineMS {
+			t.Fatal("changed query or increased budget", p)
+		}
+		return &model.SearchBatch{Items: []model.SearchItem{fresh, other}}, nil
+	}
+	stale := &model.SearchBatch{Items: []model.SearchItem{old, other}, Count: model.ResultCount{Shown: 2, Kind: model.CountExact}}
+	for _, b := range []*model.SearchBatch{stale, {}, {Items: []model.SearchItem{other}}} {
+		before := eng.searchCalls.Load()
+		got, err := r.recheck(t.Context(), eng, params, time.Now(), b)
+		if err != nil || got == nil || len(got.Items) != 2 || got.Items[0].NativePath != fresh.NativePath || eng.searchCalls.Load() != before+1 {
+			t.Fatalf("expected one refreshed page: %+v %v", got, err)
+		}
+	}
+	// Existing renderers can still hold the old immutable batch.
+	if len(stale.Items) != 2 || stale.Items[0].NativePath != old.NativePath || stale.Count.Shown != 2 {
+		t.Fatal("mutated cached results")
+	}
+	before := eng.searchCalls.Load()
+	good := &model.SearchBatch{Items: []model.SearchItem{fresh}}
+	if got, err := r.recheck(t.Context(), eng, params, time.Now(), good); err != nil || got != good {
+		t.Fatal("unnecessary refresh", err)
+	}
+	for _, p := range []protocol.SearchParams{
+		{QuerySequence: 9, Limit: 30, DeadlineMS: 2000},
+		{QuerySequence: 8, Cursor: "second", Limit: 30, DeadlineMS: 2000},
+		{QuerySequence: 8, Limit: 30, DeadlineMS: 1},
+	} {
+		got, err := r.recheck(t.Context(), eng, p, time.Now(), stale)
+		if err != nil || len(got.Items) != 1 || got.Items[0].NativePath != other.NativePath || got.Count.Shown != 1 || got.Count.Kind != model.CountUnknown {
+			t.Fatal(got, err)
+		}
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	stop()
+	_, _ = r.recheck(ctx, eng, params, time.Now(), stale)
+	if eng.searchCalls.Load() != before {
+		t.Fatal("retried a user edit, scroll, exhausted deadline or cancellation")
+	}
+	now := time.Now()
+	r.until = now.Add(3 * time.Second)
+	c := Core{renameRefresh: r, opts: CoreOptions{Now: func() time.Time { return now }}}
+	if !c.recentRenameLocked().moved.contains(old.NativePath) {
+		t.Fatal("not filtering a recently removed name")
+	}
+	now = r.until
+	if c.recentRenameLocked().moved.contains(old.NativePath) {
+		t.Fatal("still suppressing a reused filename")
+	}
+}

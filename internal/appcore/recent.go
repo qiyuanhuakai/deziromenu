@@ -60,6 +60,7 @@ func (c *Core) showRecentFilesLocked() {
 	if c.vm.CompactCollapsed() || c.vm.Scope != model.ScopeAll && c.vm.Scope != model.ScopeFiles || !c.config.History.Enabled || c.vm.Incognito {
 		return
 	}
+	moved := c.recentRenameLocked().moved
 	recent := slices.Clone(c.vm.RecentItems)
 	for _, f := range c.systemRecent {
 		if f.Used.UnixNano() <= c.recentAfter || !filepath.IsAbs(f.Path) {
@@ -81,7 +82,7 @@ func (c *Core) showRecentFilesLocked() {
 			continue
 		}
 		path := r.TargetRef.FileRef.CurrentNativePath
-		if path == "" {
+		if path == "" || moved.contains(path) {
 			continue
 		}
 		key := filepath.Clean(path)
@@ -140,6 +141,7 @@ func (c *Core) loadModifiedLocked() {
 	c.recentCancel = cancel
 	c.recentSequence++
 	seq, after := c.recentSequence, c.recentAfter
+	moved := c.recentRenameLocked().moved
 	go func() {
 		defer cancel()
 		var files []model.SearchItem
@@ -161,7 +163,7 @@ func (c *Core) loadModifiedLocked() {
 				continue
 			}
 			for _, it := range batch.Items {
-				if it.Kind != model.ItemKindFile || it.ModTime == nil || it.ModTime.UnixNano() <= after || seen[it.ResultID] ||
+				if it.Kind != model.ItemKindFile || moved.contains(it.NativePath) || it.ModTime == nil || it.ModTime.UnixNano() <= after || seen[it.ResultID] ||
 					!platform.PathUnderRoot(it.NativePath, dir, platform.DefaultCaseSensitive()) || strings.HasPrefix(it.DisplayName, ".") {
 					continue
 				}

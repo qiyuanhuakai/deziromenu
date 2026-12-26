@@ -6,7 +6,7 @@ All notable changes to DeziroMenu are documented in this file.
 
 [First v0.3.0 release candidate](docs/releases/v0.3.0-rc.1.md). The stable channel remains on v0.2.0.
 
-- Discover compatible single and multi-selection plugin actions in the context menu and Ctrl+K. Keep the selection scoped to the invocation. Review a rename plan, skip changed or conflicting files and undo the last batch in this session.
+- Discover compatible single and multi-selection plugin actions in the context menu and Ctrl+K. Keep the selection scoped to the invocation. Review a rename plan, skip changed or conflicting files and undo the last batch in this session. Refresh the visible results after renames and undo while the directory watcher catches up.
 - Ship [12 offline tools](docs/plugin-sdk/tools.md), including JSON and text comparisons, dates and time zones, paths, lists, Markdown, colors, images and project launchers. Show source, make isolated editable copies, try templates and inspect permission requests.
 - Extend SDK v1 with linked forms, virtualized tables and grids, button groups, a public calculator keypad and contextual editor suggestions. Release removed hotkeys immediately and discard cancelled or revoked results.
 - Reduce idle maintenance and unchanged state writes. Merge duplicate directory events, reconcile watch overflow, distinguish partial search availability and reuse standby acknowledgements.

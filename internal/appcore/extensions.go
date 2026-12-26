@@ -186,8 +186,8 @@ func (c *Core) finishExtensionLocked(r *extensionReply, err error) bool {
 			c.lastRename = r.receipt
 			c.vm.CanUndoRename = r.receipt != nil
 		}
-		if r.next != nil && r.next.rename.Moved() > 0 && !c.panelHidden && c.vm.Surface == model.SurfaceSearch {
-			c.recomputeQueryLocked()
+		if r.next != nil && r.next.rename.Moved() > 0 {
+			c.afterRenameLocked(r.next.rename)
 		}
 		changed = true
 	}

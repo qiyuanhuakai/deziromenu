@@ -194,6 +194,7 @@ type Core struct {
 	extCancel       context.CancelFunc
 	extSeq          uint64
 	lastRename      *capfs.RenamePlan
+	renameRefresh   renameRefresh
 	renameBusy      bool
 	workers         *worker.Supervisor
 	preview         previewState
@@ -908,6 +909,7 @@ func (c *Core) handleActionLocked(a Action) error {
 		return nil
 
 	case ActionPanelHidden:
+		c.renameRefresh = renameRefresh{}
 		c.suspendedResults = 0
 		c.endFloatingSearchLocked()
 		if c.vm.ActiveView == ViewLibrary {

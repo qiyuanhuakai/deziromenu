@@ -238,3 +238,56 @@ func TestSupersededProviderAfterWorkerStart(t *testing.T) {
 		t.Fatal(s, c.workers.Stats())
 	}
 }
+
+func TestExtensionShortcutChangesApplyWithoutRestart(t *testing.T) {
+	updates := make(chan []extension.Shortcut, 8)
+	c, err := New(CoreOptions{Desktop: newMockDesktop(), WorkerPath: workertest.Build(t), Paths: persistence.Paths{StateDir: t.TempDir()}, DisableReconnectLoop: true, OnCommandShortcuts: func(s []extension.Shortcut) { updates <- s }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Start(context.Background())
+	t.Cleanup(c.Close)
+	s := enableBuiltin(t, c, "lines")
+	d := s.Plugin.Descriptor(s.Plugin.Manifest.Commands[0])
+	extensionCall(t, c, ExtensionAction{Op: "shortcut", ID: d.ID})
+	want := extension.Shortcut{ID: d.ID, Combo: "Ctrl+Alt+9"}
+	extensionCall(t, c, ExtensionAction{Op: "change", Change: extension.Change{Operation: "shortcut", Shortcut: want}})
+	select {
+	case got := <-updates:
+		if len(got) != 1 || got[0] != want {
+			t.Fatal(got)
+		}
+	default:
+		t.Fatal("new binding did not reach desktop")
+	}
+	extensionCall(t, c, ExtensionAction{Op: "change", Change: extension.Change{Operation: "disable"}})
+	select {
+	case got := <-updates:
+		if len(got) != 0 {
+			t.Fatal(got)
+		}
+	default:
+		t.Fatal("disabled binding was not released")
+	}
+}
+
+// Return and revocation can cross paths between a worker's final lease
+// verification and the UI event queue, even when no second query is sent.
+func TestExtensionRevokedBetweenReplyAndDisplay(t *testing.T) {
+	c := extensionCore(t)
+	s := enableBuiltin(t, c, "lines")
+	i := s.Plugin
+	d := i.Descriptor(i.Manifest.Commands[0])
+	page := &ExtensionSheet{ID: "cmd", Page: "invoke", Descriptor: d, Plugin: i}
+	result := &ExtensionSheet{Page: "result", Descriptor: d, Plugin: i, Result: command.Outcome{Type: "text", Text: "late reply"}}
+	if e := c.extensions.Change(context.Background(), extension.Change{ID: i.Manifest.ID, Revision: i.Revision, Operation: "disable"}); e != nil {
+		t.Fatal(e)
+	}
+	// The revocation was already published by a separate internal event.
+	view := &Core{extensions: c.extensions, extSeq: 2}
+	view.vm = ViewModel{Modal: ModalExtensions, ExtensionSheet: page, ExtensionBusy: true, Extensions: c.extensions.Snapshot()}
+	view.finishExtensionLocked(&extensionReply{seq: 2, next: result}, nil)
+	if view.vm.ExtensionBusy || view.vm.ExtensionSheet == nil || view.vm.ExtensionSheet.Result.Text != "" || view.vm.ExtensionSheet.Error != "TARGET_CHANGED" {
+		t.Fatalf("stale result displayed: %+v", view.vm.ExtensionSheet)
+	}
+}

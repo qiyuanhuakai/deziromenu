@@ -158,12 +158,13 @@ func extensionError(e error) string {
 }
 func (c *Core) finishExtensionLocked(r *extensionReply, err error) bool {
 	fresh := c.extensions.Snapshot()
-	changed := c.vm.Extensions != fresh
-	revised := !c.vm.Extensions.SameRevisions(fresh)
+	previous := c.vm.Extensions
+	changed := previous != fresh
+	revised := !previous.SameRevisions(fresh)
 	c.vm.Extensions = fresh
 	if revised {
 		if notify := c.opts.OnCommandShortcuts; notify != nil {
-			old, now := c.vm.Extensions.Shortcuts(), fresh.Shortcuts()
+			old, now := previous.Shortcuts(), fresh.Shortcuts()
 			if !slices.Equal(old, now) {
 				notify(now)
 			}
@@ -190,7 +191,25 @@ func (c *Core) finishExtensionLocked(r *extensionReply, err error) bool {
 		}
 		changed = true
 	}
-	if r == nil || r.seq != c.extSeq || c.vm.ExtensionSheet == nil || c.vm.Modal != ModalExtensions {
+	if c.vm.ExtensionSheet == nil || c.vm.Modal != ModalExtensions {
+		return changed
+	}
+	// A revocation can arrive after the worker's final check but before
+	// the queued reply. Never render its result or leave the old actions
+	// enabled. Undo/rename reports belong to the host and survive revocation.
+	page := c.vm.ExtensionSheet
+	if page.Page == "confirm_action" && page.parent != nil {
+		page = page.parent
+	}
+	if page.Descriptor.ID != "" && page.Page != "shortcut" && !(r != nil && r.renameJob && r.seq == c.extSeq && r.next != nil) {
+		if i, _, ok := fresh.Lookup(page.Descriptor.ID); !ok || i.Revision != page.Descriptor.Revision {
+			next := managePage(c.extensions, page.Plugin.Manifest.ID, "")
+			next.Error = extensionError(command.ErrStale)
+			c.showExtensionLocked(next)
+			return true
+		}
+	}
+	if r == nil || r.seq != c.extSeq {
 		return changed
 	}
 	c.cancelExtensionLocked()

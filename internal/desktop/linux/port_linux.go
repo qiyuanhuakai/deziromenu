@@ -313,7 +313,7 @@ func (p *Port) LaunchApp(ctx context.Context, entry model.AppEntry) error {
 		// Headless fallback: gtk-launch <desktop-id> (GIO-compatible, no shell).
 		if gtkLaunch, err := exec.LookPath("gtk-launch"); err == nil {
 			cmd := exec.Command(gtkLaunch, ref.PlatformID)
-			if err := cmd.Start(); err != nil {
+			if err := startAndReap(ctx, cmd); err != nil {
 				return model.NewError(model.ErrLaunchFailed, fmt.Sprintf("gtk-launch %q: %v", ref.PlatformID, err))
 			}
 			return nil
@@ -330,7 +330,7 @@ func (p *Port) LaunchApp(ctx context.Context, entry model.AppEntry) error {
 		if ref.CWD != "" {
 			cmd.Dir = ref.CWD
 		}
-		if err := cmd.Start(); err != nil {
+		if err := startAndReap(ctx, cmd); err != nil {
 			return model.NewError(model.ErrLaunchFailed, fmt.Sprintf("launch executable %q: %v", ref.Path, err))
 		}
 		return nil
@@ -340,7 +340,7 @@ func (p *Port) LaunchApp(ctx context.Context, entry model.AppEntry) error {
 		if strings.HasSuffix(ref.Path, ".desktop") {
 			if gtkLaunch, err := exec.LookPath("gtk-launch"); err == nil {
 				cmd := exec.Command(gtkLaunch, filepath.Base(ref.Path))
-				if err := cmd.Start(); err == nil {
+				if err := startAndReap(ctx, cmd); err == nil {
 					return nil
 				}
 			}
@@ -365,7 +365,7 @@ func (p *Port) OpenPath(ctx context.Context, nativePath string, nativeBytes []by
 		return nil
 	}
 	cmd := exec.Command("xdg-open", target)
-	if err := cmd.Start(); err != nil {
+	if err := startAndReap(ctx, cmd); err != nil {
 		return model.NewError(model.ErrLaunchFailed, fmt.Sprintf("xdg-open: %v", err))
 	}
 	return nil

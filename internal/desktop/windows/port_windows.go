@@ -325,6 +325,7 @@ func (p *Port) launchApp(ctx context.Context, entry model.AppEntry, prompt shell
 		if err := cmd.Start(); err != nil {
 			return model.NewError(model.ErrLaunchFailed, fmt.Sprintf("launch system app %q: %v", entry.DisplayName, err))
 		}
+		_ = cmd.Process.Release()
 		return nil
 
 	case model.LaunchTargetExecutable:
@@ -396,6 +397,7 @@ func (p *Port) RevealPath(ctx context.Context, nativePath string, nativeBytes []
 			Note:             "opened parent folder because item selection failed",
 		}, nil
 	}
+	_ = cmd.Process.Release()
 	return desktop.RevealResult{SelectedInManager: true}, nil
 }
 

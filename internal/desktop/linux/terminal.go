@@ -124,8 +124,21 @@ func (t *DefaultTerminalLauncher) LaunchInTerminal(ctx context.Context, execRef 
 	if execRef.CWD != "" {
 		cmd.Dir = execRef.CWD
 	}
-	if err := cmd.Start(); err != nil {
+	if err := startAndReap(ctx, cmd); err != nil {
 		return model.NewError(model.ErrLaunchFailed, fmt.Sprintf("launch terminal %q: %v", binPath, err))
 	}
+	return nil
+}
+
+// A successfully launched application must outlive the launch request. Reap
+// its exit status without blocking the UI or keeping a zombie until logout.
+func startAndReap(ctx context.Context, cmd *exec.Cmd) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
 	return nil
 }

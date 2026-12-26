@@ -55,13 +55,33 @@ def snapshot(menu):
 
 
 def visible(menu):
+    # X11 can destroy an animation or decoration window between QueryTree
+    # and the geometry request. Retry just that transient error, with the
+    # original launcher still alive. Never treat a failed query as hidden.
+    for attempt in range(5):
+        try:
+            return query_visible(menu)
+        except subprocess.CalledProcessError as exc:
+            if (
+                menu.poll() is not None
+                or attempt == 4
+                or "BadWindow" not in (exc.stderr or "")
+            ):
+                raise
+            time.sleep(0.04)
+
+
+def query_visible(menu):
     result = subprocess.run(
         ["xdotool", "search", "--onlyvisible", "--pid", str(menu.pid)],
         capture_output=True,
         text=True,
         timeout=3,
     )
-    assert result.returncode in (0, 1) and not result.stderr, result.stderr
+    if result.stderr or result.returncode not in (0, 1):
+        raise subprocess.CalledProcessError(
+            result.returncode, result.args, result.stdout, result.stderr
+        )
     for window in result.stdout.split():
         geom = dict(
             line.split("=", 1)

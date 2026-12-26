@@ -226,19 +226,20 @@ type Engine struct {
 	nextSubID    uint64
 
 	// Service lifecycle & automatic idle memory trim (v0.1.6).
-	ctx              context.Context
-	cancel           context.CancelFunc
-	wg               sync.WaitGroup
-	inFlightScans    atomic.Int32
-	closed           atomic.Bool
-	publishMu        sync.Mutex
-	indexDisk        atomic.Int64
-	idleTrimDelay    time.Duration
-	lastActivityUnix atomic.Int64
-	idleTrimDone     atomic.Bool
-	idleTrimCount    atomic.Uint64
-	maintenanceWake  chan struct{}
-	savedState       [sha256.Size]byte
+	ctx           context.Context
+	cancel        context.CancelFunc
+	wg            sync.WaitGroup
+	inFlightScans atomic.Int32
+	closed        atomic.Bool
+	publishMu     sync.Mutex
+	indexDisk     atomic.Int64
+	idleTrimDelay time.Duration
+	// The last activity awaiting reclamation. Zero means this idle
+	// period has already been claimed by the panel or the timer.
+	pendingIdleUnix atomic.Int64
+	idleTrimCount   atomic.Uint64
+	maintenanceWake chan struct{}
+	savedState      [sha256.Size]byte
 }
 
 // Open initializes the Engine, acquires its exclusive index lock, cleans up ONLY own uncommitted
@@ -376,7 +377,7 @@ func Open(opts Options) (*Engine, error) {
 	e.deltaMu.Lock()
 	e.delta.resetLocked(e.generation)
 	e.deltaMu.Unlock()
-	e.lastActivityUnix.Store(time.Now().UnixNano())
+	e.pendingIdleUnix.Store(time.Now().UnixNano())
 
 	// Start bounded content extraction worker goroutine and deferred quiet-period delta compactor.
 	e.wg.Add(2)
@@ -3131,7 +3132,27 @@ func (e *Engine) TrimMemoryWithParams(ctx context.Context, p protocol.MemoryTrim
 		trimWorkingSet = true
 	}
 
+	if p.PanelHidden && clearCaches && trimWorkingSet {
+		stamp := e.pendingIdleUnix.Load()
+		if stamp == 0 || e.idleTrimBusy() || !e.pendingIdleUnix.CompareAndSwap(stamp, 0) {
+			return &protocol.MemoryTrimResult{}, nil
+		}
+		// Disarm the old deadline. A new query re-arms it even if it
+		// races this trim or the maintenance loop is already asleep.
+		e.wakeMaintenance()
+	}
 	before := captureProcessMemorySnapshot()
+	cleared, trimmed := e.releaseMemory(clearCaches, trimWorkingSet)
+	return &protocol.MemoryTrimResult{
+		Before:            before,
+		After:             captureProcessMemorySnapshot(),
+		CachesCleared:     cleared,
+		WorkingSetTrimmed: trimmed,
+	}, nil
+}
+
+// Timer-driven reclamation has no caller that consumes process snapshots.
+func (e *Engine) releaseMemory(clearCaches, trimWorkingSet bool) (int, bool) {
 	cachesCleared := 0
 
 	if clearCaches {
@@ -3191,13 +3212,7 @@ func (e *Engine) TrimMemoryWithParams(ctx context.Context, p protocol.MemoryTrim
 		workingSetTrimmed = platform.TrimProcessWorkingSet() == nil && mapErr == nil
 	}
 
-	after := captureProcessMemorySnapshot()
-	return &protocol.MemoryTrimResult{
-		Before:            before,
-		After:             after,
-		CachesCleared:     cachesCleared,
-		WorkingSetTrimmed: workingSetTrimmed,
-	}, nil
+	return cachesCleared, workingSetTrimmed
 }
 
 func captureProcessMemorySnapshot() protocol.MemorySnapshot {

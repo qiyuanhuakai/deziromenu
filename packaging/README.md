@@ -6,7 +6,7 @@
 
 从[发布页](https://github.com/qiyuanhuakai/deziromenu/releases)选择稳定版或标注为 Pre-release 的预览版。下文的 `<版本>` 取自标签，去掉开头的 `v`，保留完整后缀。程序、安装器和证明要来自同一份 Release。不要按源码标签猜测可安装版本。
 
-[v0.3.0-rc.1](https://github.com/qiyuanhuakai/deziromenu/releases/tag/v0.3.0-rc.1) 是候选版。在 Windows 的「设置 → 软件更新」打开预览通道后检查更新，或手动下载对应架构的安装程序。Linux 请从同一发布页面选择软件包。试用前请退出应用并备份配置、状态和插件数据。参见[工具与升级指南](../docs/plugin-sdk/tools.md)。
+[v0.3.0-rc.1](https://github.com/qiyuanhuakai/deziromenu/releases/tag/v0.3.0-rc.1) 是候选版。在 Windows 的「设置 → 软件更新」打开预览通道后检查更新，或手动下载对应架构的安装程序。Linux 请从同一发布页面选择软件包。试用前请退出应用并备份配置、状态和插件数据。参见[工具与升级指南](https://github.com/qiyuanhuakai/deziromenu/blob/v0.3.0-rc.1/docs/plugin-sdk/tools.md)。
 
 v0.1.10 和 v0.2.0 预览版可直接升级到 [v0.2.0 正式版](https://github.com/qiyuanhuakai/deziromenu/releases/tag/v0.2.0)。在 Windows 的「设置 → 软件更新」检查更新即可，无需加入预览通道。Linux 请用对应的包管理器升级。稳定通道默认不显示预览。手动安装预览版后，桌面应用在未选择过通道时默认跟随预览。已明确选择稳定通道的用户可在「软件更新」中切换。关闭后不会自动降级。升级前建议备份配置、历史和收藏。若发现数据版本过新，请恢复对应备份或切回支持该格式的程序。
 
@@ -114,4 +114,4 @@ RPM 构建说明见 `packaging/linux/deziromenu.spec`，Arch 预览在应用内�
 
 ## 使用指南
 
-安装目录的 [命令](docs/commands.md)、[文件集成](docs/file-integrations.md)、[快捷链接](docs/quicklinks.md)、[文本片段](docs/snippets.md)、[MCP 授权](docs/mcp.md)、[选择器](docs/selector.md) 和 [插件 SDK](docs/plugin-sdk/README.md) 可离线阅读。Linux 位于 `/usr/share/doc/deziromenu/`。示例插件默认不加载，需在普通用户界面确认安装和启用。
+安装目录的 [命令](docs/commands.md)、[文件集成](docs/file-integrations.md)、[快捷链接](docs/quicklinks.md)、[文本片段](docs/snippets.md)、[MCP 授权](docs/mcp.md)、[选择器](docs/selector.md)、[插件 SDK](docs/plugin-sdk/README.md) 和 [内置工具](docs/plugin-sdk/tools.md) 可离线阅读。Linux 位于 `/usr/share/doc/deziromenu/`。示例插件默认不加载，需在普通用户界面确认安装和启用。

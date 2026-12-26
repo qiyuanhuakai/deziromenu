@@ -57,8 +57,7 @@ const (
 )
 
 func (e *Engine) touchActivity() {
-	e.lastActivityUnix.Store(time.Now().UnixNano())
-	if e.idleTrimDone.Swap(false) {
+	if e.pendingIdleUnix.Swap(time.Now().UnixNano()) == 0 {
 		e.wakeMaintenance()
 	}
 }

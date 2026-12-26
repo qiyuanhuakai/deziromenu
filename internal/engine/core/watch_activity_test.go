@@ -57,14 +57,14 @@ func TestDuplicateRemoveLeavesOverlayAndIdleDeadlineAlone(t *testing.T) {
 	}
 	ev := platform.WatchEvent{Kind: platform.WatchEventRemove, Path: p}
 	deliverWatch(e, s, ev)
-	prior, when, writes := e.DeltaStats(), e.lastActivityUnix.Load(), e.ShardPublishCount()
+	prior, when, writes := e.DeltaStats(), e.pendingIdleUnix.Load(), e.ShardPublishCount()
 	if prior.MaskedBaseDocs == 0 {
 		t.Fatal("not masked")
 	}
 	for range 4 {
 		deliverWatch(e, s, ev)
 	}
-	if e.DeltaStats() != prior || e.lastActivityUnix.Load() != when || writes != e.ShardPublishCount() {
+	if e.DeltaStats() != prior || e.pendingIdleUnix.Load() != when || writes != e.ShardPublishCount() {
 		t.Fatalf("duplicate removal changed overlay/activity: %+v -> %+v", prior, e.DeltaStats())
 	}
 }
@@ -138,7 +138,6 @@ func TestMaintenanceSkipsTransientFileAndUnchangedState(t *testing.T) {
 
 func TestMaintenanceSleepsAfterTrimAndCoalescesWakeups(t *testing.T) {
 	e := &Engine{maintenanceWake: make(chan struct{}, 1), idleTrimDelay: time.Minute}
-	e.idleTrimDone.Store(true)
 	if next := e.maintain(time.Now()); !next.IsZero() {
 		t.Fatalf("idle wake %v", next)
 	}
@@ -153,7 +152,7 @@ func TestMaintenanceSleepsAfterTrimAndCoalescesWakeups(t *testing.T) {
 	if len(e.maintenanceWake) != 0 {
 		t.Fatal("repeated wake for every query")
 	}
-	deadline := time.Unix(0, e.lastActivityUnix.Load()).Add(e.idleTrimDelay)
+	deadline := time.Unix(0, e.pendingIdleUnix.Load()).Add(e.idleTrimDelay)
 	if next := e.maintain(time.Now()); !deadline.Equal(next) {
 		t.Fatalf("idle timer not extended: %v", next)
 	}
@@ -183,5 +182,82 @@ func TestOverflowCoalescesUntilCooldown(t *testing.T) {
 	e.maintain(due.Add(time.Second))
 	if e.ShardPublishCount() != before+1 {
 		t.Fatalf("full publications %d -> %d", before, e.ShardPublishCount())
+	}
+}
+
+func TestPanelAndAutomaticTrimOnlyOncePerIdlePeriod(t *testing.T) {
+	e, _ := isolatedWatch(t)
+	hidden := protocol.MemoryTrimParams{PanelHidden: true, ClearCaches: true, TrimWorkingSet: true}
+	reclaim := func() bool {
+		t.Helper()
+		result, err := e.TrimMemoryWithParams(t.Context(), hidden)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result.WorkingSetTrimmed
+	}
+	deadline := func() time.Time {
+		return time.Unix(0, e.pendingIdleUnix.Load()).Add(e.idleTrimDelay)
+	}
+	original := deadline()
+	if !reclaim() {
+		t.Fatal("initial panel trim failed")
+	}
+	if next := e.maintain(original); !next.IsZero() || e.IdleTrimCount() != 0 {
+		t.Fatalf("automatic trim ran again after the panel had already reclaimed the same idle period: count=%d, next=%v", e.IdleTrimCount(), next)
+	}
+	if reclaim() {
+		t.Fatal("duplicate panel trim")
+	}
+	e.touchActivity()
+	if next := e.maintain(deadline()); !next.IsZero() || e.IdleTrimCount() != 1 {
+		t.Fatalf("the next search did not rearm automatic idle trim: count=%d, next=%v", e.IdleTrimCount(), next)
+	}
+	if reclaim() {
+		t.Fatal("panel trim repeated the automatic trim")
+	}
+	// A user-initiated trim is always allowed.
+	if r, err := e.TrimMemory(t.Context()); err != nil || !r.WorkingSetTrimmed {
+		t.Fatal(r, err)
+	}
+	e.touchActivity()
+	if !reclaim() {
+		t.Fatal("fresh activity did not rearm panel trim")
+	}
+}
+
+func TestIdleReleaseDefersForReaderAndCompetesWithDeadline(t *testing.T) {
+	e, _ := isolatedWatch(t)
+	hidden := protocol.MemoryTrimParams{PanelHidden: true, ClearCaches: true, TrimWorkingSet: true}
+	stamp := e.pendingIdleUnix.Load()
+	due := time.Unix(0, stamp).Add(e.idleTrimDelay)
+	func() {
+		s, id := e.acquireCurrentSnapshot(nil)
+		defer s.Release(id)
+		if r, err := e.TrimMemoryWithParams(t.Context(), hidden); err != nil || r.WorkingSetTrimmed {
+			t.Fatal(r, err)
+		}
+		if next := e.maintain(due); !next.After(due) || e.pendingIdleUnix.Load() != stamp {
+			t.Fatalf("busy reader should retain one retry: %v", next)
+		}
+	}()
+	start := make(chan struct{})
+	done := make(chan bool, 2)
+	go func() {
+		<-start
+		e.maintain(due)
+		done <- e.IdleTrimCount() == 1
+	}()
+	go func() {
+		<-start
+		r, err := e.TrimMemoryWithParams(t.Context(), hidden)
+		if err != nil {
+			t.Error(err)
+		}
+		done <- err == nil && r.WorkingSetTrimmed
+	}()
+	close(start)
+	if a, b := <-done, <-done; a == b || e.pendingIdleUnix.Load() != 0 {
+		t.Fatalf("wanted exactly one reclaim, got %t, %t", a, b)
 	}
 }

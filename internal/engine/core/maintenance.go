@@ -4,7 +4,6 @@ import (
 	"time"
 
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
-	"github.com/qiyuanhuakai/deziromenu/internal/protocol"
 )
 
 // A signal only means a deadline may have been added. The state under
@@ -112,26 +111,26 @@ func (e *Engine) maintain(now time.Time) time.Time {
 			}
 		}
 	}
-	if !e.idleTrimDone.Load() {
-		stamp := e.lastActivityUnix.Load()
-		if stamp != 0 {
-			due := time.Unix(0, stamp).Add(e.idleTrimDelay)
-			if due.After(now) {
-				consider(due)
-			} else if cur, old := e.ActiveSnapshotReaders(); cur > 0 || old > 0 || e.inFlightScans.Load() > 0 || e.hasActiveContentWork() {
-				consider(retry)
-			} else if e.idleTrimDone.CompareAndSwap(false, true) {
-				// A search between reading the timestamp and claiming the trim
-				// extends it, even if the engine had not gone to sleep yet.
-				if e.lastActivityUnix.Load() != stamp {
-					e.idleTrimDone.Store(false)
-					e.wakeMaintenance()
-				} else {
-					_, _ = e.TrimMemoryWithParams(e.ctx, protocol.MemoryTrimParams{ClearCaches: true, TrimWorkingSet: true})
-					e.idleTrimCount.Add(1)
-				}
+	if stamp := e.pendingIdleUnix.Load(); stamp != 0 {
+		due := time.Unix(0, stamp).Add(e.idleTrimDelay)
+		if due.After(now) {
+			consider(due)
+		} else if e.idleTrimBusy() {
+			consider(retry)
+		} else if e.pendingIdleUnix.CompareAndSwap(stamp, 0) {
+			if !e.closed.Load() && e.ctx.Err() == nil {
+				e.releaseMemory(true, true)
+				e.idleTrimCount.Add(1)
 			}
+		} else if latest := e.pendingIdleUnix.Load(); latest != 0 {
+			// A new query extended the pending deadline without a wake.
+			consider(time.Unix(0, latest).Add(e.idleTrimDelay))
 		}
 	}
 	return next
+}
+
+func (e *Engine) idleTrimBusy() bool {
+	cur, old := e.ActiveSnapshotReaders()
+	return cur > 0 || old > 0 || e.inFlightScans.Load() > 0 || e.hasActiveContentWork()
 }

@@ -126,7 +126,7 @@ end
 
 | 调用 | 结果与限制 |
 |---|---|
-| `menu.json.pretty(text)` | `value` 保留原数字拼写，失败时查看 `line`、`column`、`reason`。最多 64 层，格式化输出上限 30 KiB |
+| `menu.json.pretty(text)`、`menu.json.compact(text)` | 分别缩进和压缩 JSON。`value` 保留重复键、原顺序和数字写法。失败时查看 `line`、`column`、`reason`。最多 64 层，输出上限 30 KiB。兼容旧版时请先检查 `menu.json.compact` 是否存在 |
 | `menu.url.encode(value)`、`menu.url.decode(value)` | `value` 为单个 URL 部件的百分号编码或解码。空格编码为 `%20`，解码保留 `+` |
 | `menu.regex.find(pattern, text)` | 使用 Go 正则语法，表达式最多 512 字节。`items` 每项有 `start`、`length`、`text`，起点按 Unicode 码点从 1 开始 |
 | `menu.text.diff(left, right)` | 按行比较，两边各不超过 512 行。`items` 含变化的 `before`、`after` 及适用的行号 `left`、`right`。`changes` 为变化总数 |

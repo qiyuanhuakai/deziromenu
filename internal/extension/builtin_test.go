@@ -50,7 +50,7 @@ func TestBuiltinCatalogReviewInstallAndReload(t *testing.T) {
 			t.Fatal("automatic activation or grant")
 		}
 	}
-	for _, key := range []string{"greetings", "projects", "local-text", "git-version", "", ".", "../projects", "local-text/main.lua", "greetings/..", "unknown"} {
+	for _, key := range []string{"greetings", "projects", "local-text", "git-version", "colors", "lines", "path-convert", "markdown-link", "", ".", "../projects", "local-text/main.lua", "greetings/..", "unknown"} {
 		if _, err := InspectBuiltin(ctx, key, supervisor); err == nil {
 			t.Errorf("unknown entry %q", key)
 		}

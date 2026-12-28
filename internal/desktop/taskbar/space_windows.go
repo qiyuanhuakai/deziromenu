@@ -57,6 +57,10 @@ func occupied(shell, awareness uintptr) []image.Rectangle {
 		return nil
 	} // CreateCacheRequest
 	defer cache.release()
+	// AutomationElementMode_None: we only read the three cached properties.
+	// Do not marshal a live automation provider for each taskbar descendant.
+	// Older providers may fall back to the default full-element mode.
+	cache.call(11, 0)
 	for _, property := range []uintptr{30001, 30003, 30022} { // BoundingRectangle, ControlType, IsOffscreen
 		if !cache.call(3, property) {
 			return nil

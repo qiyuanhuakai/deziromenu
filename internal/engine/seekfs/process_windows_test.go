@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -49,4 +50,23 @@ func TestServiceConfigReusedAndReplaced(t *testing.T) {
 		}
 	}
 	save(off)
+}
+
+func TestActiveServiceBudgetPreservesCallerLimit(t *testing.T) {
+	t.Setenv("GOMEMLIMIT", "130MiB")
+	t.Setenv("DEZIROMENU_SEEKFS_ACTIVE_MIB", "1000")
+	for _, tc := range []struct {
+		opt  serviceOptions
+		want string
+	}{
+		{serviceOptions{roots: []string{"docs"}}, "192"},
+		{serviceOptions{volumes: []string{"test"}}, "736"},
+		{serviceOptions{}, ""},
+	} {
+		tc.opt.exe = "placeholder.exe"
+		env := tc.opt.command(t.Context(), "info").Environ()
+		if !slices.Contains(env, "GOMEMLIMIT=130MiB") || slices.Contains(env, "DEZIROMENU_SEEKFS_ACTIVE_MIB=1000") || (tc.want != "" && !slices.Contains(env, "DEZIROMENU_SEEKFS_ACTIVE_MIB="+tc.want)) {
+			t.Errorf("service did not preserve the caller limit for budget %q", tc.want)
+		}
+	}
 }

@@ -58,7 +58,7 @@ func TestChannelChangeRejectsOldCheck(t *testing.T) {
 	c := Core{
 		opts:    CoreOptions{Now: time.Now, ToastDurationOverride: &noTimer},
 		updater: updater.New(updater.Options{HTTPClient: &http.Client{Transport: reqs}}),
-		loopCtx: ctx, eventCh: make(chan internalEvent, 2),
+		loopCtx: ctx, eventCh: make(chan *internalEvent, 2),
 	}
 	toggle := func(enabled bool) {
 		t.Helper()
@@ -89,7 +89,8 @@ func TestChannelChangeRejectsOldCheck(t *testing.T) {
 	}
 	select {
 	case event := <-c.eventCh:
-		c.handleUpdateCheckedLocked(event)
+		c.handleUpdateCheckedLocked(*event)
+		eventSlots.release(event)
 	case <-time.After(2 * time.Second):
 		t.Fatal("no completion")
 	}

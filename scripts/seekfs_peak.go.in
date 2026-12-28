@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"hash/crc32"
+	"sort"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -104,15 +105,99 @@ func (v menuContentView) grams(sec []byte) (*contentPostingIndex, error) {
 	return d, err
 }
 
-// Store only restart locations in the heap. A search typically reads
-// just log2(restarts) keys; their bytes already exist in the file.
-func (d *contentTermDict) menuRestart(i int) string {
-	if d.menuKeys == nil {
-		return d.restarts[i]
+// The posting block lengths are adjacent in the mapped metadata. A sparse
+// prefix sum bounds random access to at most 15 additions and costs 1/16 as
+// much heap as a dense table. Keep the standalone decoder's sentinel layout.
+const menuBlockStride = 16
+
+func (idx *contentPostingIndex) menuBlockOffset(i int) uint32 {
+	if len(idx.blockOff) == idx.blockCount()+1 {
+		return idx.blockOff[i]
 	}
-	off := int(d.menuOff[i])
-	size := int(binary.LittleEndian.Uint32(d.menuKeys[off:]))
-	return string(d.menuKeys[off+4 : off+4+size])
+	group := i / menuBlockStride
+	off := idx.blockOff[group]
+	for b := group * menuBlockStride; b < i; b++ {
+		off += binary.LittleEndian.Uint32(idx.blockData[b*contentBlockMetaSize+8:])
+	}
+	return off
+}
+
+// Most rare grams have just one delta list. Keep the cursor together and
+// decode on demand, with no bitmap or cross-block iterator to allocate.
+// Other encodings, including malformed or truncated blocks, use the upstream
+// path so errors and streaming limits keep their original semantics.
+func (idx *contentPostingIndex) menuSingleList(i int) func() (uint32, uint32, bool) {
+	meta := idx.blockAt(i)
+	end := uint64(meta.byteOffset) + uint64(meta.byteLen)
+	if meta.byteLen == 0 || end > uint64(len(idx.blockBlob)) || idx.blockBlob[meta.byteOffset] != contentPostingBlockList {
+		return nil
+	}
+	it := struct {
+		data       []byte
+		prev, left uint32
+	}{idx.blockBlob[meta.byteOffset+1 : end], meta.firstDocID, meta.count}
+	return func() (uint32, uint32, bool) {
+		if it.left == 0 {
+			return 0, 0, false
+		}
+		delta, n := binary.Uvarint(it.data)
+		if n <= 0 {
+			return 0, 0, false
+		}
+		it.prev += uint32(delta)
+		it.data = it.data[n:]
+		it.left--
+		if contentPostingDecodeHook != nil {
+			contentPostingDecodeHook()
+		}
+		return it.prev, 0, true
+	}
+}
+
+// The mapped restart record is (blob offset, key length, key). Retain only
+// the position of that record, not a second offset table and copied keys.
+func (d *contentTermDict) menuRestartPos(i int) int {
+	if d.menuKeys == nil {
+		return d.restartIx[i]
+	}
+	return int(binary.LittleEndian.Uint32(d.menuKeys[d.menuOff[i]:]))
+}
+
+func (d *contentTermDict) menuRestart(i int) []byte {
+	if d.menuKeys == nil {
+		return []byte(d.restarts[i])
+	}
+	p := d.menuKeys[d.menuOff[i]:]
+	size := int(binary.LittleEndian.Uint32(p[4:]))
+	return p[8 : 8+size]
+}
+
+// Decode only the candidate restart interval. Reuse one key buffer instead
+// of constructing a new string for each prefix-compressed dictionary entry.
+func (d *contentTermDict) menuCount(term string) (int, bool) {
+	r := sort.Search(len(d.menuOff), func(i int) bool { return string(d.menuRestart(i)) > term }) - 1
+	if r < 0 {
+		return 0, false
+	}
+	pos := d.menuRestartPos(r)
+	var buf [128]byte
+	key := buf[:0]
+	end := min((r+1)*d.interval, d.numKeys)
+	for i := r * d.interval; i < end; i++ {
+		shared, n, off, ok := decodeFrontCodedLens(d.blob, pos)
+		if !ok || shared < 0 || shared > len(key) || n < 0 || n > len(d.blob)-off {
+			return 0, false
+		}
+		pos = off + n
+		key = append(key[:shared], d.blob[off:pos]...)
+		if string(key) == term {
+			return d.dfAt(i), true
+		}
+		if string(key) > term {
+			break
+		}
+	}
+	return 0, false
 }
 
 func (d *contentTermDict) menuVerify() error {
@@ -132,10 +217,10 @@ func (d *contentTermDict) menuVerify() error {
 		prev = append(prev[:shared], suffix...)
 		if i%d.interval == 0 {
 			r := i / d.interval
-			if d.restartIx[r] != pos {
+			if d.menuRestartPos(r) != pos {
 				return errors.New("content term dict restart offset mismatch")
 			}
-			if d.menuRestart(r) != string(prev) {
+			if !bytes.Equal(d.menuRestart(r), prev) {
 				return errors.New("content term dict restart key mismatch")
 			}
 		}

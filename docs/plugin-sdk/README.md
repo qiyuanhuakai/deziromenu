@@ -1,6 +1,6 @@
 # DeziroMenu 插件 SDK v1
 
-Windows 在安装目录的 `docs\plugin-sdk` 查看这些文件，Linux 在 `/usr/share/doc/deziromenu/docs/plugin-sdk`。内置目录提供 [12 个离线工具和示例](tools.md)，包括批量重命名、文本、日期、颜色、图片及项目工具。问候语、清理文本、项目搜索和 Git 版本保留为 SDK 教程源码。安装应用不会自动安装、启用或执行插件。
+Windows 在安装目录的 `docs\plugin-sdk` 查看这些文件，Linux 在 `/usr/share/doc/deziromenu/docs/plugin-sdk`。内置目录提供 [8 个离线工具](tools.md)，可整理清单、批量处理文件名、转换路径、缩放图片和打开项目。独立的行整理、Markdown 链接、WSL 路径和颜色对比度工具仍提供 SDK 源码。安装应用不会自动安装、启用或执行插件。
 
 ## 在应用中创建插件
 

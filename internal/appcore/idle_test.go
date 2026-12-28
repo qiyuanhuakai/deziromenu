@@ -161,3 +161,65 @@ func TestReconnectSleepsWhilePanelHidden(t *testing.T) {
 		})
 	}
 }
+
+func TestWindowReleaseWaitsForContinuousIdle(t *testing.T) {
+	for _, trim := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			c := &Core{loopCtx: t.Context(), panelHidden: true}
+			c.config.PerformanceMode = model.PerformanceAdvanced
+			c.vm.LowMemory = model.LowMemoryConfig{Enabled: true, IdleSeconds: 5, DestroyWindowOnHide: true, TrimWorkingSetOnHide: trim}
+			calls := make(chan context.Context, 2)
+			c.opts.OnPanelIdle = func(ctx context.Context, requested bool) {
+				if requested != trim {
+					t.Errorf("trim=%t want %t", requested, trim)
+				}
+				calls <- ctx
+			}
+			defer c.cancelIdleGCLocked()
+			c.scheduleIdleGCLocked()
+			time.Sleep(4 * time.Second)
+			synctest.Wait()
+			if len(calls) != 0 {
+				t.Fatal("short hide disposed of a warm window")
+			}
+			c.cancelIdleGCLocked()
+			c.scheduleIdleGCLocked()
+			time.Sleep(4 * time.Second)
+			synctest.Wait()
+			if len(calls) != 0 {
+				t.Fatal("stale timer survived a reopen")
+			}
+			time.Sleep(time.Second)
+			synctest.Wait()
+			if len(calls) != 1 {
+				t.Fatal("expected one release after five uninterrupted seconds")
+			}
+			idle := <-calls
+			if idle.Err() != nil {
+				t.Fatal("idle cleanup already canceled")
+			}
+			c.cancelIdleGCLocked()
+			if idle.Err() == nil {
+				t.Fatal("reopening did not invalidate pending UI work")
+			}
+		})
+	}
+}
+
+func TestPinnedPanelTrimsWithoutWaitingForTeardown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := &Core{loopCtx: t.Context(), panelHidden: true}
+		c.config.PerformanceMode = model.PerformanceAdvanced
+		c.vm.WindowPinned = true
+		c.vm.LowMemory = model.LowMemoryConfig{Enabled: true, IdleSeconds: 60, DestroyWindowOnHide: true, TrimWorkingSetOnHide: true}
+		trimmed := make(chan bool, 1)
+		c.opts.OnPanelIdle = func(_ context.Context, trim bool) { trimmed <- trim }
+		c.scheduleIdleGCLocked()
+		defer c.cancelIdleGCLocked()
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if len(trimmed) != 1 || !<-trimmed {
+			t.Fatal("pinned windows never tear down and should use the normal trim delay")
+		}
+	})
+}

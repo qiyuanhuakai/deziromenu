@@ -6,16 +6,22 @@ import (
 )
 
 func TestLocalFormats(t *testing.T) {
-	r := prettyJSON("{\n  \"键\": ?}")
-	if r["error"] != "json" || r["line"] != 2 || r["column"] != 8 {
-		t.Fatal(r)
-	}
-	r = prettyJSON(`{"n":1234567890123456789,"n":0.00100}`)
-	if r["value"] != "{\n  \"n\": 1234567890123456789,\n  \"n\": 0.00100\n}" {
-		t.Fatal(r)
-	}
-	if prettyJSON(strings.Repeat("[", 65) + strings.Repeat("]", 65))["error"] != "limit" {
-		t.Fatal("deep")
+	for _, compact := range []bool{false, true} {
+		r := formatJSON("{\n  \"键\": ?}", compact)
+		if r["error"] != "json" || r["line"] != 2 || r["column"] != 8 {
+			t.Fatal(r)
+		}
+		r = formatJSON(`{ "n": 1234567890123456789, "n": 0.00100 }`, compact)
+		want := "{\n  \"n\": 1234567890123456789,\n  \"n\": 0.00100\n}"
+		if compact {
+			want = `{"n":1234567890123456789,"n":0.00100}`
+		}
+		if r["value"] != want {
+			t.Fatal(r)
+		}
+		if formatJSON(strings.Repeat("[", 65)+strings.Repeat("]", 65), compact)["error"] != "limit" {
+			t.Fatal("deep")
+		}
 	}
 	ctx := t.Context()
 	encoded := offline(ctx, "url.encode", []string{"a+b 你好/"})["value"]

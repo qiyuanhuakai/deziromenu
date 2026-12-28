@@ -57,6 +57,27 @@ type CoreOptions struct {
 	DisableReconnectLoop      bool
 }
 
+// Channels keep their burst capacity without permanently allocating several
+// hundred full-size actions and worker replies. Ownership passes to the
+// single reader on send. Never pool references to input text or previews.
+type messagePool[T any] struct{ idle sync.Pool }
+
+func (p *messagePool[T]) acquire() *T {
+	if v := p.idle.Get(); v != nil {
+		return v.(*T)
+	}
+	return new(T)
+}
+
+func (p *messagePool[T]) release(v *T) {
+	var zero T
+	*v = zero
+	p.idle.Put(v)
+}
+
+var actionSlots messagePool[actionEnvelope]
+var eventSlots messagePool[internalEvent]
+
 type actionEnvelope struct {
 	barrier bool
 	action  Action
@@ -233,8 +254,8 @@ type Core struct {
 	savedConfig     *persistence.Config
 
 	// Single-writer event loop channels
-	actionCh chan actionEnvelope
-	eventCh  chan internalEvent
+	actionCh chan *actionEnvelope
+	eventCh  chan *internalEvent
 	stopCh   chan struct{}
 	doneCh   chan struct{}
 
@@ -359,8 +380,8 @@ func New(opts CoreOptions) (*Core, error) {
 		history:    histStore,
 		config:     cfg,
 		ownerReads: make(chan access), appChanges: make(chan struct{}, 1),
-		actionCh:                  make(chan actionEnvelope, 128),
-		eventCh:                   make(chan internalEvent, 256),
+		actionCh:                  make(chan *actionEnvelope, 128),
+		eventCh:                   make(chan *internalEvent, 256),
 		stopCh:                    make(chan struct{}),
 		doneCh:                    make(chan struct{}),
 		recentErrors:              make(map[model.ErrorCode]int),
@@ -650,16 +671,19 @@ func (c *Core) subscribe(fn func(ViewModel), panelOnly bool) (unsubscribe func()
 
 // Dispatch enqueues an Action asynchronously onto the single-writer reducer without blocking the UI thread (Spec §11.3).
 func (c *Core) Dispatch(a Action) {
+	env := actionSlots.acquire()
+	env.action = a
 	select {
 	case <-c.stopCh:
-		return
-	case c.actionCh <- actionEnvelope{action: a}:
+		actionSlots.release(env)
+	case c.actionCh <- env:
 	default:
 		// If channel is momentarily saturated, deliver in background to guarantee non-blocking UI call.
 		go func() {
 			select {
 			case <-c.stopCh:
-			case c.actionCh <- actionEnvelope{action: a}:
+				actionSlots.release(env)
+			case c.actionCh <- env:
 			}
 		}()
 	}
@@ -672,12 +696,16 @@ func (c *Core) FlushActions(ctx context.Context) error {
 		return nil
 	}
 	done := make(chan error, 1)
+	env := actionSlots.acquire()
+	env.barrier, env.done = true, done
 	select {
 	case <-ctx.Done():
+		actionSlots.release(env)
 		return ctx.Err()
 	case <-c.doneCh:
+		actionSlots.release(env)
 		return context.Canceled
-	case c.actionCh <- actionEnvelope{barrier: true, done: done}:
+	case c.actionCh <- env:
 	}
 	select {
 	case <-ctx.Done():
@@ -693,10 +721,13 @@ func (c *Core) FlushActions(ctx context.Context) error {
 // Intended for deterministic headless tests and synchronous CLI flows (never call from UI main thread if blocked).
 func (c *Core) DispatchSync(a Action) error {
 	done := make(chan error, 1)
+	env := actionSlots.acquire()
+	env.action, env.done = a, done
 	select {
 	case <-c.stopCh:
+		actionSlots.release(env)
 		return context.Canceled
-	case c.actionCh <- actionEnvelope{action: a, done: done}:
+	case c.actionCh <- env:
 	}
 	select {
 	case <-c.stopCh:
@@ -754,16 +785,20 @@ func (c *Core) run() {
 		case env := <-c.actionCh:
 			if env.barrier {
 				close(env.done)
+				actionSlots.release(env)
 				continue
 			}
 			err := c.handleActionLocked(env.action)
 			structural := env.action.Type != ActionDismissToast
+			done := env.done
+			actionSlots.release(env)
 			c.publishLocked(structural)
-			if env.done != nil {
-				env.done <- err
+			if done != nil {
+				done <- err
 			}
 		case ev := <-c.eventCh:
-			structural := c.handleInternalEventLocked(ev)
+			structural := c.handleInternalEventLocked(*ev)
+			eventSlots.release(ev)
 			c.publishLocked(structural)
 		}
 	}
@@ -808,9 +843,12 @@ func (c *Core) cleanupTimersLocked() {
 }
 
 func (c *Core) emitInternal(ev internalEvent) {
+	msg := eventSlots.acquire()
+	*msg = ev
 	select {
 	case <-c.stopCh:
-	case c.eventCh <- ev:
+		eventSlots.release(msg)
+	case c.eventCh <- msg:
 	}
 }
 
@@ -2548,7 +2586,12 @@ func (c *Core) scheduleIdleGCLocked() {
 	custom := c.config.PerformanceMode == model.PerformanceAdvanced
 	desk := c.desktop
 	delay := 3 * time.Second
-	if trim {
+	if lm := c.vm.LowMemory; c.opts.OnPanelIdle != nil && !c.vm.WindowPinned && lm.Enabled && lm.DestroyWindowOnHide {
+		// Disposing of a window also drops its graphics device. Avoid
+		// rebuilding it between quick hotkey activations and do one
+		// collection only after the window releases its resources.
+		delay = time.Duration(lm.IdleDelaySeconds()) * time.Second
+	} else if trim {
 		delay = 700 * time.Millisecond
 	}
 	c.idleGCTimer = time.AfterFunc(delay, func() {

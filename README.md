@@ -4,13 +4,17 @@ Windows 11 和 Linux 上的原生启动台、文件名与正文搜索。支持 a
 
 [v0.2.0 正式版](https://github.com/qiyuanhuakai/deziromenu/releases/tag/v0.2.0) 提供 GitHub Actions 签署的构建证明和 SHA-256 清单。Windows 安装包没有 Authenticode 发布者签名。打包与签名说明见 [安装指南](packaging/README.md)，更新内容见 [变更日志](CHANGELOG.md)，后端测试方法见 [后端验证记录](docs/backend-verification.md)。
 
-## v0.3.0-rc.2 预览版
+## v0.3.0-rc.3 预览版
 
-[下载候选版](https://github.com/qiyuanhuakai/deziromenu/releases/tag/v0.3.0-rc.2) · [发行说明](docs/releases/v0.3.0-rc.2.md) · [12 个离线工具与示例](docs/plugin-sdk/tools.md) · [分阶段验证记录](docs/preview/v0.3.0-validation.md)
+[下载候选版](https://github.com/qiyuanhuakai/deziromenu/releases/tag/v0.3.0-rc.3) · [发行说明](docs/releases/v0.3.0-rc.3.md) · [8 个内置工具与示例](docs/plugin-sdk/tools.md) · [静置与唤回实测](docs/benchmarks/v0.3-idle.md)
+
+RC.3 减少了 Windows 任务栏常驻和 SeekFS 待机时的内存回涨。启动台复用已排序的应用目录。在高级模式下启用「空闲后销毁渲染窗口」后，窗口会立即隐藏，连续空闲达到设定时间才释放，短时间内重新唤出可复用窗口。
 
 在「设置 → 外观与语言 → 材质主题」切换到 **澄湾** 或 **折页**。澄湾采用蓝绿色调、胶囊搜索框和浮动卡片。折页使用纸张底色、细分隔线和下划线标签。升级会保留原有主题、深浅色与不透明度设置。
 
-在「设置 → 脚本与插件」查看源码、安装并启用工具。在搜索结果中右键或按 Ctrl+K，可以批量改名、复制相对路径或生成图片副本。也可在命令页试试 `text`、`time` 和 `color`，或复制为自己的 Lua 项目。Windows 用户可在「软件更新」加入预览通道。稳定通道仍使用 v0.2.0，关闭预览不会自动降级。
+在「设置 → 脚本与插件」查看源码、安装并启用工具。在搜索结果中右键或按 Ctrl+K，可以批量改名、复制相对路径或生成图片副本。在命令页输入 `text` 整理清单或比较两组数据，输入 `paths` 批量转换路径或生成 Markdown 链接、CSV 清单。已有的工具可在内置目录中审查更新。
+
+Windows 用户可在「软件更新」加入预览通道。稳定通道仍使用 v0.2.0，关闭预览不会自动降级。
 
 ## v0.2.0 使用指南
 

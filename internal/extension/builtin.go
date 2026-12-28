@@ -5,6 +5,7 @@ import (
 	"io"
 	"io/fs"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/qiyuanhuakai/deziromenu/docs"
@@ -14,29 +15,52 @@ import (
 
 const builtinPrefix = "builtin:"
 
-var builtinNames = []string{"calculator", "text-preview", "batch-rename", "text-tools", "date-time", "path-convert", "lines", "copy-names", "markdown-link", "colors", "image-copy", "project-tools"}
+var builtinNames = []string{
+	"calculator", "text-preview", "batch-rename", "text-tools",
+	"date-time", "copy-names", "image-copy", "project-tools",
+}
+
+// Retired examples remain in the SDK. An existing installation is still
+// managed in place. Only these exact old revisions get the built-in label.
+var previousTools = map[string]string{
+	"lines":         "bb9296352d33aab384cf57ac1b52295048c72853e1b05309ef581cb7df157dd6",
+	"markdown-link": "24664790b895dfb2cfdb2a86467fb3f4b3421d7a622d58894628def9018004aa",
+	"path-convert":  "952e24ed16c0518f1b6b185ee39c1215fd397a8b26f791f5349fc0875a6bc2ca",
+	"colors":        "b8458f086aaa155283f2525bff1a70e9b8a712519b9c6a3cfab6d50c0dc3120b",
+	"text-tools":    "9e58959c8fa6a55c190d674922e8655f170da7480adf34c79bea74a2b9ab6666",
+	"copy-names":    "5e28f733602a41129163064351d7186a1571b34ed7a4233be7eb1d543b8a613f",
+}
 
 type Builtin struct {
 	Key, ID, Name, Digest string
 }
 
-// Keep only metadata between visits. No worker, file IO or plugin code is
-// needed to browse the catalog. Matching IDs alone never confer trust.
-var builtinIndex = sync.OnceValues(func() ([]Builtin, error) {
-	var all []Builtin
+// A command lookup should not parse the whole catalog. Resolve just the
+// matching package once, retaining metadata only, never a running worker.
+var builtinMetadata = func() map[string]func() (Builtin, error) {
+	index := make(map[string]func() (Builtin, error), len(builtinNames))
 	for _, key := range builtinNames {
-		p, err := loadBuiltin(context.Background(), key)
+		index[key] = sync.OnceValues(func() (Builtin, error) {
+			p, err := loadBuiltin(context.Background(), key)
+			if err != nil {
+				return Builtin{}, err
+			}
+			return Builtin{key, p.Manifest.ID, p.Manifest.Name, p.Digest}, nil
+		})
+	}
+	return index
+}()
+
+func Builtins() ([]Builtin, error) {
+	all := make([]Builtin, 0, len(builtinNames))
+	for _, key := range builtinNames {
+		b, err := builtinMetadata[key]()
 		if err != nil {
 			return nil, err
 		}
-		all = append(all, Builtin{key, p.Manifest.ID, p.Manifest.Name, p.Digest})
+		all = append(all, b)
 	}
 	return all, nil
-})
-
-func Builtins() ([]Builtin, error) {
-	items, err := builtinIndex()
-	return slices.Clone(items), err
 }
 
 func loadBuiltin(ctx context.Context, key string) (*Package, error) {
@@ -86,9 +110,16 @@ func (i Installed) BuiltinKey() string {
 	if i.Manifest.ID == "example.calculator" && i.Digest == previousCalculator {
 		return "calculator"
 	}
-	all, _ := builtinIndex()
-	for _, b := range all {
-		if b.ID == i.Manifest.ID && b.Digest == i.Digest {
+	key, ok := strings.CutPrefix(i.Manifest.ID, "example.")
+	if !ok || i.Digest == "" {
+		return ""
+	}
+	if previousTools[key] == i.Digest {
+		return key
+	}
+	if lookup := builtinMetadata[key]; lookup != nil {
+		b, err := lookup()
+		if err == nil && b.Digest == i.Digest {
 			return b.Key
 		}
 	}

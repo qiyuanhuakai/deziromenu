@@ -24,8 +24,7 @@ func (v extView) builtins(catalog *extension.Catalog) {
 	v.tabs("builtin.all", "builtin.files", "builtin.text", "builtin.tools")
 	icons := map[string]*ui.SVG{
 		"calculator": svgCalculator, "text-preview": svgRestoreEye, "batch-rename": svgEdit, "text-tools": svgDocText,
-		"date-time": svgClock, "path-convert": svgReveal, "lines": svgTags, "copy-names": svgCopy,
-		"markdown-link": svgLinkURI, "colors": svgSwatches, "image-copy": svgPicture, "project-tools": svgCommand,
+		"date-time": svgClock, "copy-names": svgCopy, "image-copy": svgPicture, "project-tools": svgCommand,
 	}
 	ui.Dynamic(func() {
 		group := v.draft.tab.Get()
@@ -77,7 +76,7 @@ func builtinGroup(key string) int {
 	switch key {
 	case "text-preview", "batch-rename", "copy-names", "image-copy", "project-tools":
 		return 1
-	case "text-tools", "lines", "markdown-link", "path-convert":
+	case "text-tools":
 		return 2
 	default:
 		return 3

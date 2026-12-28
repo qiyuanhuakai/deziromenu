@@ -211,13 +211,35 @@ func prepareSource(dest, source string) error {
 			{"t, err := decodeContentTermDict(sec)", "t, err := idx.menuView.terms(sec)"},
 			{"g, err := decodeContentPostingIndex(sec)", "g, err := idx.menuView.grams(sec)"},
 		},
+		"content_postings.go": {
+			// Keep one checkpoint per group. Count-only passes must not decode offsets.
+			{"idx.blockOff = make([]uint32, blockCount+1)", `if menuPrivate {
+				idx.blockOff = make([]uint32, (blockCount+menuBlockStride-1)/menuBlockStride)
+			} else { idx.blockOff = make([]uint32, blockCount+1) }`},
+			{"idx.blockOff[i] = uint32(blobOff)", `if !menuPrivate { idx.blockOff[i] = uint32(blobOff) } else if i%menuBlockStride == 0 { idx.blockOff[i/menuBlockStride] = uint32(blobOff) }`},
+			{"idx.blockOff[blockCount] = uint32(blobOff)", "if !menuPrivate { idx.blockOff[blockCount] = uint32(blobOff) }"},
+			{"byteOffset: idx.blockOff[i]", "byteOffset: idx.menuBlockOffset(i)"},
+			{"block, endBlock := e.firstBlock, e.firstBlock+e.blockCount", `if menuPrivate && e.blockCount == 1 {
+				if next := idx.menuSingleList(int(e.firstBlock)); next != nil { return next, true }
+			}
+			block, endBlock := e.firstBlock, e.firstBlock+e.blockCount`},
+			{"e.count += idx.blockAt(int(b)).count", "e.count += binary.LittleEndian.Uint32(idx.blockData[int(b)*contentBlockMetaSize+4:])"},
+			{"sum += idx.blockAt(int(b)).count", "sum += binary.LittleEndian.Uint32(idx.blockData[int(b)*contentBlockMetaSize+4:])"},
+		},
 		"content_termsdict.go": {
 			{"type contentTermDict struct {", "type contentTermDict struct {\n menuKeys []byte\n menuOff []uint32"},
-			{"restarts:  make([]string, 0, restartCount),", ""},
-			{"for r := 0; r < restartCount; r++ {\n\t\tif off+8 > len(data) {", "if menuPrivate && uint64(len(data))<=uint64(^uint32(0)) {d.menuKeys=data;d.menuOff=make([]uint32,0,restartCount)}else{d.restarts=make([]string,0,restartCount)}\n for r := 0; r < restartCount; r++ {\n if off+8 > len(data) {"},
-			{"d.restarts = append(d.restarts, string(data[off:off+keyLen]))", "if d.menuKeys!=nil {d.menuOff=append(d.menuOff,uint32(off-4))}else{d.restarts = append(d.restarts, string(data[off:off+keyLen]))}"},
+			{"restarts:  make([]string, 0, restartCount),\n\t\trestartIx: make([]int, 0, restartCount),", ""},
+			{"for r := 0; r < restartCount; r++ {\n\t\tif off+8 > len(data) {", "if menuPrivate && uint64(len(data))<=uint64(^uint32(0)) {d.menuKeys=data;d.menuOff=make([]uint32,0,restartCount)}else{d.restarts=make([]string,0,restartCount);d.restartIx=make([]int,0,restartCount)}\n for r := 0; r < restartCount; r++ {\n if off+8 > len(data) {"},
+			{"d.restarts = append(d.restarts, string(data[off:off+keyLen]))\n\t\td.restartIx = append(d.restartIx, blobOff)", `if d.menuKeys != nil {
+				d.menuOff = append(d.menuOff, uint32(off-8))
+			} else {
+				d.restarts = append(d.restarts, string(data[off:off+keyLen]))
+				d.restartIx = append(d.restartIx, blobOff)
+			}`},
 			{"func (d *contentTermDict) verify() error {", "func (d *contentTermDict) verify() error {\n if menuPrivate {return d.menuVerify()}"},
-			{"sort.Search(len(d.restarts), func(i int) bool { return d.restarts[i] > term })", "sort.Search(len(d.restartIx), func(i int) bool { return d.menuRestart(i) > term })"},
+			{"pos := d.restartIx[r]\n\tfor j :=", "pos := d.menuRestartPos(r)\n for j :="},
+			{"pos := d.restartIx[r]\n\tfor i := r * d.interval; i < hi;", "pos := d.menuRestartPos(r)\n for i := r * d.interval; i < hi;"},
+			{"r := sort.Search(len(d.restarts),", "if d.menuKeys != nil { return d.menuCount(term) }\n r := sort.Search(len(d.restarts),"},
 		},
 		"content_integrity.go": {
 			{"if got := contentSectionCRC(payload); got != want {", "got,err:=idx.menuView.checksum(payload,stopped)\n if err!=nil{return err}\n if got != want {"},
@@ -232,6 +254,11 @@ func prepareSource(dest, source string) error {
 				if vol.contentCoord == nil {`},
 		},
 		"content_service.go": {
+			// The upstream methods already own the delta lock and generation bump.
+			{"folded := make(map[uint64]contentDeltaDoc, len(snapshot))", `if menuPrivate { d.menuDiscardCommitted(snapshot); return }
+			folded := make(map[uint64]contentDeltaDoc, len(snapshot))`},
+			{"d.docs = append(d.docs[:i], d.docs[i+1:]...)", `if menuPrivate { d.menuRescind(i); return true }
+			d.docs = append(d.docs[:i], d.docs[i+1:]...)`},
 			// Put unfinished items back as a set. Do not block a coordinator
 			// holding an old activation or mark an unprocessed file deleted.
 			{"frns := c.takeQueued()\n\tchanged := 0\n\tfor _, frn := range frns {\n\t\tif c.extractCtx != nil && c.extractCtx.Err() != nil {", `frns:=c.takeQueued()

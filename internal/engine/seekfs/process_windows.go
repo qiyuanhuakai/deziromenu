@@ -92,12 +92,13 @@ func (o serviceOptions) command(ctx context.Context, args ...string) *exec.Cmd {
 		"SEEKFS_CONTENT_WORKTREES=off", "SEEKFS_CONTENT_ROOTS="+strings.Join(o.roots, ";"),
 		"SEEKFS_CONTENT_EXCLUDE="+strings.Join(o.exclude, ";"), "SEEKFS_CONTENT_SKIP="+strings.Join(o.skip, ";"),
 		"SEEKFS_CONTENT_BUDGET_BYTES="+strconv.FormatInt(o.budget, 10))
-	// Soft GC budgets supplement the bounded build buffers. Memory-mapped
-	// pages are outside the Go heap; see the service reader hooks.
+	// Keep the active budget separate from the inherited GOMEMLIMIT. The
+	// private worker honors the stricter of the two during indexing and
+	// must also respect an explicit caller limit while parked.
 	if len(o.volumes) > 0 {
-		cmd.Env = append(cmd.Env, "GOMEMLIMIT=736MiB")
+		cmd.Env = append(cmd.Env, "DEZIROMENU_SEEKFS_ACTIVE_MIB=736")
 	} else if len(o.roots) > 0 {
-		cmd.Env = append(cmd.Env, "GOMEMLIMIT=192MiB")
+		cmd.Env = append(cmd.Env, "DEZIROMENU_SEEKFS_ACTIVE_MIB=192")
 	}
 	return cmd
 }

@@ -64,6 +64,7 @@ type measurement struct {
 }
 
 type Icon struct {
+	shellChanges                                                            shellChanges
 	secondary                                                               map[uintptr]*Icon // keyed by Explorer taskbar HWND, owned by the primary icon
 	activeHook, activeWindow                                                uintptr
 	fn                                                                      Callbacks
@@ -212,6 +213,7 @@ func (b *Icon) destroy() {
 	}
 	killTimer.Call(b.hwnd, 1)
 	killTimer.Call(b.hwnd, 2)
+	killTimer.Call(b.hwnd, 3)
 	destroyWindow.Call(b.hwnd)
 	*b = Icon{}
 }
@@ -228,6 +230,15 @@ func windowRect(h uintptr) image.Rectangle {
 	return image.Rect(int(r.Left), int(r.Top), int(r.Right), int(r.Bottom))
 }
 
+func (b *Icon) measuring() bool {
+	for _, other := range b.secondary {
+		if other.reading != nil {
+			return true
+		}
+	}
+	return b.reading != nil
+}
+
 func (b *Icon) measure(h uintptr) {
 	if b.reading != nil {
 		b.again = true
@@ -241,10 +252,12 @@ func (b *Icon) measure(h uintptr) {
 		b.shell = h
 		b.busy = nil
 		b.misses = 0
-		if h != 0 && b == current {
+		if h != 0 {
 			var pid uint32
-			if _, err := windows.GetWindowThreadProcessId(windows.HWND(h), &pid); err == nil && pid != 0 {
-				b.locationHook, _, _ = hookEvent.Call(locationChange, locationChange, 0, eventProc, uintptr(pid), 0, 0)
+			// Explorer also hosts folder windows. Restrict callbacks to this
+			// taskbar's owner thread, including independently owned other bars.
+			if thread, err := windows.GetWindowThreadProcessId(windows.HWND(h), &pid); err == nil && pid != 0 && thread != 0 {
+				b.locationHook, _, _ = hookEvent.Call(locationChange, locationChange, 0, eventProc, uintptr(pid), uintptr(thread), 0)
 			}
 		}
 	}
@@ -255,6 +268,11 @@ func (b *Icon) measure(h uintptr) {
 		}
 		b.arrange()
 		return
+	}
+	// A scan started for another reason may observe a pending button.
+	// Its removal must refresh the layout even if the button was short-lived.
+	if current != nil {
+		current.shellChanges.scanning()
 	}
 	out := make(chan measurement, 1)
 	b.reading = out
@@ -374,14 +392,14 @@ func handleEvent(hook, event, hwnd, object, child, thread, when uintptr) uintptr
 		if int32(object) != 0 || child != 0 || hwnd == 0 {
 			return 0
 		}
-		if hwnd == b.activeWindow {
+		if hwnd == b.activeWindow && hook == b.activeHook {
 			b.scheduleVisibilitySync()
 		}
 		target := b
 		if hwnd != b.shell {
 			target = b.secondary[hwnd]
 		}
-		if target != nil {
+		if target != nil && (hook == target.locationHook || hook == 0) {
 			target.syncVisibility()
 			if windowRect(hwnd) != target.bar {
 				setTimer.Call(b.hwnd, 1, 160, 0)
@@ -395,6 +413,39 @@ func cursorPoint() image.Point {
 	var p point
 	getCursorPos.Call(uintptr(unsafe.Pointer(&p)))
 	return image.Pt(int(p.x), int(p.y))
+}
+
+// A short-lived window often closes before Explorer has finished adding
+// its button. Pair only creates and destroys in this pending burst. Losing
+// an older button or a replacement always requires fresh geometry.
+type shellChanges struct {
+	newWindows map[uintptr]bool
+	dirty      bool
+}
+
+func (s *shellChanges) scanning() {
+	if len(s.newWindows) > 0 {
+		s.newWindows = nil
+		s.dirty = true
+	}
+}
+
+func (s *shellChanges) observe(event, hwnd uintptr) bool {
+	switch {
+	case s.dirty:
+		return true
+	case event == 1 && hwnd != 0 && len(s.newWindows) < 64:
+		if s.newWindows == nil {
+			s.newWindows = make(map[uintptr]bool)
+		}
+		s.newWindows[hwnd] = true
+	case event == 2 && s.newWindows[hwnd]:
+		delete(s.newWindows, hwnd)
+	default:
+		s.dirty = true
+		s.newWindows = nil
+	}
+	return s.dirty || len(s.newWindows) != 0
 }
 
 func handleMessage(h, msg, w, l uintptr) uintptr {
@@ -435,6 +486,8 @@ func handleMessage(h, msg, w, l uintptr) uintptr {
 				if b.again {
 					b.again = false
 					b.refresh()
+				} else if m.shell != 0 && b.fn.Measured != nil {
+					b.fn.Measured()
 				}
 			default:
 			}
@@ -450,13 +503,31 @@ func handleMessage(h, msg, w, l uintptr) uintptr {
 				b.scheduleVisibilitySync()
 			}
 			if w == 1 || w == 2 || w == 13 {
-				setTimer.Call(h, 1, 450, 0)
-			} // new/removed/replaced task button
+				// Separate timer: a matched pair must never cancel a DPI,
+				// monitor, accessibility retry or Explorer restart refresh.
+				if b.shellChanges.observe(w, l) {
+					if current.measuring() {
+						b.shellChanges.scanning()
+					}
+					setTimer.Call(h, 3, 450, 0)
+				} else {
+					killTimer.Call(h, 3)
+				}
+			}
 		case 0x113: // WM_TIMER, one-shot and coalesced
 			if w == 2 {
 				killTimer.Call(h, 2)
 				b.syncPending = false
 				b.syncAll()
+				return 0
+			}
+			if w == 3 {
+				killTimer.Call(h, 3)
+				changed := b.shellChanges.dirty || len(b.shellChanges.newWindows) > 0
+				b.shellChanges = shellChanges{}
+				if changed {
+					b.refresh()
+				}
 				return 0
 			}
 			killTimer.Call(h, 1)

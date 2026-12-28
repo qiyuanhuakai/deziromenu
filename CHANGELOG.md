@@ -2,6 +2,14 @@
 
 All notable changes to DeziroMenu are documented in this file.
 
+## [0.3.0-rc.3] - 2026-12-28
+
+[Third v0.3.0 release candidate](docs/releases/v0.3.0-rc.3.md) · [Idle memory and resume measurements](docs/benchmarks/v0.3-idle.md). The stable channel remains on v0.2.0.
+
+- Release folded text buffers in the private Windows SeekFS worker, avoid periodic idle collections near the memory budget and shrink in-memory posting and term tables. Existing indexes keep their on-disk format.
+- Share sorted application lists between search and Launchpad. Read Pinyin directly from a generated table and allocate event buffers on demand. Start opaque Windows themes without a transparent composition device. Coalesce transient Windows taskbar notifications and release pages used by late layout scans after the configured idle delay. The optional window teardown also waits for this delay so rapid reopenings can reuse the renderer.
+- Reduce the built-in catalog to eight tools. The text toolbox now handles list comparison, regex extraction, JSON compaction and Markdown. Select files or paste paths to generate Markdown links, export CSV or convert Windows and WSL paths. Earlier installations and the individual SDK examples remain available.
+
 ## [0.3.0-rc.2] - 2026-12-26
 
 [Second v0.3.0 release candidate](docs/releases/v0.3.0-rc.2.md). The stable channel remains on v0.2.0.

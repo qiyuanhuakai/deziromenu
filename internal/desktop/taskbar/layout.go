@@ -13,6 +13,7 @@ type Callbacks struct {
 	Activate func(launchpad bool)
 	Moved    func(string)
 	Changed  func()
+	Measured func() // a native taskbar scan completed, not an activation or pointer event
 }
 
 func vertical(bar image.Rectangle) bool { return bar.Dy() > bar.Dx() }

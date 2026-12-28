@@ -12,6 +12,18 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 )
 
+func TestWindowSurfaceForRecipes(t *testing.T) {
+	for _, m := range model.ValidThemeMaterials() {
+		want := m == model.MaterialLiquidGlass || m == model.MaterialCove
+		if needsAlphaSurface("windows", m, false) != want {
+			t.Fatalf("wrong Windows surface for %s", m)
+		}
+		if !needsAlphaSurface("linux", m, false) || !needsAlphaSurface("windows", m, true) {
+			t.Fatalf("clipped or multi-recipe window lost alpha for %s", m)
+		}
+	}
+}
+
 func TestParseFlags(t *testing.T) {
 	f, err := parseFlags([]string{"--show", "--query", "年度报告 ext:pdf", "--portable"})
 	if err != nil {

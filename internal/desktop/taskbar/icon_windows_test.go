@@ -86,11 +86,32 @@ func TestDesktopButton(t *testing.T) {
 	}
 }
 
-func (b *Icon) measuring() bool {
-	for _, other := range b.secondary {
-		if other.reading != nil {
-			return true
-		}
+func TestShellChangesOnlyCancelMatchingTransientButtons(t *testing.T) {
+	var s shellChanges
+	if !s.observe(1, 11) || !s.observe(1, 12) || !s.observe(2, 11) || s.observe(2, 12) {
+		t.Fatal("short-lived buttons should cancel only when all have gone")
 	}
-	return b.reading != nil
+	if !s.observe(2, 42) || !s.observe(1, 9) || !s.observe(2, 9) || !s.dirty {
+		t.Fatal("a transient window lost an unrelated removal")
+	}
+	s = shellChanges{}
+	if !s.observe(13, 9) || !s.observe(2, 9) || !s.dirty {
+		t.Fatal("a replaced window must trigger remeasurement")
+	}
+	s = shellChanges{}
+	s.scanning()
+	if s.dirty || !s.observe(1, 7) {
+		t.Fatal("an unrelated earlier scan blocked pairing")
+	}
+	s.scanning()
+	if !s.observe(2, 7) || !s.dirty {
+		t.Fatal("a scan could have seen the transient button")
+	}
+	s = shellChanges{}
+	for i := 1; i <= 100; i++ {
+		s.observe(1, uintptr(i))
+	}
+	if !s.dirty || len(s.newWindows) > 64 {
+		t.Fatal("unbounded shell event burst")
+	}
 }

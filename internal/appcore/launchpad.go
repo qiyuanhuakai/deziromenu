@@ -258,42 +258,35 @@ func (c *Core) rebuildLaunchpadFilteredCacheLocked() {
 		}
 	} else {
 		_, catalogApps, _ := c.catalog.Views(lp.ActiveCategoryID)
-		// Place pinned apps first in Launchpad grid, preserving user custom Order within pinned & unpinned groups.
-		var pinnedGroup, otherGroup []AppItemView
-		for _, av := range catalogApps {
-			if pinnedOnly && !av.Override.Pinned {
-				continue
-			}
-			if !matchesOriginFilter(av.Entry, lp.OriginFilter) {
-				continue
-			}
-			if av.Override.Pinned {
-				pinnedGroup = append(pinnedGroup, av)
-			} else {
-				otherGroup = append(otherGroup, av)
+		// The grid applies pinning and custom order once, below. In the
+		// common unfiltered case no extra app array is necessary.
+		if !pinnedOnly && lp.OriginFilter == "" {
+			filtered = catalogApps
+		} else {
+			for i := range catalogApps {
+				av := &catalogApps[i]
+				if (!pinnedOnly || av.Override.Pinned) && matchesOriginFilter(av.Entry, lp.OriginFilter) {
+					filtered = append(filtered, *av)
+				}
 			}
 		}
-		filtered = make([]AppItemView, 0, len(pinnedGroup)+len(otherGroup))
-		filtered = append(filtered, pinnedGroup...)
-		filtered = append(filtered, otherGroup...)
 	}
 
-	// Build resolved folder views from visible filtered apps.
-	byID := make(map[string]AppItemView, len(filtered))
-	for _, av := range filtered {
-		byID[av.Entry.AppID] = av
-	}
-
-	rawFolders := c.catalog.Folders()
-	folderViews := make([]LaunchpadFolderView, 0, len(rawFolders))
-	inFolder := make(map[string]bool)
-
-	if filterText == "" && !pinnedOnly {
+	var folderViews []LaunchpadFolderView
+	var inFolder map[string]bool
+	if filterText == "" && !pinnedOnly && len(c.catalog.folders) != 0 {
+		rawFolders := c.catalog.Folders()
+		folderViews = make([]LaunchpadFolderView, 0, len(rawFolders))
+		inFolder = make(map[string]bool)
+		byID := make(map[string]int, len(filtered))
+		for i := range filtered {
+			byID[filtered[i].Entry.AppID] = i
+		}
 		for _, f := range rawFolders {
 			members := make([]AppItemView, 0, len(f.AppIDs))
 			for _, id := range f.AppIDs {
-				if av, ok := byID[id]; ok {
-					members = append(members, av)
+				if i, ok := byID[id]; ok {
+					members = append(members, filtered[i])
 				}
 			}
 			if len(members) == 0 {
@@ -345,41 +338,25 @@ func (c *Core) rebuildLaunchpadFilteredCacheLocked() {
 			App:  &filtered[i],
 		})
 	}
-	if filterText == "" {
-		order := make(map[string]int, len(c.catalog.gridOrder))
-		for i, key := range c.catalog.gridOrder {
-			order[key] = i
+	// Without a custom order, folders or different pin/order groups, the
+	// catalog is already sorted by the same key. A query is relevance-ranked.
+	ordered := len(folderViews) == 0 && len(c.catalog.gridOrder) == 0
+	if ordered && filterText == "" {
+		for i := 1; i < len(filtered); i++ {
+			a, b := &filtered[i-1].Override, &filtered[i].Override
+			if a.Order != b.Order || a.Pinned != b.Pinned {
+				ordered = false
+				break
+			}
 		}
-		sort.SliceStable(grid, func(i, j int) bool {
-			pi := grid[i].Kind == "app" && grid[i].App != nil && grid[i].App.Override.Pinned
-			pj := grid[j].Kind == "app" && grid[j].App != nil && grid[j].App.Override.Pinned
-			if pi != pj {
-				return pi
-			}
-			if len(order) > 0 {
-				a, okA := order[grid[i].Key()]
-				b, okB := order[grid[j].Key()]
-				if okA != okB {
-					return okA
-				}
-				if a != b {
-					return a < b
-				}
-			}
-			li, idi := launchpadGridItemSortMeta(grid[i])
-			lj, idj := launchpadGridItemSortMeta(grid[j])
-			ki := launchpadAlphaSortKey(li)
-			kj := launchpadAlphaSortKey(lj)
-			if ki != kj {
-				return ki < kj
-			}
-			lowI := strings.ToLower(li)
-			lowJ := strings.ToLower(lj)
-			if lowI != lowJ {
-				return lowI < lowJ
-			}
-			return idi < idj
-		})
+	}
+	if filterText == "" && !ordered {
+		sortLaunchpadGrid(grid, c.catalog.gridOrder)
+	}
+	if ordered || filterText != "" {
+		c.launchpadFiltered = filtered[:len(filtered):len(filtered)]
+		c.launchpadGridItems = grid[:len(grid):len(grid)]
+		return
 	}
 	// Flatten only on a catalog/filter change. Rebind tile pointers to
 	// the new immutable backing store so the old list can be collected.
@@ -397,6 +374,40 @@ func (c *Core) rebuildLaunchpadFilteredCacheLocked() {
 	}
 	c.launchpadFiltered = flat[:len(flat):len(flat)]
 	c.launchpadGridItems = grid[:len(grid):len(grid)]
+}
+
+func sortLaunchpadGrid(grid []LaunchpadGridItem, custom []string) {
+	order := make(map[string]int, len(custom))
+	for i, key := range custom {
+		order[key] = i + 1 // zero means absent
+	}
+	type tile struct {
+		item   LaunchpadGridItem
+		key    launchpadSortKey
+		pinned bool
+		rank   int
+	}
+	tiles := make([]tile, len(grid))
+	for i, g := range grid {
+		label, id := launchpadGridItemSortMeta(g)
+		tiles[i] = tile{item: g, key: newLaunchpadSortKey(label, id), pinned: g.App != nil && g.App.Override.Pinned}
+		if len(order) != 0 {
+			tiles[i].rank = order[g.Key()]
+		}
+	}
+	sort.SliceStable(tiles, func(i, j int) bool {
+		a, b := &tiles[i], &tiles[j]
+		if a.pinned != b.pinned {
+			return a.pinned
+		}
+		if a.rank != b.rank {
+			return b.rank == 0 || (a.rank != 0 && a.rank < b.rank)
+		}
+		return a.key.less(b.key)
+	})
+	for i := range tiles {
+		grid[i] = tiles[i].item
+	}
 }
 
 func launchpadGridItemSortMeta(item LaunchpadGridItem) (label string, id string) {

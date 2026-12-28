@@ -1274,3 +1274,186 @@ func TestDeziroMenuPostingSectionWire(t *testing.T) {
 		}
 	}
 }
+
+func TestDeziroMenuStandbyNearLimit(t *testing.T) {
+	defer debug.SetGCPercent(debug.SetGCPercent(71))
+	defer debug.SetMemoryLimit(debug.SetMemoryLimit(1))
+	var h menuIdleHeap
+	defer h.resume()
+	h.park()
+	s := []metrics.Sample{{Name: "/gc/gogc:percent"}}
+	metrics.Read(s)
+	if !h.parked || s[0].Value.Uint64() != ^uint64(0) || debug.SetMemoryLimit(-1) != 1 {
+		t.Fatalf("standby near the soft budget: parked=%v GOGC=%d limit=%d", h.parked, s[0].Value.Uint64(), debug.SetMemoryLimit(-1))
+	}
+	h.resume()
+	metrics.Read(s)
+	if s[0].Value.Uint64() != 71 || debug.SetMemoryLimit(-1) != 1 {
+		t.Fatal("foreground GC policy changed")
+	}
+}
+
+func TestDeziroMenuFoldDropsPayload(t *testing.T) {
+	d := newContentDelta()
+	for i := range 96 {
+		d.upsert(contentDeltaDoc{FRN: uint64(i), Path: "old", Text: make([]byte, 64<<10)})
+	}
+	d.removeUnchanged(d.snapshot())
+	var retained int
+	for _, doc := range d.docs[:cap(d.docs)] {
+		retained += cap(doc.Text)
+	}
+	t.Logf("after fold: live=%d retained text bytes=%d", d.liveBytes(), retained)
+	if retained != 0 || cap(d.docs) != 0 || d.len() != 0 || d.liveCount() != 0 || d.liveBytes() != 0 || len(d.byFRN) != 0 {
+		t.Fatal("empty delta still retains the folded batch")
+	}
+	d.upsert(contentDeltaDoc{FRN: 1, Text: []byte("next")})
+	if !d.has(1) || d.liveBytes() != 4 {
+		t.Fatal("cannot reuse empty delta")
+	}
+}
+
+func TestDeziroMenuFoldConcurrentEdits(t *testing.T) {
+	for _, n := range []int{16, 1024} {
+		d := newContentDelta()
+		for i := range n {
+			d.upsert(contentDeltaDoc{FRN: uint64(i), Path: "old", Text: []byte("old")})
+		}
+		d.delete(2)
+		d.delete(5)
+		d.delete(6)
+		snapshot := d.snapshot()
+		d.delete(0)
+		d.upsert(contentDeltaDoc{FRN: 1, Path: "new", Text: []byte("old")})
+		d.upsert(contentDeltaDoc{FRN: 2, Path: "old", Text: []byte("up")})
+		changed := contentDeltaDoc{FRN: 3, Path: "old", Text: []byte("edit")}
+		changed.Hash[0] = 1
+		d.upsert(changed)
+		d.upsert(contentDeltaDoc{FRN: uint64(n), Path: "new", Text: []byte("+")})
+		if !d.rescind(5) || d.rescind(1) || d.rescind(5) {
+			t.Fatal("rescind lost a live entry")
+		}
+		d.removeUnchanged(snapshot)
+		if d.len() != 5 || len(d.byFRN) != 5 || d.liveCount() != 4 || d.liveBytes() != 10 || string(snapshot[0].Text) != "old" {
+			t.Fatalf("bad fold n=%d: slots=%d live=%d bytes=%d", n, d.len(), d.liveCount(), d.liveBytes())
+		}
+		for i, frn := range []uint64{0, 1, 2, 3, uint64(n)} {
+			doc, ok := d.docFor(frn)
+			if !ok || doc.FRN != frn || d.byFRN[frn] != i || doc.Deleted != (i == 0) {
+				t.Fatalf("lost or reordered FRN %d", frn)
+			}
+		}
+		if !d.rescind(0) || d.byFRN[uint64(n)] != 3 {
+			t.Fatal("bad indexes after rescind")
+		}
+		for _, doc := range d.docs[len(d.docs):cap(d.docs)] {
+			if doc.Text != nil || doc.Path != "" {
+				t.Fatal("stale payload in backing array")
+			}
+		}
+	}
+}
+
+func TestDeziroMenuSparseContentTables(t *testing.T) {
+	// Deliberately straddle checkpoint boundaries and end inside a group.
+	keys := make([]string, 131)
+	df := map[string]uint32{}
+	postings := map[string][]contentDocFreq{}
+	for i := range keys {
+		k := fmt.Sprintf("文档-%03d-%s", i, strings.Repeat("x", i+1))
+		keys[i], df[k] = k, uint32(i*3+1)
+		gram := fmt.Sprintf("%03d", i)
+		n := 2 + i%31
+		if i == 31 {
+			n = contentPostingBlockSize*2 + 1
+		}
+		for j := range n {
+			stride := 1
+			if i%2 == 0 {
+				stride = 999
+			}
+			postings[gram] = append(postings[gram], contentDocFreq{docID: uint32(j*stride + 3), tf: 1})
+		}
+	}
+	d, err := decodeContentTermDict(encodeContentTermDict(keys, df))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.restartIx) != 0 || len(d.menuOff) == 0 {
+		t.Fatal("duplicate restart offsets")
+	}
+	for i, k := range keys {
+		if n, ok := d.count(k); !ok || n != int(df[k]) {
+			t.Fatalf("frequency %d is %d", i, n)
+		}
+		for _, miss := range []string{k + "!", k[:len(k)-1]} {
+			if _, ok := d.count(miss); ok {
+				t.Fatalf("found absent key %q", miss)
+			}
+		}
+	}
+	var seen int
+	d.scanRange(30, len(keys)-1, func(k []byte, freq int) bool {
+		if string(k) != keys[30+seen] || freq != int(df[string(k)]) {
+			t.Fatal("incorrect range key")
+		}
+		seen++
+		return true
+	})
+	if seen != len(keys)-31 {
+		t.Fatal("incomplete range")
+	}
+	idx, err := decodeContentPostingIndex(encodeContentPostingSection(postings))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(idx.blockOff)*8 >= idx.blockCount() {
+		t.Fatal("dense offset table retained")
+	}
+	var off uint32
+	for i := range idx.blockCount() {
+		b := idx.blockAt(i)
+		if b.byteOffset != off {
+			t.Fatalf("offset %d: got %d want %d", i, b.byteOffset, off)
+		}
+		off += b.byteLen
+	}
+	for g, list := range postings {
+		next, ok := idx.postings(g)
+		if !ok {
+			t.Fatalf("missing key %q", g)
+		}
+		for i, doc := range list {
+			got, _, ok := next()
+			if !ok || got != doc.docID {
+				t.Fatalf("key %q item %d got %d want %d", g, i, got, doc.docID)
+			}
+		}
+		if _, _, ok := next(); ok {
+			t.Fatal("trailing docs")
+		}
+	}
+}
+
+func TestDeziroMenuManagedBudget(t *testing.T) {
+	const MiB = 1 << 20
+	for _, tc := range []struct {
+		name                                  string
+		active, external, current, live, want int64
+	}{
+		{"small", 192, 512, 192, 12, 20},
+		{"ordinary", 192, 512, 192, 120, 136},
+		{"near", 192, 512, 192, 190, 206},
+		{"over", 192, 512, 192, 340, 356},
+		{"large", 736, 2048, 736, 960, 1000},
+		{"external", 192, 220, 192, 215, 220},
+		{"tighter", 128, 128, 128, 190, 128},
+		{"overridden", 192, 512, 96, 190, 96},
+		{"unmanaged", 0, 0, 192, 340, 192},
+	} {
+		b := menuHeapBudget{active: tc.active * MiB, external: tc.external * MiB}
+		if got := b.standbyLimit(tc.live*MiB, tc.current*MiB); got != tc.want*MiB {
+			t.Fatalf("%s: got %d, want %d MiB", tc.name, got, tc.want)
+		}
+	}
+}

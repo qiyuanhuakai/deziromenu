@@ -131,3 +131,40 @@ func TestReclaimQuietPeriodAndPause(t *testing.T) {
 		t.Fatal("unexpected repeat trim or changed foreground policy")
 	}
 }
+
+func TestNativeActivityRequiresHiddenPanelAndTrimPermission(t *testing.T) {
+	var h Heap
+	defer h.Resume()
+	h.NativeWorkDone(time.Hour)
+	if h.timer != nil {
+		t.Fatal("foreground scan scheduled a trim")
+	}
+	h.Pause()
+	h.NativeWorkDone(time.Hour)
+	if h.timer != nil {
+		t.Fatal("no-trim mode scheduled a trim")
+	}
+	h.Resume()
+
+	calls := make(chan struct{}, 3)
+	h.park(h.requestLocked(), func() error { calls <- struct{}{}; return nil })
+	<-calls
+	h.NativeWorkDone(time.Hour)
+	h.NativeWorkDone(time.Millisecond)
+	select {
+	case <-calls:
+	case <-time.After(3 * time.Second):
+		t.Fatal("late scan did not release native pages")
+	}
+	h.mu.Lock()
+	ready := h.parked && h.timer == nil
+	h.mu.Unlock()
+	if !ready || len(calls) != 0 {
+		t.Fatal("late cleanup ran repeatedly or resumed the Go heap")
+	}
+	h.NativeWorkDone(time.Hour)
+	h.Resume()
+	if h.timer != nil || h.trim != nil || len(calls) != 0 {
+		t.Fatal("resume left a delayed trim armed")
+	}
+}

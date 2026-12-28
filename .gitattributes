@@ -11,6 +11,7 @@
 *.ico binary
 *.syso binary
 *.cer binary
+internal/appcore/pinyin.bin binary
 
 # Shell scripts and packaging metadata always use LF
 *.sh text eol=lf

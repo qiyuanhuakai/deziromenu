@@ -109,6 +109,8 @@ go run ./scripts/build_seekfs.go -check-service -out dist/seekfs-check.exe
 
 ## 普通扫描和正文
 
+开发机复测建议给下面的命令加上 `--small`，使用 128 个临时小文件。详见 [v0.3 静置与唤回实测](benchmarks/v0.3-idle.md)。本节历史数据使用原始样本规模。
+
 使用 [check_idle.py](../scripts/check_idle.py) 对打包产物做隔离实测。创建 200 个目录，每个目录含 100 个 11 字节的文本文件，加上根目录共 20,201 条。正文组只选择第一个目录。首次就绪从提交位置开始计时，到状态和阶段均就绪为止。随后立即核对文件名命中，正文组额外验证 100 个提取结果和真实正文命中。完成查询后等两秒，取两次相隔 30 秒的诊断值。停机时新增一个文件，重启后验证旧结果和新文件都能查到。
 
 Windows 结果为普通权限桥接进程与 seekfs 的合计，私有内存为私有提交。Linux 结果为 `deziromenud`，私有内存来自 `smaps_rollup` 的 Private_Clean 与 Private_Dirty。工作集为 Windows 工作集或 Linux RSS。两平台定义有差别。累计 CPU 是进程消耗的处理器时间，两次采样相减，单位为毫秒，含诊断调用开销。0 表示本次采样精度内未见增长。

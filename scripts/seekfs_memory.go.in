@@ -6,6 +6,7 @@ import (
 	"os"
 	"runtime/debug"
 	"runtime/metrics"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,6 +18,72 @@ import (
 // Apply these choices only to services/databases we own. A standalone use
 // of the bundled CLI keeps seekfs's default compact writer and idle policy.
 var menuPrivate = envBool("DEZIROMENU_SEEKFS_PRIVATE")
+
+// Called with d.mu held. A snapshot has at most one entry per FRN, and
+// contains shallow copies of text buffers also used by concurrent readers.
+// Drop references, never overwrite a shared buffer. Reuse the FRN index
+// instead of allocating a second map of every document in the batch.
+func (d *contentDelta) menuDiscardCommitted(snapshot []contentDeltaDoc) {
+	for i := range snapshot {
+		s := &snapshot[i]
+		j, ok := d.byFRN[s.FRN]
+		if !ok {
+			continue
+		}
+		cur := &d.docs[j]
+		if cur.Deleted == s.Deleted && cur.Hash == s.Hash && cur.Path == s.Path {
+			delete(d.byFRN, s.FRN)
+		}
+	}
+	left := len(d.byFRN)
+	if left == len(d.docs) {
+		return
+	}
+	d.liveDocCount, d.liveTextBytes = 0, 0
+	if left == 0 {
+		d.docs = nil
+		d.byFRN = make(map[uint64]int)
+		return
+	}
+
+	// A few edits arriving during a large fold should not pin the entire
+	// backing array or hash table. Otherwise compact in place and clear the
+	// unused tail; the GC scans the full capacity of a pointer-bearing slice.
+	kept, positions := d.docs[:0], d.byFRN
+	shrink := cap(d.docs) >= 256 && left <= cap(d.docs)/4
+	if shrink {
+		kept = make([]contentDeltaDoc, 0, left)
+		positions = make(map[uint64]int, left)
+	}
+	for i := range d.docs {
+		doc := &d.docs[i]
+		if _, ok := d.byFRN[doc.FRN]; !ok {
+			continue
+		}
+		positions[doc.FRN] = len(kept)
+		kept = append(kept, *doc)
+		if !doc.Deleted {
+			d.liveDocCount++
+			d.liveTextBytes += int64(len(doc.Text))
+		}
+	}
+	if !shrink {
+		clear(d.docs[left:])
+	}
+	d.docs, d.byFRN = kept, positions
+}
+
+// A tombstone carries no live text. Only the shifted positions change.
+func (d *contentDelta) menuRescind(i int) {
+	delete(d.byFRN, d.docs[i].FRN)
+	copy(d.docs[i:], d.docs[i+1:])
+	last := len(d.docs) - 1
+	d.docs[last] = contentDeltaDoc{}
+	d.docs = d.docs[:last]
+	for j := i; j < last; j++ {
+		d.byFRN[d.docs[j].FRN] = j
+	}
+}
 
 // One pause gate per private process. Wake all pending journal, walk and
 // document workers without reopening their index or losing queued work.
@@ -167,6 +234,41 @@ func (s *goSearchService) menuAfterReplay(n int) {
 	}
 }
 
+// The active build target is a soft GC goal. Record which limit we set,
+// separately from the caller's GOMEMLIMIT and later runtime overrides.
+type menuHeapBudget struct {
+	active, external int64
+}
+
+var menuBudget = func() menuHeapBudget {
+	if !menuPrivate {
+		return menuHeapBudget{}
+	}
+	mib, err := strconv.ParseInt(os.Getenv("DEZIROMENU_SEEKFS_ACTIVE_MIB"), 10, 32)
+	if err != nil || mib <= 0 {
+		return menuHeapBudget{}
+	}
+	external := debug.SetMemoryLimit(-1)
+	active := min(mib<<20, external)
+	debug.SetMemoryLimit(active)
+	return menuHeapBudget{active: active, external: external}
+}()
+
+func (b menuHeapBudget) standbyLimit(used, current int64) int64 {
+	headroom := min(max(used/2, 8<<20), 16<<20)
+	// A large live index can exceed our target even after FreeOSMemory.
+	// Give an already over-budget heap enough space for the runtime's
+	// pacer reserve and small status replies. This reserves no pages.
+	// Never increase a caller limit or a later runtime override.
+	if b.active > 0 && current == b.active && b.external > current {
+		headroom = max(headroom, used/24)
+		if current-used < max(4<<20, used/25) {
+			return min(b.external, used+headroom)
+		}
+	}
+	return min(current, used+headroom)
+}
+
 // A periodic Go collection faults cold pages back in even when no
 // searches arrive. While parked, collect on memory pressure instead.
 // These settings are process-wide and only belong to a private worker.
@@ -187,13 +289,7 @@ func (h *menuIdleHeap) park() {
 	metrics.Read(samples)
 	used := int64(samples[0].Value.Uint64()) - int64(samples[1].Value.Uint64())
 	h.limit = debug.SetMemoryLimit(-1)
-	// Do not weaken a tighter caller limit or force continuous collection
-	// when the retained heap already approaches it.
-	if h.limit-used < 4<<20 {
-		return
-	}
-	headroom := min(max(used/2, 8<<20), 16<<20)
-	debug.SetMemoryLimit(min(h.limit, used+headroom))
+	debug.SetMemoryLimit(menuBudget.standbyLimit(used, h.limit))
 	h.percent = debug.SetGCPercent(-1)
 	h.parked = true
 }

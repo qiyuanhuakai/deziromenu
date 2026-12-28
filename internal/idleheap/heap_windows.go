@@ -20,6 +20,7 @@ type Heap struct {
 	generation uint64
 	pending    bool
 	timer      *time.Timer
+	trim       func() error
 	parked     bool
 	percent    int
 	limit      int64
@@ -94,9 +95,34 @@ func (h *Heap) park(generation uint64, trim func() error) {
 	// even with GOGC off. Do not run a timer to trim a second time.
 	h.percent = debug.SetGCPercent(-1)
 	h.parked = true
+	h.trim = trim
 	if trim != nil {
 		_ = trim()
 	}
+}
+
+// NativeWorkDone handles late UI Automation scans after the original hide.
+// Coalesce scans across all monitors. Never wake the Go collector to reclaim
+// Windows caches, never run periodically, and honor Pause's no-trim policy.
+func (h *Heap) NativeWorkDone(delay time.Duration) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.parked || h.trim == nil {
+		return
+	}
+	if h.timer != nil {
+		h.timer.Stop()
+	}
+	h.generation++
+	id := h.generation
+	h.timer = time.AfterFunc(delay, func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if id == h.generation && h.parked && h.trim != nil {
+			h.timer = nil
+			_ = h.trim()
+		}
+	})
 }
 
 // Resume restores the exact previous settings before fresh work starts.
@@ -110,6 +136,7 @@ func (h *Heap) Resume() {
 	}
 	h.generation++
 	h.pending = false
+	h.trim = nil
 	if h.parked {
 		debug.SetGCPercent(h.percent)
 		debug.SetMemoryLimit(h.limit)

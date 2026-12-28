@@ -117,6 +117,13 @@ func parseAt(args []string, cwd string) (cliFlags, error) {
 	return f, nil
 }
 
+// A transparent Windows surface keeps a DirectComposition device alive even
+// after the last panel is destroyed. The two opaque recipes can use a normal
+// swap chain. A smoke session captures multiple recipes on a single handle.
+func needsAlphaSurface(osName string, material model.ThemeMaterial, smoke bool) bool {
+	return osName != "windows" || smoke || material.Translucent()
+}
+
 func materialToVibrancy(mat model.ThemeMaterial) mygo.Vibrancy {
 	if mygoui.ResolveMaterial(mat).Translucent() {
 		// On Windows 11, mygo.VibrancyGlassClear maps to DWM DWMSBT_TRANSIENTWINDOW (Acrylic) which
@@ -330,6 +337,7 @@ func main() {
 		ReleaseHiddenFocus(uintptr)
 		ReclaimHiddenPanel()
 		PauseHiddenPanel()
+		TaskbarMeasured(time.Duration)
 		ResumePanel()
 	})
 
@@ -418,6 +426,7 @@ func main() {
 	}
 
 	var ensureWindow func() *mygo.Window
+	var alphaSurface, replacingSurface bool
 	const compactHeight = 76
 	expandedHeight := unifiedWindowHeight
 	collapsed, floatingLayout := false, false
@@ -577,26 +586,6 @@ func main() {
 			return
 		}
 		snap := core.WindowState()
-		if !launcherUI.FileDragActive() && snap.LowMemory.Enabled && snap.LowMemory.DestroyWindowOnHide && flags.smokeCapture == "" && !snap.WindowPinned && !(snap.TaskbarResident && residentIcon.Native()) {
-			// Low-Memory Mode (#168): hide immediately, unsubscribe & detach UI signals, then destroy
-			// oldWin cleanly AFTER the current Win32 event callback unwinds. OnWindowAllClosed keeps the
-			// main process + system tray + global hotkey hook 100% ALIVE (ZERO process exit)!
-			if launcherUI != nil {
-				launcherUI.NotifyHidden()
-				launcherUI.ResetWindowBinding()
-			}
-			oldWin := win
-			win = nil
-			oldWin.Hide()
-			time.AfterFunc(30*time.Millisecond, func() {
-				mygo.App.WhenReady(func() {
-					if !oldWin.IsDestroyed() {
-						oldWin.Destroy()
-					}
-				})
-			})
-			return
-		}
 		// Only the Windows-managed button needs a minimized application
 		// window. The separate movable icon survives a full panel teardown.
 		if snap.TaskbarResident && residentIcon.Native() && flags.smokeCapture == "" {
@@ -609,6 +598,46 @@ func main() {
 		}
 		if launcherUI != nil {
 			launcherUI.NotifyHidden()
+		}
+	}
+
+	// MyGo fixes transparency when creating the native window. Only the
+	// first transition to a translucent recipe needs a new surface. Keep
+	// AppCore, the settings page, hotkeys and the taskbar button attached.
+	// Run after the material event, outside the old view's callback.
+	upgradeSurface := func() {
+		old := win
+		visible, focused := panelWanted && old.IsVisible(), old.IsFocused()
+		minimized, maximized, full := old.IsMinimized(), old.IsMaximized(), old.IsFullScreen()
+		bounds := old.Bounds()
+		focusChange++
+		resizeGeneration++
+		win = nil // Ignore focus and minimize callbacks from the outgoing HWND.
+		launcherUI.ResetWindowBinding()
+		old.Destroy()
+
+		replacingSurface = true
+		w := ensureWindow()
+		replacingSurface = false
+		if !minimized && !maximized && !full {
+			w.SetBounds(bounds)
+		}
+		if minimized {
+			w.Minimize()
+		} else if visible {
+			if focused {
+				w.Show()
+				w.Focus()
+				deskPort.BringWindowToFront(w.NativeHandle(), core.WindowState().WindowPinned)
+			} else {
+				w.ShowInactive()
+			}
+			if maximized {
+				w.Maximize()
+			}
+			if full {
+				w.SetFullScreen(true)
+			}
 		}
 	}
 
@@ -774,6 +803,15 @@ func main() {
 					core.Dispatch(appcore.Action{Type: appcore.ActionSetTaskbarPosition, TaskbarPosition: pos})
 				},
 				Changed: func() { mygo.App.WhenReady(syncNativeButton) },
+				Measured: func() {
+					if windowsPanel == nil || panelWanted || quitting.Load() || dialogOpen.Load() {
+						return
+					}
+					state := core.WindowState()
+					if !state.PanelVisible {
+						windowsPanel.TaskbarMeasured(time.Duration(state.LowMemory.IdleDelaySeconds()) * time.Second)
+					}
+				},
 			})
 		}
 		syncNativeButton()
@@ -886,13 +924,24 @@ func main() {
 				if ctx.Err() != nil || quitting.Load() || flags.smokeCapture != "" || dialogOpen.Load() {
 					return
 				}
-				if panelWanted || core.WindowState().PanelVisible {
+				state := core.WindowState()
+				if panelWanted || state.PanelVisible {
 					return
 				}
-				// Keep the launcher ready for hotkeys. Only Advanced can opt
-				// into window destruction in hidePanelSync.
-				if win != nil && !win.IsDestroyed() && win.IsVisible() && !win.IsMinimized() {
-					return
+				if win != nil && !win.IsDestroyed() && !win.IsMinimized() {
+					if win.IsVisible() {
+						return
+					}
+					// Use the same cancellable deadline as idle collection.
+					// Quick toggles keep the device and UI bindings warm.
+					if state.LowMemory.Enabled && state.LowMemory.DestroyWindowOnHide &&
+						!state.WindowPinned && !(state.TaskbarResident && residentIcon.Native()) &&
+						launcherUI != nil && !launcherUI.FileDragActive() {
+						old := win
+						win = nil
+						launcherUI.ResetWindowBinding()
+						old.Destroy()
+					}
 				}
 				if !trim {
 					if windowsPanel != nil {
@@ -948,6 +997,15 @@ func main() {
 		},
 		OnMaterialChanged: func(mat model.ThemeMaterial, clear bool) {
 			mygo.App.WhenReady(func() {
+				if quitting.Load() || win == nil || win.IsDestroyed() {
+					return
+				}
+				if !alphaSurface && mat.Translucent() {
+					if core.Snapshot().ResolvedMaterial != mat {
+						return // A newer selection superseded this queued change.
+					}
+					upgradeSurface()
+				}
 				applyMaterialBackdrop(mat, clear)
 			})
 		},
@@ -1031,9 +1089,10 @@ func main() {
 		nativeButton := snap.TaskbarResident && residentIcon.Native()
 		panelFlag := usePanel && !nativeButton
 		skipTaskbar := usePanel && !nativeButton
+		alphaSurface = replacingSurface || needsAlphaSurface(runtime.GOOS, initMat, flags.smokeCapture != "")
 		winOpts := mygo.WindowOptions{
 			Title:             model.AppName,
-			Hidden:            caps.SessionType == model.SessionX11 && !panelWanted,
+			Hidden:            replacingSurface || caps.SessionType == model.SessionX11 && !panelWanted,
 			Width:             unifiedWindowWidth,
 			Height:            unifiedWindowHeight,
 			MinWidth:          760,
@@ -1041,7 +1100,7 @@ func main() {
 			Panel:             panelFlag,
 			DisableFocus:      false,
 			SkipTaskbar:       skipTaskbar,
-			Transparent:       true,
+			Transparent:       alphaSurface,
 			TitleBarStyle:     mygo.TitleBarHidden,
 			HideWindowButtons: true,
 			CornerRadius:      int(mygoui.WindowRadius(initMat)),
@@ -1157,7 +1216,7 @@ func main() {
 
 		// Close button hides (or minimizes in TaskbarResident mode / destroys in Low-Memory mode) instead of exiting (Spec §11.1).
 		w.OnClose(func(e *mygo.CloseEvent) {
-			if quitting.Load() {
+			if w != win || quitting.Load() {
 				return
 			}
 			e.PreventDefault()

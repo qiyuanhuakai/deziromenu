@@ -29,10 +29,15 @@ def measure(options, work):
                if os.name == "nt" else work / "index.sock")
     flags = ["--portable", work / "data", "--ipc", address]
     root = work / "corpus"
-    for i in range(200):
+    # Keep the historical comparison fixture available. The small profile
+    # uses the same 100 text documents plus 28 names under a nested path.
+    counts = (100, 28) if options.small else (100,) * 200
+    for i, count in enumerate(counts):
         d = root / f"d{i:03d}"
+        if options.small and i == 1:
+            d /= "示例 目录"
         d.mkdir(parents=True)
-        for j in range(100):
+        for j in range(count):
             (d / f"test_doc_{j:04d}.txt").write_bytes(b"hello world")
 
     def ctl(*args, optional=False):
@@ -68,7 +73,8 @@ def measure(options, work):
 
     for first in (True, False):
         if not first:
-            (root / "d145" / "offline-change.txt").write_bytes(b"new")
+            folder = "d001" if options.small else "d145"
+            (root / folder / "offline-change.txt").write_bytes(b"new")
         start = time.monotonic()
         proc = subprocess.Popen([daemon, "serve", "--foreground", "--owner", "daemon", *flags])
         try:
@@ -106,6 +112,7 @@ def measure(options, work):
                     raise RuntimeError(f"{role} restarted during idle measurement")
                 cpu = data["cpu_time_ms"] - prev["cpu_time_ms"]
                 print(role, f"pid={data['pid']}", f"cpu={cpu}ms/{options.seconds}s",
+                      f"start_rss={prev['working_set_bytes'] / 2**20:.2f}MiB",
                       f"rss={data['working_set_bytes'] / 2**20:.2f}MiB",
                       f"private={data['private_bytes'] / 2**20:.2f}MiB", flush=True)
         finally:
@@ -122,6 +129,7 @@ def measure(options, work):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("bin_dir", type=Path, help="directory containing the packaged executables")
+    parser.add_argument("--small", action="store_true", help="use 128 test files instead of the historical 20,000")
     parser.add_argument("--content", action="store_true", help="index text in d000 (100 files)")
     parser.add_argument("--seconds", type=int, default=30, help="idle interval (default 30 s)")
     opts = parser.parse_args()

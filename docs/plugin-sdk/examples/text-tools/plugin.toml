@@ -1,6 +1,6 @@
 id = "example.text-tools"
 name = "Text toolbox"
-version = "1.0.0"
+version = "1.1.0"
 api_version = 1
 runtime = "moelua"
 entry = "main.lua"
@@ -12,7 +12,7 @@ title = "Text toolbox"
 kind = "action"
 handler = "run"
 aliases = ["text"]
-keywords = ["JSON", "URL", "regex", "diff", "正则", "差异", "文本工具箱", "teksto"]
+keywords = ["JSON", "URL", "regex", "diff", "正则", "差异", "文本工具箱", "teksto", "去重", "清单", "排序", "交集", "差集", "lines", "mdlink", "Markdown"]
 icon_ref = "symbol:command"
 expose = ["ui"]
 

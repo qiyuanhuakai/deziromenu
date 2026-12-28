@@ -26,7 +26,7 @@ __call,__modules,__context,__offline=nil,nil,nil,nil
 local menu={api_version=1,context=function()return ctx end}
 local function bind(cap) return function(...) return host(cap,...) end end
 local function offline(op) return function(...) return pure(op,...) end end
-menu.json={pretty=offline("json.pretty")}
+menu.json={pretty=offline("json.pretty"),compact=offline("json.compact")}
 menu.url={encode=offline("url.encode"),decode=offline("url.decode")}
 menu.regex={find=offline("regex.find")}
 menu.text={diff=offline("text.diff")}

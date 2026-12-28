@@ -11,7 +11,6 @@ import (
 	"unicode"
 
 	"github.com/google/uuid"
-	"github.com/mozillazg/go-pinyin"
 	"github.com/qiyuanhuakai/deziromenu/internal/desktop"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
 	"github.com/qiyuanhuakai/deziromenu/internal/persistence"
@@ -46,6 +45,7 @@ type AppCatalog struct {
 	folders      []model.LaunchpadFolder
 	indexedCache map[string]indexedApp
 	dirtyIndex   bool
+	views        *catalogViews
 }
 
 // NewAppCatalog initializes an AppCatalog from persisted AppsState.
@@ -854,15 +854,97 @@ func (c *AppCatalog) HiddenAppIDs() map[string]bool {
 	return out
 }
 
-// Views returns (pinned, catalog, hidden) AppItemView slices for empty-state & settings views.
+// Keep just the last immutable result. History updates and launchpad layout
+// can share these slices. Rebuilding the index invalidates them even when a
+// search observes a catalog edit before the empty search page does.
+type catalogViews struct {
+	category                string
+	pinned, catalog, hidden []AppItemView
+}
+
+type launchpadSortKey struct {
+	alpha, lower, id string
+}
+
+func newLaunchpadSortKey(label, id string) launchpadSortKey {
+	return launchpadSortKey{launchpadAlphaSortKey(label), strings.ToLower(label), id}
+}
+
+func (k launchpadSortKey) less(other launchpadSortKey) bool {
+	if k.alpha != other.alpha {
+		return k.alpha < other.alpha
+	}
+	if k.lower != other.lower {
+		return k.lower < other.lower
+	}
+	return k.id < other.id
+}
+
+// Views returns immutable, capacity-limited slices for empty-state & settings views.
 func (c *AppCatalog) Views(activeCategoryID string) (pinned, catalog, hidden []AppItemView) {
 	c.ensureIndex()
-	for _, ia := range c.indexedCache {
+	if v := c.views; v != nil && v.category == activeCategoryID {
+		return v.pinned, v.catalog, v.hidden
+	}
+
+	// Compute Pinyin at most once per new label. Sort compact keys once and
+	// project all three lists from the same order without moving AppItemViews.
+	type row struct {
+		key     launchpadSortKey
+		label   string
+		order   int
+		include bool
+	}
+	rows := make([]row, 0, len(c.indexedCache))
+	var np, nc, nh int
+	for id, ia := range c.indexedCache {
+		include := !ia.override.Hidden && matchesCategoryFilter(ia.entry, ia.override, activeCategoryID)
+		if ia.override.Hidden {
+			nh++
+		} else {
+			if ia.override.Pinned {
+				np++
+			}
+			if include {
+				nc++
+			} else if !ia.override.Pinned {
+				continue
+			}
+		}
+		label := computeLaunchpadLabel(ia.entry, ia.override)
+		var key launchpadSortKey
+		if label == ia.entry.DisplayName && label == strings.TrimSpace(label) {
+			key = launchpadSortKey{ia.namePinyin.full, ia.nameLower, id}
+			if key.alpha == "" {
+				key.alpha = key.lower
+			}
+		} else {
+			key = newLaunchpadSortKey(label, id)
+		}
+		rows = append(rows, row{key, label, ia.override.Order, include})
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].order != rows[j].order {
+			return rows[i].order < rows[j].order
+		}
+		return rows[i].key.less(rows[j].key)
+	})
+
+	if np > 0 {
+		pinned = make([]AppItemView, 0, np)
+	}
+	if nc > 0 {
+		catalog = make([]AppItemView, 0, nc)
+	}
+	if nh > 0 {
+		hidden = make([]AppItemView, 0, nh)
+	}
+	for _, r := range rows {
+		ia := c.indexedCache[r.key.id]
 		view := AppItemView{
-			Entry:          ia.entry,
-			Override:       ia.override,
+			Entry: ia.entry, Override: ia.override,
 			SearchItem:     appEntryToSearchItem(ia.entry, ia.override, model.MatchInfo{}),
-			LaunchpadLabel: computeLaunchpadLabel(ia.entry, ia.override),
+			LaunchpadLabel: r.label,
 		}
 		if ia.override.Hidden {
 			hidden = append(hidden, view)
@@ -871,34 +953,12 @@ func (c *AppCatalog) Views(activeCategoryID string) (pinned, catalog, hidden []A
 		if ia.override.Pinned {
 			pinned = append(pinned, view)
 		}
-		if matchesCategoryFilter(ia.entry, ia.override, activeCategoryID) {
+		if r.include {
 			catalog = append(catalog, view)
 		}
 	}
-
-	sortViews := func(s []AppItemView) {
-		sort.SliceStable(s, func(i, j int) bool {
-			if s[i].Override.Order != s[j].Override.Order {
-				return s[i].Override.Order < s[j].Override.Order
-			}
-			ki := launchpadAlphaSortKey(s[i].LaunchpadLabel)
-			kj := launchpadAlphaSortKey(s[j].LaunchpadLabel)
-			if ki != kj {
-				return ki < kj
-			}
-			li := strings.ToLower(s[i].LaunchpadLabel)
-			lj := strings.ToLower(s[j].LaunchpadLabel)
-			if li != lj {
-				return li < lj
-			}
-			return s[i].Entry.AppID < s[j].Entry.AppID
-		})
-	}
-	sortViews(pinned)
-	sortViews(catalog)
-	sortViews(hidden)
-	// Cap slice capacities so snapshots can share immutable views in O(1) time safely.
-	return pinned[:len(pinned):len(pinned)], catalog[:len(catalog):len(catalog)], hidden[:len(hidden):len(hidden)]
+	c.views = &catalogViews{activeCategoryID, pinned, catalog, hidden}
+	return pinned, catalog, hidden
 }
 
 func (c *AppCatalog) ensureIndex() {
@@ -936,6 +996,7 @@ func (c *AppCatalog) ensureIndex() {
 	for _, ent := range c.manualApps {
 		addEntry(ent)
 	}
+	c.views = nil
 	c.indexedCache = idx
 	c.dirtyIndex = false
 }
@@ -1092,12 +1153,6 @@ func normalizePathKey(p string) string {
 	return clean
 }
 
-var pinyinArgs = func() pinyin.Args {
-	a := pinyin.NewArgs()
-	a.Style = pinyin.Normal
-	return a
-}()
-
 // computePinyin precomputes full pinyin and initials ONLY for app catalog strings containing Han runes (Spec APP-004).
 func computePinyin(s string) pinyinIndex {
 	hasHan := false
@@ -1114,10 +1169,9 @@ func computePinyin(s string) pinyinIndex {
 	var fullBuf, initBuf strings.Builder
 	for _, r := range s {
 		if unicode.Is(unicode.Han, r) {
-			syls := pinyin.SinglePinyin(r, pinyinArgs)
-			if len(syls) > 0 && syls[0] != "" {
-				fullBuf.WriteString(syls[0])
-				initBuf.WriteByte(syls[0][0])
+			if syllable := firstReading(r); syllable != "" {
+				fullBuf.WriteString(syllable)
+				initBuf.WriteByte(syllable[0])
 			}
 		} else if unicode.IsLetter(r) || unicode.IsDigit(r) {
 			lr := unicode.ToLower(r)

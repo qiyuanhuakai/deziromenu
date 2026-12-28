@@ -265,7 +265,7 @@ func TestExtensionShortcutChangesApplyWithoutRestart(t *testing.T) {
 	}
 	c.Start(context.Background())
 	t.Cleanup(c.Close)
-	s := enableBuiltin(t, c, "lines")
+	s := enableBuiltin(t, c, "text-tools")
 	d := s.Plugin.Descriptor(s.Plugin.Manifest.Commands[0])
 	extensionCall(t, c, ExtensionAction{Op: "shortcut", ID: d.ID})
 	want := extension.Shortcut{ID: d.ID, Combo: "Ctrl+Alt+9"}
@@ -293,7 +293,7 @@ func TestExtensionShortcutChangesApplyWithoutRestart(t *testing.T) {
 // verification and the UI event queue, even when no second query is sent.
 func TestExtensionRevokedBetweenReplyAndDisplay(t *testing.T) {
 	c := extensionCore(t)
-	s := enableBuiltin(t, c, "lines")
+	s := enableBuiltin(t, c, "text-tools")
 	i := s.Plugin
 	d := i.Descriptor(i.Manifest.Commands[0])
 	page := &ExtensionSheet{ID: "cmd", Page: "invoke", Descriptor: d, Plugin: i}

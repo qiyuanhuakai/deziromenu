@@ -58,7 +58,7 @@ func TestTransferInvalidation(t *testing.T) {
 	}
 }
 func TestSelectionBoundedAndStable(t *testing.T) {
-	c := &Core{opts: CoreOptions{Now: time.Now}, stopCh: make(chan struct{}), eventCh: make(chan internalEvent, 1)}
+	c := &Core{opts: CoreOptions{Now: time.Now}, stopCh: make(chan struct{}), eventCh: make(chan *internalEvent, 1)}
 	defer func() {
 		close(c.stopCh)
 		if c.toastTimer != nil {

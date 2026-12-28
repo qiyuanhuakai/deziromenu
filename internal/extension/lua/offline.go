@@ -52,9 +52,9 @@ type result = map[string]any
 func problem(code string) result { return result{"error": code} }
 func offline(ctx context.Context, op string, args []string) result {
 	switch op {
-	case "json.pretty":
+	case "json.pretty", "json.compact":
 		if len(args) == 1 {
-			return prettyJSON(args[0])
+			return formatJSON(args[0], op == "json.compact")
 		}
 	case "url.encode":
 		if len(args) == 1 {
@@ -88,7 +88,7 @@ func offline(ctx context.Context, op string, args []string) result {
 	return problem("arguments")
 }
 
-func prettyJSON(text string) result {
+func formatJSON(text string, compact bool) result {
 	data := []byte(text)
 	// Keep exact decimal digits, duplicated keys and object order. Decoding
 	// to a map would silently change the input before it could be reviewed.
@@ -134,7 +134,13 @@ func prettyJSON(text string) result {
 		}
 	}
 	var out bytes.Buffer
-	if json.Indent(&out, data, "", "  ") != nil || out.Len() > 30<<10 {
+	var err error
+	if compact {
+		err = json.Compact(&out, data)
+	} else {
+		err = json.Indent(&out, data, "", "  ")
+	}
+	if err != nil || out.Len() > 30<<10 {
 		return problem("limit")
 	}
 	return result{"value": out.String()}

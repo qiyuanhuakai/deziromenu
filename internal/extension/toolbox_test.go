@@ -3,6 +3,7 @@ package extension
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -15,6 +16,25 @@ func installTool(t *testing.T, m *Manager, key, cmd string) Invocation {
 	t.Helper()
 	v, e := InspectBuiltin(t.Context(), key, m.workers)
 	must(t, e)
+	return enableTool(t, m, v, cmd)
+}
+
+// Retired tools remain importable from the SDK and old installed copies
+// retain their original translated identity without reopening a built-in.
+func installSDKTool(t *testing.T, m *Manager, key, cmd string) Invocation {
+	t.Helper()
+	dir, err := filepath.Abs(filepath.Join("../../docs/plugin-sdk/examples", key))
+	must(t, err)
+	v, err := Inspect(t.Context(), dir, false, m.workers)
+	must(t, err)
+	if (Installed{Version: v}).BuiltinKey() != key {
+		t.Fatalf("old package %s lost its name", key)
+	}
+	return enableTool(t, m, v, cmd)
+}
+
+func enableTool(t *testing.T, m *Manager, v Version, cmd string) Invocation {
+	t.Helper()
 	must(t, m.Accept(t.Context(), v, ""))
 	i, _ := m.Snapshot().Find(v.Manifest.ID)
 	must(t, m.Change(t.Context(), Change{ID: i.Manifest.ID, Revision: i.Revision, Operation: "enable"}))
@@ -84,8 +104,29 @@ func TestOfflineToolbox(t *testing.T) {
 				if r := action(2, map[string]any{"text": "a%2Bb%20c"}); r.Text != "a+b c" {
 					t.Fatal(r)
 				}
-				if r := action(3, map[string]any{"text": "示例 123 456"}); len(r.Items) != 2 || r.Items[0].Cells[0] != "4" {
+				if r := action(3, map[string]any{"text": strings.Repeat("1 ", 51)}); !r.Truncated || len(r.Actions) > 0 {
+					t.Fatal("should not offer to copy partial matches", r)
+				}
+				if r := action(3, map[string]any{"text": "示例 123 456"}); len(r.Items) != 2 || r.Items[0].Cells[0] != "4" || len(r.Actions) != 1 || r.Actions[0].Text != "123\n456" {
 					t.Fatal(r)
+				}
+				for _, tc := range []struct {
+					mode int
+					args map[string]any
+					want string
+				}{
+					{5, map[string]any{"text": " x" + strings.Repeat(" ", 3000) + "y \n" + strings.Repeat(" ", 3000)}, "x" + strings.Repeat(" ", 3000) + "y"},
+					{5, map[string]any{"text": " b \r\na\nb\n \n"}, "b\na"},
+					{5, map[string]any{"text": "b\ra\nb", "order": "升序", "unique": false}, "a\nb\nb"},
+					{6, map[string]any{"text": "梨\n桃\n梨", "other": "梨\n橘子"}, "桃"},
+					{6, map[string]any{"text": "梨\n桃\n梨", "other": "梨\n橘子", "operation": "仅第二份有"}, "橘子"},
+					{6, map[string]any{"text": " 梨 \n桃\n梨", "other": "梨\n橘子", "operation": "两份共有"}, "梨"},
+					{7, map[string]any{"text": `{ "n": 1234567890123456789, "n": 0.00100 }`}, `{"n":1234567890123456789,"n":0.00100}`},
+					{8, map[string]any{"label": "[a]", "url": "https://example.com/(x y)"}, `[\[a\]](https://example.com/%28x%20y%29)`},
+				} {
+					if r := action(tc.mode, tc.args); r.Text != tc.want || len(r.Actions) != 1 || r.Actions[0].Text != r.Text {
+						t.Fatalf("mode %d got %+v want %q", tc.mode, r, tc.want)
+					}
 				}
 				if r := action(4, map[string]any{"text": "甲\n乙", "other": "甲\n丙"}); len(r.Items) != 1 || r.Items[0].Cells[1] != "2   丙" {
 					t.Fatal(r)
@@ -131,12 +172,12 @@ func TestBundledScripts(t *testing.T) {
 		req.Args = args
 		return run(req)
 	}
-	wsl := installTool(t, m, "path-convert", "run")
+	wsl := installSDKTool(t, m, "path-convert", "run")
 	page := run(wsl)
 	if r := apply(wsl, page, map[string]any{"paths": "C:\\中文\\Work 2\n/mnt/d/Name.txt"}); r.Text != "/mnt/c/中文/Work 2\nD:\\Name.txt" {
 		t.Fatal(r)
 	}
-	sort := installTool(t, m, "lines", "run")
+	sort := installSDKTool(t, m, "lines", "run")
 	page = run(sort)
 	if r := apply(sort, page, map[string]any{"text": "b\r\na\nb\n", "order": page.Fields[4].Options[1]}); r.Text != "a\nb" {
 		t.Fatal(r)
@@ -164,7 +205,80 @@ func TestBundledScripts(t *testing.T) {
 	if r := apply(names, page, map[string]any{"mode": page.Fields[0].Options[1]}); r.Text != want {
 		t.Fatal(r)
 	}
-	md := installTool(t, m, "markdown-link", "run")
+	format := func(index int) command.Outcome {
+		return apply(names, page, map[string]any{"mode": page.Fields[0].Options[index]})
+	}
+	if got := format(3); got.Text != "笔记 1\na" {
+		t.Fatal(got)
+	}
+	if got := format(5); !strings.Contains(got.Text, "/docs/笔记%201.md)") || !strings.Contains(got.Text, "file:///") {
+		t.Fatal(got)
+	}
+	if got := format(6); got.Text != "[笔记 1.md](docs/笔记%201.md)\n[a.md](a.md)" {
+		t.Fatal(got)
+	}
+	if got := format(7); !strings.HasPrefix(got.Text, "\"名称\",\"路径\"\r\n\"笔记 1.md\",") || len(got.Actions) != 1 {
+		t.Fatal(got)
+	}
+	note := map[string]any{"name": "=[100%] #1(x).md", "path": filepath.Join(filepath.Dir(names.Selected["path"].(string)), "=[100%] #1(x).md"), "kind": "file"}
+	names.Selected = note
+	names.Selection = []any{note, note}
+	page = run(names)
+	if r := format(4); strings.Contains(r.Text, "\n") {
+		t.Fatal("parent not deduplicated", r)
+	}
+	const escaped = `[=\[100%\] #1(x).md](=[100%25]%20%231%28x%29.md)`
+	if r := format(6); r.Text != escaped+"\n"+escaped {
+		t.Fatal(r)
+	}
+	if r := format(7); !strings.Contains(r.Text, `"'=[100%] #1(x).md"`) {
+		t.Fatal("CSV formula marker was not escaped", r)
+	}
+	manual := names
+	manual.Selected, manual.Selection = nil, nil
+	manual.ID = "plugin.example.copy-names.run"
+	form := run(manual)
+	if r := apply(manual, form, map[string]any{"paths": "\"C:\\中文\\Work 2\"\n/mnt/d/Name.txt"}); r.Text != "/mnt/c/中文/Work 2\nD:\\Name.txt" {
+		t.Fatal(r)
+	}
+	if r := apply(manual, form, map[string]any{"paths": "C:\\valid\n/tmp/other"}); len(r.Actions) != 0 || !strings.Contains(r.Text, "第 2 项") {
+		t.Fatal("partial conversion offered", r)
+	}
+	paths := func(mode int, raw string) command.Outcome {
+		return apply(manual, form, map[string]any{"mode": form.Fields[0].Options[mode], "paths": raw})
+	}
+	for _, tc := range []struct {
+		mode        int
+		paths, want string
+	}{
+		{0, "\"C:\\work\\a.md\"\n/work/docs/hello world.txt", "a.md\nhello world.txt"},
+		{1, "C:\\work\\docs\\a.md\nC:\\Work\\b.txt", "docs\\a.md\nb.txt"},
+		{3, "/work/.gitignore\n/work/a.v2/\n/work/b.tar.gz", ".gitignore\na.v2\nb.tar"},
+		{4, "/work/A/file\n/work/a/file\n/work/A/file2", "/work/A/\n/work/a/"},
+		{4, "/work/A/\n/work/B/\n/", "/work/\n/"},
+		{4, "D:\\work\\A\\\nD:\\work\\B\\\nD:\\", "D:\\work\\\nD:\\"},
+		{4, "\\\\host\\share\\\n\\\\host\\share\\docs\\", "\\\\host\\share\\"},
+		{1, "/work/docs/\n/work/docs/a.md", "docs/\ndocs/a.md"},
+		{6, "C:\\work\\a.md\nC:\\work\\", "[a.md](work/a.md)\n[work](work/)"},
+		{5, "\\\\host\\team\\spec draft.md", "[spec draft.md](file://host/team/spec%20draft.md)"},
+		{6, "/work/docs/a.md\n/work/b.txt", "[a.md](docs/a.md)\n[b.txt](b.txt)"},
+		{7, "/work/a,b\n/work/=1+1", "\"名称\",\"路径\"\r\n\"a,b\",\"/work/a,b\"\r\n\"'=1+1\",\"/work/=1+1\""},
+	} {
+		if r := paths(tc.mode, tc.paths); r.Text != tc.want || len(r.Actions) != 1 || r.Actions[0].Text != tc.want {
+			t.Fatalf("pasted mode %d got %#v; want %q", tc.mode, r, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		mode  int
+		paths string
+	}{
+		{0, "C:\\valid\nrelative"}, {6, "C:\\abc\\1\nD:\\def\\2"}, {0, strings.Repeat("/x\n", 257)},
+	} {
+		if r := paths(tc.mode, tc.paths); len(r.Actions) > 0 || r.Text == "" {
+			t.Fatal("offered partial paths", r)
+		}
+	}
+	md := installSDKTool(t, m, "markdown-link", "run")
 	if r := apply(md, run(md), map[string]any{"text": "[a]", "url": "https://example.com/(x y)"}); r.Text != "[\\[a\\]](https://example.com/%28x%20y%29)" {
 		t.Fatal(r)
 	}
@@ -177,7 +291,7 @@ func TestBundledScripts(t *testing.T) {
 func TestColorGrid(t *testing.T) {
 	m := Open(t.TempDir(), nil, buildWorker(t))
 	ctx := t.Context()
-	inv := installTool(t, m, "colors", "run")
+	inv := installSDKTool(t, m, "colors", "run")
 	page, e := m.Run(ctx, inv, nil)
 	must(t, e)
 	inv.Page = &page

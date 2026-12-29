@@ -17,20 +17,21 @@ type ThemeMaterial string
 const (
 	MaterialFlat        ThemeMaterial = "flat"         // 平白
 	MaterialLiquidGlass ThemeMaterial = "liquid_glass" // 液态玻璃
+	MaterialSciFi       ThemeMaterial = "scifi"        // 科幻
 	MaterialCove        ThemeMaterial = "cove"         // 澄湾
 	MaterialFolio       ThemeMaterial = "folio"        // 折页
 )
 
 // ValidThemeMaterials lists the supported themes in display order.
 func ValidThemeMaterials() []ThemeMaterial {
-	return []ThemeMaterial{MaterialFlat, MaterialLiquidGlass, MaterialCove, MaterialFolio}
+	return []ThemeMaterial{MaterialFlat, MaterialLiquidGlass, MaterialSciFi, MaterialCove, MaterialFolio}
 }
 
 func (m ThemeMaterial) IsValid() bool {
 	return slices.Contains(ValidThemeMaterials(), m)
 }
 
-// Translucent identifies the two themes with a window tint and a desktop effect.
+// Translucent identifies themes that need an alpha surface, independently of desktop blur.
 func (m ThemeMaterial) Translucent() bool {
 	return m == MaterialLiquidGlass || m == MaterialCove
 }

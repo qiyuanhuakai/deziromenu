@@ -47,20 +47,19 @@ const (
 
 // Windows 11 can acknowledge legacy blur-behind without drawing it.
 // Acrylic requires a nonzero alpha to enable blur. Use the minimum (1/255)
-// with no RGB tint or tint flag, identically in light and dark. Clear
-// glass (0%) always bypasses this policy and disables the effect entirely.
-func liquidGlassComposition() (dwmMargins, wcaAccentPolicy) {
+// with no RGB tint or tint flag. This policy is exclusive to Cove.
+func coveComposition() (dwmMargins, wcaAccentPolicy) {
 	return dwmMargins{}, wcaAccentPolicy{AccentState: accentEnableAcrylicBlurBehind, GradientColor: 1 << 24}
 }
 
 // MyGo presents a premultiplied DirectComposition surface. Extending a
 // full sheet of DWM glass behind it can fill the transparent pixels with
 // white (including at 0% opacity). Let WCA do the blur on its own.
-func applyLiquidGlassBackdrop(hwnd uintptr) bool {
+func applyCoveBlur(hwnd uintptr) bool {
 	if hwnd == 0 || procSetWindowCompositionAttrib.Find() != nil {
 		return false
 	}
-	frame, policy := liquidGlassComposition()
+	frame, policy := coveComposition()
 	resetDWMBackdrop(hwnd, frame)
 	if setWindowAccent(hwnd, policy) {
 		return true
@@ -68,11 +67,14 @@ func applyLiquidGlassBackdrop(hwnd uintptr) bool {
 	return setWindowAccent(hwnd, wcaAccentPolicy{AccentState: accentEnableBlurBehind})
 }
 
-func clearLiquidGlassBackdrop(hwnd uintptr) bool {
-	if hwnd == 0 || procSetWindowCompositionAttrib.Find() != nil {
+func clearSystemBlur(hwnd uintptr) bool {
+	if hwnd == 0 {
 		return false
 	}
 	resetDWMBackdrop(hwnd, dwmMargins{})
+	if procSetWindowCompositionAttrib.Find() != nil {
+		return false
+	}
 	return setWindowAccent(hwnd, wcaAccentPolicy{AccentState: accentDisabled})
 }
 
@@ -130,11 +132,11 @@ func (b *backdropClip) reset(hwnd uintptr) {
 
 func (b *backdropClip) enable(hwnd uintptr, radius int) bool {
 	b.radius = radius
-	if b.resize(hwnd) && applyLiquidGlassBackdrop(hwnd) {
+	if b.resize(hwnd) && applyCoveBlur(hwnd) {
 		return true
 	}
 	b.reset(hwnd)
-	clearLiquidGlassBackdrop(hwnd)
+	clearSystemBlur(hwnd)
 	return false
 }
 
@@ -146,7 +148,7 @@ func (b *backdropClip) resize(hwnd uintptr) bool {
 	defer func() { b.changing = false }()
 	if !b.updateRegion(hwnd) {
 		b.reset(hwnd)
-		clearLiquidGlassBackdrop(hwnd)
+		clearSystemBlur(hwnd)
 		return false
 	}
 	return true

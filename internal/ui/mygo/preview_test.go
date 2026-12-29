@@ -16,12 +16,15 @@ import (
 )
 
 func viewerShowing(tt *ui.Tester) bool {
-	for _, node := range tt.Access().Nodes {
-		if node.Label == "全预览" && node.Role == ui.RoleDialog {
-			return true
-		}
+	_, ok := tt.AccessByRole(ui.RoleDialog, "全预览")
+	return ok
+}
+
+func TestPreviewMarkdownConsumesLinks(t *testing.T) {
+	opts := previewMarkdownOptions(&worker.Preview{}, nil)
+	if opts.OnLink == nil || !opts.OnLink("https://example.invalid/") || !opts.OnLink("file:///private") {
+		t.Fatal("preview links must never be delegated to the system")
 	}
-	return false
 }
 
 func TestLaunchpadKeyboardViewer(t *testing.T) {
@@ -432,8 +435,8 @@ func TestVirtualCodeBlockCopiesAllRows(t *testing.T) {
 			t.Fatalf("end of code block: tail=%v present=%t header=%v held=%t", tail, ok, header, held)
 		}
 		buttons := 0
-		for _, node := range tt.Access().Nodes {
-			if node.Role == ui.RoleButton && node.Label == "复制整段代码" {
+		for _, node := range tt.AccessAll() {
+			if node.Role == ui.RoleButton && node.Name == "复制整段代码" {
 				buttons++
 			}
 		}

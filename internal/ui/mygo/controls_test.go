@@ -219,8 +219,8 @@ func TestConfirmationsUseThemedControls(t *testing.T) {
 	}
 }
 
-// Paint both halves of a settings card over saturated colors to catch RGB
-// conversions that silently flatten the native card alpha.
+// Paint both halves of a settings card over saturated colors. REG-065 checks
+// the exact contribution of the desktop, including at the first slider steps.
 func TestSettingsPanelsPreserveNativeOpacity(t *testing.T) {
 	for _, mat := range model.ValidThemeMaterials() {
 		for _, mode := range []ThemeMode{ThemeLight, ThemeDark} {
@@ -247,7 +247,7 @@ func TestSettingsPanelsPreserveNativeOpacity(t *testing.T) {
 				}, 400, 140)
 				defer tt.Close()
 				var flat color.RGBA
-				for _, v := range []int{0, 65, 100, 0} {
+				for _, v := range []int{0, 1, 2, 50, 65, 99, 100, 2, 0} {
 					pct.Set(float64(v))
 					tt.Frame()
 					im := tt.Image()
@@ -264,15 +264,20 @@ func TestSettingsPanelsPreserveNativeOpacity(t *testing.T) {
 						}
 						continue
 					}
-					if v == 0 && mat == model.MaterialLiquidGlass {
-						// The native section is fully clear. A host tint or
-						// minimum card opacity would alter these colors.
-						if a != (color.RGBA{R: 238, A: 255}) || b != (color.RGBA{B: 238, A: 255}) {
+					diff := int(a.R) - int(b.R)
+					if mat == model.MaterialLiquidGlass {
+						if v == 0 && (a != (color.RGBA{R: 238, A: 255}) || b != (color.RGBA{B: 238, A: 255})) {
 							t.Fatalf("unexpected bottom layer at 0%%: %v vs %v", a, b)
+						}
+						want := (238*(100-v) + 50) / 100
+						if delta := diff - want; delta < -1 || delta > 1 {
+							t.Fatalf("%d%%: backdrop contributes %d, want %d with one tint (%v %v)", v, diff, want, a, b)
 						}
 						continue
 					}
-					diff := int(a.R) - int(b.R)
+					if v != 0 && v != 65 {
+						continue
+					}
 					if diff < 1 || diff >= 84 {
 						t.Fatalf("%s panel at %d%%: %v vs %v", mat, v, a, b)
 					}

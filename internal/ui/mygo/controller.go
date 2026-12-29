@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -29,7 +28,7 @@ type HostHooks struct {
 	OnShowPanel              func()
 	OnMinimize               func()
 	OnQuit                   func()
-	OnMaterialChanged        func(material model.ThemeMaterial, clearBackdrop bool)
+	OnMaterialChanged        func(material model.ThemeMaterial, systemBlur bool)
 	OnOpacityChanged         func(float64)
 	OnSurfaceChanged         func(model.SurfaceMode)
 	OnLanguageChanged        func(model.Language)
@@ -234,7 +233,7 @@ type LauncherUI struct {
 	onboardingFmts             *ui.Signal[*[]string]
 	lastAppliedMaterial        model.ThemeMaterial
 	lastAppliedOpacity         float64
-	lastClearBackdrop          bool
+	lastSystemBlur             bool
 	lastAppliedSurface         model.SurfaceMode
 	lastAppliedLocale          model.Language
 	lastAppliedPinned          bool
@@ -536,20 +535,20 @@ func (l *LauncherUI) HasOpenContextMenu() bool {
 	return false
 }
 
-// syncBackdrop changes the native effect only when crossing an opacity
-// endpoint or switching material or performance mode. During a gesture the
+// syncBackdrop changes the native effect on a material change or when
+// Cove starts or stops using desktop blur. During a gesture the
 // live value leads persistence. An older snapshot must not undo the effect.
 func (l *LauncherUI) syncBackdrop(snap *appcore.ViewModel) {
 	effectiveMat := snap.ResolvedMaterial
 	if !effectiveMat.IsValid() {
 		effectiveMat = ResolveMaterial(snap.Material)
 	}
-	clearBackdrop := ClearBackdrop(effectiveMat, l.setOpacityPctSig.Peek()/100, snap.Config.ReduceEffects())
-	if effectiveMat != l.lastAppliedMaterial || clearBackdrop != l.lastClearBackdrop {
-		l.lastClearBackdrop = clearBackdrop
+	systemBlur := WantsSystemBlur(effectiveMat, l.setOpacityPctSig.Peek()/100, snap.Config.ReduceEffects())
+	if effectiveMat != l.lastAppliedMaterial || systemBlur != l.lastSystemBlur {
+		l.lastSystemBlur = systemBlur
 		l.lastAppliedMaterial = effectiveMat
 		if l.hooks.OnMaterialChanged != nil {
-			l.hooks.OnMaterialChanged(effectiveMat, clearBackdrop)
+			l.hooks.OnMaterialChanged(effectiveMat, systemBlur)
 		}
 	}
 }
@@ -868,11 +867,9 @@ func (l *LauncherUI) updateShellKey(vm appcore.ViewModel, sysDark bool) {
 // Render mounts the root DeziroMenu native UI view (called once per window or ui.Tester).
 func (l *LauncherUI) Render() {
 	c := ui.Current()
-	// On GTK the launcher paints the live corner shape, including the
-	// two legacy themes. Keep the native clear path for opaque Windows.
-	if runtime.GOOS == "linux" {
-		c.Root().Style(style.Background(style.Transparent))
-	}
+	// Only the canvas is clear. The semantic palette background also
+	// supplies the inverse text color of tooltips, toasts and previews.
+	c.Root().Style(style.Background(style.Transparent))
 	l.destroyedWindow.Store(false)
 	l.mu.Lock()
 	l.uiCtx = c
@@ -983,16 +980,14 @@ func (l *LauncherUI) Render() {
 			})
 
 		mat.paintWindow(root, l.setOpacityPctSig, l.backdropAvailable)
-		// MyGo's fixed GTK clip cannot change with a running window.
-		if mat.skin != nil || runtime.GOOS == "linux" {
-			radius := WindowRadius(mat.Material)
-			root.Style(style.Radius(func() float32 {
-				if l.squareCorners.Get() {
-					return 0
-				}
-				return radius
-			}))
-		}
+		// Follow live theme switches and maximized windows on all platforms.
+		radius := WindowRadius(mat.Material)
+		root.Style(style.Radius(func() float32 {
+			if l.squareCorners.Get() {
+				return 0
+			}
+			return radius
+		}))
 		root.Children(func() {
 			// 1. Custom dezirclip-style frameless top bar (dynamically tracks Surface / WindowPinned)
 			ui.Dynamic(func() {

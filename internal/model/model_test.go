@@ -141,8 +141,8 @@ func TestDefaultsAndAppError(t *testing.T) {
 	}
 
 	// Verify appearance, surface, hotkey, and updater contracts.
-	if len(model.ValidThemeMaterials()) != 4 {
-		t.Fatalf("expected exactly four theme materials, got %d", len(model.ValidThemeMaterials()))
+	if len(model.ValidThemeMaterials()) != 5 {
+		t.Fatalf("expected exactly five theme materials, got %d", len(model.ValidThemeMaterials()))
 	}
 	for _, m := range model.ValidThemeMaterials() {
 		if !m.IsValid() {

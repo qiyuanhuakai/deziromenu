@@ -11,7 +11,7 @@ DeziroMenu enforces a strict **"fix once, lock forever"** engineering discipline
    - Runs `go vet -tags mygo_nowebview ./internal/... ./cmd/... ./tests/integration/...`.
    - Runs the full `-race` test suite (`go test -race -count=1 -tags mygo_nowebview ./internal/... ./cmd/... ./tests/integration/...`), including:
      - Repo-wide Go AST i18n audit (`TestRepoI18nKeysAndFormatVerbs`) verifying every translation key and printf verb across `zh-CN`, `en`, and `eo`.
-     - All acceptance tests (`AC-*`) and historical bug regression tests (`REG-001`..`REG-064`+).
+     - All acceptance tests (`AC-*`) and historical bug regression tests (`REG-001`..`REG-066`+).
    - Cross-compiles eight Windows binaries (the launcher, bridge, CLI and seekfs for each of `windows/amd64` and `windows/arm64`) with `-tags mygo_nowebview` and `-H=windowsgui` on `deziromenu.exe`.
    - Runs `go run ./scripts/verify_winres.go` asserting every Windows executable contains `.rsrc` with `RT_ICON(3)`, `RT_GROUP_ICON(14)`, and `RT_VERSION(16)`, and both `deziromenu.exe` builds use `IMAGE_SUBSYSTEM_WINDOWS_GUI (Subsystem == 2)`.
 
@@ -38,9 +38,9 @@ Whenever a bug is fixed in any DeziroMenu release or PR:
    ```
 5. **Confirm GitHub Actions CI passes** on the PR / release commit (`gh run list --limit 3`).
 
-## Historical Regression Index (`REG-001` – `REG-064`)
+## Historical Regression Index (`REG-001` – `REG-066`)
 
-All regressions from `v0.0.1` through this development version are indexed in `tests/integration/regression_history_test.go` and implemented there or in the owning package. [ADR-007](adr/007-platform-indexing.md) records the retirement of the custom Windows NTFS helper and its tests. The Windows coverage now exercises the seekfs service.
+All regressions from `v0.0.1` through this development version are indexed in `tests/integration/regression_history_test.go` and implemented there or in the owning package. [ADR-007](adr/007-platform-indexing.md) records the retirement of the custom Windows NTFS helper and its tests. The Windows coverage now exercises the seekfs service. [ADR-009](adr/009-window-transparency.md) explains the change in REG-043 from continuous blur to clear Liquid Glass.
 
 | ID | Originating Bug | Area |
 | --- | --- | --- |
@@ -86,7 +86,7 @@ All regressions from `v0.0.1` through this development version are indexed in `t
 | `REG-040` | Non-themed hand-drawn gray Select boxes instead of `deziro-ui` `uk.Select` | UI / Theme |
 | `REG-041` | Fake floating taskbar pill instead of native Windows Taskbar Residency | UI / Taskbar |
 | `REG-042` | High idle background RAM in `deziromenud` & GUI icon/texture caches | Engine / Desktop / UI |
-| `REG-043` | Windows Liquid Glass losing blur when unfocused (DWM Acrylic fallback) | Windows / Theme |
+| `REG-043` | Native blur leaking from Cove into Liquid Glass after a theme change | Windows + Linux / Theme |
 | `REG-044` | Flat per-folder right-click menu overload instead of `Move to Folder` submenu | UI / Launchpad |
 | `REG-045` | Full drive rescan on every restart instead of serving cached `DZN2` + USN delta | Engine / Persistence |
 | `REG-046` | Summoned Search/Launchpad window failing to rise to foreground Z-order | Desktop / Windows |
@@ -108,3 +108,5 @@ All regressions from `v0.0.1` through this development version are indexed in `t
 | `REG-062` | Misaligned settings actions and unthemed glass controls | UI / Theme |
 | `REG-063` | Collapsed search hid the window close action along with its title bar | UI / Search |
 | `REG-064` | Black status backgrounds on light glass and duplicate indexing progress | UI / Theme |
+| `REG-065` | Extra layers and desktop blur at low Liquid Glass opacity | UI / Theme |
+| `REG-066` | Invisible text in hover previews on Cove and Folio | UI / Theme |

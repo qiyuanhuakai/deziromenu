@@ -2,9 +2,9 @@
 
 package main
 
-func applyLiquidGlassBackdrop(_ uintptr) bool { return false }
+func applyCoveBlur(_ uintptr) bool { return false }
 
-func clearLiquidGlassBackdrop(_ uintptr) bool { return false }
+func clearSystemBlur(_ uintptr) bool { return false }
 
 type backdropClip struct{}
 

@@ -1006,7 +1006,7 @@ func (l *LauncherUI) isAppPinned(appID string) bool {
 // Both the search list and Favorites use this row for selection, spacing,
 // hover and the accessible list-item role.
 func resultRow(key, title string, palette *ui.Theme, mat MaterialSpec, sem SemanticColors, isSelected func() bool) ui.Element {
-	return ui.Column().Key(key).
+	row := ui.Column().Key(key).
 		Role(ui.RoleListItem).
 		Label(title).
 		AccessSelected(isSelected).
@@ -1017,24 +1017,24 @@ func resultRow(key, title string, palette *ui.Theme, mat MaterialSpec, sem Seman
 			style.Radius(mat.RowRadius),
 			style.BorderWidth(1),
 			style.Cursor(style.CursorPointer),
-			style.Dynamic(func() style.Attr {
-				if mat.hasSkinPaint() {
-					return mat.rowPaint(isSelected())
-				}
-				if isSelected() {
-					return style.Of(
-						style.Background(sem.AccentSoft),
-						style.BorderColor(palette.Accent),
-						style.Hover(style.Background(sem.AccentSoft)),
-					)
-				}
-				return style.Of(
-					style.Background(mat.RowBg),
-					style.BorderColor(mat.RowBorder),
-					style.Hover(style.Background(mat.RowHoverBg)),
-				)
-			}),
 		)
+	if mat.hasSkinPaint() {
+		return mat.styleSkinRow(row, isSelected)
+	}
+	return row.Style(style.Dynamic(func() style.Attr {
+		if isSelected() {
+			return style.Of(
+				style.Background(sem.AccentSoft),
+				style.BorderColor(palette.Accent),
+				style.Hover(style.Background(sem.AccentSoft)),
+			)
+		}
+		return style.Of(
+			style.Background(mat.RowBg),
+			style.BorderColor(mat.RowBorder),
+			style.Hover(style.Background(mat.RowHoverBg)),
+		)
+	}))
 }
 
 func (l *LauncherUI) renderResultRowCard(c *ui.Context, uk desktopKit, kit controls.Kit, palette *ui.Theme, mat MaterialSpec, sem SemanticColors, loc i18n.Localizer, item model.SearchItem) {

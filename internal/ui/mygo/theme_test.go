@@ -1,17 +1,18 @@
 package mygoui
 
 import (
-	"crypto/sha256"
-	"fmt"
+	"encoding/json"
 	"image/color"
 	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/qiyuanhuakai/deziro-ui/packages/ui-native/themes"
 	"github.com/qiyuanhuakai/deziromenu/internal/appcore"
 	"github.com/qiyuanhuakai/deziromenu/internal/i18n"
 	"github.com/qiyuanhuakai/deziromenu/internal/model"
@@ -130,13 +131,13 @@ func TestFormatHelpersAndIcons(t *testing.T) {
 	}
 }
 
-func TestClearBackdropEndpoints(t *testing.T) {
+func TestOnlyCoveRequestsSystemBlur(t *testing.T) {
 	for _, material := range model.ValidThemeMaterials() {
 		for _, low := range []bool{false, true} {
-			for _, alpha := range []float64{0, .01, .65, .92, .99, 1} {
-				want := (material == model.MaterialLiquidGlass || material == model.MaterialCove) && (low || alpha == 0 || alpha == 1)
-				if ClearBackdrop(material, alpha, low) != want {
-					t.Errorf("material %s low=%t opacity=%.2f, want clear=%t", material, low, alpha, want)
+			for _, alpha := range []float64{0, .01, .02, .65, .92, .99, 1} {
+				want := material == model.MaterialCove && !low && alpha > 0 && alpha < 1
+				if WantsSystemBlur(material, alpha, low) != want {
+					t.Errorf("material %s low=%t opacity=%.2f, want system blur=%t", material, low, alpha, want)
 				}
 			}
 		}
@@ -178,24 +179,25 @@ func TestWindowFollowsAccessibilityWithoutChangingGlass(t *testing.T) {
 	}
 }
 
-// v0.8.0 is the last MIT distribution of these original files. The current library
-// recognizes the same visual rules independently of licensing metadata.
-func TestBundledRecipesMatchNativeMIT(t *testing.T) {
-	for _, tc := range []struct {
-		mat     model.ThemeMaterial
-		id, sum string
-		raw     []byte
-	}{
-		{model.MaterialFlat, "macos", "aef72e319287c14111bdf9c088d0ec4fec83e0ee08d465b4d1f60f5d10c7730c", flatRecipe},
-		{model.MaterialLiquidGlass, "liquid-glass", "a68143fa70dd0324abcb656ea6aa4c07ec0e6cd2e3d9352b9482fb6917b9055e", glassRecipe},
-	} {
-		if got := fmt.Sprintf("%x", sha256.Sum256(tc.raw)); got != tc.sum {
-			t.Errorf("%s differs from the original MIT recipe: %s", tc.id, got)
+func TestNativeRecipesAndSkins(t *testing.T) {
+	expected := map[model.ThemeMaterial]string{
+		model.MaterialFlat: "macos", model.MaterialLiquidGlass: "liquid-glass",
+		model.MaterialSciFi: "scifi", model.MaterialCove: "cove", model.MaterialFolio: "folio",
+	}
+	for _, mat := range model.ValidThemeMaterials() {
+		id := expected[mat]
+		data, err := themes.Read(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var info struct{ ID, License string }
+		if err := json.Unmarshal(data, &info); err != nil || info.ID != id || !strings.Contains(info.License, "LicenseRef-MITNC-1.0") {
+			t.Fatalf("expected MITNC-1.0 option for %q, got %+v (%v)", id, info, err)
 		}
 		for _, mode := range []ThemeMode{ThemeLight, ThemeDark} {
-			kit, _ := BuildMaterialKit(AppearancePrefs{Material: tc.mat, ThemeMode: mode}, false)
-			if id, actualMode := kit.DesktopPreset(); id != tc.id || actualMode != string(mode) {
-				t.Errorf("%s/%s lost native desktop controls, got %q/%q", tc.id, mode, id, actualMode)
+			kit, spec := BuildMaterialKit(AppearancePrefs{Material: mat, ThemeMode: mode}, false)
+			if got, scheme := kit.DesktopPreset(); got != id || scheme != string(mode) || spec.skin == nil {
+				t.Errorf("%s/%s lost native desktop skin, got %q/%q", id, mode, got, scheme)
 			}
 		}
 	}
@@ -260,9 +262,92 @@ func TestNativeThemeLicenseDistributed(t *testing.T) {
 	if !strings.Contains(notice, nativeLicense) {
 		t.Fatal("distribute the full MITNC-1.0 notice for the native library")
 	}
-	license := read(filepath.Join("themes", "LICENSE"))
-	if !strings.HasPrefix(license, "MIT License") || !strings.Contains(notice, license) {
-		t.Fatal("include the original DeziroUI MIT license in the distributed third-party notices")
+}
+
+// REG-065. Exercise the composed frame, not just the recipe: opaque shader
+// output and a second tint on list rows are both invisible in palette tests.
+func TestLiquidGlassSingleWindowTint(t *testing.T) {
+	for _, mode := range []ThemeMode{ThemeLight, ThemeDark} {
+		for _, low := range []bool{false, true} {
+			pct := ui.NewSignal(2.0)
+			uk, _, m := BuildDeziroKitWithOpacityReader(AppearancePrefs{
+				Material: model.MaterialLiquidGlass, ThemeMode: mode, OpacitySet: true,
+				Opacity: .02, LowPerformance: low,
+			}, false, func() int { return int(pct.Get()) })
+			tt := ui.NewTester(func() {
+				c := ui.Current()
+				c.Root().Style(style.Background(style.Transparent))
+				m.apply(c)
+				root := ui.Column().Style(style.Width(320), style.Height(280))
+				m.paintWindow(root, pct, ui.NewSignal(false))
+				root.Children(func() {
+					uk.form().Section(c, "Settings", nil, nil, func() { ui.Box().Style(style.Height(50)) })
+					row := resultRow("entry", "Result", c.Theme(), m, DeriveSemanticColors(m.Dark, c.Theme()), func() bool { return false })
+					row.Style(style.Height(56))
+				})
+			}, 320, 280)
+			t.Cleanup(tt.Close)
+			for _, v := range []int{2, 0, 1, 50, 65, 99, 100, 2} {
+				pct.Set(float64(v))
+				tt.Frame()
+				row, ok := tt.AccessByRole(ui.RoleListItem, "Result")
+				if !ok || row.Bounds.H < 32 {
+					t.Fatalf("missing result row: %v", row.Bounds)
+				}
+				want := uint8((255*v + 50) / 100)
+				im := tt.Image()
+				for _, y := range []int{85, int(row.Bounds.Center().Y), 260} {
+					if got := im.RGBAAt(160, y).A; got != want {
+						t.Errorf("%s low=%t %d%% at y=%d: alpha %d, want %d", mode, low, v, y, got, want)
+					}
+				}
+			}
+		}
+	}
+}
+
+// REG-066. A transparent palette background used to erase the foreground
+// of hover previews even though the underlying label was still readable.
+func TestHoverPreviewText(t *testing.T) {
+	for _, mat := range model.ValidThemeMaterials() {
+		for _, mode := range []ThemeMode{ThemeLight, ThemeDark} {
+			t.Run(string(mat)+"/"+string(mode), func(t *testing.T) {
+				_, m := BuildMaterialKit(AppearancePrefs{Material: mat, ThemeMode: mode, FontSize: 16, OpacitySet: true}, false)
+				const title = "DeziroMenu 88888"
+				tt := ui.NewTester(func() {
+					c := ui.Current()
+					c.Root().Style(style.Background(style.Transparent))
+					m.apply(c)
+					ui.Box().Style(style.Height(80))
+					ui.Box().Style(style.Width(320), style.Height(50)).Tooltip(title)
+				}, 320, 180)
+				defer tt.Close()
+				tt.Frame()
+				tt.MoveTo(ui.Point{X: 30, Y: 100})
+				tt.Frame()
+				tt.Advance(time.Second)
+				tt.Frame()
+				r, ok := tt.Find(title)
+				if !ok || r.W < 60 || r.H < 8 {
+					t.Fatalf("tooltip did not open: %+v", r)
+				}
+				// Compare actual glyphs to the background in the tip's padding.
+				im := tt.Image()
+				base := im.RGBAAt(int(r.X)-3, int(r.Center().Y))
+				visible := 0
+				for y := int(r.Y); y < int(r.Y+r.H); y++ {
+					for x := int(r.X); x < int(r.X+r.W); x++ {
+						p := im.RGBAAt(x, y)
+						if delta := int(p.G) - int(base.G); delta > 100 || delta < -100 {
+							visible++
+						}
+					}
+				}
+				if base.A < 240 || visible < 30 {
+					t.Fatalf("unreadable tooltip, background %v, %d contrasting glyph pixels", base, visible)
+				}
+			})
+		}
 	}
 }
 
@@ -281,6 +366,8 @@ func TestRenderedWindowOpacity(t *testing.T) {
 		opacity  float64
 	}{
 		{"06-settings-v016-authentic-themed-selects", model.MaterialLiquidGlass, ThemeLight, model.DefaultGlassOpacity},
+		{"06-settings-glass-02", model.MaterialLiquidGlass, ThemeLight, .02},
+		{"06-settings-glass-dark-02", model.MaterialLiquidGlass, ThemeDark, .02},
 		{"06-settings-glass-half", model.MaterialLiquidGlass, ThemeLight, .5},
 		{"06-settings-glass-clear", model.MaterialLiquidGlass, ThemeLight, 0},
 		{"06-settings-glass-dark", model.MaterialLiquidGlass, ThemeDark, 0},
@@ -288,6 +375,8 @@ func TestRenderedWindowOpacity(t *testing.T) {
 		{"06-settings-glass-dark-solid", model.MaterialLiquidGlass, ThemeDark, 1},
 		{"09-settings-flatwhite", model.MaterialFlat, ThemeLight, 1},
 		{"09-settings-flatwhite-dark", model.MaterialFlat, ThemeDark, 1},
+		{"09-settings-scifi", model.MaterialSciFi, ThemeLight, 1},
+		{"09-settings-scifi-dark", model.MaterialSciFi, ThemeDark, 1},
 		{"09-settings-cove-clear", model.MaterialCove, ThemeLight, 0},
 		{"09-settings-cove-solid", model.MaterialCove, ThemeLight, 1},
 		{"09-settings-folio", model.MaterialFolio, ThemeLight, 1},
@@ -304,12 +393,34 @@ func TestRenderedWindowOpacity(t *testing.T) {
 				t.Fatal(err)
 			}
 			kit, _ := BuildMaterialKit(AppearancePrefs{Material: tc.material, ThemeMode: tc.mode}, false)
-			rgb := kit.DesktopWindow(tc.material != model.MaterialCove).Fill
+			rgb := kit.DesktopWindow(tc.material == model.MaterialLiquidGlass).Fill
 			alpha := uint8(tc.opacity*255 + .5)
-			// Converting premultiplied half-opacity pixels back to straight
-			// alpha may lose one level in an RGB channel.
-			closeByte := func(a, b uint8) bool { return max(a, b)-min(a, b) <= 1 }
+			// At 2%, a single premultiplied channel step spans 51 straight
+			// levels. Compare the actual contribution to the desktop instead.
+			closeByte := func(a, b uint8) bool {
+				if alpha > 0 && alpha < 128 {
+					return (int(max(a, b))-int(min(a, b)))*int(alpha) <= 255
+				}
+				return max(a, b)-min(a, b) <= 1
+			}
 			w, h := im.Bounds().Dx(), im.Bounds().Dy()
+			if tc.material == model.MaterialLiquidGlass {
+				// Sample the body of the real settings pane as well as the
+				// outer edge. Ignore row separators, labels and controls.
+				plain, total := 0, 0
+				for y := h / 4; y < h*3/4; y++ {
+					for x := w / 2; x < w*3/5; x++ {
+						_, _, _, a := im.At(x, y).RGBA()
+						if uint8(a>>8) == alpha {
+							plain++
+						}
+						total++
+					}
+				}
+				if total == 0 || plain*2 < total {
+					t.Errorf("settings pane: only %d/%d pixels at window alpha %d", plain, total, alpha)
+				}
+			}
 			if tc.material == model.MaterialFolio {
 				// The window was created at a 14 DIP radius. That clip must
 				// not survive the live switch to Folio's 6 DIP corners.
@@ -320,15 +431,15 @@ func TestRenderedWindowOpacity(t *testing.T) {
 					t.Error("paper clipped by previous theme")
 				}
 			}
-			bottom := h - 10
-			if tc.material == model.MaterialCove {
-				// Keep the sample inside the 16 DIP arc on scaled displays.
-				bottom = h - max(18, w*18/920)
-			}
-			for _, y := range []int{h / 8, h / 2, bottom} {
-				got := color.NRGBAModel.Convert(im.At(w-5, y)).(color.NRGBA)
+			// Stay outside the antialiased border arc at every display
+			// scale. Also check the bottom edge away from the corner.
+			x := w - max(5, w*5/920)
+			bottom := h - max(10, w*(int(WindowRadius(tc.material))+2)/920)
+			for _, point := range [][2]int{{x, h / 8}, {x, h / 2}, {x, bottom}, {w / 2, h - max(5, w*5/920)}} {
+				x, y := point[0], point[1]
+				got := color.NRGBAModel.Convert(im.At(x, y)).(color.NRGBA)
 				if got.A != alpha || alpha != 0 && (!closeByte(got.R, rgb[0]) || !closeByte(got.G, rgb[1]) || !closeByte(got.B, rgb[2])) {
-					t.Errorf("window at %d,%d: got %v, expected recipe RGB %v alpha %d", w-5, y, got, rgb[:3], alpha)
+					t.Errorf("window at %d,%d: got %v, expected recipe RGB %v alpha %d", x, y, got, rgb[:3], alpha)
 				}
 			}
 		})

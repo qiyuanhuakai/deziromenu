@@ -7,8 +7,8 @@
 ```sh
 set -eu
 # 按需更换来源版与目标版。
-prev=0.3.0-rc.2
-cur=0.3.0-rc.3
+prev=0.3.0-rc.3
+cur=0.3.0-rc.4
 repo=qiyuanhuakai/deziromenu
 for v in "$prev" "$cur"; do
   (cd "bundles/$v"
@@ -33,12 +33,12 @@ docker run --rm --network=none --user root \
 
 ## 预览版收藏、插件和权限
 
-可额外检查从稳定版或预览版升级到同一存储格式的后续版本。用上面的流程分别对两个版本验签、核对清单并构建镜像，再在新的离线容器内执行。下面以 v0.3.0-rc.2 升级到 v0.3.0-rc.3 为例。
+可额外检查从稳定版或预览版升级到同一存储格式的后续版本。用上面的流程分别对两个版本验签、核对清单并构建镜像，再在新的离线容器内执行。下面以 v0.3.0-rc.3 升级到 v0.3.0-rc.4 为例。
 
 ```sh
 set -eu
-prev=0.3.0-rc.2
-cur=0.3.0-rc.3
+prev=0.3.0-rc.3
+cur=0.3.0-rc.4
 repo=qiyuanhuakai/deziromenu
 curl -fsSL --retry 3 "https://github.com/$repo/archive/refs/tags/v$prev.tar.gz" -o "bundles/$prev.tar.gz"
 docker run --rm --network=none --user root \
@@ -89,7 +89,7 @@ go run ./scripts/build_seekfs.go -check-service -out .scratch/standby-test/seekf
 
 - 第一组在一个进程迟迟没有确认待机时，检查已确认进程只收到一次请求。另测搜索中断等待、控制器换进程、关闭清理、临时查询结束和便携目录隔离。实际普通扫描进程还会检查清理次数和唤回后继续搜索。
 - 第二组使用模拟卷、真实索引写入和映射读取。可在独立终端设置 `$env:DEZIROMENU_TEST_ROWS='5000000'` 和 `$env:DEZIROMENU_TEST_IDLE_SECONDS='162'` 后运行，分别记录建库、待机和醒来后首查。大样本需要额外磁盘空间。总工作集包含映射及共享页，私有提交量和私有驻留是两个指标。
-- 复测旧版安装包时，RC.4 及更早版本的便携目录可能沿用同一用户的安装版特权会话。请在独立测试环境使用旧版本。仅更换 `--ipc` 无法隔离旧版特权会话。
+- 复测旧版安装包时，v0.2.0-rc.4 及更早版本的便携目录可能沿用同一用户的安装版特权会话。请在独立测试环境使用旧版本。仅更换 `--ipc` 无法隔离旧版特权会话。
 
 ## 安装目录中的 MCP 与索引联动
 

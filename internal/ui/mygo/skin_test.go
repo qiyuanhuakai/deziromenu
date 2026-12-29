@@ -87,7 +87,7 @@ func TestNativeSkinComposition(t *testing.T) {
 }
 
 func TestNativeSkinSelectedRowsAndTabs(t *testing.T) {
-	for _, mat := range []model.ThemeMaterial{model.MaterialCove, model.MaterialFolio} {
+	for _, mat := range []model.ThemeMaterial{model.MaterialCove, model.MaterialFolio, model.MaterialSciFi} {
 		for _, dark := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/dark=%t", mat, dark), func(t *testing.T) {
 				kit, m := BuildMaterialKit(AppearancePrefs{Material: mat}, dark)
@@ -99,6 +99,7 @@ func TestNativeSkinSelectedRowsAndTabs(t *testing.T) {
 				checked := ui.NewSignal(false)
 				tt := ui.NewTester(func() {
 					c := ui.Current()
+					c.Root().Style(style.Background(style.Transparent))
 					m.apply(c)
 					ui.Column().Style(style.Width(220), style.Height(112)).Children(func() {
 						ui.Row().Style(style.Width(220), style.Height(30), paint)
@@ -118,13 +119,21 @@ func TestNativeSkinSelectedRowsAndTabs(t *testing.T) {
 					if colorAt(24, 58) == colorAt(180, 92) || frame.RGBAAt(100, 76).A == 0 {
 						t.Fatal("Cove card lost its gradient")
 					}
+				} else if mat == model.MaterialSciFi {
+					if WindowRadius(mat) != 7 || frame.RGBAAt(218, 43).A != 0 || frame.RGBAAt(1, 100).A != 0 || frame.RGBAAt(110, 72).A != 255 {
+						t.Fatal("Sci-Fi row lost its two cut corners or opaque face")
+					}
 				} else if WindowRadius(mat) != 6 || m.RowRadius != 0 || fg != recipeColor(accent) || colorAt(90, 29) != recipeColor(accent) || frame.RGBAAt(90, 12).A != 0 {
 					t.Fatal("Folio tab needs an underline and a clear face")
 				}
 				tt.MoveTo(ui.Point{X: 125, Y: 60})
 				tt.Frame()
 				frame = tt.Image()
-				hover, _ := kit.PaletteColor("hover")
+				hoverRole := "hover"
+				if mat == model.MaterialSciFi {
+					hoverRole = "hoverFill"
+				}
+				hover, _ := kit.PaletteColor(hoverRole)
 				if want := recipeColor(hover); colorAt(125, 60) != want {
 					t.Errorf("row hover: %v, want %v", colorAt(125, 60), want)
 				}
@@ -165,7 +174,7 @@ func TestNativeSkinSelectionInSettings(t *testing.T) {
 		mat   model.ThemeMaterial
 		label string
 	}{
-		{model.MaterialCove, "澄湾"}, {model.MaterialFolio, "折页"}, {model.MaterialLiquidGlass, "液态玻璃"}, {model.MaterialFlat, "平白"},
+		{model.MaterialSciFi, "科幻"}, {model.MaterialCove, "澄湾"}, {model.MaterialFolio, "折页"}, {model.MaterialLiquidGlass, "液态玻璃"}, {model.MaterialFlat, "平白"},
 	} {
 		field, ok := tt.AccessByRole(ui.RoleComboBox, "材质主题")
 		if !ok || field.Bounds.W <= 0 {
@@ -193,11 +202,11 @@ func TestNativeSkinSelectionInSettings(t *testing.T) {
 func TestCoveBackdropTracksSliderBeforeSave(t *testing.T) {
 	core := newTestCore(t)
 	changes := 0
-	clear := false
-	l := NewLauncherUI(core, HostHooks{OnMaterialChanged: func(m model.ThemeMaterial, off bool) {
+	blur := true
+	l := NewLauncherUI(core, HostHooks{OnMaterialChanged: func(m model.ThemeMaterial, enabled bool) {
 		if m == model.MaterialCove {
 			changes++
-			clear = off
+			blur = enabled
 		}
 	}})
 	t.Cleanup(l.Close)
@@ -213,13 +222,13 @@ func TestCoveBackdropTracksSliderBeforeSave(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	waitForCond(t, tt, "clear Cove", func() bool { return clear && l.vm.Peek().ActiveView == appcore.ViewSettings })
+	waitForCond(t, tt, "clear Cove", func() bool { return !blur && l.vm.Peek().ActiveView == appcore.ViewSettings })
 	key := l.shellKey.Peek()
 	before := changes
 	for _, pct := range []float64{5, 65, 85, 100, 50, 0} {
 		l.setOpacityPctSig.Set(pct)
 		tt.Frame()
-		if clear != (pct == 0 || pct == 100) || l.shellKey.Peek() != key {
+		if blur != (pct > 0 && pct < 100) || l.shellKey.Peek() != key {
 			t.Fatalf("wrong live backdrop or remounted slider at %g%%", pct)
 		}
 	}

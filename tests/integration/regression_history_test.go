@@ -31,7 +31,7 @@ import (
 	"github.com/qiyuanhuakai/deziromenu/internal/updater"
 )
 
-// Permanent CI Historical Regression Suite (REG-001 .. REG-064).
+// Permanent CI Historical Regression Suite (REG-001 .. REG-066).
 // Every real bug fixed from v0.0.1 through v0.1.6 (and all future releases) MUST have a
 // numbered regression test here executed automatically by CI on Windows and Ubuntu Linux.
 
@@ -1454,27 +1454,9 @@ func TestREG_042_BackgroundMemoryDisciplineIdleTrimAndCompactCaches(t *testing.T
 	}
 }
 
-// REG-043: Liquid Glass used Windows 11 DWM DWMSBT_TRANSIENTWINDOW which strips blur on unfocus instead of continuous WCA blur.
-func TestREG_043_LiquidGlassWCAContinuousBlurOnUnfocus(t *testing.T) {
-	vibSrc := readRepoSource(t, "cmd", "deziromenu", "vibrancy_windows.go")
-	for _, tok := range []string{
-		"SetWindowCompositionAttribute",
-		"DwmExtendFrameIntoClientArea",
-		"DwmSetWindowAttribute",
-		"accentEnableAcrylicBlurBehind = 4",
-		"dwmsbtNone                    = 1",
-		"func applyLiquidGlassBackdrop(",
-		"func clearLiquidGlassBackdrop(",
-	} {
-		if !strings.Contains(vibSrc, tok) {
-			t.Errorf("REG-043 REGRESSION: cmd/deziromenu/vibrancy_windows.go missing %q", tok)
-		}
-	}
-	mainSrc := readRepoSource(t, "cmd", "deziromenu", "main.go")
-	if !strings.Contains(mainSrc, "applyLiquidGlassBackdrop(") || !strings.Contains(mainSrc, "clearLiquidGlassBackdrop(") {
-		t.Errorf("REG-043 REGRESSION: cmd/deziromenu/main.go must wire applyLiquidGlassBackdrop & clearLiquidGlassBackdrop")
-	}
-}
+// REG-043: cmd/deziromenu TestVibrancyOnlyForCove,
+// TestCoveToLiquidGlassDisablesNativeBlur (Windows) and TestX11GlassWindowHint
+// (Linux) exercise real effects, including clearing them on a theme switch.
 
 // REG-044: Launchpad tile right-click menu flattened all folders onto the top-level menu instead of a compact submenu.
 func TestREG_044_LaunchpadFolderSubmenuCompact(t *testing.T) {
@@ -1573,7 +1555,7 @@ func TestREG_046_WindowsForegroundZOrderBringWindowToFront(t *testing.T) {
 }
 
 // New regression tests run in the packages owning the affected code.
-// REG-047: cmd/deziromenu TestLiquidGlassComposition, internal/ui/mygo TestLiquidGlassSlider.
+// REG-047: cmd/deziromenu TestCoveComposition, internal/ui/mygo TestLiquidGlassSlider.
 // REG-048: internal/engine/seekfs TestRealSeekFSWalkService, scripts/seekfs_service_test.go.in TestDeziroMenuService and TestDeziroMenuVolumeReload.
 // REG-049: internal/engine/seekfs TestStartupElevationPolicy, cmd/deziromenu TestPrivilegedServiceSurvivesQuitByDefault, internal/appcore TestStopPrivilegedServiceOptIn.
 // REG-050: internal/appcore TestHiddenStartupIdleAndDeferredDiscovery, internal/desktop/taskbar TestFindSlotAvoidsControls.
@@ -1592,3 +1574,5 @@ func TestREG_046_WindowsForegroundZOrderBringWindowToFront(t *testing.T) {
 // REG-062: internal/ui/mygo TestHistoryActionColumnTracksLocalizedLabels and TestLiquidGlassControlsRetainTintAndGeometry.
 // REG-063: internal/ui/mygo TestCompactWindowClose covers pinned compact and floating search, hide and reopen.
 // REG-064: internal/ui/mygo TestGlassIndexStatusBadge checks the light surface and single progress label.
+// REG-065: internal/ui/mygo TestLiquidGlassSingleWindowTint, TestSettingsPanelsPreserveNativeOpacity and TestLiquidGlassNeverRequestsSystemBlur.
+// REG-066: internal/ui/mygo TestHoverPreviewText checks rendered tooltip glyphs on all five themes.

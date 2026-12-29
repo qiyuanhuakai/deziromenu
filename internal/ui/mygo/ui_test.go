@@ -257,7 +257,7 @@ func TestLauncherUIViewsSeparatedSurfacesI18nAndIMEGuard(t *testing.T) {
 	// Verify Card-List Search ScopeAll explicitly displays "应用与文件名" (Spec §3.1)
 	waitForText(t, tt, "应用与文件名")
 	// Verify accessibility tree is populated
-	if acc := tt.Access(); acc == nil || len(acc.Nodes) == 0 {
+	if len(tt.AccessAll()) == 0 {
 		t.Fatalf("expected non-empty accessibility tree")
 	}
 
@@ -266,10 +266,10 @@ func TestLauncherUIViewsSeparatedSurfacesI18nAndIMEGuard(t *testing.T) {
 		t.Fatal("GTK needs a radio group for the custom surface switcher")
 	}
 	var groupFound, searchFound, filesFound bool
-	for _, n := range tt.Access().Nodes {
+	for _, n := range tt.AccessAll() {
 		groupFound = groupFound || n.Role == group
-		searchFound = searchFound || n.Role == item && n.Label == "搜索"
-		filesFound = filesFound || n.Role == ui.RoleToggleButton && n.Label == "文件"
+		searchFound = searchFound || n.Role == item && n.Name == "搜索"
+		filesFound = filesFound || n.Role == ui.RoleToggleButton && n.Name == "文件"
 	}
 	if !groupFound || !searchFound || !filesFound || !tt.Checked("搜索") || tt.Checked("文件") {
 		t.Fatalf("wrong surface or scope accessibility group=%t search=%t files=%t", groupFound, searchFound, filesFound)
@@ -317,7 +317,7 @@ func TestLauncherUIViewsSeparatedSurfacesI18nAndIMEGuard(t *testing.T) {
 	})
 
 	// 5. Switch materials & verify OnMaterialChanged fires across all materials
-	for _, mat := range []model.ThemeMaterial{model.MaterialLiquidGlass, model.MaterialCove, model.MaterialFolio, model.MaterialFlat} {
+	for _, mat := range []model.ThemeMaterial{model.MaterialLiquidGlass, model.MaterialSciFi, model.MaterialCove, model.MaterialFolio, model.MaterialFlat} {
 		if err := core.DispatchSync(appcore.Action{Type: appcore.ActionSetMaterial, Material: mat}); err != nil {
 			t.Fatalf("SetMaterial %s: %v", mat, err)
 		}
@@ -612,9 +612,8 @@ func TestZeroPercentOpacityAlphaAndNoMinimizeButton(t *testing.T) {
 	waitForText(t, tt, "窗口不透明度")
 
 	// Verify Minimize button is REMOVED from top bar
-	acc := tt.Access()
-	for _, n := range acc.Nodes {
-		if n.Label == "最小化" || n.Label == "Minimize" {
+	for _, n := range tt.AccessAll() {
+		if n.Name == "最小化" || n.Name == "Minimize" {
 			t.Fatalf("top bar must NOT contain Minimize button, found accessible node %+v", n)
 		}
 	}
@@ -623,8 +622,8 @@ func TestZeroPercentOpacityAlphaAndNoMinimizeButton(t *testing.T) {
 	beforeKey := lui.shellKey.Peek()
 	slider := func() (uint64, float64) {
 		t.Helper()
-		for _, n := range tt.Access().Nodes {
-			if n.Label == "窗口不透明度" && n.Role == ui.RoleSlider {
+		for _, n := range tt.AccessAll() {
+			if n.Name == "窗口不透明度" && n.Role == ui.RoleSlider {
 				return n.ID, n.Now
 			}
 		}
@@ -661,8 +660,8 @@ func TestZeroPercentOpacityAlphaAndNoMinimizeButton(t *testing.T) {
 	// discarding a 0% preference for the next switch back to Liquid Glass.
 	lui.setMatSig.Set(string(model.MaterialFlat))
 	waitForCond(t, tt, "switch to FlatWhite", func() bool { return lui.lastAppliedMaterial == model.MaterialFlat })
-	for _, n := range tt.Access().Nodes {
-		if n.Role == ui.RoleSlider && n.Label == "窗口不透明度" {
+	for _, n := range tt.AccessAll() {
+		if n.Role == ui.RoleSlider && n.Name == "窗口不透明度" {
 			t.Fatal("opacity shown for an opaque theme")
 		}
 	}
@@ -710,14 +709,13 @@ func TestLaunchpadFoldersAndSingleRowToolbar(t *testing.T) {
 	waitForText(t, tt, "Visual Stud…")
 
 	// Verify Tablet Folder Overlay has top-right Dissolve/Ungroup icon button and single Close button (NO duplicate bottom Close!)
-	acc := tt.Access()
 	closeCount := 0
 	foundUngroup := false
-	for _, n := range acc.Nodes {
-		if n.Label == "解散文件夹" {
+	for _, n := range tt.AccessAll() {
+		if n.Name == "解散文件夹" {
 			foundUngroup = true
 		}
-		if n.Label == "关闭" {
+		if n.Name == "关闭" {
 			closeCount++
 		}
 	}
@@ -893,16 +891,8 @@ func TestLaunchpadFocusesSearchInputOnOpen(t *testing.T) {
 	// Switch to Launchpad -> Launchpad's search TextInput MUST receive real keyboard focus (#169)!
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionOpenLaunchpad})
 	waitForCond(t, tt, "Launchpad search input focused in accessibility tree", func() bool {
-		acc := tt.Access()
-		if acc == nil || acc.Focus <= 0 {
-			return false
-		}
-		for _, n := range acc.Nodes {
-			if n.ID == acc.Focus && n.Label == "筛选应用…" {
-				return true
-			}
-		}
-		return false
+		input, ok := tt.AccessNamed("筛选应用…")
+		return ok && input.Focused
 	})
 }
 
@@ -930,13 +920,13 @@ func TestAliasLabelTruncationAndLiquidGlassDistinctFromFlatWhite(t *testing.T) {
 		OpacitySet: true,
 	}, false)
 	if !glassSpec.UseGlass {
-		t.Fatalf("Liquid Glass must enable the compositor")
+		t.Fatalf("Liquid Glass must retain the transparent surface")
 	}
 	if flatSpec.CanvasBgForOpacity(.8).A != 255 || flatSpec.UseGlass {
 		t.Fatalf("FlatWhite must be opaque without glass effects")
 	}
-	if glassSpec.kit.DesktopWindow(true).BackdropBlur <= 0 || flatSpec.kit.DesktopWindow(true).BackdropBlur != 0 {
-		t.Fatal("unexpected blur in the selected desktop recipes")
+	if WantsSystemBlur(glassSpec.Material, .8, false) || WantsSystemBlur(flatSpec.Material, .8, false) {
+		t.Fatal("unexpected system blur")
 	}
 	if glassSpec.CanvasBgForOpacity(.8).A >= flatSpec.CanvasBgForOpacity(.8).A {
 		t.Fatalf("expected lower glass alpha at 80%%, got glass=%d flat=%d", glassSpec.CanvasBgForOpacity(.8).A, flatSpec.CanvasBgForOpacity(.8).A)
@@ -1299,6 +1289,15 @@ func TestLiquidGlassSlider(t *testing.T) {
 	}
 }
 
+func focusedAccessID(tt *ui.Tester) uint64 {
+	for _, node := range tt.AccessAll() {
+		if node.Focused {
+			return node.ID
+		}
+	}
+	return 0
+}
+
 func TestTabSwitchesLauncherAndCanRestoreFocusTraversal(t *testing.T) {
 	core := newTestCore(t)
 	l := NewLauncherUI(core, HostHooks{})
@@ -1324,12 +1323,12 @@ func TestTabSwitchesLauncherAndCanRestoreFocusTraversal(t *testing.T) {
 	waitForCond(t, tt, "commands", func() bool { return l.vm.Peek().CommandPage })
 	tt.Frame()
 	for range 2 {
-		before := tt.Access().Focus
+		before := focusedAccessID(tt)
 		tt.KeyPress(0, ui.KeyTab)
 		tt.KeyRelease(0, ui.KeyTab)
 		tt.Frame()
 		vm := core.Snapshot()
-		if !vm.CommandPage || vm.Surface != model.SurfaceSearch || tt.Access().Focus == before {
+		if !vm.CommandPage || vm.Surface != model.SurfaceSearch || focusedAccessID(tt) == before {
 			t.Fatal("Tab should move focus inside Commands")
 		}
 	}
@@ -1340,10 +1339,10 @@ func TestTabSwitchesLauncherAndCanRestoreFocusTraversal(t *testing.T) {
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionUpdateAppearance, Appearance: &app})
 	waitForCond(t, tt, "disable tab switch", func() bool { return l.vm.Peek().Config.Appearance.TabFocusNavigation })
 	tt.Frame()
-	before := tt.Access().Focus
+	before := focusedAccessID(tt)
 	tt.KeyPress(0, ui.KeyTab)
 	tt.Frame()
-	if tt.Access().Focus == before || core.Snapshot().Surface != model.SurfaceSearch {
+	if focusedAccessID(tt) == before || core.Snapshot().Surface != model.SurfaceSearch {
 		t.Fatal("Tab did not resume focus navigation")
 	}
 }
@@ -1366,17 +1365,22 @@ func TestConfiguredFontDensityAndRendering(t *testing.T) {
 	}
 }
 
-func TestNativeBackdropFollowsZeroAndPerformance(t *testing.T) {
+func TestLiquidGlassNeverRequestsSystemBlur(t *testing.T) {
 	core := newTestCore(t)
 	calls := 0
-	l := NewLauncherUI(core, HostHooks{OnMaterialChanged: func(model.ThemeMaterial, bool) { calls++ }})
+	l := NewLauncherUI(core, HostHooks{OnMaterialChanged: func(m model.ThemeMaterial, blur bool) {
+		if m == model.MaterialLiquidGlass && blur {
+			t.Error("liquid glass requested native blur")
+		}
+		calls++
+	}})
 	t.Cleanup(l.Close)
 	tt := ui.NewTester(l.Render, 920, 640)
 	t.Cleanup(tt.Close)
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionSetMaterial, Material: model.MaterialLiquidGlass})
 	waitForCond(t, tt, "material", func() bool { return l.lastAppliedMaterial == model.MaterialLiquidGlass })
 	start := calls
-	for _, opacity := range []float64{0, 0.5, 0.7, 1, 0.7} {
+	for _, opacity := range []float64{0, 0.02, 0.5, 0.7, 1, 0.7} {
 		if err := core.DispatchSync(appcore.Action{Type: appcore.ActionSetOpacity, Opacity: opacity}); err != nil {
 			t.Fatal(err)
 		}
@@ -1386,17 +1390,17 @@ func TestNativeBackdropFollowsZeroAndPerformance(t *testing.T) {
 		if got := l.setOpacityPctSig.Peek(); got != opacity*100 || l.sliderGuarded("opacity") {
 			t.Fatalf("applying %v started a user edit or left slider at %v", opacity, got)
 		}
-		if l.lastClearBackdrop != (opacity == 0 || opacity == 1) {
+		if l.lastSystemBlur {
 			t.Fatalf("native backdrop for opacity %v", opacity)
 		}
 	}
-	if calls-start != 4 {
-		t.Fatalf("expected only four boundary crossings, got %d", calls-start)
+	if calls != start {
+		t.Fatalf("glass slider changed native effects %d times", calls-start)
 	}
 	a := core.Snapshot().Config.Appearance
 	a.LowPerformance = true
 	_ = core.DispatchSync(appcore.Action{Type: appcore.ActionUpdateAppearance, Appearance: &a})
-	waitForCond(t, tt, "low performance", func() bool { return l.lastClearBackdrop })
+	waitForCond(t, tt, "low performance", func() bool { return l.vm.Peek().Config.ReduceEffects() && !l.lastSystemBlur })
 }
 
 func TestNextPagePrefetchDecodesOnceAcrossSizes(t *testing.T) {

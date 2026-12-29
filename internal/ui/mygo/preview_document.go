@@ -285,7 +285,7 @@ func highlightLine(cc *markdown.CodeColors, line string, tokens []syntax.Token) 
 // Rendering never dereferences document URLs. Inline and display math
 // share the worker's bounded masks, tinted lazily for this theme.
 func previewMarkdownOptions(data *worker.Preview, p *ui.Theme) *markdown.Options {
-	opts := &markdown.Options{Extensions: parser.Default | parser.ExtDollarMath, OnLink: func(string) {}, WrapCode: true}
+	opts := &markdown.Options{Extensions: parser.Default | parser.ExtDollarMath, OnLink: func(string) bool { return true }, WrapCode: true}
 	if len(data.Formulas) == 0 {
 		return opts
 	}

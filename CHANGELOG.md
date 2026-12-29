@@ -2,6 +2,14 @@
 
 All notable changes to DeziroMenu are documented in this file.
 
+## [0.3.0-rc.4] - 2026-12-29
+
+[Fourth v0.3.0 release candidate](docs/releases/v0.3.0-rc.4.md). The stable channel remains on v0.2.0.
+
+- Upgrade Deziro UI Native to v0.10.5 and MyGo to v1.0.0-beta.17. All five Native themes use the MITNC-1.0 option. Sci-Fi joins FlatWhite, Liquid Glass, Cove and Folio. Saved themes and opacity levels carry over.
+- Liquid Glass leaves the desktop sharp at every opacity. Settings sections and unselected result rows share the window tint. Only Cove requests system blur.
+- Restore legible text in hover previews on light and dark backgrounds, including Cove and Folio.
+
 ## [0.3.0-rc.3] - 2026-12-28
 
 [Third v0.3.0 release candidate](docs/releases/v0.3.0-rc.3.md) · [Idle memory and resume measurements](docs/benchmarks/v0.3-idle.md). The stable channel remains on v0.2.0.

@@ -53,29 +53,21 @@ func TestParseFlags(t *testing.T) {
 	}
 }
 
-func TestMaterialToVibrancyAndLocalizedTrayMenu(t *testing.T) {
-	if got := materialToVibrancy(model.MaterialFlat); got != mygo.VibrancyNone {
-		t.Fatalf("flat vibrancy = %q, want VibrancyNone", got)
-	}
-	if got := materialToVibrancy(model.MaterialLiquidGlass); runtime.GOOS == "windows" {
-		if got != mygo.VibrancyNone {
-			t.Fatalf("windows liquid_glass vibrancy = %q, want VibrancyNone (uses WCA SetWindowCompositionAttribute to keep blur active on unfocus)", got)
-		}
-	} else if got != mygo.VibrancyGlassClear {
-		t.Fatalf("non-windows liquid_glass vibrancy = %q, want VibrancyGlassClear", got)
-	}
-	for _, old := range []model.ThemeMaterial{"system", "mica", "invalid"} {
-		if got := materialToVibrancy(old); got != mygo.VibrancyNone {
-			t.Fatalf("old or unsupported material %q uses %q", old, got)
+func TestVibrancyOnlyForCove(t *testing.T) {
+	for _, mat := range append(model.ValidThemeMaterials(), "acrylic", "liquid-glass", "system", "mica", "invalid") {
+		for _, blur := range []bool{false, true} {
+			want := mygo.VibrancyNone
+			if mat == model.MaterialCove && blur && runtime.GOOS != "windows" {
+				want = mygo.VibrancyGlassClear
+			}
+			if got := materialToVibrancy(mat, blur); got != want {
+				t.Errorf("%q blur=%t: got %q, want %q", mat, blur, got, want)
+			}
 		}
 	}
-	if materialToVibrancy(model.MaterialCove) != materialToVibrancy(model.MaterialLiquidGlass) || materialToVibrancy(model.MaterialFolio) != mygo.VibrancyNone {
-		t.Fatal("Cove needs the system compositor and Folio uses paper")
-	}
-	if materialToVibrancy("acrylic") != materialToVibrancy(model.MaterialLiquidGlass) {
-		t.Fatal("legacy acrylic must use the Liquid Glass compositor")
-	}
+}
 
+func TestLocalizedTrayMenu(t *testing.T) {
 	// Verify tray menu dynamically localizes across zh-CN, en, eo (never stuck on eo!)
 	sZh, lpZh, setZh, _, quitZh := trayMenuLabels(model.LangZhCN)
 	if sZh != "打开搜索" || lpZh != "打开启动台" || setZh != "设置" || quitZh == "" {

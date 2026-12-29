@@ -22,6 +22,7 @@ type compiledMaterial struct {
 }
 
 type skinPaint struct {
+	cutRows                    *[2]cutRow
 	rows                       [2]style.Attr
 	simpleRows                 [2]style.Attr
 	window                     theme.WidgetStyle
@@ -51,8 +52,6 @@ func readSkinPaint(skin desktop.Skin, mode string) (*skinPaint, error) {
 	// Retain the paint used by the launcher, not the entire card/form
 	// catalogs. The virtual list can share these immutable attributes.
 	cards := a.Cards()
-	p.rows = skinRows(&cards, false)
-	p.simpleRows = skinRows(&cards, true)
 	p.rowBg, p.rowBorder, p.rowRadius = recipeColor(cards.Frame.Fill), recipeColor(cards.Frame.Border), cards.Frame.Radius
 	if g := cards.Frame.Gradient; g != nil {
 		p.rowBg = recipeColor(g.From)
@@ -61,6 +60,19 @@ func readSkinPaint(skin desktop.Skin, mode string) (*skinPaint, error) {
 	if cards.Hover != nil {
 		p.rowHover = recipeColor(cards.Hover.Fill)
 	}
+	// A list of idle rows should show the same tint as the canvas. Keep
+	// the recipe's edges, interactive states and small button faces.
+	if cards.Frame.LiquidGlass {
+		cards.Frame.Fill, cards.Frame.Shadows = [4]uint8{}, nil
+	}
+	if cards.Frame.Chamfer != nil {
+		p.cutRows = &[2]cutRow{
+			{normal: cards.Frame, hover: cards.Hover, pressed: cards.Pressed},
+			{normal: cards.Selected},
+		}
+	}
+	p.rows = skinRows(&cards, false)
+	p.simpleRows = skinRows(&cards, true)
 	form := a.Form()
 	p.tab = style.Of(skinFrame(&form.Segment, true), style.Hover(skinFrame(&form.SegmentHover, true)))
 	p.selectedTab = skinFrame(&form.SelectedSegment, true)
@@ -69,40 +81,36 @@ func readSkinPaint(skin desktop.Skin, mode string) (*skinPaint, error) {
 }
 
 func compileMaterial(mat model.ThemeMaterial) (*compiledMaterial, error) {
-	var data []byte
-	var err error
+	// Preserve the persisted DeziroMenu IDs when selecting upstream recipes.
+	id := string(mat)
 	switch mat {
 	case model.MaterialFlat:
-		data = flatRecipe
+		id = "macos"
 	case model.MaterialLiquidGlass:
-		data = glassRecipe
-	default:
-		data, err = themes.Read(string(mat))
-		if err != nil {
-			return nil, err
-		}
+		id = "liquid-glass"
+	}
+	data, err := themes.Read(id)
+	if err != nil {
+		return nil, err
 	}
 	recipe, err := controls.ReadCompiledTheme(bytes.NewReader(data))
 	if err != nil {
 		return nil, err
 	}
-	result := &compiledMaterial{CompiledTheme: recipe}
-	if mat == model.MaterialCove || mat == model.MaterialFolio {
-		raw, err := themes.ReadSkin(string(mat))
-		if err != nil {
-			return nil, err
-		}
-		skin, err := desktop.CompileSkin(recipe, raw, nil)
-		if err != nil {
-			return nil, err
-		}
-		result.skin = &skin
-		if result.light, err = readSkinPaint(skin, "light"); err != nil {
-			return nil, err
-		}
-		if result.dark, err = readSkinPaint(skin, "dark"); err != nil {
-			return nil, err
-		}
+	raw, err := themes.ReadSkin(id)
+	if err != nil {
+		return nil, err
+	}
+	skin, err := desktop.CompileSkin(recipe, raw, nil)
+	if err != nil {
+		return nil, err
+	}
+	result := &compiledMaterial{CompiledTheme: recipe, skin: &skin}
+	if result.light, err = readSkinPaint(skin, "light"); err != nil {
+		return nil, err
+	}
+	if result.dark, err = readSkinPaint(skin, "dark"); err != nil {
+		return nil, err
 	}
 	return result, nil
 }
@@ -115,7 +123,7 @@ var loadCompiledThemes = sync.OnceValue(func() map[model.ThemeMaterial]func() (*
 	return compiled
 })
 
-// WindowRadius is in DIPs. Keep the legacy host radius for the two MIT recipes.
+// WindowRadius is in DIPs. Follow the selected desktop skin.
 func WindowRadius(mat model.ThemeMaterial) float32 {
 	if load := loadCompiledThemes()[ResolveMaterial(mat)]; load != nil {
 		if compiled, err := load(); err == nil && compiled.light != nil {
@@ -166,15 +174,61 @@ func skinRows(cards *theme.CardAppearance, simple bool) [2]style.Attr {
 
 func (m MaterialSpec) hasSkinPaint() bool { return m.skin != nil && !m.highContrast }
 
-func (m MaterialSpec) rowPaint(selected bool) style.Attr {
-	rows := m.skin.rows
+// The launcher's virtual rows keep their own children and focus handling.
+// MyGo's rectangular borders would fill the two cut corners of a Sci-Fi
+// card. Use the skin's state-specific outline and colors in one pass.
+type cutRow struct {
+	normal         theme.WidgetStyle
+	hover, pressed *theme.WidgetStyle
+}
+
+func (r *cutRow) PaintMaterial(p *ui.Painter, box ui.Rect, _ [4]float32) {
+	face := &r.normal
+	if r.pressed != nil && p.Pressed() {
+		face = r.pressed
+	} else if r.hover != nil && p.Hovered() {
+		face = r.hover
+	}
+	if box.W < 2 || box.H < 2 {
+		return
+	}
+	width := face.BorderWidth
+	left, top := box.X+width/2, box.Y+width/2
+	right, bottom := box.X+box.W-width/2, box.Y+box.H-width/2
+	var cut float32
+	if face.Chamfer != nil {
+		cut = min(face.Chamfer.Size, box.H/3, box.W/5)
+	}
+	var outline ui.Path
+	outline.MoveTo(left, top).LineTo(right-cut, top).LineTo(right, top+cut).
+		LineTo(right, bottom).LineTo(left+cut, bottom).LineTo(left, bottom-cut).Close()
+	p.FillPath(&outline, recipeColor(face.Fill))
+	p.StrokePath(&outline, width, recipeColor(face.Border))
+	if cut > 0 {
+		mark := recipeColor(face.Chamfer.Color)
+		p.Fill(ui.Rect{X: box.X, Y: box.Y, W: 2 * cut, H: 2}, mark, 0)
+		p.Fill(ui.Rect{X: right - cut, Y: box.Y + box.H - 2, W: cut, H: 2}, mark, 0)
+	}
+}
+
+func (m MaterialSpec) styleSkinRow(el ui.Element, selected func() bool) ui.Element {
+	index := func() int {
+		if selected != nil && selected() {
+			return 1
+		}
+		return 0
+	}
+	rows := &m.skin.rows
 	if m.LowPerformance || m.solidWindow {
-		rows = m.skin.simpleRows
+		rows = &m.skin.simpleRows
+	} else if cut := m.skin.cutRows; cut != nil {
+		return el.Style(style.BorderWidth(cut[0].normal.BorderWidth), style.BorderColor(style.Transparent)).
+			MaterialFunc(func() ui.Material { return &cut[index()] })
 	}
-	if selected {
-		return rows[1]
+	if selected == nil {
+		return el.Style(rows[0])
 	}
-	return rows[0]
+	return el.Style(style.Dynamic(func() style.Attr { return rows[index()] }))
 }
 
 func (m MaterialSpec) tabPaint(active bool) (style.Attr, style.Color) {

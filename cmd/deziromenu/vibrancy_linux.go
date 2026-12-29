@@ -30,7 +30,7 @@ type x11Backdrop struct {
 	remove               func(uintptr, uintptr, uintptr) int32
 }
 
-// Bind optional X11 symbols only when using glass. GTK builds without
+// Bind optional X11 symbols only when using Cove. GTK builds without
 // this backend can still display the original recipe with its own alpha.
 var loadX11Backdrop = sync.OnceValue(func() *x11Backdrop {
 	if os.Getenv("DISPLAY") == "" {
@@ -95,18 +95,18 @@ func (x *x11Backdrop) set(window uintptr, enable bool, radius int) bool {
 
 // Only the launcher window uses this hint. Avoid GTK lookups and X
 // round trips for FlatWhite and for repeated resets on unsupported systems.
-var x11GlassSet bool
+var x11BlurSet bool
 
-func applyLiquidGlassBackdrop(window uintptr) bool {
-	x11GlassSet = loadX11Backdrop().set(window, true, 0)
-	return x11GlassSet
+func applyCoveBlur(window uintptr) bool {
+	x11BlurSet = loadX11Backdrop().set(window, true, 0)
+	return x11BlurSet
 }
 
-func clearLiquidGlassBackdrop(window uintptr) bool {
-	if !x11GlassSet {
+func clearSystemBlur(window uintptr) bool {
+	if !x11BlurSet {
 		return false
 	}
-	x11GlassSet = false
+	x11BlurSet = false
 	return loadX11Backdrop().set(window, false, 0)
 }
 
@@ -143,11 +143,16 @@ func (b *backdropClip) enable(window uintptr, radius int) bool {
 	return b.resize(window)
 }
 func (b *backdropClip) resize(window uintptr) bool {
-	if !loadX11Backdrop().set(window, true, b.radius) {
-		clearLiquidGlassBackdrop(window)
+	// A stale resize after switching themes must not send a zero-radius
+	// region. X11 interprets that as blur over the entire window.
+	if !b.active() {
 		return false
 	}
-	x11GlassSet = true
+	if !loadX11Backdrop().set(window, true, b.radius) {
+		clearSystemBlur(window)
+		return false
+	}
+	x11BlurSet = true
 	return true
 }
 func (b *backdropClip) reset(_ uintptr) { b.radius = 0 }

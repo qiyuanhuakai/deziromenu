@@ -53,7 +53,7 @@ func TestCalculatorRealInput(t *testing.T) {
 	if yes, _ := tt.TextInputActive(); !yes {
 		t.Fatal("could not focus")
 	}
-	focus := tt.Access().Focus
+	focus := focusedAccessID(tt)
 	wait := func(query, answer string) {
 		t.Helper()
 		waitForCond(t, tt, "calculator result for "+query, func() bool {
@@ -62,7 +62,7 @@ func TestCalculatorRealInput(t *testing.T) {
 			return !vm.ExtensionBusy && s != nil && s.Page == "query" && s.Args["query"] == query && s.Result.Session != "" && (answer == "" || s.Result.Title == answer)
 		})
 		tt.Frame()
-		if active, _ := tt.TextInputActive(); !active || tt.Access().Focus != focus {
+		if active, _ := tt.TextInputActive(); !active || focusedAccessID(tt) != focus {
 			t.Fatal("query edit lost input focus", query)
 		}
 	}
@@ -128,7 +128,7 @@ func TestCalculatorRealInput(t *testing.T) {
 		return s != nil && s.Page == "query" && s.Result.Title == "56"
 	})
 	tt.Frame()
-	focus = tt.Access().Focus
+	focus = focusedAccessID(tt)
 	click("AC")
 	tt.Type("2")
 	tt.Type("3")

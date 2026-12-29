@@ -48,9 +48,9 @@ func TestV011_FollowSystemDefaultsAndOSLocale(t *testing.T) {
 		t.Fatalf("DefaultConfig().Validate() failed: %v", err)
 	}
 
-	// Keep both existing choices and their order when adding Native skins.
+	// Preserve the order of existing choices when adding Native skins.
 	mats := model.ValidThemeMaterials()
-	want := []model.ThemeMaterial{model.MaterialFlat, model.MaterialLiquidGlass, model.MaterialCove, model.MaterialFolio}
+	want := []model.ThemeMaterial{model.MaterialFlat, model.MaterialLiquidGlass, model.MaterialSciFi, model.MaterialCove, model.MaterialFolio}
 	if !slices.Equal(mats, want) {
 		t.Errorf("expected ValidThemeMaterials %v, got %v", want, mats)
 	}
@@ -96,6 +96,12 @@ func TestV011_FollowSystemDefaultsAndOSLocale(t *testing.T) {
 		"hotkey.record.clear",
 	}
 	for _, loc := range []model.Language{model.LangZhCN, model.LangEn, model.LangEo} {
+		for _, mat := range mats {
+			key := "settings.material." + string(mat)
+			if !i18n.HasKey(loc, key) || !i18n.HasKey(loc, key+".desc") {
+				t.Errorf("missing %s theme label or description for %s", loc, mat)
+			}
+		}
 		for _, k := range v011Keys {
 			if !i18n.HasKey(loc, k) {
 				t.Errorf("I18N VIOLATION: locale %q missing v0.1.1 key %q", loc, k)

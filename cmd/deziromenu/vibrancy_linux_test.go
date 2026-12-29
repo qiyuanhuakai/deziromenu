@@ -10,6 +10,7 @@ import (
 	"github.com/ebitengine/purego"
 	"github.com/jezek/xgb"
 	"github.com/jezek/xgb/xproto"
+	"github.com/qiyuanhuakai/deziromenu/internal/model"
 )
 
 // Run in a separate Xvfb process. Check the property on the real native
@@ -58,7 +59,7 @@ func TestX11GlassWindowHint(t *testing.T) {
 		t.Fatal(err)
 	}
 	var clip backdropClip
-	if !clip.enable(win, 16) {
+	if !clip.apply(win, model.MaterialCove, true, false) {
 		t.Fatal("set rounded blur")
 	}
 	syncDisplay(x.display(s))
@@ -76,10 +77,16 @@ func TestX11GlassWindowHint(t *testing.T) {
 			t.Fatalf("blur item %d: %d, want %d", i, got, v)
 		}
 	}
-	clip.reset(win)
-	for _, on := range []bool{true, false, true, false} {
-		if on && !applyLiquidGlassBackdrop(win) || !on && !clearLiquidGlassBackdrop(win) {
-			t.Fatalf("could not set blur to %t", on)
+	for _, on := range []bool{false, true, false, true, false} {
+		mat := model.MaterialLiquidGlass
+		if on {
+			mat = model.MaterialCove
+		}
+		if clip.apply(win, mat, true, true) != on || clip.active() {
+			t.Fatalf("unexpected native blur or clip on %s", mat)
+		}
+		if !on && clip.resize(win) {
+			t.Fatal("delayed resize re-enabled native blur on liquid glass")
 		}
 		syncDisplay(x.display(s))
 		v, err := xproto.GetProperty(c, false, id, a.Atom, xproto.GetPropertyTypeAny, 0, 4).Reply()
